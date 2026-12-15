@@ -1,12 +1,12 @@
-//! Rejecting a delivery thread's Our Git change: an audited record, then the thread
-//! branch retired. Nothing already merged or approved for merging is touched. A change a
-//! member raised from their own branch is rejected as a record only: its branch stays.
+//! Rejecting a delivery thread's Our Git change: an audited record, keeping the thread
+//! branch in Our Git (matching member-raised changes). Nothing already merged or approved
+//! for merging is touched.
 use super::{Change, ChangeId, our_git, our_git::reconcile, require_change};
 use crate::{
     AppState,
     auth::CurrentUser,
     error::{AppError, AppResult},
-    source::{RepositoryBinding, git::Checkout, submissions},
+    source::{git::Checkout, submissions},
 };
 use axum::{
     Json,
@@ -29,9 +29,9 @@ pub(in crate::source) async fn reject(
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
     Json(input): Json<RejectInput>,
 ) -> AppResult<Json<Change>> {
-    reject_as(&state, user.user_id, org, project, &id, input)
-        .await
-        .map(Json)
+    let result = reject_as(&state, user.user_id, org, project, &id, input).await;
+    super::cache::invalidate_project(project);
+    result.map(Json)
 }
 
 /// Reject the thread's change at its exact head as `actor`, who needs Write Git on its
@@ -82,7 +82,6 @@ pub(super) async fn reject_as(
         .parse()
         .map_err(|_| AppError::NotFound)?;
     if let Some(recorded) = recorded(state, &input, project, thread, repository).await? {
-        retire(state, &binding, thread, &recorded.head_sha).await;
         return Ok(access.apply(recorded));
     }
     let branch = format!("threads/{thread}");
@@ -147,6 +146,8 @@ pub(super) async fn reject_as(
         .map(|(id, _, _)| *id);
     sqlx::query("UPDATE source_submissions SET state='rejected',rejected_by=$4,rejected_at=now(),updated_at=now() WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL AND state IN ('pending','held')")
         .bind(thread).bind(project).bind(repository).bind(actor).execute(&mut *tx).await?;
+    let rejected: Vec<_> = open.iter().map(|(id, ..)| *id).collect();
+    crate::workspace::scope::clear_changes(&mut tx, &rejected).await?;
     let record = match current {
         Some(id) => id,
         None => {
@@ -168,7 +169,13 @@ pub(super) async fn reject_as(
     .await?;
     tx.commit().await?;
     crate::source::export::wake();
-    retire(state, &binding, thread, &head).await;
+    for rejected_id in &rejected {
+        crate::chat::unfurl::mark_dirty(&state.pool, "change", *rejected_id).await;
+    }
+    if !rejected.contains(&record) {
+        crate::chat::unfurl::mark_dirty(&state.pool, "change", record).await;
+    }
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
     let change = our_git::submission(state, org, project, record, false).await?;
     Ok(access.apply(change))
 }
@@ -222,6 +229,7 @@ async fn reject_raised(
         "pending" | "held" => {
             sqlx::query("UPDATE source_submissions SET state='rejected',rejected_by=$2,rejected_at=now(),updated_at=now() WHERE id=$1")
                 .bind(id).bind(actor).execute(&mut *tx).await?;
+            crate::workspace::scope::clear_changes(&mut tx, &[id]).await?;
             crate::thread_conversation::record_change(&mut tx, id, "rejected", Some(actor)).await?;
             crate::authz::Authorization::bump_in_tx(
                 &mut tx,
@@ -253,7 +261,7 @@ async fn reject_raised(
 }
 
 /// The rejection this request already made: its operation's record, or the thread's
-/// rejected record of the same head once the branch is retired.
+/// rejected record of the same head.
 async fn recorded(
     state: &AppState,
     input: &RejectInput,
@@ -281,46 +289,6 @@ async fn recorded(
     our_git::submission(state, org, project, id, false)
         .await
         .map(Some)
-}
-
-/// Delete the thread branch only while it is still the rejected head, so newer work and
-/// anything merged since stay. A failure leaves the rejection in place; retrying the same
-/// rejection retires the branch. A Git host may refuse every branch delete (Foundry's
-/// `retain-history` rule does): the branch then stays, and the rejection record alone keeps
-/// that head out of the change list and the bring-up pass (`our_git::rejected_heads`).
-async fn retire(state: &AppState, binding: &RepositoryBinding, thread: Uuid, head: &str) {
-    let Some(remote) = binding.remote.as_deref() else {
-        return;
-    };
-    let branch = format!("refs/heads/threads/{thread}");
-    let result = async {
-        let checkout = Checkout::empty(remote).await?;
-        let advertised = checkout
-            .run(&["ls-remote", "--heads", "origin", &branch], None, None)
-            .await?;
-        if advertised.is_empty() {
-            return Ok(());
-        }
-        checkout
-            .run(
-                &[
-                    "push",
-                    "--porcelain",
-                    &format!("--force-with-lease={branch}:{head}"),
-                    "origin",
-                    &format!(":{branch}"),
-                ],
-                None,
-                None,
-            )
-            .await
-            .map(drop)
-    }
-    .await;
-    if let Err(error) = result {
-        tracing::warn!(%thread, %error, "A rejected thread branch could not be retired");
-    }
-    studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
 }
 
 /// Record the thread's open submissions of `head`, which its base already holds, merged.

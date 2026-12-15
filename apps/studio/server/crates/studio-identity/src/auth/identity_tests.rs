@@ -811,3 +811,255 @@ async fn postgres_a_refused_session_check_clears_the_shortcut() -> anyhow::Resul
         Ok(())
     }).await
 }
+
+#[test]
+fn display_name_validation_trims_and_rejects_unsafe_input() {
+    use identity_admin::{validate_display_name, zitadel_profile_for_update};
+
+    assert_eq!(validate_display_name("  Edwin Chow  ").unwrap(), "Edwin Chow");
+    let exact_max = "é".repeat(200);
+    assert_eq!(validate_display_name(&exact_max).unwrap(), exact_max);
+
+    for bad in [
+        "",
+        "   ",
+        &"a".repeat(201),
+        "Edwin\nChow",
+        "Edwin\rChow",
+        "Edwin\tChow",
+        "Edwin\0Chow",
+        "\nEdwin",
+        "Edwin <edwin@example.com>",
+        "Edwin > Chow",
+    ] {
+        assert!(
+            matches!(validate_display_name(bad), Err(AppError::Invalid(_))),
+            "expected AppError::Invalid for {bad:?}"
+        );
+    }
+
+    // Splits multi-word display names into givenName, familyName, and displayName so
+    // ZITADEL emails ({{.FirstName}} {{.LastName}}) stay in sync with displayName.
+    assert_eq!(
+        zitadel_profile_for_update("Edwin Chow"),
+        json!({"givenName": "Edwin", "familyName": "Chow", "displayName": "Edwin Chow"})
+    );
+    assert_eq!(
+        zitadel_profile_for_update("  Edwin   C. Chow  "),
+        json!({"givenName": "Edwin", "familyName": "C. Chow", "displayName": "Edwin   C. Chow"})
+    );
+
+    // Mononyms populate both givenName and familyName (matching dashboard-auth human_profile).
+    assert_eq!(
+        zitadel_profile_for_update("Edwin"),
+        json!({"givenName": "Edwin", "familyName": "Edwin", "displayName": "Edwin"})
+    );
+    assert_eq!(
+        zitadel_profile_for_update("  Cher  "),
+        json!({"givenName": "Cher", "familyName": "Cher", "displayName": "Cher"})
+    );
+}
+
+#[test]
+fn hosted_account_profile_url_reflects_hosted_mode_and_validates_origin() {
+    use super::federation::config::{FederationConfig, Mode};
+    use super::hosted_account_profile_url;
+
+    let off = FederationConfig::default();
+
+    // Non-hosted local installs never report a hosted account.
+    assert_eq!(
+        hosted_account_profile_url(&off, false, "oidc", Some("https://account.example.test")),
+        (false, None)
+    );
+
+    // Local recovery accounts on a hosted instance are managed locally, not on the account site.
+    assert_eq!(
+        hosted_account_profile_url(
+            &off,
+            true,
+            "recovery",
+            Some("https://account.example.test")
+        ),
+        (false, None)
+    );
+
+    // Hosted OIDC sessions expose the normalized /settings/profile link from env origin.
+    assert_eq!(
+        hosted_account_profile_url(
+            &off,
+            true,
+            "oidc",
+            Some("  https://account.example.test/  ")
+        ),
+        (
+            true,
+            Some("https://account.example.test/settings/profile".into())
+        )
+    );
+
+    // Loopback HTTP origins are allowed for local eval stacks.
+    assert_eq!(
+        hosted_account_profile_url(&off, true, "oidc", Some("http://127.0.0.1:18400")),
+        (
+            true,
+            Some("http://127.0.0.1:18400/settings/profile".into())
+        )
+    );
+
+    // Invalid or unsafe origins omit the link while still marking the session as hosted.
+    for bad in [
+        "",
+        "   ",
+        "javascript:alert(1)",
+        "http://insecure.example.test",
+        "https://account.example.test/extra-path",
+        "https://account.example.test?foo=bar",
+        "https://account.example.test#frag",
+    ] {
+        assert_eq!(
+            hosted_account_profile_url(&off, true, "oidc", Some(bad)),
+            (true, None),
+            "expected unsafe origin {bad:?} to be rejected"
+        );
+    }
+
+    // Legacy tenant federation mode uses federation.dashboard_origin.
+    let tenant = FederationConfig {
+        mode: Mode::Tenant,
+        dashboard_origin: Some("https://platform.example.test".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        hosted_account_profile_url(&tenant, false, "tenant", None),
+        (
+            true,
+            Some("https://platform.example.test/settings/profile".into())
+        )
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_self_service_profile_update_updates_user_and_audits() -> anyhow::Result<()> {
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    studio_db::test_util::isolated("identity_profile_update", |pool| async move {
+        let mut s = state(pool.clone()).await?;
+        let mut cfg = (*s.config).clone();
+        cfg.smoke_token = Some("profile-test-smoke".into());
+        s.config = Arc::new(cfg);
+
+        let user = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name,email,active) VALUES($1,'Original Name','member@example.test',true)")
+            .bind(user)
+            .execute(&pool)
+            .await?;
+        let org = s.authz.bootstrap_org(user).await?;
+
+        let raw_token = random()?;
+        let csrf = random()?;
+        sqlx::query(
+            "INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) \
+             VALUES($1,$2,$3,$4,'smoke',now()+interval '1 hour')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user)
+        .bind(hash(&raw_token))
+        .bind(&csrf)
+        .execute(&pool)
+        .await?;
+
+        let app = super::router().with_state(s.clone());
+        let session_cookie = format!("{}={raw_token}", cookie_name(&s, "session"));
+
+        // 1. Unauthenticated request returns 401.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/v1/identity/me/profile")
+                    .header("content-type", "application/json")
+                    .header("origin", &s.config.public_origin)
+                    .body(Body::from(r#"{"name":"New Name"}"#))?,
+            )
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Invalid names return 400 and leave users.name unchanged.
+        for bad_json in [
+            r#"{"name":""}"#,
+            r#"{"name":"   "}"#,
+            &format!(r#"{{"name":"{}"}}"#, "x".repeat(201)),
+            r#"{"name":"Bad\nName"}"#,
+            r#"{"name":"Bad <tag>"}"#,
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PATCH")
+                        .uri("/api/v1/identity/me/profile")
+                        .header("content-type", "application/json")
+                        .header("origin", &s.config.public_origin)
+                        .header("cookie", &session_cookie)
+                        .header("x-studio-csrf", &csrf)
+                        .body(Body::from(bad_json.to_owned()))?,
+                )
+                .await?;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "input: {bad_json}");
+        }
+
+        // 3. Valid name trims, updates public.users.name, records audit event, and returns 200.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/v1/identity/me/profile")
+                    .header("content-type", "application/json")
+                    .header("origin", &s.config.public_origin)
+                    .header("cookie", &session_cookie)
+                    .header("x-studio-csrf", csrf)
+                    .body(Body::from(r#"{"name":"  Updated Name  "}"#))?,
+            )
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&to_bytes(res.into_body(), 4096).await?)?;
+        assert_eq!(body, json!({ "name": "Updated Name" }));
+
+        let stored: String = sqlx::query_scalar("SELECT name FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(stored, "Updated Name");
+
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE org_id = $1 AND actor_id = $2 AND action = 'identity.profile.update'",
+        )
+        .bind(org)
+        .bind(user)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(audited, 1);
+
+        // 4. GET /auth/session immediately reflects the updated name.
+        let session_res = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/auth/session")
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(session_res.status(), StatusCode::OK);
+        let session_body: Value =
+            serde_json::from_slice(&to_bytes(session_res.into_body(), 65536).await?)?;
+        assert_eq!(session_body["user"]["name"], "Updated Name");
+        Ok(())
+    }).await
+}

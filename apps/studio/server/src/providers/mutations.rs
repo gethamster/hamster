@@ -100,6 +100,9 @@ async fn create_with_source(
     if args.name.trim().is_empty() || args.name.len() > 120 {
         return Err(invalid("Enter a provider name."));
     }
+    if args.library_id == "openai-compatible" {
+        crate::provider_models::endpoints::require().await?;
+    }
     let prepared = source.prepare(&args.library_id, &args.method, &args.values)?;
     // Check the recipe (such as an endpoint this installation cannot reach) before the
     // connection is stored, so a refused one leaves no provider behind.
@@ -234,11 +237,17 @@ fn resolve(
     id: &str,
     public: &BTreeMap<String, String>,
 ) -> AppResult<system_provider_library::Resolved> {
+    // Selection metadata belongs to Studio, not the released OpenShell profile recipe.
+    let mut public = public.clone();
+    if library == "openai-compatible" {
+        public.remove("transport");
+        public.remove("models");
+    }
     system_provider_library::resolve_for_reach(
         library,
         method,
         id,
-        public,
+        &public,
         execution_scope()?,
         super::endpoint_reach()?,
     )
@@ -439,7 +448,13 @@ async fn replace_with_source(
     if !legacy && scope != old_scope {
         return Err(invalid("Create a new provider to change who can use it."));
     }
-    if !legacy && before.get::<Value, _>("public_config") != json!(prepared.public) {
+    if !legacy
+        && !credentials::same_public(
+            &before.get::<String, _>("library_id"),
+            &before.get::<Value, _>("public_config"),
+            &prepared.public,
+        )
+    {
         return Err(invalid(
             "Create a new provider to change its endpoint or account.",
         ));

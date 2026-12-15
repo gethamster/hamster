@@ -4,7 +4,8 @@
 //! public MCP address.
 //!
 //! - `GET /agent-kit/manifest.json` and `GET /agent-kit/<version>/agent-kit.tar.gz` serve it
-//!   without sign-in. The bundle holds no secret: only the public MCP address.
+//!   without sign-in. The bundle holds no secret and no instance: `hooks.py install --url`
+//!   names the instance, so every instance on a release serves the same bytes.
 //! - System MCP `read agent-kit` returns the same manifest with the steps each client runs
 //!   (`steps.rs`), and the `agent-kit` MCP prompt runs them.
 //!
@@ -13,6 +14,8 @@
 //! address does not change it.
 
 mod coordinator;
+mod lessons;
+pub mod setup;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -38,7 +41,7 @@ pub const CONNECT_GUIDE_PATH: &str = "/connect.md";
 const BUNDLE_NAME: &str = "agent-kit.tar.gz";
 
 /// The kit's source files that ship, as `build_kit.py`'s `source_files` selects them: every file
-/// under `skills/`, `claude/`, `codex/`, `cursor/` and `antigravity/`, plus the scripts. `tests.rs` fails when a file is
+/// under `skills/`, `claude/`, `codex/`, `cursor/`, `antigravity/` and `capy/`, plus the scripts. `tests.rs` fails when a file is
 /// added to the folder and not here.
 macro_rules! kit_files {
     ($($path:literal),* $(,)?) => {
@@ -48,6 +51,8 @@ macro_rules! kit_files {
 
 pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "antigravity/hooks.json",
+    "capy/hooks.ts",
+    "capy/plugin.json",
     "claude/.claude-plugin/marketplace.json",
     "claude/plugin/.claude-plugin/plugin.json",
     "claude/plugin/hooks/hooks.json",
@@ -57,6 +62,7 @@ pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "scripts/git_credential.py",
     "scripts/hooks.py",
     "scripts/kit.py",
+    "scripts/lesson_triggers.py",
     "skills/hamster-oss-coordinator/SKILL.md",
     "skills/hamster-oss/SKILL.md",
     "skills/hamster-oss/agents/openai.yaml",
@@ -67,6 +73,7 @@ pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "skills/hamster-oss/references/setup.md",
     "skills/hamster-oss/references/thread-writing.md",
     "skills/hamster-oss/scripts/media.py",
+    "skills/hamster-oss/templates/evidence.html",
 ];
 
 /// Clients and their minimum versions, shared with `build_kit.py`.
@@ -100,7 +107,7 @@ impl Instance {
         }
     }
 
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         json!({"name": self.name, "mcpUrl": self.mcp_url, "origin": self.origin})
     }
 }
@@ -118,7 +125,7 @@ pub struct Kit {
 impl Kit {
     pub fn build(release: &str, instance: Instance) -> Self {
         let version = version(release);
-        let files = files(&version, &instance);
+        let files = files(&version);
         // Writing into memory fails only for a name too long for a tarball, and the names are
         // the fixed list above (`tests.rs` builds it).
         let bundle = tarball(&files).unwrap_or_else(|error| {
@@ -160,9 +167,10 @@ fn settings() -> Value {
     serde_json::from_str(SETTINGS).unwrap_or_else(|_| json!({}))
 }
 
-/// `<release>+<first 8 hex of the sha256 over (name, NUL, sha256(file)) in name order>`.
+/// `<release>+<first 8 hex of the sha256 over the source files and kit settings in name order>`.
 pub fn version(release: &str) -> String {
-    let mut sorted: Vec<_> = SOURCE.iter().collect();
+    let inputs = ("kit.json", SETTINGS.as_bytes());
+    let mut sorted: Vec<_> = SOURCE.iter().chain(std::iter::once(&inputs)).collect();
     sorted.sort_by_key(|(name, _)| *name);
     let mut digest = Sha256::new();
     for (name, data) in sorted {
@@ -188,8 +196,8 @@ pub fn release() -> String {
         .unwrap_or_else(|| "dev".to_owned())
 }
 
-/// Every file of the built kit, as `build_kit.py`'s `bundle` writes it.
-fn files(version: &str, instance: &Instance) -> BTreeMap<String, Vec<u8>> {
+/// Every file of the built kit, as `build_kit.py`'s `bundle` writes it. It names no instance.
+fn files(version: &str) -> BTreeMap<String, Vec<u8>> {
     let mut out: BTreeMap<String, Vec<u8>> = SOURCE
         .iter()
         .map(|(name, data)| ((*name).to_owned(), data.to_vec()))
@@ -208,13 +216,20 @@ fn files(version: &str, instance: &Instance) -> BTreeMap<String, Vec<u8>> {
         }
         out.insert(market_path.to_owned(), pretty(&market));
     }
-    // The Claude Code plugin carries the coder skill only; the coordinator skill is for Grok Bot.
+    // The Claude Code and Capy plugins carry the coder skill only; the coordinator skill is for Grok Bot.
     for (name, data) in SOURCE {
         if name.starts_with("skills/hamster-oss/") || name.starts_with("scripts/") {
             out.insert(format!("claude/plugin/{name}"), data.to_vec());
         }
+        if name.starts_with("skills/hamster-oss/") {
+            out.insert(format!("capy/{name}"), data.to_vec());
+        }
     }
-    out.insert("instance.json".to_owned(), pretty(&instance.json()));
+    let capy_plugin_path = "capy/plugin.json";
+    if let Some(mut plugin) = parse(&out, capy_plugin_path) {
+        plugin["version"] = json!(version);
+        out.insert(capy_plugin_path.to_owned(), pretty(&plugin));
+    }
     let settings = settings();
     let hashes: BTreeMap<&String, String> = out
         .iter()
@@ -222,7 +237,6 @@ fn files(version: &str, instance: &Instance) -> BTreeMap<String, Vec<u8>> {
         .collect();
     let manifest = json!({
         "version": version,
-        "instance": instance.json(),
         "clients": settings["clients"],
         "coordinators": settings["coordinators"],
         "minimumClient": settings["minimumClient"],
@@ -281,10 +295,29 @@ pub fn router() -> Router<AppState> {
         .route(CONNECT_GUIDE_PATH, get(connect_guide))
         .route(MANIFEST_PATH, get(manifest))
         .route("/agent-kit/{version}/agent-kit.tar.gz", get(bundle))
+        .route(lessons::PATH, get(lessons::lesson_index))
+        .route("/agent-kit/open-changes", get(lessons::open_changes))
 }
 
-fn connect_guide_response(mcp_url: &str) -> Response {
-    let body = studio_core::agent_connect::connect_guide_markdown(mcp_url);
+fn connect_guide_response(kit: &Kit, client: Option<&str>) -> Response {
+    let settings = settings();
+    let min = &settings["minimumClient"];
+    let bundle_url = kit.bundle_url();
+    let guide_kit = studio_core::agent_connect::AgentKitGuide {
+        version: &kit.version,
+        bundle_url: &bundle_url,
+        sha256: &kit.sha256,
+        min_claude_code: min["claudeCode"].as_str().unwrap_or("2.1.0"),
+        min_codex: min["codex"].as_str().unwrap_or("0.163.0"),
+        min_cursor: min["cursor"].as_str().unwrap_or("2.0.0"),
+        min_antigravity: min["antigravity"].as_str().unwrap_or("1.0.0"),
+        min_capy: min["capy"].as_str(),
+    };
+    let body = studio_core::agent_connect::connect_guide_markdown(
+        &kit.instance.mcp_url,
+        &guide_kit,
+        studio_core::agent_connect::GuideFor::from_query(client),
+    );
     (
         StatusCode::OK,
         [
@@ -297,8 +330,12 @@ fn connect_guide_response(mcp_url: &str) -> Response {
         .into_response()
 }
 
-async fn connect_guide(State(state): State<AppState>) -> Response {
-    connect_guide_response(&state.config.agent_mcp_url())
+/// `GET /connect.md[?client=<client>]`: every client, or the one named (see `GuideFor`).
+async fn connect_guide(
+    State(state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
+) -> Response {
+    connect_guide_response(kit(&state), query.get("client").map(String::as_str))
 }
 
 fn sanitize_client(raw: Option<&str>) -> String {

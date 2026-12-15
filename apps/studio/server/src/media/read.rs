@@ -50,8 +50,58 @@ pub(crate) struct Streamed {
 
 /// Streams the original bytes of a ready item from object storage without buffering in RAM.
 pub(crate) async fn stream_original(item: &Item) -> AppResult<Streamed> {
-    let media = item.id;
     let object = item.object.as_ref().ok_or(AppError::NotFound)?;
+    stream_object(item.id, object, item.media_type).await
+}
+
+/// Streams image bytes suitable for native Slack upload (`files.getUploadURLExternal`):
+/// - PNG, JPEG, and GIF images stream their original bytes.
+/// - WebP images stream their JPEG preview when present (falling back to original WebP) so all
+///   Slack clients render inline consistently.
+/// - HTML pages stream their own server-rendered JPEG preview when present, otherwise their
+///   poster's JPEG preview.
+pub(crate) async fn stream_slack_image(state: &AppState, item: &Item) -> AppResult<Streamed> {
+    match item.kind {
+        Kind::Image => {
+            if item.media_type == super::MediaType::Webp
+                && let Some(preview) = item.preview_object.as_ref()
+            {
+                return stream_object(item.id, preview, super::MediaType::Jpeg).await;
+            }
+            stream_original(item).await
+        }
+        Kind::Html => {
+            let preview = match item.preview_object.clone() {
+                Some(preview) => preview,
+                None => poster_preview(state, item.poster)
+                    .await?
+                    .ok_or(AppError::NotFound)?,
+            };
+            stream_object(item.id, &preview, super::MediaType::Jpeg).await
+        }
+        Kind::Video => Err(AppError::NotFound),
+    }
+}
+
+/// The preview object of an item's ready poster, if one is set and ready.
+async fn poster_preview(
+    state: &AppState,
+    poster: Option<Uuid>,
+) -> AppResult<Option<crate::knowledge_files::storage::ObjectRef>> {
+    let Some(poster_id) = poster else {
+        return Ok(None);
+    };
+    let poster = super::item(state, poster_id).await?;
+    Ok((poster.state == State::Ready)
+        .then_some(poster.preview_object)
+        .flatten())
+}
+
+async fn stream_object(
+    media: Uuid,
+    object: &crate::knowledge_files::storage::ObjectRef,
+    media_type: super::MediaType,
+) -> AppResult<Streamed> {
     let (size, stream) = Storage::configured()?
         .read_stream(object)
         .await
@@ -66,7 +116,7 @@ pub(crate) async fn stream_original(item: &Item) -> AppResult<Streamed> {
         })?;
     Ok(Streamed {
         size: size as u64,
-        media_type: item.media_type,
+        media_type,
         stream,
     })
 }
@@ -101,17 +151,17 @@ pub(super) async fn bytes(
     let (object, media_type) = match (rendition, item.kind) {
         (Rendition::Original, _) => (item.object.clone(), item.media_type.as_str()),
         (Rendition::Preview, Kind::Image) => (item.preview_object.clone(), "image/jpeg"),
-        (Rendition::Preview, Kind::Video | Kind::Html) => {
-            // The poster is the video's own still, or the page's picture: it is shown under
-            // the item's own access.
-            let poster = match item.poster {
-                Some(poster) => Some(super::item(state, poster).await?),
-                None => None,
+        (Rendition::Preview, Kind::Html) => {
+            // Serve the page's own server-rendered preview when present, else its poster's preview.
+            let object = match item.preview_object.clone() {
+                Some(preview) => Some(preview),
+                None => poster_preview(state, item.poster).await?,
             };
-            let object = poster
-                .filter(|poster| poster.state == State::Ready)
-                .and_then(|poster| poster.preview_object);
             (object, "image/jpeg")
+        }
+        (Rendition::Preview, Kind::Video) => {
+            // The poster is the video's own still: it is shown under the item's own access.
+            (poster_preview(state, item.poster).await?, "image/jpeg")
         }
     };
     let object = object.ok_or(AppError::NotFound)?;
@@ -134,19 +184,102 @@ pub(super) async fn bytes(
     })
 }
 
+/// Whether the request is a top-level browser document navigation rather than an API call,
+/// subresource fetch (`<img>`, `<iframe>`, `<video>`, `fetch()`), or CLI client.
+pub(crate) fn is_document_navigation(headers: &HeaderMap) -> bool {
+    if let Some(dest) = headers.get("sec-fetch-dest") {
+        let Ok(dest) = dest.to_str() else {
+            return false;
+        };
+        if !dest.trim().eq_ignore_ascii_case("document") {
+            return false;
+        }
+        if let Some(mode) = headers.get("sec-fetch-mode") {
+            let Ok(mode) = mode.to_str() else {
+                return false;
+            };
+            if !mode.trim().eq_ignore_ascii_case("navigate") {
+                return false;
+            }
+        }
+        return true;
+    }
+    headers.get_all(header::ACCEPT).iter().any(|value| {
+        value.to_str().is_ok_and(|raw| {
+            raw.split(',').any(|part| {
+                let mut segments = part.split(';');
+                let media_type = segments.next().unwrap_or_default().trim();
+                if !media_type.eq_ignore_ascii_case("text/html") {
+                    return false;
+                }
+                !segments.any(|param| {
+                    param.trim().split_once('=').is_some_and(|(k, v)| {
+                        k.trim().eq_ignore_ascii_case("q")
+                            && v.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+                    })
+                })
+            })
+        })
+    })
+}
+
 /// `?theme=light|dark`: Studio's theme, which an HTML page follows (see [`super::html`]).
+/// Optional `identityError`, `mfa`, and `enroll` parameters are lifted to the outer `/`
+/// sign-in URL when an unauthenticated document navigation is redirected so OIDC error and
+/// MFA flows do not loop.
 #[derive(serde::Deserialize)]
 struct Shown {
     theme: Option<String>,
+    #[serde(rename = "identityError")]
+    identity_error: Option<String>,
+    mfa: Option<String>,
+    enroll: Option<String>,
 }
 
 async fn original(
     Extract(state): Extract<AppState>,
-    user: CurrentUser,
+    user: Result<CurrentUser, AppError>,
     Path(id): Path<Uuid>,
     Query(shown): Query<Shown>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
+    let user = match user {
+        Ok(user) => user,
+        Err(AppError::Unauthorized) if is_document_navigation(&headers) => {
+            let mut next = format!("/api/v1/media/{id}");
+            if let Some(theme) = shown.theme.as_deref().and_then(super::html::Theme::parse) {
+                next.push_str(match theme {
+                    super::html::Theme::Light => "?theme=light",
+                    super::html::Theme::Dark => "?theme=dark",
+                });
+            }
+            let mut qs = url::form_urlencoded::Serializer::new(String::new());
+            if let Some(err) = shown.identity_error.as_deref().filter(|v| !v.is_empty()) {
+                qs.append_pair("identityError", err);
+            }
+            if let Some(mfa) = shown.mfa.as_deref().filter(|v| !v.is_empty()) {
+                qs.append_pair("mfa", mfa);
+            }
+            if let Some(enroll) = shown.enroll.as_deref().filter(|v| !v.is_empty()) {
+                qs.append_pair("enroll", enroll);
+            }
+            qs.append_pair("next", &next);
+            let location = format!("/?{}", qs.finish());
+            return Ok((
+                StatusCode::SEE_OTHER,
+                [
+                    (header::LOCATION, header_value(&location)?),
+                    (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                    (
+                        header::REFERRER_POLICY,
+                        HeaderValue::from_static("no-referrer"),
+                    ),
+                ],
+            )
+                .into_response());
+        }
+        Err(error) => return Err(error),
+    };
     let served = read(&state, user.user_id, id, Rendition::Original).await?;
     let theme = shown.theme.as_deref().and_then(super::html::Theme::parse);
     respond_themed(served, &headers, theme)
@@ -179,7 +312,7 @@ pub(super) fn respond(served: Served, request: &HeaderMap) -> AppResult<Response
 }
 
 /// [`respond`], with Studio's theme for an HTML page.
-fn respond_themed(
+pub(super) fn respond_themed(
     served: Served,
     request: &HeaderMap,
     theme: Option<super::html::Theme>,
@@ -311,7 +444,47 @@ fn byte_range(header: &str, total: usize) -> Option<Result<(usize, usize), ()>> 
 
 #[cfg(test)]
 mod tests {
-    use super::byte_range;
+    use super::{byte_range, is_document_navigation};
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    #[test]
+    fn document_navigation_detection_handles_fetch_metadata_and_accept() {
+        let mut h = HeaderMap::new();
+        assert!(!is_document_navigation(&h));
+
+        h.insert("sec-fetch-dest", HeaderValue::from_static("document"));
+        assert!(is_document_navigation(&h));
+        h.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
+        assert!(is_document_navigation(&h));
+        h.insert("sec-fetch-mode", HeaderValue::from_static("cors"));
+        assert!(!is_document_navigation(&h));
+
+        for dest in ["image", "iframe", "empty", "video"] {
+            let mut h = HeaderMap::new();
+            h.insert("sec-fetch-dest", HeaderValue::from_static(dest));
+            h.insert(header::ACCEPT, HeaderValue::from_static("text/html,*/*"));
+            assert!(!is_document_navigation(&h), "{dest}");
+        }
+
+        let mut html = HeaderMap::new();
+        html.insert(
+            header::ACCEPT,
+            HeaderValue::from_static("text/html,application/xhtml+xml,*/*;q=0.8"),
+        );
+        assert!(is_document_navigation(&html));
+
+        let mut star = HeaderMap::new();
+        star.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
+        assert!(!is_document_navigation(&star));
+
+        let mut json = HeaderMap::new();
+        json.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        assert!(!is_document_navigation(&json));
+
+        let mut q0 = HeaderMap::new();
+        q0.insert(header::ACCEPT, HeaderValue::from_static("text/html;q=0"));
+        assert!(!is_document_navigation(&q0));
+    }
 
     #[test]
     fn single_byte_ranges_are_served_and_others_get_the_whole_file() {

@@ -79,7 +79,7 @@ async fn save_action(
     org: Uuid,
     headers: &HeaderMap,
     body: &[u8],
-) -> AppResult<StatusCode> {
+) -> AppResult<Response> {
     let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
         "SELECT id,verification_reference,workspace_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
@@ -88,17 +88,31 @@ async fn save_action(
     .fetch_optional(&state.pool)
     .await?;
     let Some((install, reference, workspace)) = active else {
-        return Ok(StatusCode::UNAUTHORIZED);
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
     };
     let secret = match reference {
         Some(reference) => Some(verification_secret(install, &reference).await?),
         None => None,
     };
-    let (event_id, envelope) = match click(provider, secret.as_deref(), &workspace, headers, body) {
-        Err(status) => return Ok(status),
-        Ok(None) => return Ok(StatusCode::OK),
-        Ok(Some(click)) => click,
-    };
+    let (event_id, envelope, other_team) =
+        match click(provider, secret.as_deref(), &workspace, headers, body) {
+            Err(status) => return Ok(status.into_response()),
+            Ok(None) => return Ok(StatusCode::OK.into_response()),
+            Ok(Some(click)) => click,
+        };
+    if envelope["kind"] == super::slack::views::INTERACTION {
+        return super::slack::views::receive(state, install, &workspace, envelope).await;
+    }
+    // A person from another organization clicks from their own workspace. That is taken only in
+    // a conversation shared with other organizations (Slack Connect), as for their messages.
+    if other_team && !from_shared_conversation(state, install, &envelope).await? {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    if let Some(click) = super::decision_view::OpenDecisionClick::of(&envelope) {
+        super::decision_view::dispatch_open(state, install, click);
+        tracing::info!(%install, provider = provider.as_str(), %event_id, "chat decision modal dispatched");
+        return Ok(StatusCode::OK.into_response());
+    }
     let queued = sqlx::query(
         "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
     )
@@ -111,11 +125,12 @@ async fn save_action(
         super::worker::wake_actions();
     }
     tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat action queued");
-    Ok(StatusCode::OK)
+    Ok(StatusCode::OK.into_response())
 }
 
-/// The click a request carries, once the provider's proof checks with `secret` and the click is
-/// from the app's own workspace. Unproven or from another workspace: refused. Proven but not a
+/// The click a request carries, once the provider's proof checks with `secret`, and whether the
+/// person clicked from another workspace than the app's own (`true`: the caller takes it only
+/// in a conversation shared with other organizations). Unproven: refused. Proven but not a
 /// click: `None`, acknowledged and not saved.
 pub(super) fn click(
     provider: Provider,
@@ -123,20 +138,33 @@ pub(super) fn click(
     workspace: &str,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<Option<(String, serde_json::Value)>, StatusCode> {
+) -> Result<Option<(String, serde_json::Value, bool)>, StatusCode> {
     if !provider.verify(secret, headers, body) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let Some((id, envelope)) = provider.action(body) else {
         return Ok(None);
     };
-    if envelope["team"]
+    let other_team = envelope["team"]
         .as_str()
-        .is_some_and(|team| team != workspace)
-    {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    Ok(Some((id, envelope)))
+        .is_some_and(|team| team != workspace);
+    Ok(Some((id, envelope, other_team)))
+}
+
+/// Whether the click's conversation is shared with other organizations. Anything that cannot be
+/// checked answers `false`, so the click is refused.
+async fn from_shared_conversation(
+    state: &AppState,
+    install: Uuid,
+    envelope: &serde_json::Value,
+) -> AppResult<bool> {
+    let (Some(install), Some(conversation)) = (
+        super::install(state, install).await?,
+        envelope["conversation"].as_str(),
+    ) else {
+        return Ok(false);
+    };
+    Ok(super::slack::shared_with_others_fast(&install.token, conversation).await == Some(true))
 }
 
 /// The URL a provider posts the app's commands to for this organization.
@@ -198,17 +226,11 @@ async fn run_command(
     }
     let run = {
         let state = state.clone();
+        let conversation = call.conversation;
+        let user = call.user.clone();
+        let text = call.text;
         tokio::spawn(async move {
-            super::command::run(
-                &state,
-                provider,
-                install,
-                org,
-                &call.conversation,
-                &call.user,
-                &call.text,
-            )
-            .await
+            super::command::run(&state, provider, install, org, &conversation, &user, &text).await
         })
     };
     let reply = match in_time(COMMAND_WAIT, run).await {
@@ -230,26 +252,91 @@ async fn run_command(
                 })??))
                 .into_response());
             };
+            let state = state.clone();
+            let user = call.user;
             tokio::spawn(async move {
-                let text = match running.await {
-                    Ok(Ok(text)) => text,
-                    Ok(Err(error)) => {
-                        tracing::warn!(%org, %error, "chat command not run");
-                        "I could not run that command. Try again in a moment.".into()
-                    }
-                    Err(error) => {
-                        tracing::error!(%org, %error, "chat command stopped");
-                        "I could not run that command. Try again in a moment.".into()
-                    }
-                };
-                if let Err(error) = provider.late_reply(&later, &text).await {
-                    tracing::warn!(%org, %error, "chat command answer not sent");
-                }
+                finish_late_command(provider, install, org, &later, &user, running, || {
+                    super::install(&state, install)
+                })
+                .await;
             });
             "One moment. The answer will show here.".to_owned()
         }
     };
     Ok(Json(provider.private_reply(&reply)).into_response())
+}
+
+/// Waits for a slow slash command to finish and delivers its reply via `response_url`,
+/// falling back to a direct message when `response_url` permanently fails.
+async fn finish_late_command<F, Fut>(
+    provider: Provider,
+    install_id: Uuid,
+    org: Uuid,
+    later: &str,
+    user: &str,
+    running: tokio::task::JoinHandle<AppResult<String>>,
+    load_install: F,
+) where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = AppResult<Option<super::Install>>>,
+{
+    let text = match running.await {
+        Ok(Ok(text)) => text,
+        Ok(Err(error)) => {
+            tracing::warn!(%org, %error, "chat command not run");
+            "I could not run that command. Try again in a moment.".into()
+        }
+        Err(error) => {
+            tracing::error!(%org, %error, "chat command stopped");
+            "I could not run that command. Try again in a moment.".into()
+        }
+    };
+    if let Err(error) = provider.late_reply(later, &text).await {
+        tracing::warn!(
+            %org,
+            install = %install_id,
+            provider = provider.as_str(),
+            %error,
+            "chat command response_url delivery failed; falling back to direct message"
+        );
+        match load_install().await {
+            Ok(Some(active)) => {
+                if let Err(dm_error) = provider.late_reply_dm(&active, user, &text).await {
+                    tracing::warn!(
+                        %org,
+                        install = %install_id,
+                        provider = provider.as_str(),
+                        error = %dm_error,
+                        "chat command direct message fallback failed"
+                    );
+                } else {
+                    tracing::info!(
+                        %org,
+                        install = %install_id,
+                        provider = provider.as_str(),
+                        "chat command answer delivered via direct message fallback"
+                    );
+                }
+            }
+            Ok(None) => {
+                tracing::warn!(
+                    %org,
+                    install = %install_id,
+                    provider = provider.as_str(),
+                    "chat command direct message fallback skipped: install not active"
+                );
+            }
+            Err(lookup_error) => {
+                tracing::warn!(
+                    %org,
+                    install = %install_id,
+                    provider = provider.as_str(),
+                    error = %lookup_error,
+                    "chat command direct message fallback failed: could not load install"
+                );
+            }
+        }
+    }
 }
 
 /// How long a command may take before the person gets a first reply instead of its answer.
@@ -302,32 +389,47 @@ async fn handle(
     body: &[u8],
 ) -> AppResult<Response> {
     // No active install looks the same as a failed proof to the caller.
-    let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
-        "SELECT id,verification_reference,app_user_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    let active = sqlx::query_as::<_, (Uuid, Option<String>, String, bool)>(
+        "SELECT id,verification_reference,app_user_id,verified_at IS NULL FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
     .fetch_optional(&state.pool)
     .await?;
-    let (install, app_user) = match active {
-        Some((install, reference, app_user))
+    let (install, app_user, needs_verify) = match active {
+        Some((install, reference, app_user, needs_verify))
             if proven(provider, install, reference.as_deref(), headers, body).await? =>
         {
-            (install, app_user)
+            (install, app_user, needs_verify)
         }
         // An app Studio made that waits to be allowed may already check its request URL. It
         // gets the handshake answer only; it has no install for events yet.
         _ => return handshake_for_waiting_app(state, provider, org, headers, body).await,
     };
-    // Any proven request shows the provider reaches the request URL.
-    sqlx::query("UPDATE chat_installs SET verified_at=now(), updated_at=now() WHERE id=$1 AND verified_at IS NULL")
-        .bind(install)
-        .execute(&state.pool)
-        .await?;
+    if needs_verify {
+        // Any proven request shows the provider reaches the request URL.
+        sqlx::query("UPDATE chat_installs SET verified_at=now(), updated_at=now() WHERE id=$1 AND verified_at IS NULL")
+            .bind(install)
+            .execute(&state.pool)
+            .await?;
+    }
     match provider.inbound(body) {
         None => Ok(StatusCode::BAD_REQUEST.into_response()),
         Some(Inbound::Handshake(answer)) => Ok(Json(answer).into_response()),
         Some(Inbound::Event { event_id, envelope }) => {
+            let event = &envelope["event"];
+            if provider == Provider::Slack {
+                invalidate_slack_caches_for_event(event);
+            }
+            let (prewarm_user, handle_inline) = ingress_prewarm(event);
+            if let Some(user) = prewarm_user {
+                super::worker::prewarm(state, install, user);
+            }
+            if handle_inline {
+                // Publish without queuing a copy of the previous private view.
+                super::slack::views::opened(state, install, &envelope);
+                return Ok(StatusCode::OK.into_response());
+            }
             if !acted_on(state, provider, install, &app_user, &envelope).await? {
                 super::ambient::buffer(state, provider, install, &app_user, &event_id, &envelope)
                     .await?;
@@ -343,12 +445,68 @@ async fn handle(
             .execute(&state.pool)
             .await?;
             if queued.rows_affected() > 0 {
-                super::worker::wake();
+                if super::worker::is_fast_event(&envelope) {
+                    super::worker::wake_actions();
+                } else {
+                    super::worker::wake_messages();
+                }
             }
             tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat event queued");
             Ok(StatusCode::OK.into_response())
         }
         Some(Inbound::Other) => Ok(StatusCode::OK.into_response()),
+    }
+}
+
+/// Immediately invalidates process-local Slack channel or user caches when Slack delivers a
+/// membership, sharing, or user-profile change event.
+fn invalidate_slack_caches_for_event(event: &serde_json::Value) {
+    match event["type"].as_str() {
+        Some(
+            "member_joined_channel"
+            | "member_left_channel"
+            | "channel_shared"
+            | "channel_unshared"
+            | "channel_archive"
+            | "channel_unarchive"
+            | "group_archive"
+            | "group_unarchive"
+            | "channel_convert_to_private"
+            | "channel_convert_to_public",
+        ) => {
+            if let Some(channel) = event["channel"].as_str().filter(|s| !s.is_empty()) {
+                super::slack::invalidate_channel_caches(channel);
+            }
+        }
+        Some("user_change") => {
+            if let Some(user) = event["user"]["id"]
+                .as_str()
+                .or_else(|| event["user"].as_str())
+                .filter(|s| !s.is_empty())
+            {
+                super::slack::invalidate_user_caches(user);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Returns `(prewarm_user, handle_inline_without_queue)` for Slack surface-open events.
+///
+/// `app_home_opened` prewarms and publishes Home inline without queuing into `chat_events`.
+/// `assistant_thread_started` also prewarms immediately, but must fall through to `acted_on()`
+/// and `chat_events` so the worker runs `assistant::handle` (dynamic `setSuggestedPrompts` and
+/// initial viewed-channel context capture).
+fn ingress_prewarm(event: &serde_json::Value) -> (Option<&str>, bool) {
+    match event["type"].as_str() {
+        Some("app_home_opened") => (event["user"].as_str(), true),
+        Some("assistant_thread_started") => (
+            event["user"]
+                .as_str()
+                .or_else(|| event["assistant_thread"]["user_id"].as_str()),
+            false,
+        ),
+        _ => (None, false),
     }
 }
 
@@ -362,9 +520,11 @@ async fn acted_on(
     app_user: &str,
     envelope: &serde_json::Value,
 ) -> AppResult<bool> {
-    if is_calibration_reaction(envelope)
+    if envelope["event"]["type"] == "agent_session_stopped"
+        || is_calibration_reaction(envelope)
         || super::slack::link_shared(envelope).is_some()
         || super::slack::entity_details_requested(envelope).is_some()
+        || super::slack::assistant::parse_event(envelope).is_some()
     {
         return Ok(true);
     }
@@ -411,8 +571,7 @@ pub(crate) async fn follows_up(
         return Ok(true);
     }
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3) \
-             OR EXISTS(SELECT 1 FROM chat_project_clarifications WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND expires_at>now())",
+        "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3)",
     )
     .bind(install)
     .bind(&message.conversation)
@@ -556,5 +715,368 @@ mod tests {
             }
         });
         assert!(!super::is_calibration_reaction(&pos));
+    }
+
+    #[tokio::test]
+    async fn slow_command_falls_back_to_slack_dm_when_response_url_expires() {
+        use axum::{
+            Router,
+            body::Bytes,
+            http::{StatusCode, Uri},
+            response::IntoResponse,
+        };
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use std::time::Duration;
+
+        let _env_guard = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let response_url_hits = Arc::new(AtomicUsize::new(0));
+        let dm_calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let r_hits = response_url_hits.clone();
+        let d_calls = dm_calls.clone();
+
+        let app = Router::new().fallback(move |uri: Uri, body: Bytes| {
+            let r_hits = r_hits.clone();
+            let d_calls = d_calls.clone();
+            async move {
+                let raw = String::from_utf8_lossy(&body).to_string();
+                match uri.path() {
+                    "/response_url_expired" => {
+                        r_hits.fetch_add(1, Ordering::SeqCst);
+                        (StatusCode::GONE, "expired_url").into_response()
+                    }
+                    "/conversations.open" => {
+                        d_calls
+                            .lock()
+                            .unwrap()
+                            .push(("conversations.open".into(), raw));
+                        (
+                            StatusCode::OK,
+                            r#"{"ok":true,"channel":{"id":"D_FALLBACK"}}"#,
+                        )
+                            .into_response()
+                    }
+                    "/chat.postMessage" => {
+                        d_calls
+                            .lock()
+                            .unwrap()
+                            .push(("chat.postMessage".into(), raw));
+                        (
+                            StatusCode::OK,
+                            r#"{"ok":true,"channel":"D_FALLBACK","ts":"1700.42"}"#,
+                        )
+                            .into_response()
+                    }
+                    other => panic!("unexpected path: {other}"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let slow = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok("Pending items: 2 waiting.".to_owned())
+        });
+        let Err(running) = super::in_time(Duration::from_millis(5), slow).await else {
+            panic!("slow command should exceed wait limit");
+        };
+
+        let install_id = uuid::Uuid::new_v4();
+        let org_id = uuid::Uuid::new_v4();
+        super::finish_late_command(
+            super::Provider::Slack,
+            install_id,
+            org_id,
+            &format!("{base_url}/response_url_expired"),
+            "U_SLOW",
+            running,
+            || async move {
+                Ok(Some(crate::chat::Install {
+                    id: install_id,
+                    provider: super::Provider::Slack,
+                    app_user_id: "U_BOT".into(),
+                    token: "xoxb-test-token".into(),
+                    project_id: None,
+                    app_version: 13,
+                    managed: true,
+                }))
+            },
+        )
+        .await;
+
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        // 410 fails fast on 1 attempt and falls back to conversations.open + chat.postMessage.
+        assert_eq!(response_url_hits.load(Ordering::SeqCst), 1);
+        let calls = dm_calls.lock().unwrap();
+        assert_eq!(
+            calls.len(),
+            2,
+            "expected conversations.open + chat.postMessage: {calls:?}"
+        );
+        assert_eq!(calls[0].0, "conversations.open");
+        assert!(calls[0].1.contains("U_SLOW"), "{}", calls[0].1);
+        assert_eq!(calls[1].0, "chat.postMessage");
+        assert!(calls[1].1.contains("D_FALLBACK"), "{}", calls[1].1);
+        assert!(
+            calls[1].1.contains("Pending") && calls[1].1.contains("waiting"),
+            "{}",
+            calls[1].1
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_command_skips_dm_fallback_when_response_url_recovers_on_retry() {
+        use axum::{
+            Router,
+            http::{StatusCode, Uri},
+            response::IntoResponse,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        let app = Router::new().fallback(move |uri: Uri| {
+            let h = h.clone();
+            async move {
+                assert_eq!(uri.path(), "/response_url_flaky");
+                if h.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (StatusCode::INTERNAL_SERVER_ERROR, "transient").into_response()
+                } else {
+                    (StatusCode::OK, "ok").into_response()
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let running = tokio::spawn(async { Ok("Recovered via retry.".to_owned()) });
+        let install_loads = Arc::new(AtomicUsize::new(0));
+        let loads = install_loads.clone();
+        super::finish_late_command(
+            super::Provider::Slack,
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            &format!("{base_url}/response_url_flaky"),
+            "U_OK",
+            running,
+            || async move {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            },
+        )
+        .await;
+
+        server.abort();
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            install_loads.load(Ordering::SeqCst),
+            0,
+            "install should not be loaded when response_url succeeds"
+        );
+    }
+
+    #[test]
+    fn assistant_thread_started_prewarms_and_falls_through_while_app_home_returns_early() {
+        let home = serde_json::json!({
+            "type": "event_callback",
+            "event_id": "EvHome1",
+            "event": {
+                "type": "app_home_opened",
+                "user": "U_HOME",
+                "tab": "home"
+            }
+        });
+        assert_eq!(super::ingress_prewarm(&home["event"]), (Some("U_HOME"), true));
+
+        let started = serde_json::json!({
+            "type": "event_callback",
+            "event_id": "EvAsst1",
+            "event": {
+                "type": "assistant_thread_started",
+                "assistant_thread": {
+                    "user_id": "U_SPLIT",
+                    "channel_id": "D_SPLIT",
+                    "thread_ts": "1700.1",
+                    "context": { "channel_id": "C_CTX" }
+                }
+            }
+        });
+        // Prewarms the opening user, does NOT short-circuit before acted_on/chat_events,
+        // parses as an assistant event, and wakes the fast action worker.
+        assert_eq!(
+            super::ingress_prewarm(&started["event"]),
+            (Some("U_SPLIT"), false)
+        );
+        assert!(crate::chat::slack::assistant::parse_event(&started).is_some());
+        assert!(crate::chat::worker::is_fast_event(&started));
+
+        let changed = serde_json::json!({
+            "type": "event_callback",
+            "event_id": "EvAsst2",
+            "event": {
+                "type": "assistant_thread_context_changed",
+                "assistant_thread": {
+                    "user_id": "U_SPLIT",
+                    "channel_id": "D_SPLIT",
+                    "thread_ts": "1700.1",
+                    "context": { "channel_id": "C_NEXT" }
+                }
+            }
+        });
+        assert_eq!(super::ingress_prewarm(&changed["event"]), (None, false));
+        assert!(crate::chat::slack::assistant::parse_event(&changed).is_some());
+        assert!(crate::chat::worker::is_fast_event(&changed));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn postgres_assistant_thread_started_queues_chat_event_and_app_home_does_not()
+    -> anyhow::Result<()> {
+        const CHILD: &str = "STUDIO_SLACK_INGRESS_ASSISTANT_CHILD";
+        let name = "chat::ingress::tests::postgres_assistant_thread_started_queues_chat_event_and_app_home_does_not";
+        if std::env::var(CHILD).as_deref() != Ok(name) {
+            let result = tokio::process::Command::new(std::env::current_exe()?)
+                .args([name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, name)
+                .env(
+                    "STUDIO_SECRETS_KEYS",
+                    "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                )
+                .output()
+                .await?;
+            anyhow::ensure!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return Ok(());
+        }
+        studio_db::test_util::isolated("chat_ingress_assistant", |pool| async move {
+            use axum::http::StatusCode;
+            use tower::ServiceExt;
+
+            crate::variables::sealed::register(&pool);
+            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let (org_id, install_id) = crate::chat::worker::tests::install(&pool).await?;
+            let secret = "assistant-ingress-signing-secret";
+            let secret_ref = crate::variables::secret_store::store(
+                install_id,
+                uuid::Uuid::new_v4(),
+                secret,
+            )
+            .await?;
+            sqlx::query(
+                "UPDATE chat_installs SET verification_reference=$2, workspace_id='T_ASST' WHERE id=$1",
+            )
+            .bind(install_id)
+            .bind(&secret_ref)
+            .execute(&pool)
+            .await?;
+
+            let post = |body: String| {
+                let state = state.clone();
+                async move {
+                    let at = chrono::Utc::now().timestamp().to_string();
+                    let sig = crate::chat::slack::verify::sign(
+                        secret.as_bytes(),
+                        &at,
+                        body.as_bytes(),
+                    )
+                    .unwrap();
+                    let req = axum::http::Request::post(format!(
+                        "/api/v1/chat/slack/events/{org_id}"
+                    ))
+                    .header("x-slack-request-timestamp", at)
+                    .header("x-slack-signature", sig)
+                    .body(axum::body::Body::from(body))
+                    .unwrap();
+                    super::router().with_state(state).oneshot(req).await.unwrap()
+                }
+            };
+
+            let started_id = format!("EvAsstStart-{}", uuid::Uuid::new_v4());
+            let started_body = serde_json::json!({
+                "type": "event_callback",
+                "team_id": "T_ASST",
+                "event_id": started_id,
+                "event": {
+                    "type": "assistant_thread_started",
+                    "assistant_thread": {
+                        "user_id": "U_SPLIT",
+                        "channel_id": "D_SPLIT",
+                        "thread_ts": "1700.1",
+                        "context": { "channel_id": "C_CTX" }
+                    }
+                }
+            })
+            .to_string();
+            let resp = post(started_body).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let queued_started: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chat_events WHERE install_id=$1 AND event_id=$2",
+            )
+            .bind(install_id)
+            .bind(&started_id)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                queued_started, 1,
+                "assistant_thread_started must fall through to acted_on and queue in chat_events"
+            );
+
+            let home_id = format!("EvHomeOnly-{}", uuid::Uuid::new_v4());
+            let home_body = serde_json::json!({
+                "type": "event_callback",
+                "team_id": "T_ASST",
+                "event_id": home_id,
+                "event": {
+                    "type": "app_home_opened",
+                    "user": "U_HOME",
+                    "tab": "home"
+                }
+            })
+            .to_string();
+            let home_resp = post(home_body).await;
+            assert_eq!(home_resp.status(), StatusCode::OK);
+            let queued_home: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chat_events WHERE install_id=$1 AND event_id=$2",
+            )
+            .bind(install_id)
+            .bind(&home_id)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                queued_home, 0,
+                "app_home_opened must still handle inline without queuing"
+            );
+            Ok(())
+        })
+        .await
     }
 }

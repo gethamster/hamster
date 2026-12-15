@@ -65,10 +65,7 @@
     "packages/system",
     "releases",
     "sandboxes",
-    "scripts/dev-dependency-preparation.py",
-    "scripts/local-dependency-preparation.py",
-    "scripts/package-helper.py",
-    "scripts/preparation-python.py",
+    "scripts",
     "signals"
   ]
 }

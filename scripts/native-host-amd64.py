@@ -318,6 +318,7 @@ def assemble_into(reference, plan, components, output, version):
             libraries += ":{artifact:clickstack}/lib"
         service.setdefault("environment", {})["LD_LIBRARY_PATH"] = libraries
     native_runtime_paths(catalog)
+    refresh_sandbox_initializers(catalog)
     verify_service_payloads(catalog, components)
     agent_identity(catalog, components / "agent", artifacts)
     embedded = catalog["applications"]["manifest"]
@@ -382,6 +383,14 @@ def signals_collector_catalog(catalog, name, root, native_baseline):
         native_signals.configure_catalog(catalog, native_signals.ready(source("signals"), source("system-helper")))
 
 
+def refresh_sandbox_initializers(catalog):
+    spec = importlib.util.spec_from_file_location(
+        'native_sandbox_initializers', Path(__file__).with_name('native-local-darwin-sandbox.py'))
+    recipe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recipe)
+    recipe.refresh_initializers(catalog)
+
+
 def splice(baseline, name, root, receipt, output, archive=None, native_baseline=None):
     """Replace one enrolled artifact in a signed baseline catalog.
 
@@ -400,6 +409,7 @@ def splice(baseline, name, root, receipt, output, archive=None, native_baseline=
     require(not output.exists(), "Output already exists; reconcile rather than overwrite")
     catalog = copy.deepcopy(baseline)
     if name == 'studio': preparation_catalog(catalog, root)
+    if name == 'system-helper': refresh_sandbox_initializers(catalog)
     signals_collector_catalog(catalog, name, root, native_baseline)
     services = {key: service for key, service in catalog["profile"]["services"].items() if service["artifact"] == name}
     with tempfile.TemporaryDirectory(prefix="native-splice-") as temporary:

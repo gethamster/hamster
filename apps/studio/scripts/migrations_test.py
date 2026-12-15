@@ -141,23 +141,156 @@ class NewMigration(unittest.TestCase):
 class RollbackSafetyTest(unittest.TestCase):
     HISTORY = migrations.studio_rollback.statements(
         "CREATE TABLE chat_decisions (id uuid PRIMARY KEY, "
-        "suggested_mode text CHECK (suggested_mode IN ('reply', 'react', 'stay_silent')))")
+        "suggested_mode text CHECK (suggested_mode IN ('reply', 'react', 'stay_silent')));"
+        "ALTER TABLE chat_decisions ADD CONSTRAINT chat_decisions_kind_check "
+        "CHECK (kind IN ('auto', 'manual'));"
+    )
 
-    def test_additive_migrations_and_widened_checks_pass(self):
-        added = {"20261204000000_offers.sql": "CREATE TABLE offers (id uuid PRIMARY KEY);\n"
-                 "ALTER TABLE chat_decisions ADD COLUMN note text;\n"
-                 "ALTER TABLE chat_decisions DROP CONSTRAINT chat_decisions_suggested_mode_check;\n"
-                 "ALTER TABLE chat_decisions ADD CONSTRAINT chat_decisions_suggested_mode_check "
-                 "CHECK (suggested_mode IN ('reply', 'react', 'stay_silent', 'offer_thread')) NOT VALID;"}
-        self.assertEqual(migrations.rollback_problems(added, self.HISTORY), [])
+    def test_additive_allowlist_passes(self):
+        sql = "\n".join([
+            "CREATE TABLE offers (id uuid PRIMARY KEY);",
+            "CREATE TABLE IF NOT EXISTS offer_notes (id uuid PRIMARY KEY);",
+            "CREATE INDEX offers_id_idx ON offers (id);",
+            "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS offers_uniq_idx ON offers (id);",
+            "CREATE TYPE offer_state AS ENUM ('open', 'closed');",
+            "CREATE SEQUENCE offer_seq;",
+            "ALTER TYPE offer_state ADD VALUE IF NOT EXISTS 'expired';",
+            "COMMENT ON TABLE offers IS 'Track offers';",
+            "INSERT INTO offers (id) VALUES ('00000000-0000-0000-0000-000000000000');",
+            "ALTER TABLE chat_decisions ADD COLUMN note text;",
+            "ALTER TABLE chat_decisions ADD COLUMN IF NOT EXISTS retries integer NOT NULL DEFAULT 0;",
+            "ALTER TABLE chat_decisions ADD COLUMN a text, ADD COLUMN b boolean NOT NULL DEFAULT false;",
+        ])
+        self.assertEqual(migrations.rollback_problems({"20261204000000_additive.sql": sql}, self.HISTORY), [])
 
-    def test_a_destructive_migration_fails_unless_it_says_so(self):
-        drop = "ALTER TABLE chat_decisions DROP COLUMN suggested_mode;"
-        problems = migrations.rollback_problems({"20261204000000_drop.sql": drop}, self.HISTORY)
-        self.assertEqual(len(problems), 1)
-        self.assertIn("not rollback-safe", problems[0])
-        marked = "-- not rollback-safe: the contract step after no Studio reads it\n" + drop
-        self.assertEqual(migrations.rollback_problems({"20261204000000_drop.sql": marked}, self.HISTORY), [])
+    def test_non_additive_statements_fail(self):
+        cases = [
+            ("drop_column", "ALTER TABLE chat_decisions DROP COLUMN suggested_mode;"),
+            ("drop_index", "DROP INDEX offers_id_idx;"),
+            ("drop_index_concurrently", "DROP INDEX CONCURRENTLY IF EXISTS offers_id_idx;"),
+            ("drop_table", "DROP TABLE chat_decisions;"),
+            ("rename_column", "ALTER TABLE chat_decisions RENAME COLUMN suggested_mode TO mode;"),
+            ("add_not_null_without_default", "ALTER TABLE chat_decisions ADD COLUMN req text NOT NULL;"),
+            ("set_not_null", "ALTER TABLE chat_decisions ALTER COLUMN suggested_mode SET NOT NULL;"),
+            ("add_primary_key", "ALTER TABLE chat_decisions ADD PRIMARY KEY (id);"),
+            ("update", "UPDATE chat_decisions SET suggested_mode = 'reply';"),
+            ("do_block", "DO $$ BEGIN PERFORM 1; END $$;"),
+            ("create_function", "CREATE OR REPLACE FUNCTION f() RETURNS void LANGUAGE sql AS $$ SELECT 1; $$;"),
+        ]
+        for label, sql in cases:
+            with self.subTest(label=label):
+                problems = migrations.rollback_problems({"20261204000000_bad.sql": sql}, self.HISTORY)
+                self.assertEqual(len(problems), 2, problems)  # the statement, then how to fix it
+                self.assertIn("not rollback-safe", problems[0])
+
+    def test_statement_splitting_handles_quotes_dollar_quotes_and_comments(self):
+        sql = (
+            "-- leading ; comment\n"
+            "INSERT INTO offers (note) VALUES ('a;b');\n"
+            "INSERT INTO offers (note) VALUES ('it''s;still;one');\n"
+            "/* block ; comment */\n"
+            'COMMENT ON COLUMN offers."col;name" IS \'ok;yes\';\n'
+            "DO $$ BEGIN PERFORM 'a;b'; END $$;\n"
+            "DO $tag$ BEGIN PERFORM 1; END $tag$;\n"
+        )
+        stmts = migrations.studio_rollback.statements(sql)
+        self.assertEqual(len(stmts), 5, stmts)
+        self.assertEqual(stmts[0], "INSERT INTO offers (note) VALUES ('a;b')")
+        self.assertEqual(stmts[1], "INSERT INTO offers (note) VALUES ('it''s;still;one')")
+        self.assertEqual(stmts[2], 'COMMENT ON COLUMN offers."col;name" IS \'ok;yes\'')
+        self.assertEqual(stmts[3], "DO $$ BEGIN PERFORM 'a;b'; END $$")
+        self.assertEqual(stmts[4], "DO $tag$ BEGIN PERFORM 1; END $tag$")
+
+    def test_check_constraint_widening_and_rejection(self):
+        # Superset against inline CREATE TABLE check (with NOT VALID).
+        inline_widen = (
+            "ALTER TABLE chat_decisions DROP CONSTRAINT chat_decisions_suggested_mode_check;\n"
+            "ALTER TABLE chat_decisions ADD CONSTRAINT chat_decisions_suggested_mode_check "
+            "CHECK (suggested_mode IN ('reply', 'react', 'stay_silent', 'offer_thread')) NOT VALID;"
+        )
+        self.assertEqual(migrations.rollback_problems({"20261204000000_widen_inline.sql": inline_widen}, self.HISTORY), [])
+
+        # Superset against prior named ADD CONSTRAINT (without NOT VALID).
+        named_widen = (
+            "ALTER TABLE chat_decisions DROP CONSTRAINT IF EXISTS chat_decisions_kind_check;\n"
+            "ALTER TABLE chat_decisions ADD CONSTRAINT chat_decisions_kind_check "
+            "CHECK (kind IN ('auto', 'manual', 'hybrid'));"
+        )
+        self.assertEqual(migrations.rollback_problems({"20261204000000_widen_named.sql": named_widen}, self.HISTORY), [])
+
+        # Narrowed value set fails.
+        narrowed = (
+            "ALTER TABLE chat_decisions DROP CONSTRAINT chat_decisions_suggested_mode_check;\n"
+            "ALTER TABLE chat_decisions ADD CONSTRAINT chat_decisions_suggested_mode_check "
+            "CHECK (suggested_mode IN ('reply', 'react'));"
+        )
+        self.assertTrue(migrations.rollback_problems({"20261204000000_narrow.sql": narrowed}, self.HISTORY))
+
+        # Mismatched column name fails.
+        wrong_col = (
+            "ALTER TABLE chat_decisions DROP CONSTRAINT chat_decisions_suggested_mode_check;\n"
+            "ALTER TABLE chat_decisions ADD CONSTRAINT chat_decisions_suggested_mode_check "
+            "CHECK (other_col IN ('reply', 'react', 'stay_silent', 'offer_thread'));"
+        )
+        self.assertTrue(migrations.rollback_problems({"20261204000000_wrong_col.sql": wrong_col}, self.HISTORY))
+
+    def test_named_check_may_add_only_a_complete_alternative(self):
+        add = "ALTER TABLE bindings ADD CONSTRAINT enabled CHECK"
+        drop = "ALTER TABLE bindings DROP CONSTRAINT enabled"
+        old = "state <> 'active' OR owner='service'"
+        extra = "COALESCE((owner='platform' AND binding->>'kind'='hosted'), false)"
+        history = [f"{add}({old}) NOT VALID"]
+
+        def problems(expression):
+            sql = f"{drop}; {add}({expression}) NOT VALID;"
+            return migrations.rollback_problems({"20261206000000_binding.sql": sql}, history)
+
+        self.assertEqual(problems(f"{old} OR {extra}"), [])
+        for rejected in (f"{old} AND {extra}", f"owner='service' OR {extra}",
+                         f"{old} OR {extra}) , DROP COLUMN state, ADD CHECK (true",
+                         f"{old} OR {extra} AND state='active'", f"{old} OR arbitrary()"):
+            self.assertTrue(problems(rejected), rejected)
+
+    def test_marker_does_not_pass_a_refused_migration(self):
+        # The release build refuses these whatever the comment says, so the guard must too.
+        cases = {
+            "drop_index": "-- no-transaction\n-- not rollback-safe: no Studio reads it\n"
+                          "DROP INDEX CONCURRENTLY IF EXISTS offers_id_idx;",
+            "update": "-- not rollback-safe: backfill\nALTER TABLE chat_decisions ADD COLUMN note text;\n"
+                      "UPDATE chat_decisions SET note = '' WHERE note IS NULL;",
+        }
+        for label, sql in cases.items():
+            with self.subTest(label=label):
+                problems = migrations.rollback_problems({f"20261210000000_{label}.sql": sql}, self.HISTORY)
+                self.assertEqual(len(problems), 2, problems)
+                self.assertIn("not recognised as additive", problems[0])
+                self.assertIn("idempotent application code", problems[1])
+
+    def test_plain_add_column_passes(self):
+        sql = "-- Add a note.\nALTER TABLE chat_decisions ADD COLUMN note text;"
+        self.assertEqual(migrations.rollback_problems({"20261210000000_note.sql": sql}, self.HISTORY), [])
+
+    def test_exempt_migrations_pass_by_name_only(self):
+        for name in migrations.ROLLBACK_EXEMPT:
+            sql = (migrations.MIGRATIONS / name).read_text()
+            with self.subTest(name=name):
+                self.assertEqual(migrations.rollback_problems({name: sql}, self.HISTORY), [])
+                self.assertTrue(migrations.rollback_problems({"20261210000000_copy.sql": sql}, self.HISTORY))
+
+    def test_committed_migrations_since_20261204_are_rollback_safe(self):
+        history = []
+        checked = 0
+        for path in migrations.ordered(migrations.MIGRATIONS):
+            sql = path.read_text()
+            if path.name >= "20261204":
+                self.assertEqual(
+                    migrations.rollback_problems({path.name: sql}, history),
+                    [],
+                    f"Committed migration {path.name} failed rollback-safety check",
+                )
+                checked += 1
+            history.extend(migrations.studio_rollback.statements(sql))
+        self.assertGreater(checked, 0)
 
 if __name__ == "__main__":
     unittest.main()

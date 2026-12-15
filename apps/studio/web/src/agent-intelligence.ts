@@ -3,11 +3,14 @@ import { ApiError, apiSession, operationId, post, request } from "./api";
 import { createVisibilityPoller } from "./visibility-poll.mjs";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 
+export type NativeInputOption = {
+  id:string;label:string;description?:string;style?:"primary"|"danger"|"default";
+};
 export type NativeInput = {
-  id:string;inputRequestId:string;title?:string;prompt:string;kind:string;display?:string;allowFreeform?:boolean;
-  /** The question's one line and the links Chief gave. */
-  question?:string;links?:{label:string;url:string}[];
-  options?:{id:string;label:string;description?:string}[];state:string;canReply:boolean;unavailableReason?:string;
+  id:string;inputEventId?:string;inputRequestId:string;title?:string;prompt:string;kind:string;display?:string;allowFreeform?:boolean;
+  /** The question's one line, optional details and the links Chief gave. */
+  question?:string;details?:string;links?:{label:string;url:string}[];
+  options?:NativeInputOption[];state:string;operationId?:string|null;held?:boolean;canReply:boolean;unavailableReason?:string;
   action?:{toolName?:string;input?:unknown;kind?:string};targetId?:string;targetVersion?:number;respondentId?:string;
   nativeRequest?:{action?:{toolName?:string;input?:unknown;kind?:string}};
 };
@@ -18,11 +21,12 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
   // `loaded`: a read answered for these arguments, so empty states describe a presentation that loaded. A failed read follows
   // `failedReadOutcome` (none of these reads is the person's): a refusal replaces the presentation with its reason; with
   // nothing loaded the reason shows; over a loaded presentation it says nothing and keeps it.
-  const [state,setState]=useState<{value:IntelligencePresentation;loaded:boolean;error:string}>(()=>({value:empty(),loaded:false,error:""}));
+  // `starting`: the error is a 503, so Chief's workspace is starting, waking or not started yet, not a failure.
+  const [state,setState]=useState<{value:IntelligencePresentation;loaded:boolean;error:string;starting:boolean}>(()=>({value:empty(),loaded:false,error:"",starting:false}));
   const [revision,setRevision]=useState(0);
   const refresh=useCallback(()=>setRevision(current=>current+1),[]);
   useEffect(()=>{
-    setState({value:empty(),loaded:false,error:""});
+    setState({value:empty(),loaded:false,error:"",starting:false});
   },[orgId,resourceId,conversationId,active]);
   useEffect(()=>{
     if(!orgId||!active)return;
@@ -48,7 +52,7 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
           setState(current=>{
             const unchanged=JSON.stringify(current.value)===JSON.stringify(next);
             if(unchanged&&current.loaded&&current.error==="")return current;
-            return {value:unchanged?current.value:next,loaded:true,error:""};
+            return {value:unchanged?current.value:next,loaded:true,error:"",starting:false};
           });
           recoveryAttempts=0;
         }
@@ -64,7 +68,8 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
           }
           setState(current=>{
             const outcome=failedReadOutcome(cause,{shown:current.loaded,started:false});
-            return outcome==="refused"?{value:empty(),loaded:false,error:userMessage(cause)}:outcome==="in-place"?{...current,error:userMessage(cause)}:current;
+            const starting=cause instanceof ApiError&&cause.status===503;
+            return outcome==="refused"?{value:empty(),loaded:false,error:userMessage(cause),starting}:outcome==="in-place"?{...current,error:userMessage(cause),starting}:current;
           });
           // A 503 says Chief's workspace is still starting, waking or recovering. Read again until
           // it answers, so its status line goes away when the workspace has started, also where
@@ -78,7 +83,7 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
     });
     return()=>{clearRecovery();poller.stop();};
   },[orgId,resourceId,conversationId,active,poll,revision]);
-  return {...state.value,error:state.error,loaded:state.loaded,refresh};
+  return {...state.value,error:state.error,starting:state.starting,loaded:state.loaded,refresh};
 }
 export type PendingOperation<T=unknown>={operationId:string;value:T};
 const pendingOperations=new Map<string,PendingOperation<any>>();

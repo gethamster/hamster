@@ -1,6 +1,24 @@
 use super::*;
 use sqlx::PgPool;
 
+#[test]
+fn a_sync_reads_again_only_installations_whose_reach_changed() {
+    let reach = |pairs: &[(u64, &[u64])]| -> system_github_authority::Reach {
+        pairs
+            .iter()
+            .map(|(id, repos)| (*id, repos.iter().copied().collect()))
+            .collect()
+    };
+    let before = reach(&[(11, &[101]), (12, &[201, 202])]);
+    // A new organization shared, and a repository added to another; the large account is as before.
+    let after = reach(&[(11, &[101]), (12, &[201, 202, 203]), (13, &[301])]);
+    assert_eq!(changed_reach(Some(&before), &after), vec![12, 13]);
+    // An installation the member no longer reaches is read again too.
+    assert_eq!(changed_reach(Some(&after), &before), vec![12, 13]);
+    assert!(changed_reach(Some(&before), &before).is_empty());
+    assert_eq!(changed_reach(None, &after), vec![11, 12, 13]);
+}
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_a_labelled_flow_is_single_use_member_bound_and_expires() -> anyhow::Result<()> {
@@ -291,14 +309,15 @@ async fn postgres_failed_browser_callback_preserves_own_waiting_device_code() ->
         .await?;
         let response = callback(
             State(fixture.state.clone()),
-            CurrentUser {
+            Ok(CurrentUser {
                 user_id: fixture.member,
                 session_id: Uuid::new_v4(),
-            },
+            }),
             Query(Callback {
                 state: Some(flow),
                 code: Some("failed-code".into()),
                 installation_id: None,
+                setup_action: None,
             }),
         )
         .await;
@@ -319,9 +338,17 @@ async fn postgres_failed_browser_callback_preserves_own_waiting_device_code() ->
                 && detail.contains("Do not start another authorization"),
             "{detail}"
         );
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let browser = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
-        assert_eq!(std::str::from_utf8(&browser)?, detail);
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .expect("redirect location");
+        assert!(
+            location.starts_with("/?githubConnectionError=")
+                && location.contains("&githubScope=organization"),
+            "{location}"
+        );
         Ok(())
     })
     .await
@@ -522,14 +549,15 @@ async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorizati
         for flow in [foreign, "unknown-flow".to_owned()] {
             let response = callback(
                 State(fixture.state.clone()),
-                CurrentUser {
+                Ok(CurrentUser {
                     user_id: fixture.member,
                     session_id: Uuid::new_v4(),
-                },
+                }),
                 Query(Callback {
                     state: Some(flow),
                     code: Some("failed-code".into()),
                     installation_id: None,
+                    setup_action: None,
                 }),
             )
             .await;
@@ -562,9 +590,16 @@ async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorizati
                     Some(super::super::device::Progress::Waiting),
                 );
             }
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let browser = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
-            assert!(std::str::from_utf8(&browser)?.contains("Read source"));
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .expect("redirect location");
+            assert!(
+                location.starts_with("/?githubConnectionError="),
+                "{location}"
+            );
         }
         Ok(())
     })
@@ -655,14 +690,15 @@ async fn postgres_nonadmin_callback_never_prescribes_admin_authorization() -> an
             .await?;
             let response = callback(
                 State(fixture.state.clone()),
-                CurrentUser {
+                Ok(CurrentUser {
                     user_id: member,
                     session_id: Uuid::new_v4(),
-                },
+                }),
                 Query(Callback {
                     state: Some(flow),
                     code: Some("failed-code".into()),
                     installation_id: None,
+                    setup_action: None,
                 }),
             )
             .await;
@@ -684,7 +720,16 @@ async fn postgres_nonadmin_callback_never_prescribes_admin_authorization() -> an
                     "GitHub authorization state changed; the current step is in Source."
                 );
             }
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .expect("redirect location");
+            assert!(
+                location.starts_with("/?githubConnectionError="),
+                "{location}"
+            );
         }
         Ok(())
     })
@@ -862,20 +907,31 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
         .await?;
     let response = callback(
         State(fixture.state.clone()),
-        CurrentUser {
+        Ok(CurrentUser {
             user_id: fixture.member,
             session_id: Uuid::new_v4(),
-        },
+        }),
         Query(Callback {
             state: Some(flow),
             code: Some("failed-code".into()),
             installation_id: None,
+            setup_action: None,
         }),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let browser = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
-    let detail = std::str::from_utf8(&browser)?;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .expect("redirect location");
+    assert!(
+        location.starts_with("/?githubConnectionError=")
+            && !location.contains("githubScope=organization"),
+        "{location}"
+    );
+    let event = fixture.event().await?;
+    let detail = event["data"]["detail"].as_str().expect("failure detail");
     let expected = crate::source::readiness::github_pending_step(
         &json!({"provider": "github", "githubConnected": false}),
         false,
@@ -888,8 +944,6 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
         !detail.contains("github/installations") && !detail.contains("KEEP-CODE"),
         "{detail}"
     );
-    let event = fixture.event().await?;
-    assert_eq!(event["data"]["detail"], detail);
     assert_no_authorization_material(&event);
     if let Some(elsewhere) = elsewhere.as_mut() {
         let event = elsewhere.event().await?;
@@ -1650,57 +1704,124 @@ async fn postgres_a_member_links_their_own_github_from_chat() -> anyhow::Result<
         let member_token = fixture.member_token.clone();
 
         // The member's step is a tool they can call, and its browser link.
-        let source = browser_terminal_tool(&state, &member_token, "read", json!({"path": "source"})).await?;
-        assert_eq!(source["githubNextStep"], json!({
-            "actor": "member", "action": "link_own_github_identity",
-            "tool": "update", "path": "github/account", "toolAvailable": true,
-            "browserAction": "redirectUrl",
-            "page": "#settings/github", "readAfter": "source",
-        }), "{source}");
+        let source =
+            browser_terminal_tool(&state, &member_token, "read", json!({"path": "source"})).await?;
+        assert_eq!(
+            source["githubNextStep"],
+            json!({
+                "actor": "member", "action": "link_own_github_identity",
+                "tool": "update", "path": "github/account", "toolAvailable": true,
+                "browserAction": "redirectUrl",
+                "page": "#settings/personal-source", "readAfter": "source",
+            }),
+            "{source}"
+        );
         assert_eq!(source["githubLogin"], Value::Null, "{source}");
 
         // Started and finished in the member's own browser: linked and named, nothing else connected.
-        let started = browser_terminal_tool(&state, &member_token, "update", json!({"path": "github/account"})).await?;
-        assert!(started["redirectUrl"].is_string() && started.get("installUrl").is_none(), "{started}");
+        let started = browser_terminal_tool(
+            &state,
+            &member_token,
+            "update",
+            json!({"path": "github/account"}),
+        )
+        .await?;
+        assert!(
+            started["redirectUrl"].is_string() && started.get("installUrl").is_none(),
+            "{started}"
+        );
         fixture.browser_link(member, &started, "writer").await?;
-        let linked = browser_terminal_tool(&state, &member_token, "read", json!({"path": "source"})).await?;
+        let linked =
+            browser_terminal_tool(&state, &member_token, "read", json!({"path": "source"})).await?;
         assert_eq!(linked["githubMemberAuthorized"], true, "{linked}");
         assert_eq!(linked["githubLogin"], "writer", "{linked}");
         // Linked, while no admin has connected the App: an admin acts, and no call is offered.
-        assert_eq!(linked["githubNextStep"], json!({
-            "actor": "organization_admin", "action": "connect_github_app",
-            "toolAvailable": false, "readAfter": "source",
-        }), "{linked}");
-        assert!(!linked["nextStep"].to_string().contains("update github/account"), "{linked}");
+        assert_eq!(
+            linked["githubNextStep"],
+            json!({
+                "actor": "organization_admin", "action": "connect_github_app",
+                "toolAvailable": false, "readAfter": "source",
+            }),
+            "{linked}"
+        );
+        assert!(
+            !linked["nextStep"]
+                .to_string()
+                .contains("update github/account"),
+            "{linked}"
+        );
         let event = fixture.event("member").await?;
         assert_eq!(event["step"], "github", "{event}");
         assert_eq!(event["ok"], true, "{event}");
-        assert_eq!(event["summary"], "GitHub account writer is linked.", "{event}");
-        assert_eq!(fixture.installations().await?, 0, "A personal link connects no installation");
+        assert_eq!(
+            event["summary"], "GitHub account writer is linked.",
+            "{event}"
+        );
+        assert_eq!(
+            fixture.installations().await?,
+            0,
+            "A personal link connects no installation"
+        );
 
         // A link over another account names the account it replaced.
-        sqlx::query("UPDATE member_github_accounts SET github_user_id=$2,login='reader' WHERE user_id=$1")
-            .bind(member).bind(system_github_authority::fake::user_id("reader") as i64)
-            .execute(&pool).await?;
-        let again = browser_terminal_tool(&state, &member_token, "update", json!({"path": "github/account"})).await?;
+        sqlx::query(
+            "UPDATE member_github_accounts SET github_user_id=$2,login='reader' WHERE user_id=$1",
+        )
+        .bind(member)
+        .bind(system_github_authority::fake::user_id("reader") as i64)
+        .execute(&pool)
+        .await?;
+        let again = browser_terminal_tool(
+            &state,
+            &member_token,
+            "update",
+            json!({"path": "github/account"}),
+        )
+        .await?;
         fixture.browser_link(member, &again, "writer").await?;
         let event = fixture.event("member").await?;
-        assert_eq!(event["summary"], "GitHub account writer is linked, in place of reader.", "{event}");
+        assert_eq!(
+            event["summary"], "GitHub account writer is linked, in place of reader.",
+            "{event}"
+        );
 
         // An admin's own link is only a link too, and may use a device code. A Studio that
         // predates personal links claims only the handles its holder issued and redeems the
         // stored handle as it is: neither reaches this code, so it links nothing.
         let (admin, admin_token) = (fixture.admin, fixture.admin_token.clone());
-        let started = browser_terminal_tool(&state, &admin_token, "update", json!({"path": "github/account"})).await?;
+        let started = browser_terminal_tool(
+            &state,
+            &admin_token,
+            "update",
+            json!({"path": "github/account"}),
+        )
+        .await?;
         assert_eq!(started["userCode"], "WDJB-MJHT", "{started}");
-        assert_eq!(started["verificationUri"], "https://github.com/login/device", "{started}");
-        assert!(started["redirectUrl"].is_string() && started.get("installUrl").is_none(), "{started}");
-        let stored: String = sqlx::query_scalar("SELECT handle FROM github_device_codes WHERE org_id=$1 AND user_id=$2")
-            .bind(org).bind(admin).fetch_one(&pool).await?;
+        assert_eq!(
+            started["verificationUri"], "https://github.com/login/device",
+            "{started}"
+        );
+        assert!(
+            started["redirectUrl"].is_string() && started.get("installUrl").is_none(),
+            "{started}"
+        );
+        let stored: String = sqlx::query_scalar(
+            "SELECT handle FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(org)
+        .bind(admin)
+        .fetch_one(&pool)
+        .await?;
         let app = GitHubApp::current().await?;
-        let held = app.authority.device_handles().expect("a key-mode App holds its codes");
+        let held = app
+            .authority
+            .device_handles()
+            .expect("a key-mode App holds its codes");
         assert!(!held.contains(&stored), "{stored} {held:?}");
-        assert!(held.iter().any(|handle| stored == format!("link:{handle}")), "{stored} {held:?}");
+        assert!(
+            held.iter().any(|handle| stored == format!("link:{handle}")),
+            "{stored} {held:?}"
+        );
         assert!(matches!(
             app.authority.device_link(&stored, admin, org).await?,
             super::super::authority::DeviceAnswer::NotHeldByThisProcess
@@ -1708,19 +1829,41 @@ async fn postgres_a_member_links_their_own_github_from_chat() -> anyhow::Result<
         let own = fixture.approve_and_wait(admin, &admin_token).await?;
         assert_eq!(own["githubLogin"], "writer", "{own}");
         assert!(own.get("githubPreviousLogin").is_none(), "{own}");
-        assert_eq!(fixture.event("admin").await?["summary"], "GitHub account writer is linked.");
+        assert_eq!(
+            fixture.event("admin").await?["summary"],
+            "GitHub account writer is linked."
+        );
         // The member linked `writer` first, so their agent hears who else linked it.
         let told = fixture.event("member").await?;
-        assert!(told["detail"].as_str().unwrap().starts_with("GitHub account writer, which this member linked, is now also linked by "), "{told}");
-        assert_eq!(fixture.installations().await?, 0, "An admin's personal link connects no installation");
+        assert!(
+            told["detail"].as_str().unwrap().starts_with(
+                "GitHub account writer, which this member linked, is now also linked by "
+            ),
+            "{told}"
+        );
+        assert_eq!(
+            fixture.installations().await?,
+            0,
+            "An admin's personal link connects no installation"
+        );
 
         // With the App's device flow off, the admin gets the browser link alone.
         fixture.switches.device_off.store(true, Ordering::SeqCst);
-        let browser = browser_terminal_tool(&state, &admin_token, "update", json!({"path": "github/account"})).await?;
-        assert!(browser["redirectUrl"].is_string() && browser.get("userCode").is_none(), "{browser}");
+        let browser = browser_terminal_tool(
+            &state,
+            &admin_token,
+            "update",
+            json!({"path": "github/account"}),
+        )
+        .await?;
+        assert!(
+            browser["redirectUrl"].is_string() && browser.get("userCode").is_none(),
+            "{browser}"
+        );
         assert_eq!(browser["expiresInMinutes"], 10, "{browser}");
         Ok(())
-    }).await
+    })
+    .await
 }
 
 /// A member who is not an admin of this instance gets only the browser link from
@@ -1808,8 +1951,8 @@ async fn postgres_a_settings_link_names_the_account_to_the_agent() -> anyhow::Re
         // GitHub returns the person to Studio with a code for the account they approved with.
         let response = callback(
             State(fixture.state.clone()),
-            user(),
-            Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None }),
+            Ok(user()),
+            Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None, setup_action: None }),
         ).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER, "the browser returns to Settings");
         let event = fixture.event("member").await?;
@@ -1918,7 +2061,7 @@ async fn postgres_the_owner_of_a_linked_account_is_told_who_else_linked_it() -> 
         assert_eq!(redirect.as_object().map(|fields| fields.len()), Some(1), "{redirect}");
         let redirect = url::Url::parse(redirect["redirectUrl"].as_str().unwrap())?;
         let flow = redirect.query_pairs().find(|(name, _)| name == "state").unwrap().1.into_owned();
-        callback(State(state.clone()), user(), Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None })).await;
+        callback(State(state.clone()), Ok(user()), Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None, setup_action: None })).await;
         assert_eq!(fixture.event("kim").await?["summary"], "GitHub account reader is linked.");
         fixture.quiet().await;
         let kim_source = browser_terminal_tool(&state, &kim_token, "read", json!({"path": "source"})).await?;
@@ -2196,8 +2339,7 @@ async fn postgres_an_admin_links_their_own_github_where_sandbox_access_holds_the
         assert_eq!(linked["githubLogin"], "writer", "{linked}");
         let event = fixture.event("admin").await?;
         assert_eq!(
-            event["summary"],
-            "GitHub account writer is linked.",
+            event["summary"], "GitHub account writer is linked.",
             "{event}"
         );
         assert_eq!(
@@ -2497,11 +2639,12 @@ impl MemberLink {
         };
         let response = callback(
             State(self.state.clone()),
-            user,
+            Ok(user),
             Query(Callback {
                 state: Some(flow),
                 code: Some(login.into()),
                 installation_id: None,
+                setup_action: None,
             }),
         )
         .await;
@@ -3781,3 +3924,466 @@ async fn polling_bounded(exercise: impl Future<Output = anyhow::Result<()>>) -> 
 }
 
 include!("device_poll_regressions.rs");
+
+#[test]
+fn callback_error_redirects_with_code_and_scope() {
+    for (error, expected_code) in [
+        (AppError::NotFound, "not-installed"),
+        (AppError::LoginExpired, "expired"),
+        (AppError::Forbidden, "forbidden"),
+        (AppError::Conflict("dup".into()), "conflict"),
+        (AppError::Unavailable("down".into()), "failed"),
+    ] {
+        let code = failure_code(&error);
+        assert_eq!(code, expected_code);
+        let org_resp = error_redirect(code, "&githubScope=organization");
+        assert_eq!(org_resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            org_resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some(
+                format!("/?githubConnectionError={expected_code}&githubScope=organization")
+                    .as_str()
+            ),
+        );
+        let personal_resp = error_redirect(code, "");
+        assert_eq!(personal_resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            personal_resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some(format!("/?githubConnectionError={expected_code}").as_str()),
+        );
+    }
+    assert!(failure_cause("finish-in-studio").contains("The GitHub App is installed."));
+    assert!(failure_cause("requested").contains("organization owner must approve"));
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_github_1click_connect_callback_matrix() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_TEST_GITHUB_1CLICK_MATRIX_CHILD";
+    const TEST: &str = "github::flows::tests::postgres_github_1click_connect_callback_matrix";
+    if std::env::var(CHILD).is_err() {
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let mut command = tokio::process::Command::new(std::env::current_exe()?);
+        command
+            .args(["--exact", TEST, "--ignored", "--nocapture"])
+            .env(CHILD, "1");
+        gateway.configure(&mut command);
+        let status = command.status().await?;
+        anyhow::ensure!(status.success(), "child test failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_1click_matrix", |pool| async move {
+        let mut fixture = NotificationFixture::new(pool.clone()).await?;
+        let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let state = fixture.state.clone();
+        let app = GitHubApp::fixture(&api);
+        super::super::app::GitHub::new(super::super::app::Source::Key(app), "http://localhost")
+            .install()?;
+
+        let admin = CurrentUser {
+            user_id: fixture.member,
+            session_id: Uuid::new_v4(),
+        };
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other')")
+            .bind(other)
+            .execute(&pool)
+            .await?;
+
+        // 1. HTTP install returns connectUrl with the same state as redirectUrl; MCP begin_install omits connectUrl.
+        let mcp_started = begin_install(&state, fixture.member, fixture.org, false)
+            .await
+            .map_err(|e| anyhow::anyhow!("begin_install: {e}"))?;
+        assert!(mcp_started.get("connectUrl").is_none(), "MCP result must not expose connectUrl: {mcp_started}");
+        let http_resp = install(State(state.clone()), admin, Path(fixture.org))
+            .await
+            .map_err(|e| anyhow::anyhow!("install: {e}"))?;
+        let http_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(http_resp.into_body(), 64 * 1024).await?,
+        )?;
+        let connect_url = url::Url::parse(http_body["connectUrl"].as_str().expect("connectUrl"))?;
+        let redirect_url = url::Url::parse(http_body["redirectUrl"].as_str().expect("redirectUrl"))?;
+        let connect_state = connect_url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .expect("connectUrl state")
+            .1
+            .into_owned();
+        let redirect_state = redirect_url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .expect("redirectUrl state")
+            .1
+            .into_owned();
+        assert_eq!(connect_state, redirect_state);
+
+        // 2. Stateless callback (no state, installation_id present) — signed out AND signed in:
+        //    redirects to finish-in-studio, exchanges NO code, sends NO failure notice.
+        for user_arg in [Err(AppError::Unauthorized), Ok(admin)] {
+            let resp = callback(
+                State(state.clone()),
+                user_arg,
+                Query(Callback {
+                    state: None,
+                    code: Some("writer".into()),
+                    installation_id: Some(7),
+                    setup_action: Some("install".into()),
+                }),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+                Some("/?githubConnectionError=finish-in-studio&githubScope=organization"),
+            );
+        }
+        assert!(
+            github.calls("POST", "login/oauth/access_token").is_empty(),
+            "stateless callback must never exchange code"
+        );
+        assert!(fixture.events.try_recv().is_err(), "stateless callback must not emit a failure event");
+
+        // 3. Another member's state with code + installation_id -> expired, no exchange.
+        let foreign_state = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &foreign_state, other, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(foreign_state),
+                code: Some("writer".into()),
+                installation_id: Some(7),
+                setup_action: Some("install".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnectionError=expired"),
+        );
+        assert!(
+            github.calls("POST", "login/oauth/access_token").is_empty(),
+            "foreign state must never exchange code"
+        );
+
+        // 4. Unreachable installation_id (8 has read-only access) with valid state -> forbidden, 0 rows.
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(connect_state),
+                code: Some("writer".into()),
+                installation_id: Some(8),
+                setup_action: Some("install".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnectionError=forbidden&githubScope=organization"),
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM github_installations WHERE org_id=$1")
+            .bind(fixture.org)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 0, "unreachable installation_id must record no installation");
+
+        // 5. setup_action=request with code + valid state (user has no reachable installations) -> requested.
+        let req_state = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &req_state, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(req_state),
+                code: Some("reader".into()),
+                installation_id: None,
+                setup_action: Some("request".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnectionError=requested&githubScope=organization"),
+        );
+
+        // 6. installation_id + state, no code -> redirects to authorize; second callback connects stored installation.
+        let no_code_state = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &no_code_state, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(no_code_state),
+                code: None,
+                installation_id: Some(7),
+                setup_action: Some("install".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let auth_loc = resp
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .expect("authorize redirect");
+        let auth_url = url::Url::parse(auth_loc)?;
+        assert!(auth_url.path().ends_with("/login/oauth/authorize"), "{auth_loc}");
+        let second_state = auth_url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .expect("second state")
+            .1
+            .into_owned();
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(second_state),
+                code: Some("writer".into()),
+                installation_id: None,
+                setup_action: None,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnected=1&githubScope=organization"),
+        );
+        let installed: Vec<i64> = sqlx::query_scalar(
+            "SELECT installation_id FROM github_installations WHERE org_id=$1 ORDER BY installation_id",
+        )
+        .bind(fixture.org)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(installed, vec![7]);
+
+        // 7. Code + reachable installation_id + valid state -> connects ONLY that installation in one round trip.
+        sqlx::query("DELETE FROM github_installations WHERE org_id=$1")
+            .bind(fixture.org)
+            .execute(&pool)
+            .await?;
+        let one_click_state = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &one_click_state, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(one_click_state),
+                code: Some("writer".into()),
+                installation_id: Some(7),
+                setup_action: Some("install".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnected=1&githubScope=organization"),
+        );
+        let installed: Vec<i64> = sqlx::query_scalar(
+            "SELECT installation_id FROM github_installations WHERE org_id=$1 ORDER BY installation_id",
+        )
+        .bind(fixture.org)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(installed, vec![7]);
+
+        // 8. Connect starts with authorization. Reaching no installation, it continues to the
+        //    install page in the same popup, and the install's callback connects it.
+        sqlx::query("DELETE FROM github_installations WHERE org_id=$1")
+            .bind(fixture.org)
+            .execute(&pool)
+            .await?;
+        let authorize_first = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &authorize_first, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(authorize_first),
+                code: Some("reader".into()),
+                installation_id: None,
+                setup_action: None,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let install_loc = resp
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .expect("install redirect");
+        let install_url = url::Url::parse(install_loc)?;
+        assert!(install_url.path().ends_with("/installations/new"), "{install_loc}");
+        let install_state = install_url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .expect("install state")
+            .1
+            .into_owned();
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(install_state),
+                code: Some("writer".into()),
+                installation_id: Some(7),
+                setup_action: Some("install".into()),
+            }),
+        )
+        .await;
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnected=1&githubScope=organization"),
+        );
+        let installed: Vec<i64> = sqlx::query_scalar(
+            "SELECT installation_id FROM github_installations WHERE org_id=$1 ORDER BY installation_id",
+        )
+        .bind(fixture.org)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(installed, vec![7]);
+
+        // 9. An app already installed connects on authorization alone: no install page.
+        sqlx::query("DELETE FROM github_installations WHERE org_id=$1")
+            .bind(fixture.org)
+            .execute(&pool)
+            .await?;
+        let installed_already = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &installed_already, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(installed_already),
+                code: Some("writer".into()),
+                installation_id: None,
+                setup_action: None,
+            }),
+        )
+        .await;
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnected=1&githubScope=organization"),
+        );
+
+        // 10. A member with installation 7 (account A) connected adds a source or shares more repositories:
+        //     Connect opens GitHub's install and configure page (connectUrl), whose return names the
+        //     installation. It connects in one round trip and never detours to the install page again.
+        for (setup_action, code) in [("install", Some("writer")), ("update", Some("writer")), ("update", None)] {
+            let existing: Vec<i64> = sqlx::query_scalar(
+                "SELECT installation_id FROM github_installations WHERE org_id=$1",
+            )
+            .bind(fixture.org)
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(existing, vec![7], "account A stays connected before {setup_action}");
+            let configure = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+            record_flow(&pool, &configure, fixture.member, Some(fixture.org), None)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let resp = callback(
+                State(state.clone()),
+                Ok(admin),
+                Query(Callback {
+                    state: Some(configure),
+                    code: code.map(str::to_owned),
+                    installation_id: Some(7),
+                    setup_action: Some(setup_action.into()),
+                }),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            let location = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .expect("location")
+                .to_owned();
+            assert!(!location.contains("/installations/new"), "{setup_action}: {location}");
+            if code.is_none() {
+                // No user code on the return: authorize once, naming the installation, then connected.
+                let authorize = url::Url::parse(&location)?;
+                assert!(authorize.path().ends_with("/login/oauth/authorize"), "{location}");
+                let next = authorize
+                    .query_pairs()
+                    .find(|(k, _)| k == "state")
+                    .expect("authorize state")
+                    .1
+                    .into_owned();
+                let resp = callback(
+                    State(state.clone()),
+                    Ok(admin),
+                    Query(Callback {
+                        state: Some(next),
+                        code: Some("writer".into()),
+                        installation_id: None,
+                        setup_action: None,
+                    }),
+                )
+                .await;
+                assert_eq!(
+                    resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+                    Some("/?githubConnected=1&githubScope=organization"),
+                );
+            } else {
+                assert_eq!(location, "/?githubConnected=1&githubScope=organization", "{setup_action}");
+            }
+            let installed: Vec<i64> = sqlx::query_scalar(
+                "SELECT installation_id FROM github_installations WHERE org_id=$1 ORDER BY installation_id",
+            )
+            .bind(fixture.org)
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(installed, vec![7], "{setup_action}: installation 7 stays connected once");
+        }
+
+        // 11. With account A connected, authorization alone finds it and ends: it never reaches the install
+        //     page. That is why Connect sends a member with an installation to connectUrl instead.
+        let authorize_only = random_state().map_err(|e| anyhow::anyhow!("{e}"))?;
+        record_flow(&pool, &authorize_only, fixture.member, Some(fixture.org), None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let resp = callback(
+            State(state.clone()),
+            Ok(admin),
+            Query(Callback {
+                state: Some(authorize_only),
+                code: Some("writer".into()),
+                installation_id: None,
+                setup_action: None,
+            }),
+        )
+        .await;
+        assert_eq!(
+            resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/?githubConnected=1&githubScope=organization"),
+        );
+
+        Ok(())
+    })
+    .await
+}

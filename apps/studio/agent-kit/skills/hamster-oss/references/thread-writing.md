@@ -13,10 +13,12 @@ writes is in its own guide; the words follow these rules.
 
 ## Progress comments
 
-Post a short comment after each step of the work: something people can now see or use,
-or a change of plan. One comment per step, not one per small commit, and about 10 minutes
-apart at least. People read these to follow along, so write them the way a teammate would
-say it in chat:
+Break larger work into logical milestones rather than holding 15–20 uncommitted files until
+the end: verify and commit each milestone, and immediately post a short comment describing
+what is done (something people can now see or use, or a change of plan) and what is next.
+One comment per milestone, not one per tiny fixup commit, and about 10 minutes apart at
+least. People read these to follow along, so write them the way a teammate would say it in
+chat:
 
 - A few sentences, at most about 600 characters.
 - What changed for people, what is next, and anything someone needs to decide.
@@ -27,6 +29,10 @@ say it in chat:
 - Do not write or publish a plan: no Plan notes, no plan documents, and no planning
   stage before coding. Start building and share progress in short comments as you go.
 - Screenshots carry the detail. With images, say in one sentence what to look at.
+- Tag key UX milestone comments explicitly: pass `&milestone=proposed_ux` when sharing a
+  pre-build prototype or mockup, and `&milestone=as_built_ux` when sharing verified
+  before/after screenshots or walkthroughs of the finished UI. Keep routine intermediate
+  progress comments untagged (existing untagged threads still work automatically).
 
 Good: "Checkout now shows the order total under the cart, so people see what they will pay
 before they pay. Next I'm adding the free-shipping note. One question for design: grey or
@@ -66,17 +72,17 @@ for agents, a new route or area, or removing a subsystem.
 
 ## Lessons
 
-Save a lesson whenever something cost time: an environment trap, a misleading error, a
-non-obvious invariant, a flaky check, a workaround.
+Save a shared team lesson only when it passes the **4-part publishing bar**:
 
-- One lesson per document, published with the thread. Its title says the symptom and the
-  fix in one line.
+1. **Team-wide and reproducible:** another teammate or delivery sandbox would hit this on a clean checkout. Never publish personal laptop or workstation quirks (local home paths, Homebrew paths, personal dev slot state, disk full, local keychain state): save personal preferences to private memory (`create memory`) or drop them.
+2. **Still true after this change merges:** never publish a lesson for a bug your own branch just fixed (put that in the change description), a transient broken-main failure, or a one-off verification step for one change.
+3. **Concrete trigger:** names at least one concrete future trigger (`errors`, `paths`, or `commands`) alongside Symptom and Fix so local and delivery hooks can inject it when that signal recurs.
+4. **Revise before creating:** search across all lessons first and revise the existing survivor in place instead of adding a near-copy.
+
+- One lesson per document, published with the thread. Its title says the symptom and the fix in one line.
 - The body gives the symptom, then the fix, what was verified and what is only suspected.
-- Look for a lesson that already says it first, and revise that one instead of adding a
-  second.
 
-A lesson applies as soon as it is published: later work on matching threads gets it with
-its text.
+A lesson applies as soon as it is published: later work on matching threads and matching runtime signals gets it with its text.
 
 ## Screenshots and media
 
@@ -89,7 +95,8 @@ its text.
   replace — live checks across a runtime boundary or requested proof from a real external
   client.
 - Never screenshot test runner output (such as `cargo test` PNGs): keep test commands and
-  pass summaries as text on the change.
+  pass/fail counts in a chart or table on the designed evidence page
+  ([media](media.md#designed-evidence-page)); keep raw logs optional and collapsed at the bottom.
 - A caption is one line of plain text of at most 200 characters that says what it shows.
 - Share them on the thread as you take them, and put the final ones on the change.
 

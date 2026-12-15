@@ -6,6 +6,7 @@ pub mod email_verification;
 pub mod federation;
 mod git;
 pub use git::bump_refs as bump_our_git_refs;
+pub use git::git_token_reader as our_git_token_reader;
 pub use git::member_token as our_git_member_token;
 mod google;
 pub mod identity;
@@ -316,11 +317,12 @@ async fn no_store(request: axum::extract::Request, next: axum::middleware::Next)
 }
 /// The only pages a sign-in started at `/auth/login` may return to on this origin, checked
 /// when it starts; completion checks the stored page with `signin::return_path` only.
-pub(crate) fn sign_in_return(path: &str) -> Option<&str> {
+pub fn sign_in_return(path: &str) -> Option<&str> {
     consent_return(path)
         .or_else(|| preview_return(path))
         .or_else(|| device_return(path))
         .or_else(|| canonical_studio_return(path))
+        .or_else(|| media_return(path))
 }
 /// Canonical path-based Studio deep links (`/threads/<uuid>`, `/projects/<uuid>/changes/<id>`,
 /// `/projects/<uuid>/knowledge/<uuid>`, `/projects/<uuid>/incidents/<uuid>`) with optional query.
@@ -365,6 +367,17 @@ fn canonical_studio_return(path: &str) -> Option<&str> {
         _ => false,
     };
     valid.then_some(path)
+}
+/// A canonical media item page, `/api/v1/media/<uuid>` with optional `?theme=light|dark`.
+fn media_return(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api/v1/media/")?;
+    let (id, query) = match rest.split_once('?') {
+        Some((id, query)) => (id, Some(query)),
+        None => (rest, None),
+    };
+    let valid_id = Uuid::try_parse(id).is_ok_and(|u| u.to_string() == id);
+    let valid_query = matches!(query, None | Some("theme=light") | Some("theme=dark"));
+    (valid_id && valid_query).then_some(path)
 }
 /// The Git device sign-in page, with or without the code the machine printed.
 fn device_return(path: &str) -> Option<&str> {
@@ -686,6 +699,45 @@ async fn issue_session_in_tx(
     )?;
     Ok(result)
 }
+/// Validates a configured account site origin (HTTPS or loopback HTTP, no path/query/fragment)
+/// and returns its canonical ASCII origin serialization.
+fn safe_account_site_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || identity::validate_origin(trimmed, false).is_err() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.path() != "/" {
+        return None;
+    }
+    Some(parsed.origin().ascii_serialization())
+}
+
+/// Whether the current session signs in through a hosted account site (rather than a local
+/// installation or local recovery account) and, when configured with a safe origin, the
+/// account site's profile settings URL (`<origin>/settings/profile`).
+pub(crate) fn hosted_account_profile_url(
+    federation: &federation::config::FederationConfig,
+    hosted_identity: bool,
+    login_kind: &str,
+    env_dashboard_origin: Option<&str>,
+) -> (bool, Option<String>) {
+    let hosted_instance = hosted_identity || federation.mode == federation::config::Mode::Tenant;
+    if !hosted_instance || login_kind == "recovery" {
+        return (false, None);
+    }
+    let origin = federation
+        .dashboard_origin
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or(env_dashboard_origin)
+        .and_then(safe_account_site_origin);
+    (
+        true,
+        origin.map(|origin| format!("{origin}/settings/profile")),
+    )
+}
+
 pub(super) async fn session_with_auth(
     state: &AppState,
     auth: &AuthenticatedSession,
@@ -703,7 +755,24 @@ pub(super) async fn session_with_auth(
             project["maintenanceFeedback"] = json!(true);
         }
     }
+    let hosted_identity = identity::IdentityConfig::from_env()
+        .ok()
+        .flatten()
+        .is_some_and(|config| config.hosted);
+    let env_dashboard_origin = studio_core::env::var("STUDIO_FEDERATION_DASHBOARD_ORIGIN").ok();
+    let (hosted_account, account_site_profile_url) = hosted_account_profile_url(
+        &state.config.federation,
+        hosted_identity,
+        &auth.login_kind,
+        env_dashboard_origin.as_deref(),
+    );
     let mut value = json!({"user":{"id":auth.user.user_id,"name":auth.name,"email":auth.email},"csrfToken":auth.csrf_token,"organizations":organizations,"projects":projects,"canManageInstance":auth.is_installation_admin,"federationMode":state.config.federation.mode});
+    if hosted_account {
+        value["hostedAccount"] = json!(true);
+        if let Some(url) = account_site_profile_url {
+            value["accountSiteProfileUrl"] = json!(url);
+        }
+    }
     if let Some(binding) = desktop::pending(state, headers).await? {
         value["desktopAuthorization"] = json!(binding);
     }
@@ -968,6 +1037,32 @@ mod tests {
             format!("//evil.example/sandbox-previews/open/{thread}/5173"),
             format!("https://evil.example/sandbox-previews/open/{thread}/5173"),
             "/oauth/authorize?client_id=dcr_x".to_owned(),
+        ] {
+            assert!(!ok(&rejected), "{rejected}");
+        }
+    }
+
+    #[test]
+    fn media_sign_in_return_accepts_only_canonical_media_paths() {
+        let ok = |path: &str| super::sign_in_return(path).is_some();
+        let id = "63e03a8d-3ed2-4079-8e34-f91df3b53f2b";
+        assert!(ok(&format!("/api/v1/media/{id}")));
+        assert!(ok(&format!("/api/v1/media/{id}?theme=light")));
+        assert!(ok(&format!("/api/v1/media/{id}?theme=dark")));
+        for rejected in [
+            format!("/api/v1/media/{id}/preview"),
+            format!("/api/v1/media/{id}/"),
+            format!("/api/v1/media/{}", id.to_uppercase()),
+            format!("/api/v1/media/{}", id.replace('-', "")),
+            "/api/v1/media/not-a-uuid".to_owned(),
+            format!("/api/v1/media/{id}?"),
+            format!("/api/v1/media/{id}?theme=blue"),
+            format!("/api/v1/media/{id}?theme=dark&extra=1"),
+            format!("/api/v1/media/{id}?identityError=accessDenied"),
+            format!("/api/v1/media/{id}#frag"),
+            format!("/api/v1/media/{id}?theme=dark#frag"),
+            format!("//evil.example/api/v1/media/{id}"),
+            format!("https://evil.example/api/v1/media/{id}"),
         ] {
             assert!(!ok(&rejected), "{rejected}");
         }

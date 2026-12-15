@@ -14,6 +14,7 @@ use uuid::Uuid;
 #[derive(sqlx::FromRow)]
 struct Open {
     thread: Uuid,
+    requested_by: Uuid,
     repository: Uuid,
     branch: String,
     head: String,
@@ -30,7 +31,7 @@ pub(crate) async fn follow(
     project: Uuid,
     id: Uuid,
 ) -> AppResult<bool> {
-    let open: Option<Open> = sqlx::query_as("SELECT s.thread_id AS thread,s.repository_id AS repository,s.source_branch AS branch,s.head_sha AS head,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 AND p.archived_at IS NULL AND s.state IN ('pending','held') AND s.source_branch IS NOT NULL")
+    let open: Option<Open> = sqlx::query_as("SELECT s.thread_id AS thread,s.requested_by,s.repository_id AS repository,s.source_branch AS branch,s.head_sha AS head,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 AND p.archived_at IS NULL AND s.state IN ('pending','held') AND s.source_branch IS NOT NULL")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?;
     let Some(open) = open else {
         return Ok(false);
@@ -91,7 +92,14 @@ pub(crate) async fn follow(
             return Ok(false);
         }
     };
-    record(state, id, &open.head, rewritten, frozen).await
+    // Trial merges take the same mirror lease.
+    drop(checkout);
+    let moved = record(state, id, &open.head, rewritten, frozen).await?;
+    if moved {
+        crate::workspace::scope::on_raise(state, open.requested_by, org, project, open.thread, id)
+            .await;
+    }
+    Ok(moved)
 }
 
 /// Write the change at its new head, once: only when it is still open at `previous`, so two
@@ -105,16 +113,18 @@ async fn record(
     frozen: raise::Frozen,
 ) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
-    let moved = sqlx::query("UPDATE source_submissions SET base_sha=$3,head_sha=$4,tree_sha=$5,state=$6,file_stats=$7,merge_sha=NULL,approved_by=NULL,approved_at=NULL,updated_at=now() WHERE id=$1 AND head_sha=$2 AND state IN ('pending','held') AND source_branch IS NOT NULL")
+    let thread_id: Option<Uuid> = sqlx::query_scalar("UPDATE source_submissions SET head_pushed_at=now(),base_sha=$3,head_sha=$4,tree_sha=$5,state=$6,file_stats=$7,merge_sha=NULL,approved_by=NULL,approved_at=NULL,updated_at=now() WHERE id=$1 AND head_sha=$2 AND state IN ('pending','held') AND source_branch IS NOT NULL RETURNING thread_id")
         .bind(id).bind(previous).bind(&frozen.base).bind(&frozen.head).bind(&frozen.tree)
         .bind(frozen.state).bind(&frozen.file_stats)
-        .execute(&mut *tx).await?;
-    if moved.rows_affected() == 0 {
+        .fetch_optional(&mut *tx).await?;
+    let Some(thread_id) = thread_id else {
         return Ok(false);
-    }
+    };
     crate::thread_conversation::record_change_moved(&mut tx, id, previous, rewritten).await?;
     tx.commit().await?;
     super::export::wake();
+    crate::chat::unfurl::mark_dirty(&state.pool, "change", id).await;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
     Ok(true)
 }
 

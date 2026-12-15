@@ -1,6 +1,6 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use p256::{
+use p384::{
     ecdsa::{Signature, SigningKey, signature::Signer},
     pkcs8::{EncodePublicKey, LineEnding},
 };
@@ -18,7 +18,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Result<Self> {
-        let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+        let key = SigningKey::from_bytes((&[11u8; 48]).into())?;
         let pem = key.verifying_key().to_public_key_pem(LineEnding::LF)?;
         let artifact = b"synthetic artifact; never executed".to_vec();
         let sha = hash(&artifact);

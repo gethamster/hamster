@@ -10,7 +10,9 @@ use std::time::Duration;
 use studio_core::turn_failure::TurnFailure;
 use tokio::time::Instant;
 
+mod cancel;
 mod liveness;
+pub(crate) use cancel::cancel as cancel_ask;
 pub(crate) use liveness::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, SILENT_AFTER, UNCONFIRMED};
 
 const POLL_AFTER_MS: u64 = 2000;
@@ -129,6 +131,47 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
     }
     scoped(state, grant, id).await?;
     Ok(id)
+}
+
+/// The ask a cancel may stop, and the asker it is read and stopped as: the caller's own ask,
+/// or, for an admin of this instance, another member's ask in the connection's project.
+async fn cancellable(state: &AppState, grant: &Grant, args: &Value) -> AppResult<(Uuid, Grant)> {
+    match owned(state, grant, args).await {
+        Ok(id) => return Ok((id, grant.clone())),
+        Err(AppError::NotFound) => {}
+        Err(error) => return Err(error),
+    }
+    let id = args["invocationId"]
+        .as_str()
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or(AppError::NotFound)?;
+    let asker: Option<Uuid> = sqlx::query_scalar("SELECT creator_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND project_id=$3 AND creation_operation LIKE 'mcp-invocation-%' AND NOT isolated")
+        .bind(id)
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(asker) = asker else {
+        return Err(AppError::NotFound);
+    };
+    // The member's own admin role, which the connection's project scope cannot see.
+    match state
+        .authz
+        .across_projects()
+        .check(grant.actor_id, grant.org_id, grant.org_id, "manage_org")
+        .await
+    {
+        Ok(_) => Ok((
+            id,
+            Grant {
+                actor_id: asker,
+                ..grant.clone()
+            },
+        )),
+        // Another member's ask stays out of sight for everyone else.
+        Err(AppError::Forbidden | AppError::NotFound) => Err(AppError::NotFound),
+        Err(error) => Err(error),
+    }
 }
 
 /// The member's own ask started in Studio's chat, read for the chat bridge's events only: not
@@ -451,6 +494,27 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
     }
 }
 
+/// The text Chief wrote before asking a question in this turn: the last non-empty
+/// `message.completed` after the last `input.resolved`, so a second question never repeats an
+/// earlier preface.
+pub(super) fn input_preface(turn: &[Value]) -> Option<String> {
+    let start = turn
+        .iter()
+        .rposition(|e| e["type"] == "input.resolved")
+        .map_or(0, |index| index + 1);
+    turn[start..]
+        .iter()
+        .rev()
+        .filter(|e| e["type"] == "message.completed")
+        .find_map(|e| {
+            e["data"]["message"]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        })
+}
+
 /// The failure of a failed ask whose turn says nothing Studio can read.
 fn unknown() -> TurnFailure {
     TurnFailure::from_event(&json!({"type":"turn.failed"})).expect("a failed turn")
@@ -461,6 +525,33 @@ pub(super) fn failed_error(failed: &TurnFailure) -> Value {
     json!({"code":-32000,"message":failed.sentence_with_id(),"failure":failed.to_json()})
 }
 
+/// Tool calls declared by one transcript event: either streaming argument deltas
+/// (`action.input.appended`) or complete tool requests (`actions.requested`, which Adam emits
+/// even for zero-argument tools and non-streaming providers).
+fn event_tools(event: &Value) -> Vec<(&str, Option<&Value>)> {
+    match event["type"].as_str() {
+        Some("action.input.appended") => event["data"]["name"]
+            .as_str()
+            .or(event["data"]["toolName"].as_str())
+            .map(|tool| vec![(tool, None)])
+            .unwrap_or_default(),
+        Some("actions.requested") => event["data"]["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|action| {
+                let tool = if action["kind"].as_str() == Some("load-skill") {
+                    "load_skill"
+                } else {
+                    action["toolName"].as_str().or(action["name"].as_str())?
+                };
+                Some((tool, action.get("input")))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// What a working turn has done so far, so a client that gets `working` back still learns
 /// the ask was accepted and is moving: completed steps and the most recent tools run.
 /// Tool names are Studio's identifiers, not agent-written text.
@@ -469,54 +560,99 @@ pub(super) fn progress(turn: &[Value]) -> Value {
         .iter()
         .filter(|e| e["type"] == "step.completed")
         .count();
-    let mut recent: Vec<&str> = turn
+    let mut calls: Vec<(&str, Option<&Value>)> = Vec::new();
+    for event in turn {
+        for (tool, input) in event_tools(event) {
+            // Avoid duplicating a tool when both `action.input.appended` and `actions.requested`
+            // describe the same call; keep the input from `actions.requested`.
+            if let Some(last) = calls.last_mut()
+                && last.0 == tool
+                && last.1.is_none()
+                && input.is_some()
+            {
+                last.1 = input;
+                continue;
+            }
+            calls.push((tool, input));
+        }
+    }
+    let recent: Vec<&str> = calls
         .iter()
         .rev()
-        .filter(|e| e["type"] == "action.input.appended")
-        .filter_map(|e| {
-            e["data"]["name"]
-                .as_str()
-                .or(e["data"]["toolName"].as_str())
-        })
         .take(3)
+        .map(|(tool, _)| *tool)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
         .collect();
-    recent.reverse();
-    let mut summary = match (!turn.is_empty(), recent.last()) {
+    let last = calls.last().copied();
+    let mut summary = match (!turn.is_empty(), last) {
         (false, _) => "Chief has your ask and is starting on it.".to_owned(),
         (true, None) => "Chief is thinking about your ask.".to_owned(),
-        (true, Some(last)) if steps == 0 => format!("Chief is {}.", activity(last)),
-        (true, Some(last)) => format!(
+        (true, Some((tool, input))) if steps == 0 => {
+            format!("Chief is {}.", activity_for(tool, input))
+        }
+        (true, Some((tool, input))) => format!(
             "Chief is {}, {steps} {} in.",
-            activity(last),
+            activity_for(tool, input),
             if steps == 1 { "step" } else { "steps" }
         ),
     };
     summary.push_str(&so_far(turn));
-    json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
+    // The plain-words activity alone, for a short status line such as Slack's working status.
+    let activity = last.map(|(tool, input)| activity_for(tool, input));
+    json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent, "activity": activity})
 }
 
 /// What a tool the agent runs is doing, in plain words.
-fn activity(tool: &str) -> String {
-    match tool.trim_start_matches("system_") {
+fn activity_for(tool: &str, input: Option<&Value>) -> String {
+    let name = tool.trim_start_matches("system_");
+    if name == "context" {
+        return match input.and_then(|v| v["kind"].as_str()) {
+            Some("threads") => "reading open threads".into(),
+            Some("thread") => "reading thread details".into(),
+            Some("project") => "checking project details".into(),
+            Some("document" | "revision") => "reading a project document".into(),
+            Some("events") => "checking recent activity".into(),
+            _ => "checking your team's existing decisions".into(),
+        };
+    }
+    match name {
         "orient" => "reading your project to get oriented".into(),
         "load_skill" => "reading its guide for this kind of work".into(),
-        "context" | "knowledge_context" | "decisions_list" | "decision_record" => {
-            "checking your team's existing decisions".into()
-        }
+        "knowledge_context" => "searching project knowledge".into(),
+        "decisions_list" | "decision_record" => "checking your team's existing decisions".into(),
         "feature_context" | "knowledge_neighbors" => "reading related knowledge".into(),
         "knowledge_files" => "reading and publishing your project's knowledge".into(),
+        "media_files" => "inspecting attached media".into(),
+        "create_prototype" => "building an interactive prototype".into(),
         "write_file" | "edit_file" => "drafting documents".into(),
         "read_file" | "list_files" | "glob" | "grep" => "reading files".into(),
-        "memory_search" => "checking team memory".into(),
-        "research_list" => "looking through earlier research".into(),
-        "research_search" | "research_fetch" | "research_read" => "researching on the web".into(),
+        "memory_search" | "memory_remember" | "memory_forget" => "checking team memory".into(),
+        "search" => "searching your team's records".into(),
+        "read_hit" => "reading a thread or document".into(),
+        "source_changes_list" | "source_change_get" => "checking code changes".into(),
+        "research_list" => "checking your project's repositories".into(),
+        "research_search" => "searching your project's code".into(),
+        "research_read" => "reading your project's code".into(),
+        "research_fetch" | "fetch_url" => "reading a registered source".into(),
+        "search_web" => "searching the web".into(),
+        "source_readiness"
+        | "source_repositories_list"
+        | "source_repositories_select"
+        | "source_repositories_new" => "checking your project's repositories".into(),
         "people_list" | "teammate_prepare" => "checking who is on your team".into(),
         "terminology_check" | "vocabulary_correct" => "checking your team's terms".into(),
         "repositories_list" | "repository_checkout" => "looking at your code".into(),
         "team_question" | "ask_question" => "preparing a question for you".into(),
         "create_thread" => "starting a thread for the work".into(),
+        "message_thread" | "comment_thread" | "stop_thread" | "team_status" | "pickup_comment" => {
+            "checking thread status".into()
+        }
+        "clock" => "checking the current time".into(),
         "bash" => "working in its workspace".into(),
         "signals_inspect" | "signals_investigate" => "checking your project's telemetry".into(),
+        "signals_lookup_error" => "looking up an error record".into(),
         other => format!("using its {} tool", other.replace('_', " ")),
     }
 }
@@ -622,6 +758,13 @@ fn started_threads(turn: &[Value], origin: &str) -> Vec<Value> {
             continue;
         };
         let mut started = json!({"threadId": thread, "state": result["output"]["state"]});
+        if let Some(title) = result["output"]["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            started["title"] = json!(title);
+        }
         if let Ok(id) = Uuid::parse_str(thread) {
             started["studioUrl"] = json!(links::thread(origin, &id.to_string()));
         }
@@ -646,12 +789,33 @@ pub(crate) async fn observed_threads(
     origin: &str,
 ) -> AppResult<Vec<Value>> {
     let mut started = Vec::new();
-    for thread in crate::team_work::started_by(&state.pool, org, invocation).await? {
-        started.push(json!({
+    let thread_ids = crate::team_work::started_by(&state.pool, org, invocation).await?;
+    let titles: std::collections::HashMap<Uuid, String> = if thread_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, title FROM workspace_threads WHERE id = ANY($1)",
+        )
+        .bind(&thread_ids)
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .collect()
+    };
+    for thread in thread_ids {
+        let mut entry = json!({
             "threadId": thread,
             "state": crate::team_work::observed_state(&state.pool, thread).await?,
             "studioUrl": links::thread(origin, &thread.to_string()),
-        }));
+        });
+        if let Some(title) = titles
+            .get(&thread)
+            .map(|title| title.trim())
+            .filter(|title| !title.is_empty())
+        {
+            entry["title"] = json!(title);
+        }
+        started.push(entry);
     }
     for reported in started_threads(turn, origin) {
         if !started
@@ -662,6 +826,109 @@ pub(crate) async fn observed_threads(
         }
     }
     Ok(started)
+}
+
+/// The latest inline card a completed turn's tool calls produced, mirroring the web app's
+/// `inlineCardOf` projection so chat providers like Slack can render matching action buttons
+/// or a safe link fallback. Carries only non-secret state fields (never OAuth URLs, tokens, or
+/// widget-only `_meta` keys).
+fn inline_card(turn: &[Value]) -> Option<Value> {
+    let mut latest: Option<(crate::cards::CardKind, Value)> = None;
+    for event in turn {
+        if matches!(
+            event["type"].as_str(),
+            Some("input.requested" | "authorization.required")
+        ) {
+            if latest
+                .as_ref()
+                .is_some_and(|(kind, _)| *kind == crate::cards::CardKind::Threads)
+            {
+                latest = None;
+            }
+            continue;
+        }
+        if event["type"] != "action.result" {
+            continue;
+        }
+        let result = &event["data"]["result"];
+        let tool_name = result["toolName"].as_str().unwrap_or_default();
+        // A `threads` list card is a transient read-list lookup: if any subsequent non-housekeeping
+        // tool call runs after it in the same turn (including an empty/silent `threads` lookup that
+        // returns a raw JSON array, or an errored follow-up tool), that earlier thread list was an
+        // intermediate research step and must not trail the reply.
+        if latest
+            .as_ref()
+            .is_some_and(|(kind, _)| *kind == crate::cards::CardKind::Threads)
+            && !matches!(tool_name, "clock" | "load_skill")
+        {
+            latest = None;
+        }
+        let output = &result["output"];
+        if result["isError"] == true || !output.is_object() || output.get("error").is_some() {
+            continue;
+        }
+        let declared = &output["card"];
+        let raw_kind = declared["kind"].as_str().or(match tool_name {
+            "source_readiness"
+            | "source_repositories_list"
+            | "source_repositories_select"
+            | "source_repositories_new" => Some("github"),
+            _ => None,
+        });
+        let parsed_kind = raw_kind.and_then(crate::cards::CardKind::parse);
+        let Some(parsed_kind) = parsed_kind else {
+            continue;
+        };
+        if parsed_kind == crate::cards::CardKind::Source {
+            let mut card = serde_json::Map::new();
+            card.insert("kind".into(), json!(raw_kind.map(str::trim).unwrap_or("github")));
+            if let Some(project_id) = declared["projectId"]
+                .as_str()
+                .or_else(|| output["projectId"].as_str())
+                .filter(|id| Uuid::parse_str(id).is_ok())
+            {
+                card.insert("projectId".into(), json!(project_id));
+            }
+            let provider = output["provider"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(provider) = provider {
+                card.insert("provider".into(), json!(provider));
+            }
+            for key in [
+                "sourceReady",
+                "githubConnected",
+                "mustConnectGitHub",
+                "appConfigured",
+                "canConfigure",
+            ] {
+                if let Some(val) = output[key].as_bool() {
+                    card.insert(key.into(), json!(val));
+                }
+            }
+            if provider != Some("our_git")
+                && output["sourceReady"] != true
+                && let Some(val) = declared["ourGitCreationAvailable"]
+                    .as_bool()
+                    .or_else(|| output["ourGitCreationAvailable"].as_bool())
+            {
+                card.insert("ourGitCreationAvailable".into(), json!(val));
+            }
+            if let Some(open_picker) = declared["openPicker"].as_bool() {
+                card.insert("openPicker".into(), json!(open_picker));
+            }
+            if declared["newRepository"].is_object() {
+                card.insert("newRepository".into(), json!(true));
+            }
+            latest = Some((parsed_kind, Value::Object(card)));
+        } else if let Some(projected) =
+            crate::cards::chief::sanitize_projected_card(parsed_kind, declared)
+        {
+            latest = Some((parsed_kind, projected));
+        }
+    }
+    latest.map(|(_, card)| card)
 }
 
 /// Documents a turn published, from the results of its `knowledge_files` calls that published.
@@ -691,6 +958,65 @@ fn published(turn: &[Value]) -> Vec<Value> {
         }
     }
     documents
+}
+
+/// Interactive prototypes created during a turn, from the results of its `create_prototype`
+/// calls. IDs and URLs are validated and rebuilt from Studio's origin so Chief cannot forge
+/// links. Deduplicated by `mediaId`, preserving first-seen order with the latest metadata.
+pub(crate) fn created_media(turn: &[Value], origin: &str) -> Vec<Value> {
+    let base = origin.trim_end_matches('/');
+    let mut items: Vec<Value> = Vec::new();
+    for event in turn.iter().filter(|e| {
+        e["type"] == "action.result" && e["data"]["result"]["toolName"] == "create_prototype"
+    }) {
+        let result = &event["data"]["result"];
+        if result["isError"] == true {
+            continue;
+        }
+        let output = &result["output"];
+        let Some(id_str) = output["mediaId"].as_str() else {
+            continue;
+        };
+        let Ok(id) = Uuid::parse_str(id_str) else {
+            continue;
+        };
+        let Some(caption) = output["caption"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let kind = output["kind"].as_str().unwrap_or("html");
+        let url = format!("{base}/api/v1/media/{id}");
+        let preview_url = output["previewUrl"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|_| format!("{base}/api/v1/media/{id}/preview"));
+        let targets: Vec<String> = output["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let mut entry = json!({
+            "mediaId": id.to_string(),
+            "kind": kind,
+            "caption": caption,
+            "url": url,
+        });
+        if let Some(preview_url) = preview_url {
+            entry["previewUrl"] = json!(preview_url);
+        }
+        if !targets.is_empty() {
+            entry["targets"] = json!(targets);
+        }
+        match items.iter_mut().find(|known| known["mediaId"] == id.to_string()) {
+            Some(known) => *known = entry,
+            None => items.push(entry),
+        }
+    }
+    items
 }
 
 /// A failed ask's fields: its error with the recovery that fits what the turn had done, what it
@@ -941,7 +1267,20 @@ async fn invocation_with(
                 .collect::<Vec<_>>()
         );
     }
+    let cancelled = match ask {
+        Some(ask) => cancel::recorded(&state.pool, id, &ask.operation).await?,
+        None => None,
+    };
     match status(events, &requests) {
+        // A cancelled ask reads cancelled however its turn ended.
+        _ if cancelled.is_some() => {
+            let cancellation = cancelled.as_ref().expect("checked above");
+            for (field, content) in
+                cancel::fields(events, state.config.origin(), cancellation, grant.actor_id)
+            {
+                value[field] = content;
+            }
+        }
         _ if parked_on_ended => {
             value["status"] = json!("completed");
             value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace("Reply below to carry on", "Send a follow-up to carry on"))});
@@ -960,11 +1299,17 @@ async fn invocation_with(
                     .filter_map(|r| Some((r["requestId"].as_str()?.to_owned(), r.clone())))
                     .collect::<serde_json::Map<String, Value>>()
             );
+            if let Some(preface) = input_preface(events) {
+                value["preface"] = json!(preface);
+            }
         }
         ("completed", reply) => {
             value["status"] = json!("completed");
             value["result"] = result(reply.unwrap_or(Value::Null), state.config.origin());
             value["published"] = json!(published(events));
+            if let Some(card) = inline_card(events) {
+                value["card"] = card;
+            }
             // The delivery runs on after this answer: the client offers updates now.
             // `startedThreads` is filled below, from what the invocation started.
         }
@@ -1018,11 +1363,37 @@ async fn invocation_with(
             }
         }
     }
-    if matches!(value["status"].as_str(), Some("completed" | "failed")) {
+    if matches!(
+        value["status"].as_str(),
+        Some("completed" | "failed" | "cancelled")
+    ) {
         let started =
             observed_threads(state, grant.org_id, id, events, state.config.origin()).await?;
         if !started.is_empty() {
             value["startedThreads"] = json!(started);
+        }
+        let mut media_items = created_media(events, state.config.origin());
+        if !media_items.is_empty() {
+            let ids: Vec<Uuid> = media_items
+                .iter()
+                .filter_map(|item| item["mediaId"].as_str()?.parse().ok())
+                .collect();
+            let member_links = crate::media::issue_member_links(state, grant.id, &ids)
+                .await
+                .unwrap_or_default();
+            for item in &mut media_items {
+                if let Some(media_id) = item["mediaId"]
+                    .as_str()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    && let Some(link) = member_links.iter().find(|l| l.media_id == media_id)
+                {
+                    item["memberUrl"] = json!(link.url);
+                    if let Some(preview) = &link.preview_url {
+                        item["memberPreviewUrl"] = json!(preview);
+                    }
+                }
+            }
+            value["media"] = json!(media_items);
         }
     }
     Ok(value)
@@ -1100,13 +1471,8 @@ pub(super) fn signal(events: &[Value]) -> Signal {
     let activity = events
         .iter()
         .rev()
-        .filter(|e| e["type"] == "action.input.appended")
-        .find_map(|e| {
-            e["data"]["toolName"]
-                .as_str()
-                .or(e["data"]["name"].as_str())
-        })
-        .map(|tool| format!("Chief is running {tool}."));
+        .find_map(|e| event_tools(e).into_iter().next_back())
+        .map(|(tool, _)| format!("Chief is running {tool}."));
     Signal::Moved { decisive, activity }
 }
 
@@ -1446,25 +1812,28 @@ pub(super) async fn execute(
             }
         }
         "chief.cancel" => {
-            let id = owned(state, grant, args).await?;
-            let current = invocation(state, grant, id, None).await?;
-            if matches!(
-                current["status"].as_str(),
-                Some("completed" | "failed" | "cancelled")
-            ) {
-                return Ok(current);
-            }
-            // The route's general recovery (read it again, then retry) would loop: a retry is
-            // refused the same way until the ask finishes.
-            Err(AppError::ConflictWithRecovery {
-                message:
-                    "This ask is still running. A running Discovery ask cannot be stopped yet."
-                        .into(),
-                recovery: format!(
-                    "Do not retry the cancel. Wait for the ask to finish: read discovery/{id}. \
-                     To change its course, send a follow-up after it finishes: message discovery/{id}?key=<key>."
-                ),
-            })
+            let (id, asker) = cancellable(state, grant, args).await?;
+            // An admin acts on another member's ask, which this connection's own scope does
+            // not show: `cancellable` checked the admin and the ask's project, so the ask is
+            // read and stopped as its asker would.
+            let unscoped;
+            let state = if asker.actor_id == grant.actor_id {
+                state
+            } else {
+                unscoped = AppState {
+                    authz: std::sync::Arc::new(state.authz.across_projects()),
+                    ..state.clone()
+                };
+                &unscoped
+            };
+            cancel_ask(
+                state,
+                &asker,
+                grant.actor_id,
+                id,
+                args["operationId"].as_str(),
+            )
+            .await
         }
         _ => Err(AppError::Invalid("Unsupported Chief operation.".into())),
     }
@@ -1605,6 +1974,299 @@ mod tests {
         assert!(published(&[json!({"type":"message.received"})]).is_empty());
     }
 
+    #[test]
+    fn inline_card_extracts_latest_github_card_without_secrets() {
+        let project = Uuid::new_v4();
+        let readiness = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "source_readiness",
+                    "output": {
+                        "projectId": project,
+                        "provider": "github",
+                        "sourceReady": false,
+                        "githubConnected": false,
+                        "appConfigured": true,
+                        "connectUrl": "https://github.com/apps/x/installations/new?state=secret",
+                        "card": {"kind": "github", "projectId": project}
+                    }
+                }
+            }
+        });
+        let picker = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "source_repositories_list",
+                    "output": {
+                        "projectId": project,
+                        "provider": "github",
+                        "sourceReady": false,
+                        "githubConnected": true,
+                        "mustConnectGitHub": false,
+                        "card": {"kind": "github", "projectId": project, "openPicker": true}
+                    }
+                }
+            }
+        });
+        let other = json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "team_status", "output": {"projectId": project}}}
+        });
+
+        let first = inline_card(&[readiness.clone()]).expect("readiness card");
+        assert_eq!(first["kind"], "github");
+        assert_eq!(first["projectId"], project.to_string());
+        assert_eq!(first["sourceReady"], false);
+        assert_eq!(first["githubConnected"], false);
+        assert!(first.get("connectUrl").is_none(), "never forward OAuth URLs");
+
+        let latest = inline_card(&[readiness, picker, other.clone()]).expect("latest card wins");
+        assert_eq!(latest["openPicker"], true);
+        assert_eq!(latest["githubConnected"], true);
+
+        let failed = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "source_repositories_list",
+                    "isError": true,
+                    "output": {"error": "Other people read this conversation."}
+                }
+            }
+        });
+        assert!(inline_card(&[failed]).is_none());
+        assert!(inline_card(&[other]).is_none());
+        assert!(inline_card(&[json!({"type": "message.received"})]).is_none());
+
+        // Generic link-only card kind projects only non-secret title/summary/safe link.
+        let decision = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "knowledge_files",
+                    "output": {
+                        "card": {
+                            "kind": "decision",
+                            "title": "Card parity",
+                            "summary": "Proposal waiting for a decision.",
+                            "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Review in Hamster"},
+                            "supabuild/approval": {"token": "secret"}
+                        }
+                    }
+                }
+            }
+        });
+        let projected = inline_card(&[decision]).expect("generic decision card");
+        assert_eq!(projected["kind"], "decision");
+        assert_eq!(projected["link"]["url"], "https://foundry.tryhamster.dev/knowledge/doc-1");
+        assert!(projected.get("supabuild/approval").is_none());
+    }
+
+    #[test]
+    fn inline_card_preserves_earlier_card_when_later_list_lookup_is_empty() {
+        let decision = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "knowledge_files",
+                    "output": {
+                        "card": {
+                            "kind": "decision",
+                            "title": "[System] Use unified descriptor",
+                            "summary": "Proposal waiting for a decision.",
+                            "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Open in Hamster"}
+                        }
+                    }
+                }
+            }
+        });
+        // Tool result with no card attached (as produced when build_threads returns None).
+        let empty_threads_no_card = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "team_status",
+                    "output": {"threads": [], "truncated": false}
+                }
+            }
+        });
+        // Even a legacy/explicit empty list card payload must not clobber the earlier decision card.
+        let empty_threads_legacy_card = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "system_context",
+                    "output": {
+                        "threads": [],
+                        "card": {
+                            "kind": "threads",
+                            "title": "Threads",
+                            "status": {"label": "0 threads", "tone": "neutral"},
+                            "summary": "No threads found.",
+                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "data": {"items": [], "total": 0, "truncated": false}
+                        }
+                    }
+                }
+            }
+        });
+        let empty_guidance_legacy_card = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "knowledge_context",
+                    "output": {
+                        "card": {
+                            "kind": "guidance",
+                            "title": "Project guidance",
+                            "status": {"label": "No binding rules", "tone": "info"},
+                            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+                            "data": {"decisions": [], "methods": [], "decisionsCount": 0, "methodsCount": 0}
+                        }
+                    }
+                }
+            }
+        });
+        let empty_decisions_legacy_card = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "decisions_list",
+                    "output": {
+                        "card": {
+                            "kind": "decisions",
+                            "title": "Decisions",
+                            "status": {"label": "All caught up", "tone": "success"},
+                            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+                            "data": {"items": [], "total": 0, "mineCount": 0, "waitingCount": 0, "recentCount": 0}
+                        }
+                    }
+                }
+            }
+        });
+
+        let preserved = inline_card(&[
+            decision,
+            empty_threads_no_card,
+            empty_threads_legacy_card.clone(),
+            empty_guidance_legacy_card.clone(),
+            empty_decisions_legacy_card.clone(),
+        ])
+        .expect("earlier decision card must be preserved");
+        assert_eq!(preserved["kind"], "decision");
+        assert_eq!(preserved["title"], "[System] Use unified descriptor");
+
+        // Empty list cards alone produce no inline card.
+        assert!(inline_card(&[empty_threads_legacy_card]).is_none());
+        assert!(inline_card(&[empty_guidance_legacy_card]).is_none());
+        assert!(inline_card(&[empty_decisions_legacy_card]).is_none());
+    }
+
+    #[test]
+    fn inline_card_drops_intermediate_threads_list_card_when_later_tool_runs() {
+        let threads_lookup = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "list_threads",
+                    "output": {
+                        "threads": [{"id": "t1", "title": "Unrelated thread"}],
+                        "card": {
+                            "kind": "threads",
+                            "title": "Threads",
+                            "status": {"label": "3 threads", "tone": "neutral"},
+                            "summary": "3 thread(s) in this project.",
+                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "data": {"items": [{"id": "t1", "title": "Unrelated thread"}], "total": 3, "truncated": false}
+                        }
+                    }
+                }
+            }
+        });
+        let later_project_read = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "projects_read",
+                    "output": {"ok": true}
+                }
+            }
+        });
+        let housekeeping_clock = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "clock",
+                    "output": {"now": "2026-12-12T00:00:00Z"}
+                }
+            }
+        });
+
+        // Standalone threads lookup (or followed only by housekeeping) still projects the card.
+        let kept = inline_card(&[threads_lookup.clone(), housekeeping_clock])
+            .expect("terminal threads lookup keeps its card");
+        assert_eq!(kept["kind"], "threads");
+
+        // Intermediate threads lookup followed by another real tool call must not leak onto the reply.
+        assert!(
+            inline_card(&[threads_lookup.clone(), later_project_read]).is_none(),
+            "intermediate list_threads card must be cleared by subsequent tool calls"
+        );
+
+        // An empty subsequent threads lookup (e.g. second project with 0 threads) also clears the earlier one.
+        let empty_threads_lookup = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "list_threads",
+                    "output": {
+                        "threads": [],
+                        "card": {
+                            "kind": "threads",
+                            "title": "Threads",
+                            "status": {"label": "0 threads", "tone": "neutral"},
+                            "summary": "No threads found.",
+                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "data": {"items": [], "total": 0, "truncated": false}
+                        }
+                    }
+                }
+            }
+        });
+        assert!(
+            inline_card(&[threads_lookup.clone(), empty_threads_lookup]).is_none(),
+            "subsequent empty list_threads lookup must clear earlier Threads card"
+        );
+
+        // An ask_question / input.requested after a pre-flight threads lookup also clears it.
+        let input_requested = json!({
+            "type": "input.requested",
+            "data": {"requests": [{"requestId": "req-1"}]}
+        });
+        assert!(
+            inline_card(&[threads_lookup.clone(), input_requested]).is_none(),
+            "input.requested after pre-flight threads lookup must clear earlier Threads card"
+        );
+
+        // A real workspace.context(kind: "threads", q: "...") returning a raw JSON array `[]`
+        // (or silent: true returning `[...]`) also clears the earlier Threads card.
+        let raw_array_threads_lookup = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "context",
+                    "output": []
+                }
+            }
+        });
+        assert!(
+            inline_card(&[threads_lookup, raw_array_threads_lookup]).is_none(),
+            "raw-array follow-up context(kind: threads) must clear earlier Threads card"
+        );
+    }
+
     /// A `knowledge_files` publication receipt changing the given documents.
     fn publication(revision: &str, documents: &[&str]) -> Value {
         let changed: Vec<Value> = documents
@@ -1740,6 +2402,32 @@ mod tests {
         assert_eq!(
             super::progress(&drafting)["summary"],
             "Chief is reading and publishing your project's knowledge, 1 step in. So far it has published 2 documents (Water by bed, Harvest window)."
+        );
+        // Zero-arg tools and non-streaming providers emit `actions.requested` without
+        // `action.input.appended`; `context` uses its `kind` to describe what it is reading.
+        let requested = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","toolName":"orient","input":{}}]}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"action.input.appended","data":{"toolName":"context"}}),
+            json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","toolName":"context","input":{"kind":"threads"}}]}}),
+        ];
+        let requested_progress = super::progress(&requested);
+        assert_eq!(
+            requested_progress["recentTools"],
+            json!(["orient", "context"])
+        );
+        assert_eq!(
+            requested_progress["summary"],
+            "Chief is reading open threads, 1 step in."
+        );
+        let load_skill = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"actions.requested","data":{"actions":[{"kind":"load-skill","input":{"name":"triage"}}]}}),
+        ];
+        assert_eq!(
+            super::progress(&load_skill)["summary"],
+            "Chief is reading its guide for this kind of work."
         );
     }
 
@@ -1934,6 +2622,7 @@ mod tests {
             at: chrono::Utc::now(),
             eve: format!("eve:browser:eve:op:{operation}"),
             queued: false,
+            withdrawn: false,
         };
         let mut deliveries = liveness::Deliveries {
             accepted: vec![delivery("first")],
@@ -2000,6 +2689,7 @@ mod tests {
             at: chrono::Utc::now(),
             eve: eve.into(),
             queued: false,
+            withdrawn: false,
         };
         let ask = delivery("eve:browser:eve:op:first");
         let deliveries = liveness::Deliveries {
@@ -2096,6 +2786,47 @@ mod tests {
         assert_eq!(
             status(&failed, &[]).1.unwrap()["message"],
             "Chief stopped before it finished. Send a message to continue."
+        );
+    }
+
+    #[test]
+    fn input_preface_picks_last_message_after_last_input_resolved() {
+        let none = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"input.requested"}),
+        ];
+        assert_eq!(input_preface(&none), None);
+
+        let before_question = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"message.completed","data":{"message":"  First draft  "}}),
+            json!({"type":"message.completed","data":{"message":"  Here is what I found.  "}}),
+            json!({"type":"input.requested"}),
+        ];
+        assert_eq!(
+            input_preface(&before_question).as_deref(),
+            Some("Here is what I found.")
+        );
+
+        let after_resolved_without_new_text = vec![
+            json!({"type":"message.completed","data":{"message":"Old findings"}}),
+            json!({"type":"input.requested"}),
+            json!({"type":"input.resolved"}),
+            json!({"type":"message.completed","data":{"message":"   "}}),
+            json!({"type":"input.requested"}),
+        ];
+        assert_eq!(input_preface(&after_resolved_without_new_text), None);
+
+        let after_resolved_with_new_text = vec![
+            json!({"type":"message.completed","data":{"message":"Old findings"}}),
+            json!({"type":"input.requested"}),
+            json!({"type":"input.resolved"}),
+            json!({"type":"message.completed","data":{"message":"Updated findings"}}),
+            json!({"type":"input.requested"}),
+        ];
+        assert_eq!(
+            input_preface(&after_resolved_with_new_text).as_deref(),
+            Some("Updated findings")
         );
     }
 
@@ -2277,6 +3008,16 @@ mod tests {
             Signal::Moved {
                 decisive: false,
                 activity: Some("Chief is running orient.".into())
+            }
+        );
+        assert_eq!(
+            signal(&[
+                json!({"type":"step.started"}),
+                json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","toolName":"source_readiness","input":{}}]}}),
+            ]),
+            Signal::Moved {
+                decisive: false,
+                activity: Some("Chief is running source_readiness.".into())
             }
         );
         for decisive in ["session.waiting", "turn.failed", "input.requested"] {

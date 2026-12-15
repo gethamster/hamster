@@ -231,7 +231,7 @@ pub(super) const RETAINED_FROM: &str = retained_from!();
 pub(super) const RETAINED: &str = concat!(
     "(",
     retained_from!(),
-    ">now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id JOIN users u ON u.id=c.actor_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active))"
+    ">now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id JOIN users u ON u.id=c.actor_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND (c.expires_at>now() OR c.client_id='studio-web') AND c.token_hash IS NOT NULL AND u.active))"
 );
 
 /// Which of a thread's previews open: those of the latest generation that declared

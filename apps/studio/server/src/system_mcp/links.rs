@@ -35,6 +35,475 @@ pub fn pin_origin(text: &str, origin: &str) -> String {
         .into_owned()
 }
 
+/// Validates that `origin` is a safe HTTP(S) origin with no whitespace or markdown-breaking
+/// characters, returning it trimmed of trailing slashes.
+pub(crate) fn validated_origin(origin: &str) -> Option<&str> {
+    let trimmed = origin.trim().trim_end_matches('/');
+    if trimmed.is_empty()
+        || trimmed.contains(|c: char| {
+            c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'')
+        })
+    {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    Some(trimmed)
+}
+
+/// Canonical top-level Settings pages in Hamster. Keep aligned with `SettingsPanel.tsx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsPage {
+    PersonalAgents,
+    PersonalInference,
+    PersonalSource,
+    InstanceAlerts,
+    InstanceInference,
+    InstanceSource,
+    InstanceWebSearch,
+    OrganizationAgents,
+    OrganizationPeople,
+    OrganizationSource,
+}
+
+impl SettingsPage {
+    pub(crate) const fn hash(self) -> &'static str {
+        match self {
+            Self::PersonalAgents => "#settings/agents",
+            Self::PersonalInference => "#settings/personal-inference",
+            Self::PersonalSource => "#settings/personal-source",
+            Self::InstanceAlerts => "#settings/alerts",
+            Self::InstanceInference => "#settings/instance-inference",
+            Self::InstanceSource => "#settings/instance-source",
+            Self::InstanceWebSearch => "#settings/web-search",
+            Self::OrganizationAgents => "#settings/organization-agents",
+            Self::OrganizationPeople => "#settings/people",
+            Self::OrganizationSource => "#settings/organization-source",
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::PersonalAgents => "Settings → Personal → Agents",
+            Self::PersonalInference => "Settings → Personal → Inference",
+            Self::PersonalSource => "Settings → Personal → Source",
+            Self::InstanceAlerts => "Settings → Instance → Alerts",
+            Self::InstanceInference => "Settings → Instance → Inference",
+            Self::InstanceSource => "Settings → Instance → Source",
+            Self::InstanceWebSearch => "Settings → Instance → Web search",
+            Self::OrganizationAgents => "Settings → Organization → Agents",
+            Self::OrganizationPeople => "Settings → Organization → People",
+            Self::OrganizationSource => "Settings → Organization → Source",
+        }
+    }
+
+    pub(crate) fn url(self, origin: &str) -> String {
+        let origin = origin.trim_end_matches('/');
+        format!("{origin}/{}", self.hash())
+    }
+}
+
+/// Canonical project-scoped Settings pages in Hamster. Keep aligned with `SettingsPanel.tsx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectSettingsPage {
+    Source,
+    Variables,
+    Access,
+}
+
+impl ProjectSettingsPage {
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Variables => "variables",
+            Self::Access => "access",
+        }
+    }
+
+    pub(crate) fn url(self, origin: &str, project: Uuid) -> String {
+        let origin = origin.trim_end_matches('/');
+        format!("{origin}/#settings/projects/{project}/{}", self.id())
+    }
+}
+
+/// `{origin}/#settings` or `{origin}/#settings/{page}`: a Settings page in Hamster.
+pub(crate) fn settings(origin: &str, page: Option<SettingsPage>) -> String {
+    match page {
+        Some(page) => page.url(origin),
+        None => format!("{}/#settings", origin.trim_end_matches('/')),
+    }
+}
+
+/// `{origin}/#settings/projects/{project}/{page}`: a project-scoped Settings page in Hamster.
+pub(crate) fn project_settings(origin: &str, project: Uuid, page: ProjectSettingsPage) -> String {
+    page.url(origin, project)
+}
+
+const SETTINGS_LINK_ROUTES: &[(&str, &str)] = &[
+    // Inference + sub-tabs (longest-match-first)
+    (
+        r"Instance(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference[ \t]*(?:→|->|>)[ \t]*Models",
+        "#settings/instance-inference?tab=models",
+    ),
+    (
+        r"Instance(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference[ \t]*(?:→|->|>)[ \t]*Connections",
+        "#settings/instance-inference?tab=connections",
+    ),
+    (
+        r"Instance(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference",
+        "#settings/instance-inference",
+    ),
+    (
+        r"Personal(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference[ \t]*(?:→|->|>)[ \t]*Models",
+        "#settings/personal-inference?tab=models",
+    ),
+    (
+        r"Personal(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference[ \t]*(?:→|->|>)[ \t]*Connections",
+        "#settings/personal-inference?tab=connections",
+    ),
+    (
+        r"Personal(?:[ \t]*(?:→|->|>)[ \t]*|[ \t]+)Inference",
+        "#settings/personal-inference",
+    ),
+    // Personal
+    (r"Personal[ \t]*(?:→|->|>)[ \t]*Profile", "#settings/profile"),
+    (
+        r"Personal[ \t]*(?:→|->|>)[ \t]*Appearance",
+        "#settings/appearance",
+    ),
+    (
+        r"Personal[ \t]*(?:→|->|>)[ \t]*Security",
+        "#settings/security",
+    ),
+    (
+        r"Personal[ \t]*(?:→|->|>)[ \t]*Agents[ \t]*(?:→|->|>)[ \t]*Webhook",
+        "#settings/agents",
+    ),
+    (r"Personal[ \t]*(?:→|->|>)[ \t]*Agents", "#settings/agents"),
+    (
+        r"Personal[ \t]*(?:→|->|>)[ \t]*Source",
+        "#settings/personal-source",
+    ),
+    (
+        r"Agents[ \t]*(?:→|->|>)[ \t]*Webhook",
+        "#settings/agents",
+    ),
+    (r"Agents", "#settings/agents"),
+    // Organization
+    (
+        r"Organization[ \t]*(?:→|->|>)[ \t]*Agents",
+        "#settings/organization-agents",
+    ),
+    (
+        r"Organization[ \t]*(?:→|->|>)[ \t]*Source",
+        "#settings/organization-source",
+    ),
+    (
+        r"Organization[ \t]*(?:→|->|>)[ \t]*People",
+        "#settings/people",
+    ),
+    (
+        r"Organization[ \t]*(?:→|->|>)[ \t]*Sign-in",
+        "#settings/sign-in",
+    ),
+    (
+        r"Organization[ \t]*(?:→|->|>)[ \t]*Business[ \t]+units",
+        "#settings/units",
+    ),
+    (
+        r"Organization[ \t]*(?:→|->|>)[ \t]*Projects",
+        "#settings/projects",
+    ),
+    (
+        r"Organization[ \t]*(?:→|->|>)[ \t]*Groups",
+        "#settings/groups",
+    ),
+    (
+        r"Organization[ \t]*(?:→|->|>)[ \t]*Roles",
+        "#settings/roles",
+    ),
+    (
+        r"Organization[ \t]*(?:→|->|>)[ \t]*Activity",
+        "#settings/activity",
+    ),
+    (
+        r"Organization[ \t]*(?:→|->|>)[ \t]*Usage",
+        "#settings/usage",
+    ),
+    // Instance
+    (r"Instance[ \t]*(?:→|->|>)[ \t]*Alerts", "#settings/alerts"),
+    (
+        r"Instance[ \t]*(?:→|->|>)[ \t]*Networks",
+        "#settings/networks",
+    ),
+    (
+        r"Instance[ \t]*(?:→|->|>)[ \t]*Web[ \t]+search",
+        "#settings/web-search",
+    ),
+    (
+        r"Instance[ \t]*(?:→|->|>)[ \t]*Source",
+        "#settings/instance-source",
+    ),
+    (
+        r"Instance[ \t]*(?:→|->|>)[ \t]*Build",
+        "#settings/build-providers",
+    ),
+    (
+        r"Instance[ \t]*(?:→|->|>)[ \t]*Updates",
+        "#settings/updates",
+    ),
+    (
+        r"Instance[ \t]*(?:→|->|>)[ \t]*Secrets",
+        "#settings/secrets",
+    ),
+];
+
+static SETTINGS_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    let branches: Vec<String> = SETTINGS_LINK_ROUTES
+        .iter()
+        .map(|(tail, _)| format!(r"(\bSettings[ \t]*(?:→|->|>)[ \t]*{tail}\b)"))
+        .collect();
+    Regex::new(&format!("(?i)(?:{})", branches.join("|")))
+        .expect("the Settings path pattern is valid")
+});
+
+fn parse_fence_open(line: &str) -> Option<(u8, usize)> {
+    let trimmed = line.strip_prefix("   ")
+        .or_else(|| line.strip_prefix("  "))
+        .or_else(|| line.strip_prefix(' '))
+        .unwrap_or(line);
+    let first = *trimmed.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == first).count();
+    if count < 3 {
+        return None;
+    }
+    let rest = &trimmed[count..];
+    if first == b'`' && rest.contains('`') {
+        return None;
+    }
+    Some((first, count))
+}
+
+fn is_fence_close(line: &str, fence_char: u8, fence_len: usize) -> bool {
+    let trimmed = line.strip_prefix("   ")
+        .or_else(|| line.strip_prefix("  "))
+        .or_else(|| line.strip_prefix(' '))
+        .unwrap_or(line);
+    let count = trimmed.bytes().take_while(|&b| b == fence_char).count();
+    count >= fence_len && trimmed[count..].trim().is_empty()
+}
+
+fn find_inline_code_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let ticks = bytes[start..].iter().take_while(|&&b| b == b'`').count();
+    let mut i = start + ticks;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+            if run == ticks {
+                return Some(i + run);
+            }
+            i += run;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn find_markdown_link_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    let mut depth = 1usize;
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => i += 2,
+            b'`' => {
+                if let Some(end) = find_inline_code_end(bytes, i) {
+                    i = end;
+                } else {
+                    i += bytes[i..].iter().take_while(|&&b| b == b'`').count();
+                }
+            }
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if depth != 0 || i >= bytes.len() {
+        return None;
+    }
+    match bytes[i] {
+        b'(' => {
+            let mut j = i + 1;
+            let mut parens = 1usize;
+            while j < bytes.len() && parens > 0 {
+                match bytes[j] {
+                    b'\\' if j + 1 < bytes.len() => j += 2,
+                    b'(' => {
+                        parens += 1;
+                        j += 1;
+                    }
+                    b')' => {
+                        parens -= 1;
+                        j += 1;
+                    }
+                    b'\n' if bytes.get(j + 1) == Some(&b'\n') => return None,
+                    _ => j += 1,
+                }
+            }
+            (parens == 0).then_some(j)
+        }
+        b'[' => {
+            let mut j = i + 1;
+            while j < bytes.len() {
+                match bytes[j] {
+                    b'\\' if j + 1 < bytes.len() => j += 2,
+                    b'[' | b'\n' => return None,
+                    b']' => return Some(j + 1),
+                    _ => j += 1,
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn find_autolink_end(text: &str, start: usize) -> Option<usize> {
+    let rest = &text[start + 1..];
+    let close = rest.find('>')?;
+    let inner = &rest[..close];
+    if inner.is_empty()
+        || inner.contains(|c: char| c.is_whitespace() || c == '<')
+    {
+        return None;
+    }
+    let lower = inner.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+    {
+        Some(start + 1 + close + 1)
+    } else {
+        None
+    }
+}
+
+fn linkify_plain_settings(plain: &str, origin: &str, out: &mut String) {
+    let mut last = 0;
+    for caps in SETTINGS_PATH_RE.captures_iter(plain) {
+        let Some(full) = caps.get(0) else {
+            continue;
+        };
+        let Some(hash) = caps
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(idx, m)| m.map(|_| SETTINGS_LINK_ROUTES[idx - 1].1))
+        else {
+            continue;
+        };
+        out.push_str(&plain[last..full.start()]);
+        out.push('[');
+        out.push_str(full.as_str());
+        out.push_str("](");
+        out.push_str(origin);
+        out.push('/');
+        out.push_str(hash);
+        out.push(')');
+        last = full.end();
+    }
+    out.push_str(&plain[last..]);
+}
+
+fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
+    let bytes = chunk.as_bytes();
+    let mut i = 0;
+    let mut plain_start = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'`' => {
+                if let Some(end) = find_inline_code_end(bytes, i) {
+                    linkify_plain_settings(&chunk[plain_start..i], origin, out);
+                    out.push_str(&chunk[i..end]);
+                    i = end;
+                    plain_start = end;
+                } else {
+                    i += bytes[i..].iter().take_while(|&&b| b == b'`').count();
+                }
+            }
+            b'[' => {
+                if let Some(end) = find_markdown_link_end(bytes, i) {
+                    linkify_plain_settings(&chunk[plain_start..i], origin, out);
+                    out.push_str(&chunk[i..end]);
+                    i = end;
+                    plain_start = end;
+                } else {
+                    i += 1;
+                }
+            }
+            b'<' => {
+                if let Some(end) = find_autolink_end(chunk, i) {
+                    linkify_plain_settings(&chunk[plain_start..i], origin, out);
+                    out.push_str(&chunk[i..end]);
+                    i = end;
+                    plain_start = end;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    linkify_plain_settings(&chunk[plain_start..], origin, out);
+}
+
+/// Deterministically hyperlinks bare canonical `Settings → ...` breadcrumb paths in Markdown prose
+/// to `{origin}/#settings/...`, skipping fenced code blocks, inline code spans, existing Markdown
+/// links, and autolinks. Project-scoped paths (`Settings → Project → ...`) are intentionally left
+/// untouched because they require a project UUID.
+pub fn linkify_settings(text: &str, origin: &str) -> String {
+    let Some(origin) = validated_origin(origin) else {
+        return text.to_owned();
+    };
+    if text.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut fence: Option<(u8, usize)> = None;
+    let mut plain_buf = String::new();
+    for line in text.split_inclusive('\n') {
+        let stripped = line.trim_end_matches(['\r', '\n']);
+        if let Some((fence_char, fence_len)) = fence {
+            out.push_str(line);
+            if is_fence_close(stripped, fence_char, fence_len) {
+                fence = None;
+            }
+        } else if let Some(opened) = parse_fence_open(stripped) {
+            if !plain_buf.is_empty() {
+                linkify_inline_markdown(&plain_buf, origin, &mut out);
+                plain_buf.clear();
+            }
+            out.push_str(line);
+            fence = Some(opened);
+        } else {
+            plain_buf.push_str(line);
+        }
+    }
+    if !plain_buf.is_empty() {
+        linkify_inline_markdown(&plain_buf, origin, &mut out);
+    }
+    out
+}
+
 /// `{origin}/projects/{project}/knowledge/{id}`: the document's current version. A link never pins
 /// a revision: the page's version history makes a link to one version on purpose.
 pub(crate) fn document(origin: &str, project: Uuid, id: &str) -> String {
@@ -444,5 +913,190 @@ mod tests {
             artifacts[1],
             json!({"id":"b","kind":"decision","review":"pending"})
         );
+    }
+
+    #[test]
+    fn settings_page_helpers_format_canonical_hashes_labels_and_urls() {
+        let cases = [
+            (
+                SettingsPage::PersonalAgents,
+                "#settings/agents",
+                "Settings → Personal → Agents",
+            ),
+            (
+                SettingsPage::PersonalInference,
+                "#settings/personal-inference",
+                "Settings → Personal → Inference",
+            ),
+            (
+                SettingsPage::PersonalSource,
+                "#settings/personal-source",
+                "Settings → Personal → Source",
+            ),
+            (
+                SettingsPage::InstanceAlerts,
+                "#settings/alerts",
+                "Settings → Instance → Alerts",
+            ),
+            (
+                SettingsPage::InstanceInference,
+                "#settings/instance-inference",
+                "Settings → Instance → Inference",
+            ),
+            (
+                SettingsPage::InstanceSource,
+                "#settings/instance-source",
+                "Settings → Instance → Source",
+            ),
+            (
+                SettingsPage::InstanceWebSearch,
+                "#settings/web-search",
+                "Settings → Instance → Web search",
+            ),
+            (
+                SettingsPage::OrganizationAgents,
+                "#settings/organization-agents",
+                "Settings → Organization → Agents",
+            ),
+            (
+                SettingsPage::OrganizationPeople,
+                "#settings/people",
+                "Settings → Organization → People",
+            ),
+            (
+                SettingsPage::OrganizationSource,
+                "#settings/organization-source",
+                "Settings → Organization → Source",
+            ),
+        ];
+        for (page, expected_hash, expected_label) in cases {
+            assert_eq!(page.hash(), expected_hash);
+            assert_eq!(page.label(), expected_label);
+            assert_eq!(
+                page.url("https://studio.example///"),
+                format!("https://studio.example/{expected_hash}")
+            );
+            assert_eq!(
+                settings(ORIGIN, Some(page)),
+                format!("https://studio.example/{expected_hash}")
+            );
+        }
+        assert_eq!(settings(ORIGIN, None), "https://studio.example/#settings");
+
+        let project = Uuid::new_v4();
+        for (page, expected_id) in [
+            (ProjectSettingsPage::Source, "source"),
+            (ProjectSettingsPage::Variables, "variables"),
+            (ProjectSettingsPage::Access, "access"),
+        ] {
+            assert_eq!(page.id(), expected_id);
+            assert_eq!(
+                page.url("https://studio.example/", project),
+                format!("https://studio.example/#settings/projects/{project}/{expected_id}")
+            );
+            assert_eq!(
+                project_settings(ORIGIN, project, page),
+                format!("https://studio.example/#settings/projects/{project}/{expected_id}")
+            );
+        }
+    }
+
+    #[test]
+    fn linkify_settings_hyperlinks_canonical_paths_and_respects_markdown() {
+        let origin = "https://example.com/";
+        // Core Inference + sub-tab longest-match-first cases
+        assert_eq!(
+            linkify_settings("Settings → Instance Inference → Models", origin),
+            "[Settings → Instance Inference → Models](https://example.com/#settings/instance-inference?tab=models)"
+        );
+        assert_eq!(
+            linkify_settings("Settings → Instance → Inference → Models", origin),
+            "[Settings → Instance → Inference → Models](https://example.com/#settings/instance-inference?tab=models)"
+        );
+        assert_eq!(
+            linkify_settings("Settings -> Instance Inference -> Connections", origin),
+            "[Settings -> Instance Inference -> Connections](https://example.com/#settings/instance-inference?tab=connections)"
+        );
+        assert_eq!(
+            linkify_settings("Settings → Instance → Inference", origin),
+            "[Settings → Instance → Inference](https://example.com/#settings/instance-inference)"
+        );
+        assert_eq!(
+            linkify_settings("Settings → Personal Inference → Models", origin),
+            "[Settings → Personal Inference → Models](https://example.com/#settings/personal-inference?tab=models)"
+        );
+        assert_eq!(
+            linkify_settings("Settings → Personal → Inference → Connections", origin),
+            "[Settings → Personal → Inference → Connections](https://example.com/#settings/personal-inference?tab=connections)"
+        );
+        assert_eq!(
+            linkify_settings("Settings → Personal → Inference", origin),
+            "[Settings → Personal → Inference](https://example.com/#settings/personal-inference)"
+        );
+
+        // Separators, case-insensitivity, bold wrappers, and trailing punctuation
+        assert_eq!(
+            linkify_settings("Settings > Personal > Agents", origin),
+            "[Settings > Personal > Agents](https://example.com/#settings/agents)"
+        );
+        assert_eq!(
+            linkify_settings("Open **Settings → Instance → Web search** now.", origin),
+            "Open **[Settings → Instance → Web search](https://example.com/#settings/web-search)** now."
+        );
+        assert_eq!(
+            linkify_settings("(see Settings → Personal → Source).", origin),
+            "(see [Settings → Personal → Source](https://example.com/#settings/personal-source))."
+        );
+        assert_eq!(
+            linkify_settings("Go to settings -> organization -> business units!", origin),
+            "Go to [settings -> organization -> business units](https://example.com/#settings/units)!"
+        );
+        assert_eq!(
+            linkify_settings("Check Settings → Agents and Settings → Instance → Build.", origin),
+            "Check [Settings → Agents](https://example.com/#settings/agents) and [Settings → Instance → Build](https://example.com/#settings/build-providers)."
+        );
+
+        // Agents → Webhook routes (longest-match-first, no dangling `→ Webhook`)
+        assert_eq!(
+            linkify_settings("Settings → Agents → Webhook", origin),
+            "[Settings → Agents → Webhook](https://example.com/#settings/agents)"
+        );
+        assert_eq!(
+            linkify_settings("Settings → Personal → Agents → Webhook", origin),
+            "[Settings → Personal → Agents → Webhook](https://example.com/#settings/agents)"
+        );
+        assert_eq!(
+            linkify_settings(
+                "Save it under Settings > Agents > Webhook or Settings -> Personal -> Agents -> Webhook.",
+                origin
+            ),
+            "Save it under [Settings > Agents > Webhook](https://example.com/#settings/agents) or [Settings -> Personal -> Agents -> Webhook](https://example.com/#settings/agents)."
+        );
+
+        // Untouched cases: already-linked, inline code, fenced code blocks, autolinks, project-scoped, empty origin
+        for untouched in [
+            "[Settings → Personal → Agents](https://other.example/#settings/agents)",
+            "[Settings → Personal → Agents][agents-ref]",
+            "`Settings → Personal → Agents`",
+            "``Settings → Instance Inference → Models``",
+            "```\nSettings → Personal → Agents\n```",
+            "~~~\nSettings → Instance Inference → Models\n~~~",
+            "<https://example.com/#settings/agents>",
+            "Settings → Project → Source",
+            "Settings → Project → Access",
+        ] {
+            assert_eq!(linkify_settings(untouched, origin), untouched, "untouched: {untouched}");
+        }
+        assert_eq!(
+            linkify_settings("Settings → Instance Inference → Models", ""),
+            "Settings → Instance Inference → Models"
+        );
+
+        // Idempotent when called twice
+        let once = linkify_settings(
+            "In Settings → Instance Inference → Models a local endpoint is configured.",
+            origin,
+        );
+        assert_eq!(linkify_settings(&once, origin), once);
     }
 }

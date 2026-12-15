@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { agentMessages, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
+import { agentMessages, projectAgentConversation, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, CANCELLED_TURN_LABEL, EMPTY_TURN_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -515,4 +515,424 @@ test("a history read again over the stream keeps a turn that started after Chief
   // The snapshot replays the whole history, the question included, over what the stream showed.
   const reread=observeChiefResponse([question,started],streamed,"s");
   assert.equal(chiefResponsePresentation(reread,chiefContact,1_000).working,true);
+});
+
+test("Chief's latest card result places the one inline card, in its reply or after the ask",()=>{
+  const result=(toolName,output)=>({type:"action.result",data:{turnId:"turn_0",result:{toolName,output}}});
+  // A result from before tools declared `card` still draws the GitHub card by its tool name.
+  const readiness=result("source_readiness",{projectId:"proj-1",provider:"github",githubConnected:false,sourceReady:false,ourGitCreationAvailable:true});
+  const beforeReply=projectAgentConversation([readiness]);
+  assert.deepEqual(beforeReply.inlineCard,{kind:"github",projectId:"proj-1",provider:"github",sourceReady:false,ourGitCreationAvailable:true,assistantId:undefined,precedingId:null,revision:1});
+  // When ourGitCreationAvailable rides on `card` instead of top-level output, the card still reads it.
+  const cardScoped=result("source_readiness",{projectId:"proj-1",provider:"github",sourceReady:false,card:{kind:"github",projectId:"proj-1",ourGitCreationAvailable:true}});
+  assert.equal(projectAgentConversation([cardScoped]).inlineCard?.ourGitCreationAvailable,true);
+  const listed=result("source_repositories_list",{projectId:"proj-1",provider:"github",card:{kind:"github",projectId:"proj-2"}});
+  const afterReply=projectAgentConversation([readiness,listed,reply("Use the GitHub card below.")]);
+  assert.equal(afterReply.inlineCard?.assistantId,afterReply.messages[0].id);
+  assert.equal(afterReply.inlineCard?.revision,2);
+  // The declared card names its project.
+  assert.equal(afterReply.inlineCard?.projectId,"proj-2");
+  assert.equal(projectAgentConversation([result("team_status",{projectId:"proj-1"})]).inlineCard,null);
+  // Any tool may declare a known card kind; an unknown kind draws nothing.
+  assert.equal(projectAgentConversation([result("setup_status",{card:{kind:"github",projectId:"proj-3"}})]).inlineCard?.projectId,"proj-3");
+  assert.equal(projectAgentConversation([result("setup_status",{card:{kind:"toString"}})]).inlineCard,null);
+  assert.equal(projectAgentConversation([result("toString",{})]).inlineCard,null);
+  // A new-repository ask rides on the card, with the name when the person gave one.
+  const named=result("source_repositories_new",{projectId:"proj-1",card:{kind:"github",projectId:"proj-1",newRepository:{owner:"acme",name:"web"}}});
+  assert.deepEqual(projectAgentConversation([named]).inlineCard?.newRepository,{owner:"acme",name:"web"});
+  const unnamed=result("source_repositories_new",{card:{kind:"github",projectId:"proj-1",newRepository:{owner:"acme"}}});
+  assert.deepEqual(projectAgentConversation([unnamed]).inlineCard?.newRepository,{owner:"acme"});
+  assert.equal(projectAgentConversation([result("source_repositories_new",{card:{kind:"github",projectId:"proj-1"}})]).inlineCard?.newRepository,undefined);
+  assert.deepEqual(inlineCardView({kind:"github",projectId:"proj-1",baseRevision:0},projectAgentConversation([named]).inlineCard).card.newRepository,{owner:"acme",name:"web"});
+  // openPicker propagates from both declared tool cards and early cards, and a later authoritative tool result clears an early openPicker.
+  const openList=result("source_repositories_list",{projectId:"proj-1",provider:"github",sourceReady:true,card:{kind:"github",projectId:"proj-1",openPicker:true}});
+  assert.equal(projectAgentConversation([openList]).inlineCard?.openPicker,true);
+  assert.equal(inlineCardView({kind:"github",projectId:"proj-1",openPicker:true,baseRevision:0,baseReplies:0},null).card.openPicker,true);
+  assert.equal(inlineCardView({kind:"github",projectId:"proj-1",openPicker:true,baseRevision:0,baseReplies:0},projectAgentConversation([readiness]).inlineCard).card.openPicker,undefined);
+  assert.equal(inlineCardView({kind:"github",projectId:"proj-1",openPicker:true,baseRevision:0,baseReplies:0},projectAgentConversation([openList]).inlineCard).card.openPicker,true);
+});
+
+test("an early card from the hint at Send is the one card, and Chief's own result keeps it in its slot",()=>{
+  const placed=(revision,extra={})=>({kind:"github",projectId:"proj-1",precedingId:null,revision,...extra});
+  const early=(baseRevision)=>({kind:"github",projectId:"proj-1",baseRevision});
+  // No early card: the latest placed card shows at its own place, or nothing.
+  assert.equal(inlineCardView(null,null),null);
+  assert.deepEqual(inlineCardView(null,placed(2)),{slot:"placed",card:placed(2),revision:2});
+  // The early card alone holds the early slot.
+  assert.deepEqual(inlineCardView(early(0),null),{slot:"early",card:{kind:"github",projectId:"proj-1",ourGitCreationAvailable:undefined},revision:0});
+  // The hint's Built-in Git offer shows on the early card before Chief's turn.
+  assert.equal(inlineCardView({...early(0),ourGitCreationAvailable:true},null).card.ourGitCreationAvailable,true);
+  // An older card from an earlier reply hides while the early card shows: one card.
+  assert.equal(inlineCardView(early(2),placed(2,{assistantId:"a"})).slot,"early");
+  // Chief's Source result for this turn updates the same slot's props instead of adding a card.
+  const updated=inlineCardView(early(2),placed(3,{assistantId:"b",provider:"our_git",sourceReady:true,ourGitCreationAvailable:false}));
+  assert.deepEqual(updated,{slot:"early",card:{kind:"github",projectId:"proj-1",provider:"our_git",sourceReady:true,ourGitCreationAvailable:false},revision:3});
+  // The same slot and key across the turn: React keeps the card mounted.
+  assert.equal(inlineCardView(early(2),null).slot,updated.slot);
+  assert.equal(inlineCardView(early(2),null).card.kind,updated.card.kind);
+  // A hint that answers after Chief's own card arrived is dropped.
+  assert.equal(earlyCardFits(0,null),true);
+  assert.equal(earlyCardFits(2,placed(2)),true);
+  assert.equal(earlyCardFits(2,placed(3)),false);
+  assert.equal(earlyCardFits(0,placed(1)),false);
+});
+
+test("an early card stands alone until Chief replies, with no progress or workspace line under it",()=>{
+  const said=(role,text)=>({id:`${role}-${text}`,role,text});
+  const before=[said("user","hi"),said("assistant","Hello."),said("user","connect my github repo")];
+  assert.equal(chiefReplyCount(before),1);
+  const early={kind:"github",projectId:"proj-1",baseRevision:0,baseReplies:chiefReplyCount(before)};
+  assert.equal(earlyCardQuiet(null,before),false);
+  assert.equal(earlyCardQuiet(early,before),true);
+  // An empty reply still streaming is not a reply yet.
+  assert.equal(earlyCardQuiet(early,[...before,said("assistant","  ")]),true);
+  // Chief's text reply lands: the usual lines come back.
+  assert.equal(earlyCardQuiet(early,[...before,said("assistant","Use the GitHub card below.")]),false);
+});
+
+test("tool events surface readable per-tool progress labels matching MCP phrases",()=>{
+  assert.equal(toolProgressLabel("research_search"),"Searching your project’s code…");
+  assert.equal(toolProgressLabel("system_research_read"),"Reading your project’s code…");
+  assert.equal(toolProgressLabel("orient"),"Reading your project to get oriented…");
+  assert.equal(toolProgressLabel("source_readiness"),"Checking your project’s repositories…");
+  assert.equal(toolProgressLabel("unknown_internal_tool"),null);
+  const events=[
+    chiefSession,
+    chiefTurn,
+    {type:"action.input.appended",data:{turnId:"turn:opaque",toolName:"research_search"}},
+  ];
+  assert.equal(chiefView(events).label,"Searching your project’s code…");
+  events.push({type:"action.started",data:{turnId:"turn:opaque",name:"decisions_list"}});
+  assert.equal(chiefView(events).label,"Checking your team’s existing decisions…");
+  events.push({type:"action.result",data:{turnId:"turn:opaque",result:{toolName:"decisions_list"}}});
+  assert.equal(chiefView(events).label,AGENT_WORKING_LABEL);
+  // Adam emits `actions.requested` for zero-arg tools and non-streaming tool calls.
+  events.push({type:"actions.requested",data:{turnId:"turn:opaque",actions:[{kind:"tool-call",toolName:"orient",input:{}}]}});
+  assert.equal(chiefView(events).label,"Reading your project to get oriented…");
+  events.push({type:"actions.requested",data:{turnId:"turn:opaque",actions:[{kind:"tool-call",toolName:"context",input:{kind:"threads"}}]}});
+  assert.equal(chiefView(events).label,"Reading open threads…");
+  events.push({type:"actions.requested",data:{turnId:"turn:opaque",actions:[{kind:"load-skill",input:{name:"triage"}}]}});
+  assert.equal(chiefView(events).label,"Reading its guide for this kind of work…");
+  assert.equal(toolProgressLabel("knowledge_context"),"Searching project knowledge…");
+  assert.equal(toolProgressLabel("search_web"),"Searching the web…");
+  assert.equal(toolProgressLabel("media_files"),"Inspecting attached media…");
+});
+
+test("terminal message.completed unlocks the turn immediately while tool-calls keeps it active",()=>{
+  const toolCallStep=observeChiefResponse([
+    chiefSession,
+    chiefTurn,
+    {type:"message.completed",data:{turnId:"turn:opaque",message:"Let me check.",finishReason:"tool-calls"}},
+  ]);
+  assert.equal(toolCallStep.sessions.get("chief:session").active.has("turn:opaque"),true);
+  for(const finishReason of ["stop","length","content-filter"]){
+    const settled=observeChiefResponse([
+      chiefSession,
+      chiefTurn,
+      {type:"message.completed",data:{turnId:"turn:opaque",message:"All set.",finishReason}},
+    ]);
+    assert.equal(settled.sessions.get("chief:session").active.has("turn:opaque"),false,finishReason);
+    assert.equal(settled.sessions.get("chief:session").completed.has("turn:opaque"),true,finishReason);
+    assert.equal(chiefResponsePresentation(settled,chiefContact,1_000).working,false,finishReason);
+    // Late turn.completed / session.waiting after terminal message.completed stays cleanly settled.
+    const afterLate=observeChiefResponse([
+      {type:"turn.completed",data:{turnId:"turn:opaque"}},
+      {type:"session.waiting",data:{wait:"next-user-message"}},
+    ],settled);
+    assert.equal(afterLate.sessions.get("chief:session").active.size,0,finishReason);
+  }
+});
+
+test("a card that comes before Chief's reply text moves into the reply as the turn streams, with one key throughout",()=>{
+  const at=(id,type,data)=>({type,meta:{id},data:{turnId:"turn",...data}});
+  const source=(id,toolName)=>at(id,"action.result",{result:{toolName,output:{projectId:"proj-1",card:{kind:"github",projectId:"proj-1"}}}});
+  const turn=[
+    at("asked","message.received",{message:"create a github repo"}),
+    source("source","source_repositories_new"),
+    at("reply","message.appended",{messageDelta:"Use the GitHub card below."}),
+    source("again","source_repositories_list"),
+  ];
+  // Replay the turn event by event, as the stream delivers it.
+  const views=turn.map((_,index)=>inlineCardView(null,projectAgentConversation(turn.slice(0,index+1)).inlineCard)).slice(1);
+  // The card's anchor moves: after the person's message, then into Chief's reply once its text lands.
+  assert.equal(views[0].card.assistantId,undefined);
+  assert.equal(views[0].card.precedingId,"asked:user");
+  assert.equal(views[1].card.assistantId,":turn:assistant:0");
+  // A later Source result bumps `revision`, which reads again in place.
+  assert.deepEqual(views.map(view=>view.revision),[1,1,2]);
+  // Only the kind stays: `SystemConversation` keys the card by it at one fixed place, so neither the
+  // moving anchor nor a new revision remounts it (`tests/chief-inline-card-stays.browser.mjs` checks that).
+  assert.deepEqual(new Set(views.map(view=>view.card.kind)),new Set(["github"]));
+});
+
+test("earlier turns that hosted an inline card get a static receipt once the live card moves below",()=>{
+  const at=(turnId,id,type,data)=>({type,meta:{id},data:{turnId,...data}});
+  const source=(turnId,id,toolName)=>at(turnId,id,"action.result",{result:{toolName,output:{projectId:"proj-1",card:{kind:"github",projectId:"proj-1"}}}});
+  const turn1=[
+    at("turn_1","u1","message.received",{message:"create a github repo"}),
+    source("turn_1","s1a","source_repositories_new"),
+    at("turn_1","m1","message.completed",{message:"Use the GitHub card below."}),
+    source("turn_1","s1b","source_repositories_list"),
+  ];
+  // Multiple Source results in the same turn never create a receipt for that turn.
+  const afterTurn1=projectAgentConversation(turn1);
+  assert.deepEqual(afterTurn1.previousInlineCards,[]);
+  assert.deepEqual(movedInlineCards(null,afterTurn1.inlineCard,afterTurn1.previousInlineCards),[]);
+  // Before Turn 2's Source result lands, an early card at Send moves the live card below, so Turn 1 gets a receipt right away.
+  const earlyTurn2={kind:"github",projectId:"proj-1",baseRevision:afterTurn1.inlineCard.revision,baseReplies:1};
+  assert.deepEqual(movedInlineCards(earlyTurn2,afterTurn1.inlineCard,afterTurn1.previousInlineCards),[
+    {kind:"github",assistantId:":turn_1:assistant:0",precedingId:"u1:user"},
+  ]);
+  // Turn 2's Source result lands: Turn 1 stays a receipt and Turn 2 owns the live card.
+  const turn2=[
+    ...turn1,
+    at("turn_2","u2","message.received",{message:"add another repo"}),
+    source("turn_2","s2","source_repositories_list"),
+    at("turn_2","m2","message.completed",{message:"Use the GitHub card below to add another repo."}),
+  ];
+  const afterTurn2=projectAgentConversation(turn2);
+  assert.equal(afterTurn2.inlineCard?.assistantId,":turn_2:assistant:0");
+  assert.deepEqual(afterTurn2.previousInlineCards,[
+    {kind:"github",assistantId:":turn_1:assistant:0",precedingId:"u1:user"},
+  ]);
+  // Even while earlyTurn2 is still set, Turn 2 itself is NOT duplicated as a moved receipt.
+  assert.deepEqual(movedInlineCards(earlyTurn2,afterTurn2.inlineCard,afterTurn2.previousInlineCards),[
+    {kind:"github",assistantId:":turn_1:assistant:0",precedingId:"u1:user"},
+  ]);
+  // A third turn adds Turn 2 to the receipts while Turn 3 hosts the live card.
+  const afterTurn3=projectAgentConversation([
+    ...turn2,
+    at("turn_3","u3","message.received",{message:"check github"}),
+    source("turn_3","s3","source_readiness"),
+    at("turn_3","m3","message.completed",{message:"Still connected."}),
+  ]);
+  assert.equal(afterTurn3.inlineCard?.assistantId,":turn_3:assistant:0");
+  assert.deepEqual(afterTurn3.previousInlineCards,[
+    {kind:"github",assistantId:":turn_1:assistant:0",precedingId:"u1:user"},
+    {kind:"github",assistantId:":turn_2:assistant:0",precedingId:"u2:user"},
+  ]);
+});
+
+test("card receipts deduplicate same-anchor orphan or replyless turns and preserve provider",()=>{
+  const result=(id,turnId,provider)=>({
+    type:"action.result",
+    meta:{id},
+    data:{...(turnId?{turnId}:{}),result:{toolName:"source_readiness",output:{projectId:"proj-1",...(provider?{provider}:{}),card:{kind:"github",projectId:"proj-1"}}}},
+  });
+  // Two orphan card results (no turnId) after the same user message produce no receipt while live, and one receipt once moved.
+  const twoOrphans=[
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"connect repo"}},
+    result("o1",undefined,"github"),
+    result("o2",undefined,"our_git"),
+  ];
+  const orphansLive=projectAgentConversation(twoOrphans);
+  assert.deepEqual(orphansLive.previousInlineCards,[]);
+  const early={kind:"github",projectId:"proj-1",baseRevision:orphansLive.inlineCard.revision,baseReplies:0};
+  assert.deepEqual(movedInlineCards(early,orphansLive.inlineCard,orphansLive.previousInlineCards),[
+    {kind:"github",provider:"our_git",assistantId:undefined,precedingId:"u1:user"},
+  ]);
+  // Two replyless turns sharing precedingId collapse to a single receipt when a later turn takes the live card.
+  const replylessMoved=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"connect repo"}},
+    result("r1","turn_1","github"),
+    result("r2","turn_2","our_git"),
+    {type:"message.received",meta:{id:"u3"},data:{turnId:"turn_3",message:"check again"}},
+    result("r3","turn_3","github"),
+    {type:"message.completed",meta:{id:"m3"},data:{turnId:"turn_3",message:"Updated."}},
+  ]);
+  assert.equal(replylessMoved.inlineCard?.assistantId,":turn_3:assistant:0");
+  assert.deepEqual(replylessMoved.previousInlineCards,[
+    {kind:"github",provider:"our_git",assistantId:undefined,precedingId:"u1:user"},
+  ]);
+});
+
+test("cancelled and empty completed turns surface explicit status lines without counting as replies",()=>{
+  const cancelled=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Audit logs"}},
+    {type:"turn.cancelled",meta:{id:"c1"},data:{turnId:"turn_1"}},
+    {type:"message.received",meta:{id:"u2"},data:{turnId:"turn_2",message:"Try again"}},
+    {type:"message.completed",meta:{id:"m2"},data:{turnId:"turn_2",message:"   "}},
+    {type:"turn.completed",meta:{id:"t2"},data:{turnId:"turn_2"}},
+  ]);
+  assert.deepEqual(cancelled.messages.map(message=>[message.role,message.text]),[
+    ["user","Audit logs"],
+    ["status",CANCELLED_TURN_LABEL],
+    ["user","Try again"],
+    ["status",EMPTY_TURN_LABEL],
+  ]);
+  assert.equal(chiefReplyCount(cancelled.messages),0);
+  // Turns with a visible reply, inline card, created thread, or turn failure do not add an empty-turn line.
+  const withReply=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Hello"}},
+    {type:"message.completed",meta:{id:"m1"},data:{turnId:"turn_1",message:"Hi!"}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withReply.messages.map(message=>[message.role,message.text]),[["user","Hello"],["assistant","Hi!"]]);
+  const withCard=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Connect repo"}},
+    {type:"action.result",meta:{id:"a1"},data:{turnId:"turn_1",result:{toolName:"source_readiness",output:{projectId:"p1",card:{kind:"github",projectId:"p1"}}}}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withCard.messages.map(message=>[message.role,message.text]),[["user","Connect repo"]]);
+  const withFailed=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Fail"}},
+    {type:"turn.failed",meta:{id:"f1"},data:{turnId:"turn_1"}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withFailed.messages.map(message=>[message.role,message.text]),[["user","Fail"]]);
+  // A turn that requested input or authorization, or was already cancelled, never adds an empty-turn line on turn.completed.
+  const withInput=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Deploy?"}},
+    {type:"input.requested",meta:{id:"q1"},data:{turnId:"turn_1",requests:[{requestId:"req-1"}]}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withInput.messages.map(message=>[message.role,message.text]),[["user","Deploy?"]]);
+  const withAuth=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Connect"}},
+    {type:"authorization.required",meta:{id:"a1"},data:{turnId:"turn_1"}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(withAuth.messages.map(message=>[message.role,message.text]),[["user","Connect"]]);
+  const cancelledThenCompleted=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Stop me"}},
+    {type:"turn.cancelled",meta:{id:"c1"},data:{turnId:"turn_1"}},
+    {type:"turn.completed",meta:{id:"t1"},data:{turnId:"turn_1"}},
+  ]);
+  assert.deepEqual(cancelledThenCompleted.messages.map(message=>[message.role,message.text]),[
+    ["user","Stop me"],
+    ["status",CANCELLED_TURN_LABEL],
+  ]);
+});
+
+test("same-turn follow-up source card preserves named newRepository, while a later turn does not inherit it",()=>{
+  const projected=projectAgentConversation([
+    {type:"action.result",meta:{id:"a1"},data:{turnId:"turn_1",result:{toolName:"source_repositories_new",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",newRepository:{name:"chief-qa-demo"}}}}}},
+    {type:"action.result",meta:{id:"a2"},data:{turnId:"turn_1",result:{toolName:"source_repositories_list",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",openPicker:true}}}}},
+  ]);
+  assert.deepEqual(projected.inlineCard?.newRepository,{name:"chief-qa-demo"});
+  assert.equal(projected.inlineCard?.openPicker,true);
+  const nextTurn=projectAgentConversation([
+    {type:"action.result",meta:{id:"a1"},data:{turnId:"turn_1",result:{toolName:"source_repositories_new",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",newRepository:{name:"chief-qa-demo"}}}}}},
+    {type:"action.result",meta:{id:"a2"},data:{turnId:"turn_2",result:{toolName:"source_repositories_list",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1",openPicker:true}}}}},
+  ]);
+  assert.equal(nextTurn.inlineCard?.newRepository,undefined);
+  assert.equal(nextTurn.inlineCard?.openPicker,true);
+});
+
+test("create_prototype results project onto mediaAnchors and orphanMediaAnchors with strict UUID and URL checks",()=>{
+  const idA="11111111-1111-4111-8111-111111111111";
+  const idB="22222222-2222-4222-8222-222222222222";
+  const proto=(output,extra={})=>({
+    type:"action.result",
+    data:{turnId:extra.turnId??"turn_0",stepIndex:0,result:{toolName:"create_prototype",isError:extra.isError??false,output}},
+  });
+  const projected=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_0",message:"Make a mockup"}},
+    proto({mediaId:idA,kind:"html",caption:"Pricing calculator",url:`http://localhost:3000/api/v1/media/${idA}`,previewUrl:`http://localhost:3000/api/v1/media/${idA}/preview`}),
+    // Invalid UUID, wrong path, and error results are ignored.
+    proto({mediaId:"not-a-uuid",kind:"html",caption:"Bad",url:"/api/v1/media/not-a-uuid"}),
+    proto({mediaId:idB,kind:"html",caption:"Wrong path",url:`https://evil.example/other/${idB}`}),
+    proto({mediaId:idB,kind:"html",caption:"Errored",url:`/api/v1/media/${idB}`},{isError:true}),
+    reply("Here is the interactive Pricing calculator."),
+    // A second turn with a prototype and no text lands in orphanMediaAnchors and does not emit EMPTY_TURN_LABEL.
+    {type:"message.received",meta:{id:"u2"},data:{turnId:"turn_1",message:"Another"}},
+    proto({mediaId:idB,kind:"html",caption:"Timeline widget",url:`/api/v1/media/${idB}`},{turnId:"turn_1"}),
+    {type:"turn.completed",meta:{id:"t2"},data:{turnId:"turn_1"}},
+  ]);
+  const assistant=projected.messages.find(m=>m.role==="assistant");
+  assert.ok(assistant);
+  assert.deepEqual(projected.mediaAnchors.get(assistant.id),[
+    {mediaId:idA,kind:"html",caption:"Pricing calculator",url:`/api/v1/media/${idA}`,previewUrl:`/api/v1/media/${idA}/preview`},
+  ]);
+  const secondUser=projected.messages.find(m=>m.role==="user"&&m.text==="Another");
+  assert.ok(secondUser);
+  assert.deepEqual(projected.orphanMediaAnchors.get(secondUser.id),[
+    {mediaId:idB,kind:"html",caption:"Timeline widget",url:`/api/v1/media/${idB}`},
+  ]);
+  assert.equal(projected.messages.some(m=>m.text===EMPTY_TURN_LABEL),false);
+  assert.equal(toolProgressLabel("create_prototype"),"Building an interactive prototype…");
+});
+
+test("transient threads list card is cleared by follow-up tools or input requests while explicit lists stay",()=>{
+  const threadsResult=(id,turnId="turn_1",toolName="context")=>({
+    type:"action.result",
+    meta:{id},
+    data:{
+      turnId,
+      result:{
+        toolName,
+        output:{
+          threads:[{id:"t1",title:"Existing thread"}],
+          card:{
+            kind:"threads",
+            title:"Threads",
+            status:{label:"1 thread",tone:"neutral"},
+            draw:"open",
+            summary:"1 thread(s) in this project.",
+            link:{url:"https://foundry.tryhamster.dev/#threads",label:"Open in Hamster"},
+            data:{items:[{id:"t1",title:"Existing thread",state:"in_progress"}],total:1,truncated:false},
+          },
+        },
+      },
+    },
+  });
+  // 1. Explicit list request (only context(kind: "threads") + optional housekeeping clock) keeps the card.
+  const explicit=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"show me open threads"}},
+    threadsResult("a1"),
+    {type:"action.result",meta:{id:"a2"},data:{turnId:"turn_1",result:{toolName:"clock",output:{now:"2026-12-12T00:00:00Z"}}}},
+    {type:"message.completed",meta:{id:"m1"},data:{turnId:"turn_1",message:"Here are the open threads."}},
+  ]);
+  assert.equal(explicit.inlineCard?.kind,"threads");
+
+  // 2. Pre-flight threads lookup followed by an empty q-search or research tool clears the transient Threads card.
+  const preflight=projectAgentConversation([
+    {type:"message.received",meta:{id:"u2"},data:{turnId:"turn_1",message:"deliver this"}},
+    threadsResult("a1"),
+    {type:"action.result",meta:{id:"a2"},data:{turnId:"turn_1",result:{toolName:"context",output:[]}}},
+    {type:"message.completed",meta:{id:"m2"},data:{turnId:"turn_1",message:"No conflicts found. Starting delivery."}},
+  ]);
+  assert.equal(preflight.inlineCard,null);
+
+  // 3. Pre-flight threads lookup followed by input.requested (ask_question) clears the transient Threads card.
+  const withQuestion=projectAgentConversation([
+    {type:"message.received",meta:{id:"u3"},data:{turnId:"turn_1",message:"deliver this"}},
+    threadsResult("a1"),
+    {type:"input.requested",meta:{id:"q1"},data:{turnId:"turn_1",requests:[{requestId:"req-1"}]}},
+    {type:"message.completed",meta:{id:"m3"},data:{turnId:"turn_1",message:"Which repository should I target?"}},
+  ]);
+  assert.equal(withQuestion.inlineCard,null);
+
+  // 4. Silent pre-flight threads lookup (server omitted card) never emits a Threads card even with no follow-up tool.
+  const silent=projectAgentConversation([
+    {type:"message.received",meta:{id:"u4"},data:{turnId:"turn_1",message:"deliver this"}},
+    {type:"action.result",meta:{id:"a1"},data:{turnId:"turn_1",result:{toolName:"context",output:[{id:"t1",title:"Existing thread"}]}}},
+    {type:"message.completed",meta:{id:"m4"},data:{turnId:"turn_1",message:"Existing thread already covers this."}},
+  ]);
+  assert.equal(silent.inlineCard,null);
+
+  // 5. Dropping Turn 2's transient threads card preserves Turn 1's original revision so an early card is not overwritten.
+  const turn1Card={
+    type:"action.result",
+    meta:{id:"s1"},
+    data:{turnId:"turn_1",result:{toolName:"source_readiness",output:{projectId:"p1",provider:"github",card:{kind:"github",projectId:"p1"}}}},
+  };
+  const afterTurn1=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"connect github"}},
+    turn1Card,
+    {type:"message.completed",meta:{id:"m1"},data:{turnId:"turn_1",message:"Connect below."}},
+  ]);
+  const turn1Revision=afterTurn1.inlineCard?.revision;
+  assert.equal(turn1Revision,1);
+  const afterTurn2Transient=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"connect github"}},
+    turn1Card,
+    {type:"message.completed",meta:{id:"m1"},data:{turnId:"turn_1",message:"Connect below."}},
+    {type:"message.received",meta:{id:"u2"},data:{turnId:"turn_2",message:"deliver this"}},
+    threadsResult("t2","turn_2"),
+    {type:"action.result",meta:{id:"t2b"},data:{turnId:"turn_2",result:{toolName:"context",output:[]}}},
+    {type:"message.completed",meta:{id:"m2"},data:{turnId:"turn_2",message:"Checking repos."}},
+  ]);
+  assert.equal(afterTurn2Transient.inlineCard?.kind,"github");
+  assert.equal(afterTurn2Transient.inlineCard?.revision,turn1Revision);
 });

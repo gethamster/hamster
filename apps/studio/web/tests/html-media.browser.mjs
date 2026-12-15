@@ -38,6 +38,10 @@ await context.route('**/*', route => {
   }
   const match = url.pathname.match(/^\/media-test\/(raw-)?([a-z]+)$/);
   if (match) {
+    if (match[2] === 'interactive') {
+      const html = '<!doctype html><html><body style="margin:0;padding:16px"><button id="tab" type="button" onclick="this.dataset.clicks=String(Number(this.dataset.clicks||0)+1);this.textContent=\'Clicked \'+this.dataset.clicks">Click me</button><script>parent.postMessage({hamsterMediaHeight:120},"*")</script></body></html>';
+      return route.fulfill({ status: 200, body: html, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': policy, 'x-content-type-options': 'nosniff' } });
+    }
     const theme = url.searchParams.get('theme');
     const body = match[1] ? raw(match[2]) : shell(theme === 'dark' ? `${match[2]}.dark` : match[2]);
     return route.fulfill({ status: 200, body, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': policy, 'x-content-type-options': 'nosniff' } });
@@ -89,6 +93,7 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-case="chart"] [data-html-frame]').style.height !== '240px');
   const height = await chartFrame.evaluate(element => parseInt(element.style.height, 10));
   assert.ok(height > 100 && height < 400, `chart frame is ${height}px`);
+  assert.equal(await page.locator('[data-case="chart"]').getByRole('button', { name: 'Show more' }).count(), 0, 'a short page shows in full');
 
   // 3. Heights come only from the frame, in the one shape: a message from the page itself is ignored.
   await page.evaluate(() => window.postMessage({ hamsterMediaHeight: 3333 }, '*'));
@@ -168,7 +173,71 @@ try {
   assert.equal(await page.locator('[data-case="chart"] [data-html-frame]').getAttribute('data-html-frame'), 'running', 'a theme change does not stop the item');
   assert.equal(await page.locator('[data-case="chart"] iframe').count(), 1);
 
-  console.log('html-media: hostile page contained in Studio and as a tab; CDN chart drawn; moved frames stopped; heights strict; frames run only on screen; theme followed and switched while running');
+  // 9. A page taller than a thread shows at once is clipped at 400 px at its full height, until Show more.
+  await page.goto(`${base}tests/html-media.html?frames=raw-tall`);
+  const tall = page.locator('[data-case="raw-tall"]');
+  const boxHeight = () => tall.locator('[data-html-frame]').evaluate(element => element.getBoundingClientRect().height);
+  await tall.getByRole('button', { name: 'Show more' }).waitFor();
+  assert.equal(await boxHeight(), 400);
+  assert.equal(await tall.locator('iframe').evaluate(element => element.getBoundingClientRect().height), 1200, 'the page keeps its height and never scrolls inside');
+  assert.equal(await tall.getByRole('button', { name: 'Show more' }).getAttribute('aria-expanded'), 'false');
+  await tall.getByRole('button', { name: 'Show more' }).click();
+  assert.equal(await boxHeight(), 1200);
+  assert.equal(await tall.getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded'), 'true');
+  await tall.getByRole('button', { name: 'Show less' }).click();
+  assert.equal(await boxHeight(), 400);
+
+  // 10. Expand button reveals on hover/focus, opens the near-full-screen sandboxed modal without extra page-load
+  // requests, follows theme, offers Open in new tab, and closes via Escape, close button, and backdrop click.
+  let chartRequests = 0;
+  const countRequest = req => { if (new URL(req.url()).pathname === '/media-test/chart') chartRequests += 1; };
+  page.on('request', countRequest);
+  await page.goto(`${base}tests/html-media.html?frames=chart`);
+  await pageFrame(page, () => document.querySelectorAll('#chart rect').length === 4);
+  assert.equal(chartRequests, 1, 'no extra requests on page load before opening the modal');
+  assert.equal(await page.locator('[data-html-modal-frame]').count(), 0);
+  const expandWrap = page.locator('[data-case="chart"] .html-frame-expand');
+  const expandButton = page.locator('[data-case="chart"]').getByRole('button', { name: 'Expand chart' });
+  assert.equal(await expandWrap.evaluate(el => getComputedStyle(el).opacity), '1', 'expand button is always visible at rest on desktop');
+  await expandButton.click();
+  const modal = page.locator('.attachment-lightbox');
+  await modal.locator('[data-html-modal-frame="running"] iframe').waitFor();
+  const modalIframe = modal.locator('[data-html-modal-frame="running"] iframe');
+  assert.equal(await modalIframe.getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(await modalIframe.getAttribute('referrerpolicy'), 'no-referrer');
+  assert.ok((await modalIframe.getAttribute('src')).includes('theme=light'));
+  const openTab = modal.getByRole('link', { name: 'Open in new tab' });
+  assert.equal(await openTab.getAttribute('href'), '/media-test/chart');
+  assert.equal(await openTab.getAttribute('target'), '_blank');
+  // Close with Escape
+  await page.keyboard.press('Escape');
+  await modal.waitFor({ state: 'hidden' });
+  // Re-open via keyboard focus + Enter, close via close button
+  await expandButton.focus();
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-case="chart"] .html-frame-expand')).opacity === '1');
+  await page.keyboard.press('Enter');
+  await modal.locator('[data-html-modal-frame="running"] iframe').waitFor();
+  await modal.getByRole('button', { name: 'Close preview' }).click();
+  await modal.waitFor({ state: 'hidden' });
+  // Re-open and close via backdrop click
+  await expandWrap.hover();
+  await expandButton.click();
+  await modal.locator('[data-html-modal-frame="running"] iframe').waitFor();
+  await page.mouse.click(4, 4);
+  await modal.waitFor({ state: 'hidden' });
+  page.off('request', countRequest);
+
+  // 11. Inline HTML on desktop remains interactive (clickable controls) while the expand button still reveals on hover.
+  await page.goto(`${base}tests/html-media.html?frames=interactive`);
+  const inlineFrame = page.frameLocator('[data-case="interactive"] iframe');
+  await inlineFrame.locator('#tab').waitFor();
+  await inlineFrame.locator('#tab').click();
+  assert.equal(await inlineFrame.locator('#tab').textContent(), 'Clicked 1', 'inline HTML control receives clicks on desktop');
+  const interactiveExpand = page.locator('[data-case="interactive"] .html-frame-expand');
+  await interactiveExpand.hover();
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-case="interactive"] .html-frame-expand')).opacity === '1');
+
+  console.log('html-media: hostile page contained in Studio and as a tab; CDN chart drawn; moved frames stopped; heights strict; frames run only on screen; theme followed and switched while running; a tall page folds at 400 px with Show more; expand modal opens sandboxed and closes via Esc, button, and backdrop; inline HTML stays interactive on desktop');
 } finally {
   await browser.close();
   await server.close();

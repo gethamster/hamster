@@ -5,7 +5,7 @@ use crate::host_update::{
     state::{Journal, Selection},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use p256::{
+use p384::{
     ecdsa::{Signature, SigningKey, signature::Signer},
     pkcs8::{EncodePublicKey, LineEnding},
 };
@@ -338,7 +338,7 @@ fn installation() -> Result<Installation> {
         .chain(["go"])
         .map(|name| Ok((name.into(), archive(&initial, name)?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let key = SigningKey::from_bytes((&[23u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[23u8; 48]).into())?;
     let release = |id, generation, archives: &BTreeMap<String, Vec<u8>>| {
         release(&key, id, generation, archives, identity_port, studio_port)
     };
@@ -544,68 +544,6 @@ fn shared_engine_updates_and_recovers_real_portable_processes() -> Result<()> {
 }
 
 #[test]
-fn trust_rotation_verifies_old_metadata_and_rejects_foreign_keys() -> Result<()> {
-    use p384::pkcs8::EncodePublicKey as _;
-    let fixture = installation()?;
-    let host = PortableHost {
-        state: &fixture.state,
-        scope: "local",
-        private_config: None,
-    };
-    let mut engine = Engine::new(&fixture.config, &fixture.source, &host)?;
-    let old = engine.pem.clone();
-    write_private(&engine.config.trusted_public_key, old.as_bytes())?;
-    let key = p384::ecdsa::SigningKey::from_bytes((&[14u8; 48]).into())?;
-    let new = key
-        .verifying_key()
-        .to_public_key_pem(p384::pkcs8::LineEnding::LF)?;
-    let authority = format!("{old}{new}");
-    let _lease = MaintenanceLease::acquire(&fixture.state)?;
-    engine.initialise()?;
-    let before = processes(&fixture.state)?;
-    assert!(extend_trust_locked(&mut engine, &new).is_err());
-    assert_eq!(
-        private_read(&engine.config.trusted_public_key)?,
-        old.as_bytes()
-    );
-
-    let foreign = SigningKey::from_bytes((&[25u8; 32]).into())?
-        .verifying_key()
-        .to_public_key_pem(LineEnding::LF)?;
-    write_private(
-        &engine.config.trusted_public_key,
-        format!("{old}{foreign}").as_bytes(),
-    )?;
-    let mut foreign_engine = Engine::new(&fixture.config, &fixture.source, &host)?;
-    assert!(extend_trust_locked(&mut foreign_engine, &authority).is_err());
-    write_private(&engine.config.trusted_public_key, old.as_bytes())?;
-
-    let cached = engine.state.path("release-portable-r1.json")?;
-    let original = fs::read(&cached)?;
-    let mut corrupted: Value = serde_json::from_slice(&original)?;
-    corrupted["payload"] = STANDARD.encode(b"tampered").into();
-    write_private(&cached, &serde_json::to_vec(&corrupted)?)?;
-    assert!(extend_trust_locked(&mut engine, &authority).is_err());
-    assert_eq!(
-        private_read(&engine.config.trusted_public_key)?,
-        old.as_bytes()
-    );
-    write_private(&cached, &original)?;
-    extend_trust_locked(&mut engine, &authority)?;
-    assert_eq!(
-        private_read(&engine.config.trusted_public_key)?,
-        authority.as_bytes()
-    );
-    assert_eq!(
-        processes(&fixture.state)?,
-        before,
-        "trust rotation restarted services"
-    );
-    assert_eq!(engine.pem, authority);
-    Ok(())
-}
-
-#[test]
 fn updates_that_replace_studio_wait_for_its_pending_sign_in() -> Result<()> {
     let fixture = installation()?;
     updates::validate_baseline(&fixture.state, "local", &fixture.config.catalog_path)?;
@@ -774,7 +712,7 @@ fn portable_cli_adopts_plans_pins_updates_and_recovers() -> Result<()> {
     let fixture = installation()?;
     let mirror = fixture._root.path().canonicalize()?.join("mirror");
     fs::create_dir(&mirror)?;
-    let key = SigningKey::from_bytes((&[23u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[23u8; 48]).into())?;
     let pem = key.verifying_key().to_public_key_pem(LineEnding::LF)?;
     for (object, bytes) in &fixture.source.0 {
         let parts: Vec<_> = object.split('/').collect();
@@ -922,7 +860,7 @@ fn explicit_migration_bypasses_old_selected_cli_after_option_validation() -> Res
 #[test]
 fn initial_catalog_preserves_signed_whitespace_through_real_baseline_adoption() -> Result<()> {
     let mut fixture = installation()?;
-    let key = SigningKey::from_bytes((&[23u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[23u8; 48]).into())?;
     let pem = fs::read_to_string(&fixture.config.trusted_public_key)?;
     let original = &fixture.source.0["releases/portable-r1/manifest.json"];
     let mut release = super::super::verify_envelope(original, &pem)?;
@@ -1003,3 +941,5 @@ fn initial_catalog_preserves_signed_whitespace_through_real_baseline_adoption() 
     );
     Ok(())
 }
+
+mod trust;

@@ -1378,8 +1378,8 @@
       ],
       "given": "Marcus opens the thread's card in his bot's chat",
       "when": "the card renders and he plays the video",
-      "then": "the card draws each image from widget-only data, never a URL the model sees; the video plays in the card from its member link on Studio's origin under the card's resource domains; the change's evidence shows under its files' section, an item taken at an older head saying so",
-      "falsifier": "The card shows no media, loads an image from a URL, the host's CSP blocks the video, or evidence is missing from the change"
+      "then": "the card draws each image from widget-only data, then sharpens it from its member preview link once that loads, at the same size; the video plays in the card from its member link on Studio's origin under the card's resource domains; the change's evidence shows under its files' section, an item taken at an older head saying so",
+      "falsifier": "The card shows no media, shows a broken image when its preview link doesn't load, the host's CSP blocks the video, or evidence is missing from the change"
     },
     {
       "id": "a-slack-answer-names-the-media",

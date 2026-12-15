@@ -274,6 +274,7 @@ async fn disconnect_all(
         }
         tokens::unbind_member(state, member).await?;
     }
+    super::cache::invalidate_all();
     Ok(remains)
 }
 
@@ -335,6 +336,7 @@ async fn change(
             Err(error)
         }
     }?;
+    super::cache::invalidate_all();
     Ok((app, counted))
 }
 

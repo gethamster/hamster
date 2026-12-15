@@ -248,6 +248,7 @@ async fn record_tx(
     let storage = Storage::configured()?;
     // The head moves with every publication in the project. A decision on text that did not
     // change since review applies at the head; one on text that changed names what did.
+    let reviewed = input.revision;
     let input = match head {
         Some(head) if head != input.revision => {
             unchanged_since(
@@ -343,16 +344,18 @@ async fn record_tx(
     // Accepting a pending version writes it into the accepted document it revises: same id,
     // new version. The pending file itself ends superseded by that document.
     let revised = (status == Status::Accepted)
-        .then(|| {
-            graph
-                .outgoing(node.id)
-                .find(|e| e.rel == okf::REVISES && revisable(&graph, e.to))
-                .map(|e| e.to)
-        })
+        .then(|| revision_target(&graph, node.id))
         .flatten();
+    if status == Status::Accepted && revised.is_none()
+        && node.concept.as_ref().is_some_and(|c| c.links.iter().any(|link|link.rel==okf::REVISES)) {
+        return Err(AppError::Conflict("The record this proposal revises is no longer effective. Read the current guidance before accepting a replacement.".into()));
+    }
     if let Some(target) = revised {
         let target = &graph.nodes[&target];
         authorize_file(state, &authority, target.id, "approve").await?;
+        if reviewed != input.revision {
+            unchanged_since(state, project, target.id, reviewed, input.revision, &storage).await?;
+        }
         // A reference lesson (a topic proposal, `lesson_topics`) stays reference text.
         let folded = if graph.status(target.id).is_none() {
             without_lifecycle(&as_version_of(&original, target.id)?)?
@@ -379,18 +382,29 @@ async fn record_tx(
         ];
         // Its receipt also shows on the document it changed (`receipts`).
         superseded.push(target.id);
-    } else if status == Status::Accepted {
+    }
+    if status == Status::Accepted {
+        let survivor = revised.unwrap_or(node.id);
         for edge in graph.outgoing(node.id).filter(|e| e.rel == "supersedes") {
             let target = &graph.nodes[&edge.to];
-            if graph.status(edge.to) != Some(Status::Accepted) {
+            if target.id == node.id || superseded.contains(&target.id) {
                 continue;
             }
+            if !matches!(graph.standing(target.id), "accepted" | "reference") {
+                continue;
+            }
+            if revised.is_some_and(|id| graph.status(id).is_none()) && graph.status(target.id)==Some(Status::Accepted) {
+                return Err(invalid("An accepted record needs an accepted replacement. Keep its guidance effective until that replacement is accepted."));
+            }
             authorize_file(state, &authority, target.id, "approve").await?;
+            if reviewed != input.revision {
+                unchanged_since(state, project, target.id, reviewed, input.revision, &storage).await?;
+            }
             let content = okf::with_lifecycle(
                 &target.content,
                 Status::Superseded,
                 &[
-                    ("superseded_by", text(node.id.to_string())),
+                    ("superseded_by", text(survivor.to_string())),
                     ("superseded_at", text(decided_at.clone())),
                 ],
             )
@@ -465,7 +479,7 @@ async fn record_tx(
 
 /// Refuses a decision when document `file` changed between the `reviewed` revision and the
 /// `head`, with a refusal that names its current state: who decided it, or that it changed.
-async fn unchanged_since(
+pub(super) async fn unchanged_since(
     state: &AppState,
     project: Uuid,
     file: Uuid,
@@ -546,6 +560,14 @@ fn changed_since_review(file: Uuid, decided: Option<Decided>) -> AppError {
     }
 }
 
+/// Which document will carry the accepted content in the delivery snapshot.
+pub(super) fn revision_target(graph: &super::graph::Graph, file: Uuid) -> Option<Uuid> {
+    graph
+        .outgoing(file)
+        .find(|e| e.rel == okf::REVISES && revisable(graph, e.to))
+        .map(|e| e.to)
+}
+
 /// Whether a pending version folds into `target` when accepted: an accepted document, or a
 /// lesson that is reference text.
 fn revisable(graph: &super::graph::Graph, target: Uuid) -> bool {
@@ -623,6 +645,8 @@ pub(crate) async fn decide_as_member(
         thread: None,
     };
     let file_id = input.file_id;
+    let action = input.action.clone();
+    let rationale = input.rationale.clone();
     let result = record_tx(
         &member,
         &mut tx,
@@ -635,6 +659,16 @@ pub(crate) async fn decide_as_member(
     .await?;
     tx.commit().await?;
     crate::chat::unfurl::mark_dirty(&member.pool, "knowledge", file_id).await;
+    crate::chat::alignment::on_proposal_decided(
+        &member.pool,
+        grant.org_id,
+        grant.project_id,
+        file_id,
+        Some(grant.actor_id),
+        &action,
+        &rationale,
+    )
+    .await;
     Ok(result)
 }
 
@@ -690,6 +724,9 @@ pub(super) async fn decide_native(
     )
     .await?;
     let operation = format!("native-decision:{conversation}:{}", request.operation_id);
+    let file_id = request.id;
+    let action = request.action.clone();
+    let rationale = request.rationale.clone();
     let result = decide_tx(
         &member,
         &mut tx,
@@ -708,6 +745,17 @@ pub(super) async fn decide_native(
     )
     .await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&member.pool, "knowledge", file_id).await;
+    crate::chat::alignment::on_proposal_decided(
+        &member.pool,
+        context.organization_id,
+        authority.project_id,
+        file_id,
+        Some(context.actor_id),
+        &action,
+        &rationale,
+    )
+    .await;
     Ok(result)
 }
 
@@ -721,6 +769,8 @@ pub(crate) async fn decide_approved(
     channel: Channel,
 ) -> AppResult<Value> {
     let file_id = input.file_id;
+    let action = input.action.clone();
+    let rationale = input.rationale.clone();
     let mut tx = member.pool.begin().await?;
     let result = decide_tx(
         member,
@@ -736,6 +786,16 @@ pub(crate) async fn decide_approved(
     .await?;
     tx.commit().await?;
     crate::chat::unfurl::mark_dirty(&member.pool, "knowledge", file_id).await;
+    crate::chat::alignment::on_proposal_decided(
+        &member.pool,
+        grant.org_id,
+        grant.project_id,
+        file_id,
+        Some(grant.actor_id),
+        &action,
+        &rationale,
+    )
+    .await;
     Ok(result)
 }
 
@@ -984,12 +1044,10 @@ pub(crate) async fn propose(
         Some(Status::Proposed) => {
             insert_proposal(
                 conn,
-                org,
-                actor,
+                &authority,
                 thread,
                 input.file_id,
                 input.revision,
-                project,
                 &concept,
             )
             .await
@@ -1022,17 +1080,20 @@ pub(crate) async fn propose(
 }
 
 /// Brings proposed file `file` at `revision` to `thread` for its decision, as `actor` in `org`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn insert_proposal(
+pub(super) async fn insert_proposal(
     conn: &mut Transaction<'_, Postgres>,
-    org: Uuid,
-    actor: Uuid,
+    authority: &Authority<'_>,
     thread: Uuid,
     file: Uuid,
     revision: Uuid,
-    project: Uuid,
     concept: &okf::Concept,
 ) -> AppResult<()> {
+    let (org, actor, project) = (authority.org_id, authority.actor_id, authority.project_id);
+    let mut data =
+        json!({"title": concept.title, "revision": revision, "deciders": concept.deciders});
+    if let Some(connection) = authority.connection() {
+        data["connection"] = json!(connection);
+    }
     sqlx::query("INSERT INTO knowledge_file_proposals(thread_id,file_id,revision,project_id,expected_accepted_revision,applicability) VALUES($1,$2,$3,$4,NULL,$5) ON CONFLICT(thread_id,file_id) DO UPDATE SET revision=excluded.revision,applicability=excluded.applicability")
         .bind(thread).bind(file).bind(revision).bind(project).bind(concept.applies_to.join(",")).execute(&mut **conn).await?;
     // The proposal shows on the thread with who brought it and who it waits on; its named
@@ -1054,7 +1115,7 @@ pub(crate) async fn insert_proposal(
             subject: Some(Subject::Document(file)),
             addressed: deciders.clone(),
             body: None,
-            data: json!({"title": concept.title, "revision": revision}),
+            data,
             operation: format!("proposal:{thread}:{file}"),
         },
     )
@@ -1070,18 +1131,52 @@ pub(crate) async fn proposals(
     org: Uuid,
     thread: Uuid,
 ) -> AppResult<Value> {
+    use futures::stream::{self, StreamExt, TryStreamExt};
+    use std::collections::{BTreeSet, HashSet};
+    use std::sync::Arc;
+
     let rows = sqlx::query(
-        "SELECT * FROM knowledge_file_proposals WHERE thread_id=$1 ORDER BY file_id LIMIT 128",
+        "SELECT project_id,file_id,revision,applicability FROM knowledge_file_proposals WHERE thread_id=$1 ORDER BY file_id LIMIT 128",
     )
     .bind(thread)
     .fetch_all(&state.pool)
     .await?;
-    let mut proposals = Vec::new();
+    if rows.is_empty() {
+        return Ok(json!([]));
+    }
+
+    struct ProposalRow {
+        project: Uuid,
+        file_id: Uuid,
+        revision: Uuid,
+        applicability: String,
+    }
+
+    let mut parsed_rows = Vec::with_capacity(rows.len());
+    let mut project_order: Vec<Uuid> = Vec::new();
+    let mut project_file_ids: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     for row in rows {
         let project: Uuid = row.get("project_id");
-        state.authz.check(actor, org, project, "read").await?;
-        let revision: Uuid = row.get("revision");
         let file_id: Uuid = row.get("file_id");
+        let revision: Uuid = row.get("revision");
+        let applicability: String = row.get("applicability");
+        if !project_file_ids.contains_key(&project) {
+            project_order.push(project);
+        }
+        project_file_ids.entry(project).or_default().push(file_id);
+        parsed_rows.push(ProposalRow {
+            project,
+            file_id,
+            revision,
+            applicability,
+        });
+    }
+
+    // Check project-level read authority and batch governed file authz once per distinct project.
+    let mut allowed_by_project: HashMap<Uuid, BTreeSet<Uuid>> =
+        HashMap::with_capacity(project_order.len());
+    for &project in &project_order {
+        let ids = project_file_ids.remove(&project).unwrap_or_default();
         let authority = Authority {
             actor_id: actor,
             org_id: org,
@@ -1089,45 +1184,218 @@ pub(crate) async fn proposals(
             grant: None,
             native: None,
         };
-        match authorize_file(state, &authority, file_id, "read").await {
-            Ok(()) => {}
-            Err(AppError::Forbidden | AppError::NotFound) => continue,
-            Err(error) => return Err(error),
-        }
-        let head = head(state, project).await?;
-        let storage = Storage::configured()?;
-        let Some((path, content, _)) =
-            file_unchecked(state, project, revision, file_id, &storage).await?
-        else {
-            continue;
-        };
-        // Reference knowledge brought here has no decision to wait for: it is the thread's
-        // artifact (`thread::place_reference_proposals` moves an older one there).
-        if okf::parse(&content).is_ok_and(|concept| concept.status.is_none()) {
-            continue;
-        }
-        // When it was published, and when and by whom it was accepted, for the thread page's timeline.
-        let times = sqlx::query("SELECT (SELECT created_at FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2 ORDER BY created_at LIMIT 1) AS proposed_at,a.accepted_at,u.name AS accepted_by FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$3 AND action='accept' AND (revision=$2 OR accepted_at>=(SELECT min(created_at) FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2)) ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id")
-            .bind(project)
-            .bind(revision)
-            .bind(file_id)
-            .fetch_one(&state.pool)
-            .await?;
-        // Knowledge published after the proposal moves the head without touching its file, as a
-        // local session's later lesson does: it is still decided here, at the head (a decision
-        // is taken at the current head), and `proposedRevision` keeps where it was brought.
-        let decidable = match head {
-            Some(head) if head == revision => Some(head),
-            Some(head) => file_unchecked(state, project, head, file_id, &storage)
-                .await?
-                .filter(|(_, at_head, _)| *at_head == content)
-                .map(|_| head),
-            None => None,
-        };
-        type At = Option<chrono::DateTime<chrono::Utc>>;
-        proposals.push(json!({"fileId":file_id,"revision":decidable.unwrap_or(revision),"proposedRevision":revision,"current":decidable.is_some(),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file_id,"path":path,"content":content},
-            "proposedAt":times.get::<At,_>("proposed_at"),"acceptedAt":times.get::<At,_>("accepted_at"),"acceptedBy":times.get::<Option<String>,_>("accepted_by")}));
+        let allowed = authorized_files(state, &authority, ids, "read").await?;
+        allowed_by_project.insert(project, allowed);
     }
+
+    let surviving: Vec<ProposalRow> = parsed_rows
+        .into_iter()
+        .filter(|row| {
+            allowed_by_project
+                .get(&row.project)
+                .is_some_and(|allowed| allowed.contains(&row.file_id))
+        })
+        .collect();
+    if surviving.is_empty() {
+        return Ok(json!([]));
+    }
+
+    let storage = Storage::configured()?;
+    let mut surviving_projects: Vec<Uuid> = Vec::new();
+    let mut seen_projects: HashSet<Uuid> = HashSet::new();
+    for row in &surviving {
+        if seen_projects.insert(row.project) {
+            surviving_projects.push(row.project);
+        }
+    }
+
+    let mut project_heads: HashMap<Uuid, Option<Uuid>> =
+        HashMap::with_capacity(surviving_projects.len());
+    let mut head_graphs: HashMap<Uuid, Arc<Graph>> =
+        HashMap::with_capacity(surviving_projects.len());
+    for &project in &surviving_projects {
+        let project_head = head(state, project).await?;
+        if let Some(head_rev) = project_head {
+            let graph = retrieval::published_graph(state, project, Some(head_rev), &storage).await?;
+            head_graphs.insert(project, graph);
+        }
+        project_heads.insert(project, project_head);
+    }
+
+    // Deduplicate historical (project, revision) manifests and fetch concurrently.
+    let mut historical_revisions: Vec<(Uuid, Uuid)> = Vec::new();
+    let mut seen_revisions: HashSet<(Uuid, Uuid)> = HashSet::new();
+    for row in &surviving {
+        let is_head = project_heads
+            .get(&row.project)
+            .copied()
+            .flatten()
+            == Some(row.revision);
+        if !is_head && seen_revisions.insert((row.project, row.revision)) {
+            historical_revisions.push((row.project, row.revision));
+        }
+    }
+
+    let storage_ref = &storage;
+    let manifests: HashMap<(Uuid, Uuid), Manifest> = stream::iter(historical_revisions)
+        .map(|(project, revision)| async move {
+            let (_, manifest) = manifest_at(state, project, Some(revision), storage_ref).await?;
+            Ok::<_, AppError>(((project, revision), manifest))
+        })
+        .buffer_unordered(8)
+        .try_collect()
+        .await?;
+
+    // Resolve historical object references and read their bodies concurrently.
+    let mut historical_reads: Vec<(usize, String, ObjectRef)> = Vec::new();
+    for (idx, row) in surviving.iter().enumerate() {
+        let is_head = project_heads
+            .get(&row.project)
+            .copied()
+            .flatten()
+            == Some(row.revision);
+        if !is_head
+            && let Some(manifest) = manifests.get(&(row.project, row.revision))
+            && let Some(found) = manifest.files.iter().find(|f| f.id == row.file_id)
+        {
+            historical_reads.push((idx, found.path.clone(), found.object.clone()));
+        }
+    }
+    let historical_bodies: HashMap<usize, (String, String)> = stream::iter(historical_reads)
+        .map(|(idx, path, object)| async move {
+            let bytes = storage_ref.read(&object).await?;
+            let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
+            Ok::<_, AppError>((idx, (path, content)))
+        })
+        .buffer_unordered(8)
+        .try_collect()
+        .await?;
+
+    struct ResolvedProposal {
+        project: Uuid,
+        file_id: Uuid,
+        revision: Uuid,
+        applicability: String,
+        path: String,
+        content: String,
+        head: Option<Uuid>,
+        decidable: Option<Uuid>,
+    }
+
+    let mut resolved = Vec::with_capacity(surviving.len());
+    let mut times_requests: HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)> = HashMap::new();
+    for (idx, row) in surviving.into_iter().enumerate() {
+        let project_head = project_heads.get(&row.project).copied().flatten();
+        let is_head = project_head == Some(row.revision);
+        let (path, content, decidable) = if is_head {
+            let Some(node) = head_graphs
+                .get(&row.project)
+                .and_then(|graph| graph.nodes.get(&row.file_id))
+            else {
+                continue;
+            };
+            // Reference knowledge brought here has no decision to wait for: it is the thread's
+            // artifact (`thread::place_reference_proposals` moves an older one there).
+            if node
+                .concept
+                .as_ref()
+                .is_some_and(|concept| concept.status.is_none())
+            {
+                continue;
+            }
+            (node.path.clone(), node.content.clone(), project_head)
+        } else {
+            let Some((path, content)) = historical_bodies.get(&idx).cloned() else {
+                continue;
+            };
+            if okf::parse(&content).is_ok_and(|concept| concept.status.is_none()) {
+                continue;
+            }
+            // Knowledge published after the proposal moves the head without touching its file, as a
+            // local session's later lesson does: it is still decided here, at the head (a decision
+            // is taken at the current head), and `proposedRevision` keeps where it was brought.
+            let decidable = match (project_head, head_graphs.get(&row.project)) {
+                (Some(head_rev), Some(graph)) => graph
+                    .nodes
+                    .get(&row.file_id)
+                    .filter(|node| node.content == content)
+                    .map(|_| head_rev),
+                _ => None,
+            };
+            (path, content, decidable)
+        };
+        let entry = times_requests.entry(row.project).or_default();
+        entry.0.push(row.file_id);
+        entry.1.push(row.revision);
+        resolved.push(ResolvedProposal {
+            project: row.project,
+            file_id: row.file_id,
+            revision: row.revision,
+            applicability: row.applicability,
+            path,
+            content,
+            head: project_head,
+            decidable,
+        });
+    }
+    if resolved.is_empty() {
+        return Ok(json!([]));
+    }
+
+    // When each proposal was published, and when and by whom it was accepted, batched per project.
+    type At = Option<chrono::DateTime<chrono::Utc>>;
+    #[derive(Clone, Default)]
+    struct ProposalTimes {
+        proposed_at: At,
+        accepted_at: At,
+        accepted_by: Option<String>,
+    }
+    let mut times_by_key: HashMap<(Uuid, Uuid, Uuid), ProposalTimes> =
+        HashMap::with_capacity(resolved.len());
+    for (project, (file_ids, revisions)) in times_requests {
+        let time_rows = sqlx::query(
+            "SELECT req.file_id,req.revision,(SELECT created_at FROM knowledge_file_publications WHERE project_id=$1 AND revision=req.revision ORDER BY created_at LIMIT 1) AS proposed_at,a.accepted_at,u.name AS accepted_by FROM unnest($2::uuid[], $3::uuid[]) AS req(file_id, revision) LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=req.file_id AND action='accept' AND (revision=req.revision OR accepted_at>=(SELECT min(created_at) FROM knowledge_file_publications WHERE project_id=$1 AND revision=req.revision)) ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id",
+        )
+        .bind(project)
+        .bind(&file_ids)
+        .bind(&revisions)
+        .fetch_all(&state.pool)
+        .await?;
+        for time_row in time_rows {
+            let file_id: Uuid = time_row.get("file_id");
+            let revision: Uuid = time_row.get("revision");
+            times_by_key.insert(
+                (project, file_id, revision),
+                ProposalTimes {
+                    proposed_at: time_row.get::<At, _>("proposed_at"),
+                    accepted_at: time_row.get::<At, _>("accepted_at"),
+                    accepted_by: time_row.get::<Option<String>, _>("accepted_by"),
+                },
+            );
+        }
+    }
+
+    let proposals: Vec<Value> = resolved
+        .into_iter()
+        .map(|item| {
+            let times = times_by_key
+                .get(&(item.project, item.file_id, item.revision))
+                .cloned()
+                .unwrap_or_default();
+            json!({
+                "fileId": item.file_id,
+                "revision": item.decidable.unwrap_or(item.revision),
+                "proposedRevision": item.revision,
+                "current": item.decidable.is_some(),
+                "headRevision": item.head,
+                "applicability": item.applicability,
+                "file": {"id": item.file_id, "path": item.path, "content": item.content},
+                "proposedAt": times.proposed_at,
+                "acceptedAt": times.accepted_at,
+                "acceptedBy": times.accepted_by,
+            })
+        })
+        .collect();
     Ok(json!(proposals))
 }
 
@@ -1163,5 +1431,291 @@ mod outcome_tests {
         assert_eq!(action_named("decline"), Some("reject"));
         assert_eq!(action_named("withdraw"), Some("retire"));
         assert_eq!(action_named("maybe"), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema (and in-process S3 mock if SYSTEM_KNOWLEDGE_S3_ENDPOINT is unset)"]
+    async fn postgres_proposals_batching_filters_restricted_reference_and_preserves_order()
+    -> anyhow::Result<()> {
+        let _mock_s3 = if std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").is_err() {
+            use axum::{
+                Router,
+                body::Bytes,
+                extract::{Path, Query, State},
+                http::{HeaderMap, StatusCode},
+                routing::put,
+            };
+            use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+
+            type Store = Arc<(Mutex<HashMap<(String, String), Bytes>>, AtomicU64)>;
+            let store: Store = Arc::new((Mutex::new(HashMap::new()), AtomicU64::new(1)));
+
+            async fn put_obj(
+                State(store): State<Store>,
+                Path(key): Path<String>,
+                body: Bytes,
+            ) -> (StatusCode, HeaderMap) {
+                let ver = format!("v{}", store.1.fetch_add(1, Ordering::SeqCst));
+                store.0.lock().unwrap().insert((key, ver.clone()), body);
+                let mut headers = HeaderMap::new();
+                headers.insert("x-amz-version-id", ver.parse().unwrap());
+                headers.insert("etag", "\"mock\"".parse().unwrap());
+                (StatusCode::OK, headers)
+            }
+
+            async fn get_obj(
+                State(store): State<Store>,
+                Path(key): Path<String>,
+                Query(q): Query<HashMap<String, String>>,
+            ) -> Result<(StatusCode, HeaderMap, Bytes), StatusCode> {
+                let ver = q.get("versionId").cloned().unwrap_or_default();
+                let bytes = store
+                    .0
+                    .lock()
+                    .unwrap()
+                    .get(&(key, ver.clone()))
+                    .cloned()
+                    .ok_or(StatusCode::NOT_FOUND)?;
+                let mut headers = HeaderMap::new();
+                headers.insert("x-amz-version-id", ver.parse().unwrap());
+                headers.insert("etag", "\"mock\"".parse().unwrap());
+                Ok((StatusCode::OK, headers, bytes))
+            }
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            let app = Router::new()
+                .route("/{*key}", put(put_obj).get(get_obj))
+                .with_state(store);
+            let handle = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            // SAFETY: test-only single-test setup before `Storage::configured()`.
+            unsafe {
+                std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{addr}"));
+                std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+                std::env::set_var("SYSTEM_KNOWLEDGE_S3_REGION", "us-east-1");
+                std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test");
+                std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test");
+            }
+            Some(handle)
+        } else {
+            None
+        };
+        let result = studio_db::test_util::isolated("proposals_batching", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let owner: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+
+            let member = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'member-prop@test.local','Member Prop')")
+                .bind(member)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+                .bind(org)
+                .bind(member)
+                .execute(&pool)
+                .await?;
+
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Proposals Batch','proposals-batch')")
+                .bind(project)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            {
+                let mut tx = pool.begin().await?;
+                crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
+                sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+                    .bind(Uuid::new_v4())
+                    .bind(org)
+                    .bind(project)
+                    .bind(member)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+
+            let thread = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+                .bind(thread)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Proposals Test','Brief','discovery')")
+                .bind(thread)
+                .execute(&pool)
+                .await?;
+
+            // Private thread for a restricted governed proposal document.
+            let private_thread = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
+                .bind(private_thread)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            {
+                let mut tx = pool.begin().await?;
+                state
+                    .authz
+                    .grant_owner_in_tx(&mut tx, org, private_thread, owner)
+                    .await?;
+                tx.commit().await?;
+            }
+
+            let storage = Storage::configured()?;
+
+            // Pick deterministic sorted UUIDs so we can assert exact `ORDER BY file_id`.
+            let mut ids = [
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+            ];
+            ids.sort();
+            let [id_hist_unchanged, id_hist_changed, id_restricted, id_reference, id_head_match] =
+                ids;
+
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")
+                .bind(id_restricted)
+                .bind(org)
+                .bind(project)
+                .bind(private_thread)
+                .bind(owner)
+                .bind(json!({"format":"okf","fileId":id_restricted,"projectId":project}))
+                .execute(&pool)
+                .await?;
+
+            let body_hist_unchanged = "---\ntype: Decision\ntitle: \"Historical Unchanged\"\nsupabuild:\n  status: proposed\n---\nStill identical at head.\n";
+            let body_hist_changed_v1 = "---\ntype: Decision\ntitle: \"Historical Changed\"\nsupabuild:\n  status: proposed\n---\nOld version v1.\n";
+            let body_hist_changed_v2 = "---\ntype: Decision\ntitle: \"Historical Changed\"\nsupabuild:\n  status: proposed\n---\nUpdated version v2.\n";
+            let body_restricted = "---\ntype: Decision\ntitle: \"Restricted Decision\"\nsupabuild:\n  status: proposed\n---\nPrivate decision body.\n";
+            let body_reference = "---\ntype: Document\ntitle: \"Reference Artifact\"\n---\nNo status means reference.\n";
+            let body_head_match = "---\ntype: Decision\ntitle: \"Head Matching\"\nsupabuild:\n  status: proposed\n---\nPublished at head.\n";
+
+            // Revision 1: publishes the historical proposals + restricted + reference.
+            let rev1 = apply_system(
+                &state,
+                project,
+                owner,
+                "prop-batch-rev1",
+                vec![
+                    (id_hist_unchanged, "decisions/hist-unchanged.md".into(), body_hist_unchanged.into()),
+                    (id_hist_changed, "decisions/hist-changed.md".into(), body_hist_changed_v1.into()),
+                    (id_restricted, "decisions/restricted.md".into(), body_restricted.into()),
+                    (id_reference, "docs/reference.md".into(), body_reference.into()),
+                ],
+                &storage,
+            )
+            .await?;
+
+            // Revision 2 (head): updates `id_hist_changed` and adds `id_head_match`, keeping `id_hist_unchanged` identical.
+            let rev2 = apply_system(
+                &state,
+                project,
+                owner,
+                "prop-batch-rev2",
+                vec![
+                    (id_hist_changed, "decisions/hist-changed.md".into(), body_hist_changed_v2.into()),
+                    (id_head_match, "decisions/head-match.md".into(), body_head_match.into()),
+                ],
+                &storage,
+            )
+            .await?;
+
+            // Insert all 5 proposals on `thread` (plus one missing file_id to verify missing-file filtering).
+            let id_missing = Uuid::new_v4();
+            for (file_id, revision, applicability) in [
+                (id_hist_unchanged, rev1, "project"),
+                (id_hist_changed, rev1, "project"),
+                (id_restricted, rev1, "project"),
+                (id_reference, rev1, "project"),
+                (id_head_match, rev2, "org"),
+                (id_missing, rev2, "project"),
+            ] {
+                sqlx::query("INSERT INTO knowledge_file_proposals(project_id,thread_id,file_id,revision,applicability) VALUES($1,$2,$3,$4,$5)")
+                    .bind(project)
+                    .bind(thread)
+                    .bind(file_id)
+                    .bind(revision)
+                    .bind(applicability)
+                    .execute(&pool)
+                    .await?;
+            }
+
+            // Record an acceptance receipt for `id_head_match` so `acceptedAt`/`acceptedBy` are populated.
+            sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,applicability,actor_id,operation_id,action,channel,rationale) VALUES($1,$2,$3,$4,$5,'org',$6,'op-accept-1','accept','studio','LGTM')")
+                .bind(Uuid::new_v4())
+                .bind(project)
+                .bind(thread)
+                .bind(id_head_match)
+                .bind(rev2)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+            // Owner sees 4 proposals (excludes reference doc & missing file) in exact `ORDER BY file_id` order.
+            let owner_val = proposals(&state, owner, org, thread).await?;
+            let owner_arr = owner_val.as_array().expect("proposals array");
+            let owner_ids: Vec<Uuid> = owner_arr
+                .iter()
+                .map(|p| serde_json::from_value(p["fileId"].clone()).unwrap())
+                .collect();
+            assert_eq!(
+                owner_ids,
+                vec![id_hist_unchanged, id_hist_changed, id_restricted, id_head_match]
+            );
+
+            // Historical unchanged: decidable at head (`current: true`, `revision == rev2`, `proposedRevision == rev1`).
+            assert_eq!(owner_arr[0]["current"], json!(true));
+            assert_eq!(owner_arr[0]["revision"], json!(rev2));
+            assert_eq!(owner_arr[0]["proposedRevision"], json!(rev1));
+            assert_eq!(owner_arr[0]["headRevision"], json!(rev2));
+            assert!(owner_arr[0]["proposedAt"].is_string());
+
+            // Historical changed: NOT decidable at head (`current: false`, `revision == rev1`).
+            assert_eq!(owner_arr[1]["current"], json!(false));
+            assert_eq!(owner_arr[1]["revision"], json!(rev1));
+            assert_eq!(owner_arr[1]["proposedRevision"], json!(rev1));
+            assert_eq!(owner_arr[1]["file"]["content"], json!(body_hist_changed_v1));
+
+            // Head-matching proposal: `current: true`, `applicability: "org"`, has acceptance receipt.
+            assert_eq!(owner_arr[3]["current"], json!(true));
+            assert_eq!(owner_arr[3]["revision"], json!(rev2));
+            assert_eq!(owner_arr[3]["applicability"], json!("org"));
+            assert!(owner_arr[3]["acceptedAt"].is_string());
+            assert!(owner_arr[3]["acceptedBy"].is_string());
+
+            // Member sees 3 proposals: restricted doc is filtered out, order preserved.
+            let member_val = proposals(&state, member, org, thread).await?;
+            let member_arr = member_val.as_array().expect("member proposals array");
+            let member_ids: Vec<Uuid> = member_arr
+                .iter()
+                .map(|p| serde_json::from_value(p["fileId"].clone()).unwrap())
+                .collect();
+            assert_eq!(
+                member_ids,
+                vec![id_hist_unchanged, id_hist_changed, id_head_match]
+            );
+
+            Ok(())
+        })
+        .await;
+        if let Some(handle) = _mock_s3 {
+            handle.abort();
+        }
+        result
     }
 }

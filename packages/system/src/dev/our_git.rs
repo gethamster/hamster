@@ -273,7 +273,9 @@ fn package(tracks: &serde_json::Value) -> Result<Package> {
     let (Some(uri), Some(sha256)) = (artifact["uri"].as_str(), artifact["sha256"].as_str()) else {
         bail!("distribution/tracks.json names no Our Git package for {target}");
     };
-    // https://github.com/<owner>/<repository>/releases/download/<tag>/<name>
+    // https://github.com/<owner>/<repository>/releases/download/<tag>/<name>, or the same
+    // release's file at https://dl.tryhamster.dev/releases/<tag>/<name>, where the tracks now
+    // point. Both are one release of RELEASES: it is downloaded from there by tag and name.
     let mut parts = uri.rsplit('/');
     let (Some(name), Some(tag)) = (parts.next(), parts.next()) else {
         bail!("the Our Git package address is not a release download");
@@ -285,7 +287,11 @@ fn package(tracks: &serde_json::Value) -> Result<Package> {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
     };
-    if !uri.starts_with(&format!("https://github.com/{RELEASES}/releases/download/"))
+    let release = [
+        format!("https://github.com/{RELEASES}/releases/download/{tag}/{name}"),
+        format!("https://{DOWNLOADS}/releases/{tag}/{name}"),
+    ];
+    if !release.iter().any(|address| address == uri)
         || !plain(tag)
         || !plain(name)
         || sha256.len() != 64
@@ -302,6 +308,8 @@ fn package(tracks: &serde_json::Value) -> Result<Package> {
 
 /// The private repository whose releases hold the package.
 const RELEASES: &str = "gethamster/system";
+/// The public download host that serves the same releases' files.
+const DOWNLOADS: &str = "dl.tryhamster.dev";
 
 /// Install the pinned package once per digest and return the program Studio starts.
 fn install(layout: &Layout, directory: &Path) -> Result<PathBuf> {
@@ -667,9 +675,25 @@ bridgeX: flags=8863<UP> mtu 1500
                 (package.tag.as_str(), package.name.as_str()),
                 ("v1-tracks.1", "walgit-1.tar.gz")
             );
+            // The tracks now name the release's file on the download host.
+            let downloads = super::package(&tracks(
+                "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-darwin-arm64-walgit-10643b2e762a9659.tar.gz",
+            ))
+            .unwrap();
+            assert_eq!(
+                (downloads.tag.as_str(), downloads.name.as_str()),
+                (
+                    "v0.1.14-tracks.1",
+                    "system-native-local-darwin-arm64-walgit-10643b2e762a9659.tar.gz"
+                )
+            );
         }
         for uri in [
             "https://example.com/gethamster/system/releases/download/v1/walgit.tar.gz",
+            "https://dl.tryhamster.dev.example.com/releases/v1/walgit.tar.gz",
+            "https://dl.tryhamster.dev/other/v1/walgit.tar.gz",
+            "https://dl.tryhamster.dev/releases/x/v1/walgit.tar.gz",
+            "http://dl.tryhamster.dev/releases/v1/walgit.tar.gz",
             "https://github.com/gethamster/system/releases/download/--repo=x/walgit.tar.gz",
             "https://github.com/gethamster/system/releases/download/v1/",
         ] {

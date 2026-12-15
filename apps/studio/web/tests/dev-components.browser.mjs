@@ -1177,12 +1177,11 @@ try {
     await frame.locator(`${state.result ? 'body[data-status="ready"] ' : ''}#root > *`).first().waitFor();
     if (state.result) assert.ok((await frame.locator('#root').innerText()).trim(), `${captions[index]} renders its card`);
   }
-  // Rows under a standing's section carry no pill repeating it; a search's ungrouped rows keep theirs.
+  // Rows under a standing's section carry no pill repeating it.
   const stateFrame = caption => page.frameLocator('.mcp-index-states iframe').nth(captions.indexOf(caption));
   const grouped = stateFrame('Decisions · You may decide');
   assert.ok(await grouped.locator('.mcp-apps-section .mcp-apps-rows > *').count() > 0, 'the decisions card groups its rows');
   assert.equal(await grouped.locator('.mcp-apps-section .status-pill').count(), 0, 'grouped rows repeat no section name');
-  assert.ok(await stateFrame('Find decisions · Results').locator('.status-pill').count() > 0, 'search rows keep their standing pill');
   console.log('PASS: the MCP canvas shows the bots, the vocabulary and every card state');
 
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Brand', exact: true }).click();

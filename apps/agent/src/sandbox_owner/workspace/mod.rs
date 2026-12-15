@@ -11,31 +11,20 @@ use super::*;
 /// Workspace agent ports count up from this far above the first port.
 pub(super) const WORKSPACE_PORT_OFFSET: u16 = 40;
 
-/// How long a team workspace must be quiet, to Studio or in its own relayed calls,
+/// How long a team workspace must be quiet in its own relayed calls,
 /// before the owner moves it to a newly installed agent (see
 /// `Owner::upgrade_quiet_workspace`). A Chief turn
 /// refreshes activity with each callback; this outlasts a long model step between them.
 pub(super) const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
 
 /// How long a team workspace has been quiet, for moving it to a newly installed agent
-/// or workspace image: the longer of Studio's quiet clock and the time since its agent
-/// last called through this owner. Studio's clock also counts people reading
+/// or workspace image. The agent's clock takes precedence over Studio's: it tracks
+/// calls in flight and restarts when they finish. Studio's clock also counts people reading
 /// conversations in Studio, so a team that keeps Chief open never looks quiet to Studio
-/// alone; the agent's own calls show whether a Chief turn runs. None of either while a
-/// relayed call is in progress counts as busy for the agent's part.
-pub(super) fn workspace_quiet(studio_quiet: Option<i64>, agent_quiet: Option<u64>) -> Option<i64> {
-    let agent_quiet = agent_quiet.map(|quiet| i64::try_from(quiet).unwrap_or(i64::MAX));
-    match (studio_quiet, agent_quiet) {
-        (Some(studio), Some(agent)) => Some(studio.max(agent)),
-        (studio, agent) => studio.or(agent),
-    }
+/// alone. Without a relay clock, wait until the owner has observed the agent.
+pub(super) fn workspace_quiet(agent_quiet: Option<u64>) -> Option<i64> {
+    agent_quiet.map(|quiet| i64::try_from(quiet).unwrap_or(i64::MAX))
 }
-
-/// The longest a serving team workspace stays on an agent that is no longer the
-/// installed one when it is never quiet: the limit a workspace behind the installed
-/// image has (`workspace_image.rs`), so one clock bounds how far a workspace in constant
-/// use lags a release. Ending it then interrupts the turn in progress.
-pub(super) const AGENT_UPGRADE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A team workspace belongs to its project; System itself places it.
 pub(super) fn workspace_authority(
@@ -172,13 +161,15 @@ impl Owner {
                 }
             }
         }
-        let generation = work["generation"].as_i64().context("generation")? + 1;
+        let previous = work["generation"].as_i64().context("generation")?;
+        let generation = previous + 1;
         // A workspace that starts a generation behind the installed image is replaced
         // at this start (`workspace_image.rs`).
         let behind = self.workspace_image_behind(&key);
         let prior = self.store.records.get(&key).cloned();
         let mut allow_wake = true;
         let mut running = false;
+        let mut failed = false;
         if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_some()) {
             let presence = if record.pending_deletion.is_some() {
                 Presence::Deleting
@@ -190,6 +181,7 @@ impl Owner {
                 presence::classify(record.sandbox_id.as_deref(), Ok(lookup))
             };
             running = matches!(presence, Presence::Ready);
+            failed = matches!(presence, Presence::Failed(_));
             match presence {
                 Presence::Unschedulable => {
                     return Err(backoff::no_capacity("OpenShell placement returned"));
@@ -223,17 +215,18 @@ impl Owner {
         // A workspace behind its image is copied at this start only from a running
         // sandbox whose files fit one copy; otherwise it boots in place on its image,
         // so a copy that would fail never takes it down (Foundry, 1 Dec 2026).
-        let replace_image = allow_wake
+        // Studio revoked the ended generation's route. Only a copy for that
+        // generation can replace a fresh sync here.
+        if allow_wake
             && behind
             && running
-            && match prior.as_ref() {
-                Some(record) => self.image_copy_fits(&key, record).await,
-                None => false,
-            }
-            && self.transcripts_copied_at_start(&key).await;
-        if replace_image
             && let Some(revision) = self.config.workspace_image_revision.clone()
             && let Some(record) = prior.as_ref()
+            && match self.prepare_image_copy(&key, record, previous).await {
+                image::ImageCopy::Ready => true,
+                image::ImageCopy::Waiting => return Ok(()),
+                image::ImageCopy::Held => false,
+            }
         {
             // The move's own request identity lets its names wrap within the bound.
             let identity = uuid::Uuid::new_v4().to_string();
@@ -251,6 +244,8 @@ impl Owner {
                 Some(&identity),
             )?;
             self.store.update(&key, |r| Record {
+                image_transcripts_generation: None,
+                image_transcript_retry: None,
                 promotion: Some(state::Promotion {
                     target_name,
                     target_id: None,
@@ -272,12 +267,16 @@ impl Owner {
             })?;
             return self.promote(work).await;
         }
-        if allow_wake && !replace_image && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
+        if allow_wake && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts: a stopped sandbox starts, a
             // running one reboots so its entry consumes the next boot. Repeated
-            // losses replace it; drafts restore from checkpoints.
-            let mode = self.in_place(&key, running);
+            // losses alone do not prove its durable sandbox is lost. Replacement
+            // also requires a provider-confirmed failure.
+            let mode = match self.in_place(&key, running) {
+                InPlace::Replace if !failed => InPlace::Reboot,
+                mode => mode,
+            };
             let action = match mode {
                 InPlace::Replace => None,
                 InPlace::Reboot => Some(workspace::lifecycle::Action::Reboot),
@@ -290,11 +289,10 @@ impl Owner {
         self.create_workspace(work, prior, generation).await
     }
 
-    /// A source that did not start in `SOURCE_NOT_READY_LIMIT` move attempts in a row
-    /// is not restarted in place again: its losses are counted as enough to replace it
-    /// (`InPlace::Replace`), so this start creates a successor on the installed image
-    /// that restores from its checkpoints (hosted p55f, 1 Dec 2026: the source stayed in
-    /// Error after its provider's repair window expired).
+    /// A source that did not start in `SOURCE_NOT_READY_LIMIT` move attempts has
+    /// enough counted losses to replace it if the provider still confirms it failed.
+    /// A source that recovered keeps its sandbox (hosted p55f, 1 Dec 2026: the source
+    /// stayed in Error after its provider's repair window expired).
     fn replace_unready_source(&mut self, key: &str, record: &Record) {
         let unready = record
             .promotion
@@ -306,28 +304,6 @@ impl Owner {
             self.store
                 .record(json!({"event": "workspace_source_replaced",
                 "subject": key, "sandboxName": record.name}));
-        }
-    }
-
-    /// Whether a lost workspace's transcripts were copied into Studio before it is
-    /// replaced for its image. What could not be copied is recorded, and the
-    /// workspace boots in place instead: the replacement follows when it next serves
-    /// quiet, after its transcripts are copied (`replace_workspace_image`).
-    async fn transcripts_copied_at_start(&mut self, key: &str) -> bool {
-        match self.copy_transcripts(key).await {
-            Ok(()) => true,
-            Err(error) => {
-                let error = format!("{error:#}").chars().take(400).collect::<String>();
-                tracing::warn!(
-                    subject = key,
-                    error,
-                    "workspace boots in place: its transcripts were not copied before an image update"
-                );
-                self.store
-                    .record(json!({"event": "workspace_transcripts_unsynced",
-                    "subject": key, "error": error}));
-                false
-            }
         }
     }
 
@@ -347,7 +323,7 @@ impl Owner {
             "error": format!("{error:#}").chars().take(200).collect::<String>()}),
         );
         match presence {
-            Presence::Missing(_) | Presence::Failed(_) | Presence::Unschedulable => Ok(()),
+            Presence::Missing(_) | Presence::Failed(_) => Ok(()),
             other => {
                 Err(error.context(format!("in-place recovery unsettled ({other:?}); retrying")))
             }
@@ -387,21 +363,18 @@ impl Owner {
         self.begin_workspace_step(work, workspace::lifecycle::Action::Wake)
     }
 
-    /// [`workspace_quiet`] for the workspace `key` that Studio describes in `env`.
-    pub(super) fn quiet(&self, key: &str, env: &Value) -> Option<i64> {
+    /// The quiet clock observed by this workspace's relays.
+    pub(super) fn quiet(&self, key: &str) -> Option<i64> {
         workspace_quiet(
-            env["quietSeconds"].as_i64(),
             self.activity
                 .get(key)
                 .and_then(|activity| activity.quiet_seconds()),
         )
     }
 
-    /// A running team workspace moves to a newly installed agent once Studio has seen
-    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), or its agent
-    /// has made no call through this owner for as long (`workspace_quiet`), so the
-    /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
-    /// it is never quiet. Its generation ends uncounted; the in-place reboot that
+    /// A running team workspace moves to a newly installed agent once its agent has
+    /// made no call through this owner for [`AGENT_UPGRADE_QUIET`]. An in-flight call
+    /// always defers the upgrade. Its generation ends uncounted; the in-place reboot that
     /// follows keeps its files, starts the installed agent and takes the current
     /// execution grant. Threads keep their agent until their next start: they are
     /// short and stop when settled. A generation with no recorded agent digest runs an
@@ -462,9 +435,9 @@ impl Owner {
             .get(key)
             .and_then(|activity| activity.quiet_seconds());
         let quiet = self
-            .quiet(key, env)
+            .quiet(key)
             .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
-        if !quiet && behind < AGENT_UPGRADE_LIMIT.as_secs() {
+        if !quiet {
             return false;
         }
         self.store
@@ -472,11 +445,7 @@ impl Owner {
             "generation": generation, "from": record.agent_digest, "to": installed,
             "quietSeconds": env["quietSeconds"], "agentQuietSeconds": agent_quiet,
             "behindSeconds": behind}));
-        let reason = if quiet {
-            "installed agent changed while the workspace was quiet"
-        } else {
-            "installed agent changed and the workspace was not quiet for 24 hours"
-        };
+        let reason = "installed agent changed while the workspace was quiet";
         self.lose(key, &record, generation, reason, Loss::Uncounted)
             .await;
         true
@@ -729,6 +698,8 @@ impl Owner {
             system_principal: Some(principal),
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
+            image_transcripts_generation: None,
+            image_transcript_retry: None,
             binding_id: Some(binding.binding_id.clone()),
             execution_sha256: Some(grant.sha256.clone()),
             execution_scope_sha256: Some(grant.scope_sha256),
@@ -755,11 +726,8 @@ mod upgrade_quiet_tests {
     /// a minute for 18 hours while its agent sat idle for hours at a time.
     #[test]
     fn an_idle_agent_is_quiet_even_while_people_read_its_conversations() {
-        assert_eq!(workspace_quiet(Some(5), Some(400)), Some(400));
-        assert_eq!(workspace_quiet(Some(400), Some(5)), Some(400));
-        // A relayed call in progress leaves Studio's clock to decide, as before.
-        assert_eq!(workspace_quiet(Some(5), None), Some(5));
-        assert_eq!(workspace_quiet(None, Some(30)), Some(30));
-        assert_eq!(workspace_quiet(None, None), None);
+        assert_eq!(workspace_quiet(Some(400)), Some(400));
+        assert_eq!(workspace_quiet(Some(5)), Some(5));
+        assert_eq!(workspace_quiet(None), None);
     }
 }

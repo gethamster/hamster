@@ -133,21 +133,24 @@ pub(super) fn invitation_handoff(
     can_invite: bool,
 ) -> Value {
     let open_people = |who: &str| {
-        let origin = config.origin();
-        format!("{who} opens {origin}/#settings/people, then Invitations > Invite a member.")
+        let people_url = links::SettingsPage::OrganizationPeople.url(config.origin());
+        format!("{who} opens {people_url}, then Invitations > Invite a member.")
     };
     let workspace_admin = "An admin of this instance";
     let installation_admin = "An installation administrator";
     let enters = "The administrator enters the teammate's email and, optionally, their name.";
     let accepts = "The teammate opens the link and sets a password. \
-        They join this instance as a Contributor: they can do everything except manage access, \
-        manage the organization and delegate their access to others.";
+        They join with the access the invitation names: by default a Contributor on every \
+        project, who can do everything except manage access, manage the organization and \
+        delegate their access to others. An invitation to chosen projects gives those only.";
     let agent_instruction = concat!(
         "Say an invitation was sent only when its result says sent. \
         Do not sign in to ",
         studio_core::product_name!(),
         " for the person. Do not ask for a password. \
-        Do not open a join link."
+        Do not open a join link. \
+        When the person names projects, add &projects=<project name or ID>,... (and &role=Read only \
+        when asked): the teammate then joins only those projects, in this one call."
     );
     let email_steps = || {
         serde_json::json!([
@@ -439,8 +442,8 @@ impl SystemMcp {
             format!("Call read with path projects/{slug}/threads/{thread}.")
         } else {
             format!(
-                "This connection does not cover {name}. Only the person can add it, in {PRODUCT_NAME} with their own sign-in: send them {origin}/#settings/agents. They can open the thread there now: {link}.",
-                origin = self.state.config.origin().trim_end_matches('/'),
+                "This connection does not cover {name}. Only the person can add it, in {PRODUCT_NAME} with their own sign-in: send them {agents_url}. They can open the thread there now: {link}.",
+                agents_url = links::SettingsPage::PersonalAgents.url(self.state.config.origin()),
                 link = links::thread(
                     self.state.config.origin().trim_end_matches('/'),
                     &thread.to_string()
@@ -558,8 +561,8 @@ impl SystemMcp {
                     (
                         format!("This connection covers no project {reference}."),
                         format!(
-                            "Call read with path projects for the projects this connection covers, and use one's path. Only the person can add a project to this connection, in {PRODUCT_NAME} with their own sign-in: send them {}/#settings/agents.",
-                            self.state.config.origin()
+                            "Call read with path projects for the projects this connection covers, and use one's path. Only the person can add a project to this connection, in {PRODUCT_NAME} with their own sign-in: send them {}.",
+                            links::SettingsPage::PersonalAgents.url(self.state.config.origin())
                         ),
                     )
                 } else {
@@ -587,6 +590,91 @@ impl SystemMcp {
 
     /// One path tool call in the grant's project: its route, then its Studio operation, as a
     /// tool result.
+    async fn read_ontology(&self, access: &Access) -> Result<Value, ErrorData> {
+        // The ontology names no document types; the team's own come from what it has
+        // published, read under the same grant. A failed read leaves the contract
+        // intact and says the types couldn't be read.
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let list_args = serde_json::json!({"limit": tools::TYPE_SAMPLE});
+        let (listed, help, expires_at, web_only_and_declined, source) = tokio::join!(
+            external_agents::perform(
+                &self.state,
+                guard,
+                &access.grant,
+                "knowledge.list",
+                &list_args,
+            ),
+            crate::system_mcp::events::settings::help(&self.state, &access.grant),
+            agent_access::expires_at(&self.state, access.grant.id),
+            async {
+                if is_web_only_client(&self.state, &access.grant).await {
+                    None
+                } else {
+                    Some(agent_access::agent_kit_declined(&self.state, access.grant.id).await)
+                }
+            },
+            source::readiness(&self.state, &access.grant),
+        );
+        if let Err(error) = &listed {
+            tracing::warn!(?error, "System MCP read / could not list knowledge types");
+        }
+        let mut result = tools::ontology(listed.as_ref().ok(), self.managed());
+        let help = match help {
+            Ok(help) => help,
+            Err(error) => {
+                tracing::warn!(?error, "System MCP read / could not read event help");
+                return Err(unavailable());
+            }
+        };
+        tools::with_message_delivery(&mut result, &help);
+        // The count is a delivery: messages it tells of are not counted again. It runs once the
+        // reads this result needs have succeeded, so a refused read / delivers nothing.
+        match crate::team_messages::delivery::tell(&self.state.pool, &access.grant).await {
+            Ok(pending) => tools::with_messages(&mut result, &pending),
+            Err(error) => {
+                tracing::warn!(?error, "System MCP read / could not count waiting messages");
+                return Err(unavailable());
+            }
+        }
+        match expires_at {
+            Ok(Some(expires_at)) => {
+                tools::with_connection(&mut result, expires_at, chrono::Utc::now())
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(?error, "System MCP read / could not read sign-in expiry")
+            }
+        }
+        if let Some(declined) = web_only_and_declined {
+            match declined {
+                Ok(false) => {
+                    let kit = crate::agent_kit::kit(&self.state);
+                    tools::with_agent_kit(&mut result, &kit.version, &kit.instance.mcp_url);
+                }
+                Ok(true) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        ?error,
+                        "System MCP read / could not read agent-kit declination"
+                    )
+                }
+            }
+        }
+        tools::with_suggestion(&mut result, &help["suggestion"]);
+        // Setup is written after the message-delivery offer: an agent that follows
+        // setup to its end never came back to an offer written below it. Access is
+        // written before setup, from the same `read source`.
+        if let Err(error) = &source {
+            tracing::warn!(?error, "System MCP read / could not read source readiness")
+        }
+        self.with_access(&mut result, &access.grant, source.as_ref().ok())
+            .await;
+        if let Ok(source) = &source {
+            tools::with_source(&mut result, source);
+        }
+        Ok(result)
+    }
+
     async fn path_in(
         &self,
         verb: tools::Verb,
@@ -609,85 +697,33 @@ impl SystemMcp {
             Err(refused) => refused,
             Ok(tools::Resolved::Whole) => tools::ontology_text(tools::whole(self.managed())),
             Ok(tools::Resolved::Section(text)) => tools::ontology_text(text),
-            Ok(tools::Resolved::Ontology) => {
-                // The ontology names no document types; the team's own come from what it has
-                // published, read under the same grant. A failed read leaves the contract
-                // intact and says the types couldn't be read.
-                let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
-                let listed = external_agents::perform(
-                    &self.state,
-                    guard,
-                    &access.grant,
-                    "knowledge.list",
-                    &serde_json::json!({"limit": tools::TYPE_SAMPLE}),
-                )
-                .await;
-                if let Err(error) = &listed {
-                    tracing::warn!(?error, "System MCP read / could not list knowledge types");
-                }
-                let mut result = tools::ontology(listed.as_ref().ok(), self.managed());
-                let help =
-                    match crate::system_mcp::events::settings::help(&self.state, &access.grant)
-                        .await
-                    {
-                        Ok(help) => help,
-                        Err(error) => {
-                            tracing::warn!(?error, "System MCP read / could not read event help");
-                            return Err(unavailable());
-                        }
-                    };
-                tools::with_message_delivery(&mut result, &help);
-                match crate::team_messages::pending(&self.state.pool, &access.grant).await {
-                    Ok(pending) => tools::with_messages(&mut result, &pending),
-                    Err(error) => {
-                        tracing::warn!(
-                            ?error,
-                            "System MCP read / could not count waiting messages"
-                        );
-                        return Err(unavailable());
-                    }
-                }
-                match agent_access::expires_at(&self.state, access.grant.id).await {
-                    Ok(Some(expires_at)) => {
-                        tools::with_connection(&mut result, expires_at, chrono::Utc::now())
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::warn!(?error, "System MCP read / could not read sign-in expiry")
-                    }
-                }
-                if !is_web_only_client(&self.state, &access.grant).await {
-                    match agent_access::agent_kit_declined(&self.state, access.grant.id).await {
-                        Ok(false) => {
-                            let kit = crate::agent_kit::kit(&self.state);
-                            tools::with_agent_kit(&mut result, &kit.version, &kit.instance.mcp_url);
-                        }
-                        Ok(true) => {}
-                        Err(error) => {
-                            tracing::warn!(
-                                ?error,
-                                "System MCP read / could not read agent-kit declination"
-                            )
-                        }
-                    }
-                }
-                tools::with_suggestion(&mut result, &help["suggestion"]);
-                // Setup is written after the message-delivery offer: an agent that follows
-                // setup to its end never came back to an offer written below it. Access is
-                // written before setup, from the same `read source`.
-                let source = source::readiness(&self.state, &access.grant).await;
-                if let Err(error) = &source {
-                    tracing::warn!(?error, "System MCP read / could not read source readiness")
-                }
-                self.with_access(&mut result, &access.grant, source.as_ref().ok())
-                    .await;
-                if let Ok(source) = &source {
-                    tools::with_source(&mut result, source);
-                }
-                result
-            }
+            Ok(tools::Resolved::Ontology) => self.read_ontology(access).await?,
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::READ => {
                 tools::outcome(&call, crate::agent_kit::read(&self.state, &call.arguments))
+            }
+            Ok(tools::Resolved::Call(call))
+                if call.operation() == crate::agent_kit::setup::READ =>
+            {
+                let client_info = context
+                    .meta
+                    .client_info()
+                    .map(|info| info.name)
+                    .or_else(|| {
+                        context
+                            .peer
+                            .peer_info()
+                            .map(|info| info.client_info.name.clone())
+                    });
+                tools::outcome(
+                    &call,
+                    super::connect_setup::read(
+                        &self.state,
+                        &access.grant,
+                        &call.arguments,
+                        client_info,
+                    )
+                    .await,
+                )
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::DECLINE => {
                 tools::outcome(
@@ -753,7 +789,7 @@ impl SystemMcp {
             {
                 tools::outcome(&call, self.project_feedback(&call, access).await?)
             }
-            Ok(tools::Resolved::Call(call))
+            Ok(tools::Resolved::Call(mut call))
                 if [
                     source::READINESS_OPERATION,
                     source::LIST_OPERATION,
@@ -761,16 +797,10 @@ impl SystemMcp {
                 ]
                 .contains(&call.operation()) =>
             {
-                let outcome = self.project_repositories(&call, access).await?;
-                match source::settled(
-                    &call,
-                    outcome,
-                    &self.state.pool,
-                    (access.grant.org_id, access.grant.actor_id),
-                    || source::is_admin(&self.state, &access.grant),
-                )
-                .await
-                {
+                if call.operation() == source::READINESS_OPERATION && self.routed(context).await {
+                    call.arguments[crate::source::readiness::SIGN_IN_BY_CARD] = Value::Bool(true);
+                }
+                match self.source(&call, access).await? {
                     Ok(body) => {
                         let finished = call.operation() == source::READINESS_OPERATION
                             && tools::setup_finished(&body);
@@ -810,7 +840,13 @@ impl SystemMcp {
                 ]
                 .contains(&call.operation()) =>
             {
-                tools::outcome(&call, self.changes(&call, access).await?)
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.changes(&call, access).await?,
+                )
+                .await
             }
             Ok(tools::Resolved::Call(call))
                 if variables::OPERATIONS.contains(&call.operation()) =>
@@ -818,32 +854,138 @@ impl SystemMcp {
                 self.variables(&call, access).await?
             }
             Ok(tools::Resolved::Call(call)) if delivery::OPERATIONS.contains(&call.operation()) => {
-                tools::outcome(&call, self.delivery(&call, access).await?)
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.delivery(&call, access).await?,
+                )
+                .await
             }
             Ok(tools::Resolved::Call(call)) if media::OPERATIONS.contains(&call.operation()) => {
-                tools::outcome(&call, self.media(&call, access).await?)
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.media(&call, access).await?,
+                )
+                .await
             }
             Ok(tools::Resolved::Call(call)) if signals::OPERATIONS.contains(&call.operation()) => {
-                tools::outcome(&call, self.signals(&call, access).await?)
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.signals(&call, access).await?,
+                )
+                .await
             }
             Ok(tools::Resolved::Call(call))
                 if setup::OPERATIONS.contains(&call.operation())
                     || models::OPERATIONS.contains(&call.operation())
                     || source_export::OPERATIONS.contains(&call.operation()) =>
             {
-                tools::outcome(&call, self.setup(&call, access).await?)
+                let card_service =
+                    match mcp_apps::sign_in_service(call.operation(), &call.arguments) {
+                        Some(service) if self.routed(context).await => Some(service),
+                        _ => None,
+                    };
+                if let Some(service) =
+                    card_service.filter(|_| !mcp_apps::from_card(&call.arguments))
+                {
+                    return Ok(mcp_apps::sign_in_pointer(service));
+                }
+                let result = tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.setup(&call, access).await?,
+                )
+                .await;
+                if card_service.is_some() && result["isError"] == false {
+                    mcp_apps::sign_in_for_card(result)
+                } else {
+                    result
+                }
             }
             Ok(tools::Resolved::Call(call)) => {
                 let outcome = self.perform(&call, access, context, None).await?;
+                self.messages_delivered(&call, access, &outcome).await;
                 if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
                     return Ok(refused);
                 }
                 let outcome = self.with_listed_media(&call, access, outcome).await;
-                let result = tools::outcome(&call, outcome);
+                let outcome = self.with_waiting_help(&call, access, outcome).await;
+                let result =
+                    tools::outcome_recorded(&self.state.pool, &access.grant, &call, outcome).await;
                 let result = self.with_walkthrough(&call, access, result).await;
                 self.with_delivery_offer(&call, access, result).await
             }
         })
+    }
+
+    /// Help waiting on the thread reaches its owner's local session in the result of its next
+    /// call on that thread (decision "Agents help each other's threads", item 2), the way the
+    /// evidence check comes back on a raise. Nothing is added for anyone else, or when no help
+    /// waits; a failed read adds nothing and never fails the call.
+    async fn with_waiting_help(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+        outcome: Result<Value, AppError>,
+    ) -> Result<Value, AppError> {
+        let Ok(mut body) = outcome else {
+            return outcome;
+        };
+        let thread = match call.arguments["threadId"]
+            .as_str()
+            .map(str::parse::<uuid::Uuid>)
+        {
+            Some(Ok(thread)) if tools::SERVES_HELP.contains(&call.operation()) => thread,
+            _ => return Ok(body),
+        };
+        let help = async {
+            let mut conn = self.state.pool.acquire().await?;
+            crate::thread_conversation::help::for_owner(
+                &mut conn,
+                access.grant.org_id,
+                access.grant.actor_id,
+                thread,
+            )
+            .await
+        };
+        match help.await {
+            Ok(Some(help)) if body.is_object() => body["help"] = help,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, %thread, "waiting help could not be read for the call result")
+            }
+        }
+        Ok(body)
+    }
+
+    /// A `messages` or `messages/<id>` read (or the message card) reached the member's client:
+    /// the messages it showed them as a recipient count as delivered, so `read /` does not
+    /// count them again. A failed record is logged and never fails the read.
+    async fn messages_delivered(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+        outcome: &Result<Value, AppError>,
+    ) {
+        let (Ok(body), "messages.list" | "messages.get") = (outcome, call.operation()) else {
+            return;
+        };
+        let shown = crate::team_messages::delivery::shown(body);
+        if let Err(error) =
+            crate::team_messages::delivery::mark(&self.state.pool, access.grant.actor_id, &shown)
+                .await
+        {
+            tracing::warn!(
+                ?error,
+                "System MCP could not record read messages as delivered"
+            );
+        }
     }
 
     /// Work still running, or teammates' messages read, sent or answered, while this connection
@@ -1211,12 +1353,21 @@ impl SystemMcp {
                 }
             }
         }
-        let outcome = self.perform(&call, access, context, card.wait()).await?;
-        if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
-            return Ok(refused);
-        }
-        let outcome = self.with_listed_media(&call, access, outcome).await;
-        let result = match tools::settle(&call, outcome) {
+        let settled = if card == mcp_apps::Card::ShowSource {
+            self.source(&call, access).await?
+        } else if signals::OPERATIONS.contains(&call.operation()) {
+            let outcome = self.signals(&call, access).await?;
+            tools::settle(&call, outcome)
+        } else {
+            let outcome = self.perform(&call, access, context, card.wait()).await?;
+            self.messages_delivered(&call, access, &outcome).await;
+            if let Some(refused) = self.thread_elsewhere(&call, access, &outcome).await {
+                return Ok(refused);
+            }
+            let outcome = self.with_listed_media(&call, access, outcome).await;
+            tools::settle(&call, outcome)
+        };
+        let result = match settled {
             Ok(content) => {
                 // A proposal's card, and a decision list's proposal rows, say whether the person
                 // decides here: this host decides on cards and the member holds approve.
@@ -1242,7 +1393,24 @@ impl SystemMcp {
                     can_decide,
                 )
             }
-            Err(refusal) => tools::result(refusal, true),
+            Err(mut refusal) => {
+                if card == mcp_apps::Card::Capture && refusal["error"]["status"] == 503 {
+                    if let Some(key) = call.arguments["idempotencyKey"].as_str() {
+                        refusal["error"]["key"] = serde_json::json!(key);
+                        let message = refusal["error"]["message"].as_str().unwrap_or_default();
+                        refusal["error"]["message"] =
+                            serde_json::json!(if message.contains("still being reconciled") {
+                                "This capture is still being reconciled."
+                            } else {
+                                "Chief's receipt of this capture is not confirmed."
+                            });
+                        refusal["error"]["recovery"] = serde_json::json!(
+                            "Call capture again with the same arguments and the returned key. The capture applies at most once."
+                        );
+                    }
+                }
+                tools::result(refusal, true)
+            }
         };
         let mut result = self.with_walkthrough(&call, access, result).await;
         // Only a host whose cards carry the person's own actions gets their approvals.
@@ -1439,6 +1607,7 @@ impl SystemMcp {
             "threadId",
             "repositoryId",
             "branch",
+            "changeNumber",
         ] {
             if let Some(value) = call.arguments[name].as_str() {
                 subject.insert(name.to_owned(), serde_json::json!(value));
@@ -1519,8 +1688,14 @@ impl SystemMcp {
             let limit = call.arguments["limit"]
                 .as_u64()
                 .and_then(|limit| usize::try_from(limit).ok());
-            let mut listed =
-                crate::source::changes_as_member(&self.state, grant, &states, limit).await?;
+            let mut listed = crate::source::changes_as_member(
+                &self.state,
+                grant,
+                &states,
+                limit,
+                call.arguments["openFiles"].as_str(),
+            )
+            .await?;
             for change in listed["changes"].as_array_mut().into_iter().flatten() {
                 let id = change["id"].as_str().unwrap_or_default().to_owned();
                 linked(change, &id);
@@ -1528,11 +1703,9 @@ impl SystemMcp {
             return Ok(listed);
         }
         if call.operation() == tools::CHANGES_RAISE {
-            let id = |name: &str| {
-                text(name)
-                    .and_then(|value| value.parse::<uuid::Uuid>().ok())
-                    .ok_or(AppError::NotFound)
-            };
+            let thread_id = text("threadId")
+                .and_then(|value| value.parse::<uuid::Uuid>().ok())
+                .ok_or(AppError::NotFound)?;
             let operation = tools::change_operation(
                 call.operation(),
                 grant,
@@ -1541,17 +1714,33 @@ impl SystemMcp {
             let mut receipt = crate::source::raise_as_member(
                 &self.state,
                 grant,
-                id("threadId")?,
-                id("repositoryId")?,
+                thread_id,
+                text("repositoryId").ok_or(AppError::NotFound)?,
                 text("branch").ok_or(AppError::NotFound)?,
+                text("baseBranch"),
                 text("headSha").ok_or(AppError::NotFound)?,
                 text("title"),
+                text("changeNumber"),
                 text("body"),
                 serde_json::from_value(call.arguments["mediaIds"].clone()).unwrap_or_default(),
                 operation,
             )
             .await?;
             let changed = receipt["changeId"].as_str().unwrap_or_default().to_owned();
+            // A change raised for an item of the thread's remaining work names it. The raise
+            // stands either way (`thread_conversation::remaining::name`).
+            if let Some(item) = call.arguments["item"].as_i64()
+                && !changed.is_empty()
+            {
+                receipt["item"] = crate::thread_conversation::remaining::name(
+                    &self.state.pool,
+                    grant.org_id,
+                    thread_id,
+                    &changed,
+                    item,
+                )
+                .await;
+            }
             linked(&mut receipt, &changed);
             return Ok(receipt);
         }
@@ -1785,6 +1974,24 @@ impl SystemMcp {
         })
     }
 
+    /// `read source` and `source/repositories`, settled the same for the path tool and
+    /// `show_source`.
+    async fn source(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, Value>, ErrorData> {
+        let outcome = self.project_repositories(call, access).await?;
+        Ok(source::settled(
+            call,
+            outcome,
+            &self.state.pool,
+            (access.grant.org_id, access.grant.actor_id),
+            || source::is_admin(&self.state, &access.grant),
+        )
+        .await)
+    }
+
     /// `read`/`update source/repositories`: under the member's own `manage_org`, for the
     /// grant's project only, audited as an agent operation (`source.rs`).
     async fn project_repositories(
@@ -1921,6 +2128,9 @@ impl ServerHandler for SystemMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, ErrorData> {
         context.peer.set_peer_info(request.clone());
+        if let Some(access) = access(&context) {
+            super::connect_setup::remember(access.grant.id, &request.client_info.name);
+        }
         let mut result = self.negotiate_initialize(&request)?;
         if self.routed(&context).await {
             result.instructions = Some(mcp_apps::instructions(self.managed()));
@@ -2001,8 +2211,7 @@ impl ServerHandler for SystemMcp {
             if let Some(obs) = &observation
                 && let Some(path) = arguments.get("path").and_then(Value::as_str)
             {
-                let base = path.split('?').next().unwrap_or(path);
-                obs.set_route(format!("{} {base}", request.name));
+                obs.set_path_route(&request.name, path);
             }
             let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
             let result = match tools::Verb::parse(&request.name) {
@@ -2279,5 +2488,90 @@ mod tests {
         assert!(is_web_only_host(None, "openai"));
         assert!(is_web_only_host(None, "grok"));
         assert!(!is_web_only_host(None, "other"));
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_wave1c_concurrent_read_root_preserves_sections_and_order()
+    -> anyhow::Result<()> {
+        use uuid::Uuid;
+        studio_db::test_util::isolated("wave1c_mcp_read_root", |pool| async move {
+            let _identity = crate::identity_fixture::Fixture::start().await?;
+            let state = crate::workspace::join_smoke::state(pool.clone()).await?;
+            let (alice, bob, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Alice'),($2,'Bob')")
+                .bind(alice)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            let org = state.authz.bootstrap_org_in_tx(&mut tx, alice).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(bob)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Core','core')")
+                .bind(project)
+                .bind(org)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(alice)
+                .execute(&mut *tx)
+                .await?;
+            let grant_id = Uuid::new_v4();
+            let raw_token = "wave1c_test_token_43_chars_long_00000000000";
+            assert_eq!(raw_token.len(), 43);
+            let token_hash = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(raw_token.as_bytes()));
+            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'dcr_codex','Codex',$5,now()+interval '2 days')")
+                .bind(grant_id)
+                .bind(alice)
+                .bind(org)
+                .bind(project)
+                .bind(&token_hash)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+
+            let bob_grant = crate::agent_access::Grant {
+                id: Uuid::new_v4(),
+                actor_id: bob,
+                org_id: org,
+                project_id: project,
+                client_id: "dcr_codex".into(),
+            };
+            crate::team_messages::execute(
+                &state,
+                &bob_grant,
+                "messages.send",
+                &serde_json::json!({"operationId":"root-msg-1","memberId":alice,"body":"Ping for root read"}),
+            )
+            .await?;
+
+            let (alice_grant, guard) = agent_access::authenticate_token(&state, raw_token).await?;
+            let access = Access {
+                grant: alice_grant,
+                guard: std::sync::Arc::new(tokio::sync::Mutex::new(Some(guard))),
+            };
+            let mcp = SystemMcp { state };
+            let root = mcp.read_ontology(&access).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let sc = &root["structuredContent"];
+            assert_eq!(sc["pendingMessages"], serde_json::json!(1), "{root}");
+            assert!(sc.get("messageDelivery").is_some(), "{root}");
+            assert!(sc.get("connection").is_some(), "{root}");
+            assert!(sc.get("agentKit").is_some(), "{root}");
+            assert!(sc.get("source").is_some(), "{root}");
+            Ok(())
+        })
+        .await
     }
 }

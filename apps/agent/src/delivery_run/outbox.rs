@@ -1,6 +1,6 @@
 //! The coding session's outbox (accepted decision "A delivery sandbox reports on its thread
 //! first-hand"). The session writes what goes on the thread, one JSON file per item, into
-//! `/sandbox/.coding/outbox/`: a progress comment, a lesson or a decision proposal. It holds no
+//! `/sandbox/.coding/outbox/`: a progress comment, working screenshot, lesson or proposal. It holds no
 //! Hamster credential. Each time `delivery_run` wakes while the session works, and once more
 //! when a turn ends, this checks each item's shape and sends it through the sandbox's own thread
 //! grant, with no model call.
@@ -34,16 +34,39 @@ pub(crate) struct Item {
     pub text: String,
 }
 
+/// Structured triggers a delivery sandbox lesson can declare for just-in-time matching.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LessonTriggers {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    #[serde(default)]
+    pub commands: Vec<String>,
+}
+
 /// What a file asks for, once its shape is right.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum Written {
     Comment {
         body: String,
+        #[serde(default)]
+        milestone: bool,
+    },
+    Screenshot {
+        path: String,
+        caption: String,
+        repository: Option<std::path::PathBuf>,
     },
     Lesson {
         title: String,
         body: String,
+        #[serde(default, rename = "appliesTo")]
+        applies_to: Vec<String>,
+        #[serde(default)]
+        triggers: Option<LessonTriggers>,
     },
     Proposal {
         title: String,
@@ -141,7 +164,7 @@ pub(crate) fn plain(body: &str) -> Option<&'static str> {
 pub(crate) fn shape(text: &str) -> Result<Written, String> {
     let written: Written = serde_json::from_str(text).map_err(|error| {
         format!(
-            "It is not an outbox item as the guide describes (kind comment, lesson or proposal): {error}."
+            "It is not an outbox item as the guide describes (kind comment, screenshot, lesson or proposal): {error}."
         )
     })?;
     let one_line = |title: &str| {
@@ -149,7 +172,26 @@ pub(crate) fn shape(text: &str) -> Result<Written, String> {
         !title.is_empty() && !title.contains(['\n', '\r']) && title.chars().count() <= TITLE_CHARS
     };
     match &written {
-        Written::Comment { body } => {
+        Written::Screenshot {
+            path,
+            caption,
+            repository,
+        } => {
+            if repository
+                .as_ref()
+                .is_some_and(|repo| !repo.starts_with(super::REPOSITORIES))
+            {
+                return Err("Set repository to the checkout path under /sandbox/repos.".into());
+            }
+            if !std::path::Path::new(path).is_absolute()
+                || !one_line(caption)
+                || caption.trim().chars().count() > 180
+                || plain(caption).is_some()
+            {
+                return Err("Give the screenshot's absolute path and a plain caption of up to 180 characters.".into());
+            }
+        }
+        Written::Comment { body, .. } => {
             let body = body.trim();
             if body.is_empty() || body.chars().count() > COMMENT_CHARS {
                 return Err(format!(
@@ -162,7 +204,38 @@ pub(crate) fn shape(text: &str) -> Result<Written, String> {
                 ));
             }
         }
-        Written::Lesson { title, body } | Written::Proposal { title, body, .. } => {
+        Written::Lesson { title, body, .. } => {
+            if !one_line(title) {
+                return Err(format!(
+                    "The title is one line of at most {TITLE_CHARS} characters."
+                ));
+            }
+            let body = body.trim();
+            if body.is_empty() || body.chars().count() > BODY_CHARS || body.starts_with("---") {
+                return Err(format!(
+                    "The body is Markdown of at most {BODY_CHARS} characters, with no front matter: System writes it."
+                ));
+            }
+            let lower = format!("{title}\n{body}").to_ascii_lowercase();
+            for needle in ["/users/", "/home/", "/opt/homebrew/", "my laptop", "my mac"] {
+                if lower.contains(needle) {
+                    return Err(format!(
+                        "The lesson was not published: it names `{needle}`. Keep shared lessons team-wide and reproducible on any checkout."
+                    ));
+                }
+            }
+            let title_lower = title.trim().to_ascii_lowercase();
+            if title_lower.ends_with(": fixed")
+                || title_lower.ends_with("— fixed")
+                || title_lower.ends_with("(fixed)")
+            {
+                return Err(
+                    "The lesson was not published: its title describes a bug already fixed. Put bug-fix details on the change description instead."
+                        .into(),
+                );
+            }
+        }
+        Written::Proposal { title, body, .. } => {
             if !one_line(title) {
                 return Err(format!(
                     "The title is one line of at most {TITLE_CHARS} characters."
@@ -216,12 +289,39 @@ pub(crate) struct Pass {
 
 /// Sends what the outbox holds. `ending`: the round completes now, so a comment that still
 /// has to wait is superseded by the completion.
-pub(crate) async fn send<E: Effects>(effects: &E, progress: &mut Progress, ending: bool) -> Pass {
+pub(crate) async fn send<E: Effects>(
+    effects: &E,
+    progress: &mut Progress,
+    ending: bool,
+) -> anyhow::Result<Pass> {
     let mut pass = Pass::default();
     let mut items = effects.outbox();
     items.sort_by(|a, b| a.name.cmp(&b.name));
-    for item in items.into_iter().take(ITEMS) {
-        let written = match shape(&item.text) {
+    let mut batch: Vec<_> = items
+        .into_iter()
+        .take(ITEMS)
+        .map(|item| (shape(&item.text), item))
+        .collect();
+    // If both arrived during one wait, let the chosen milestone take the comment
+    // slot. Leave screenshots and knowledge in their original order.
+    if !progress.shared_milestone
+        && let Some(chosen) = batch.iter().position(|(entry, _)| {
+            matches!(
+                entry,
+                Ok(Written::Comment {
+                    milestone: true,
+                    ..
+                })
+            )
+        })
+        && let Some(first) = batch[..chosen]
+            .iter()
+            .position(|(entry, _)| matches!(entry, Ok(Written::Comment { .. })))
+    {
+        batch.swap(first, chosen);
+    }
+    for (entry, item) in batch {
+        let written = match entry {
             Ok(written) => written,
             Err(reason) => {
                 effects.outbox_move(&item.name, "returned", Some(&reason));
@@ -231,7 +331,42 @@ pub(crate) async fn send<E: Effects>(effects: &E, progress: &mut Progress, endin
         };
         let now = effects.now();
         let sent = match &written {
-            Written::Comment { body } => {
+            Written::Screenshot {
+                path,
+                caption,
+                repository,
+            } => {
+                if progress.working_image.is_some() {
+                    effects.outbox_move(&item.name, "superseded", None);
+                    continue;
+                }
+                let Some(bytes) = super::png(&effects.screenshots(), std::path::Path::new(path))
+                    .ok()
+                    .filter(|bytes| bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+                else {
+                    let reason = "Save a PNG of at most 1 MiB in the screenshots directory, then send the screenshot again.";
+                    effects.outbox_move(&item.name, "returned", Some(reason));
+                    pass.returned.push(format!("- {}: {reason}", item.name));
+                    continue;
+                };
+                let sent =
+                    super::media::working_image(effects, &progress.operation_id, bytes, caption)
+                        .await;
+                match sent {
+                    Ok(id) => {
+                        progress.working_image = Some(super::WorkingImage {
+                            id,
+                            repository: repository.clone(),
+                        });
+                        // Persist the association before retiring the only file that can replay it.
+                        effects.save(progress)?;
+                        Ok("sent")
+                    }
+                    Err(error) if not_offered(&error) => Ok("unsent"),
+                    Err(error) => Err(error),
+                }
+            }
+            Written::Comment { body, milestone } => {
                 let waiting = progress
                     .last_comment
                     .is_some_and(|last| now - last < COMMENT_GAP);
@@ -241,9 +376,15 @@ pub(crate) async fn send<E: Effects>(effects: &E, progress: &mut Progress, endin
                     }
                     continue;
                 }
-                let sent = effects
-                    .comment(json!({"operationId": operation(&item), "body": body.trim()}))
-                    .await;
+                let mut args = json!({"operationId": operation(&item), "body": body.trim()});
+                let share = *milestone && !progress.shared_milestone;
+                if share {
+                    args["milestone"] = json!(true);
+                }
+                let sent = effects.comment(args).await;
+                if share && sent.is_ok() {
+                    progress.shared_milestone = true;
+                }
                 if sent.is_ok() || sent.as_ref().is_err_and(not_offered) {
                     progress.last_comment = Some(now);
                 }
@@ -255,14 +396,34 @@ pub(crate) async fn send<E: Effects>(effects: &E, progress: &mut Progress, endin
                     other => other.map(|_| "sent"),
                 }
             }
-            Written::Lesson { title, body } | Written::Proposal { title, body, .. } => {
-                let kind = if matches!(written, Written::Lesson { .. }) {
-                    "lesson"
-                } else {
-                    "proposal"
-                };
+            Written::Lesson {
+                title,
+                body,
+                applies_to,
+                triggers,
+            } => {
+                let mut payload = json!({
+                    "operationId": operation(&item),
+                    "kind": "lesson",
+                    "title": title.trim(),
+                    "body": body.trim(),
+                });
+                if !applies_to.is_empty() {
+                    payload["appliesTo"] = json!(applies_to);
+                }
+                if let Some(t) = triggers {
+                    payload["triggers"] = json!(t);
+                }
+                let sent = effects.knowledge(payload).await;
+                match sent {
+                    Ok(_) => Ok("sent"),
+                    Err(error) if not_offered(&error) => Ok("unsent"),
+                    Err(error) => Err(error),
+                }
+            }
+            Written::Proposal { title, body, .. } => {
                 let sent = effects
-                    .knowledge(json!({"operationId": operation(&item), "kind": kind,
+                    .knowledge(json!({"operationId": operation(&item), "kind": "proposal",
                         "title": title.trim(), "body": body.trim()}))
                     .await;
                 match sent {
@@ -294,7 +455,7 @@ pub(crate) async fn send<E: Effects>(effects: &E, progress: &mut Progress, endin
             },
         }
     }
-    pass
+    Ok(pass)
 }
 
 /// Tells the member who asked for the work that a design choice went up as a proposal and
@@ -393,7 +554,8 @@ mod tests {
         assert_eq!(
             shape(r#"{"kind":"comment","body":"The total now shows under the cart."}"#),
             Ok(Written::Comment {
-                body: "The total now shows under the cart.".into()
+                body: "The total now shows under the cart.".into(),
+                milestone: false
             })
         );
         assert!(

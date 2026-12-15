@@ -7,6 +7,7 @@ pub(crate) mod export;
 pub(crate) mod export_cache;
 mod export_errors;
 mod export_hosts;
+mod export_import;
 mod export_pulls;
 pub(crate) mod follow;
 mod import_remote;
@@ -16,9 +17,11 @@ mod bindings;
 mod bundle;
 mod catalog;
 mod git;
+#[cfg(test)]
+pub(crate) use git::tests::conflicting_branches;
 mod git_mirror;
 mod imports;
-mod landing;
+pub(crate) mod landing;
 mod merge;
 mod patch_budget;
 pub use merge::run;
@@ -37,13 +40,15 @@ pub(crate) mod readiness;
 mod revisions;
 mod selection;
 pub(crate) use changes::{
-    ThreadChange, approve_as_member, change_as_member, changes_as_member, github_thread_merge,
+    ThreadChange, approve_as_member, change_as_member, change_for_actor, changes_as_member,
+    changes_for_actor, github_thread_merge,
     keep_branch_heads, keep_change_counts, owning_project, raise_as_member, reject_as_member,
     submit_as_member, submit_thread_head, thread_changes,
 };
 pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};
+mod first_run;
 mod status;
-mod submissions;
+pub(crate) mod submissions;
 pub(crate) use bindings::{
     authorize_remote, checkpoint_directories, git_author, require_our_git_access,
     require_repository_access, require_repository_access_in, restore_sources, thread_repositories,
@@ -58,10 +63,26 @@ use axum::{
     routing::{get, post, put},
 };
 
+/// A read-only merge of two open changes in one authorized project repository.
+pub(crate) async fn trial_merge(
+    state: &AppState,
+    org: uuid::Uuid,
+    project: uuid::Uuid,
+    repository: uuid::Uuid,
+    heads: [&str; 2],
+) -> crate::error::AppResult<Vec<String>> {
+    let binding = submissions::project_repository(state, org, project, repository).await?;
+    let remote = binding
+        .and_then(|b| b.remote)
+        .ok_or(crate::error::AppError::NotFound)?;
+    git::Checkout::trial_merge(&remote, heads).await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes", get(changes::list))
-        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}", get(changes::detail))
+        .route("/api/v1/organizations/{org}/projects/{project}/first-run", get(first_run::get))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes", get(changes::list_http))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}", get(changes::detail_http))
         .route("/api/v1/admin/organizations/{org}/releases/changes/{id}/project", get(changes::project_of))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/review", post(changes::review))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/approve", post(changes::approve))
@@ -76,11 +97,15 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}/approve", post(submissions::approve))
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export",
-            put(export::save).delete(export::remove),
+            put(export::save).patch(export::set_mode).delete(export::remove),
         )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/force-sync",
             post(export::force_sync),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/import",
+            post(export_import::import),
         )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/github/refresh",
@@ -97,6 +122,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/repositories",
             put(github::select),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/repositories/{installation}/{repository}/branches",
+            get(github::branches),
         )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git",

@@ -19,7 +19,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::{HeaderValue, StatusCode},
-    routing::put,
+    routing::{post, put},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -29,12 +29,23 @@ use uuid::Uuid;
 
 const MAX_HEADER: usize = 4096;
 const MAX_URL: usize = 2048;
+const MAX_STANDALONE_WEBHOOKS: i64 = 20;
+const MAX_WEBHOOK_LABEL: usize = 80;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/agent-connections/{id}/webhook",
-        put(save).get(show).delete(remove),
-    )
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/webhooks",
+            post(create_standalone),
+        )
+        .route(
+            "/api/v1/agent-connections/{id}/webhook",
+            put(save).get(show).delete(remove),
+        )
+        .route(
+            "/api/v1/agent-connections/{id}/webhook/test",
+            post(test_one),
+        )
 }
 
 /// The caller's own live connection.
@@ -66,6 +77,11 @@ async fn show(
 
 /// The connection's Studio webhook as Settings and `read webhook` show it.
 async fn view(state: &AppState, grant: &Grant) -> AppResult<Value> {
+    let label: Option<String> =
+        sqlx::query_scalar("SELECT label FROM agent_connections WHERE id=$1")
+            .bind(grant.id)
+            .fetch_optional(&state.pool)
+            .await?;
     let webhook = store::studio(&state.pool, grant.id).await?.map(|view| {
         // The URL can itself be the receiver's credential: show only where it goes.
         json!({
@@ -79,6 +95,8 @@ async fn view(state: &AppState, grant: &Grant) -> AppResult<Value> {
     });
     Ok(json!({
         "webhook": webhook,
+        "label": label,
+        "standalone": grant.client_id == agent_access::WEBHOOK_CLIENT,
         "profile": updates::shown_profile(&state.pool, grant.id).await?,
     }))
 }
@@ -147,8 +165,10 @@ pub(super) async fn execute_with(
                 }
             };
             let webhook = Webhook {
-                url: input.url,
+                url: Some(input.url),
                 authorization: input.authorization,
+                clear_authorization: false,
+                label: None,
                 events,
                 batch,
             };
@@ -208,14 +228,275 @@ async fn notifications(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Webhook {
+pub(super) struct CreateStandaloneWebhook {
+    #[serde(default)]
+    pub label: Option<String>,
     pub url: String,
+    #[serde(default)]
     pub authorization: Option<String>,
+    #[serde(default)]
+    pub events: Option<Vec<String>>,
+    #[serde(default)]
+    pub batch: Option<bool>,
+    #[serde(default)]
+    pub project_ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Webhook {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub authorization: Option<String>,
+    #[serde(default)]
+    pub clear_authorization: bool,
+    #[serde(default)]
+    pub label: Option<String>,
     pub events: Vec<String>,
     /// Take events in batches (`super::batch`), the default. Left out, the webhook keeps its
     /// setting.
     #[serde(default)]
     pub batch: Option<bool>,
+}
+
+fn valid_webhook_label(raw: Option<&str>) -> AppResult<String> {
+    let Some(raw) = raw else {
+        return Ok("Webhook".to_owned());
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_WEBHOOK_LABEL
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(AppError::Invalid(
+            "Webhook name must be 1 to 80 characters.".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_events(raw: &[String]) -> AppResult<Vec<&'static str>> {
+    let mut events: Vec<&'static str> = Vec::new();
+    for event in raw {
+        let name = match event.as_str() {
+            THREAD_UPDATED => THREAD_UPDATED,
+            DISCOVERY_UPDATED => DISCOVERY_UPDATED,
+            DECISION_REQUESTED => DECISION_REQUESTED,
+            MESSAGE_UPDATED => MESSAGE_UPDATED,
+            THREAD_ACTIVITY => THREAD_ACTIVITY,
+            "setup.updated" => "setup.updated",
+            _ => {
+                return Err(AppError::Invalid(
+                    "Choose any of thread.updated, discovery.updated, decision.requested, message.updated, thread.activity and setup.updated.".into(),
+                ));
+            }
+        };
+        if !events.contains(&name) {
+            events.push(name);
+        }
+    }
+    // Teammates' messages, and what happens on the threads the member follows, always reach
+    // the webhook; the member does not choose them.
+    for always in [MESSAGE_UPDATED, THREAD_ACTIVITY] {
+        if !events.contains(&always) {
+            events.push(always);
+        }
+    }
+    Ok(events)
+}
+
+fn validate_url(sender: &Sender, url: &str) -> AppResult<()> {
+    if url.len() > MAX_URL {
+        return Err(AppError::Invalid("The webhook URL is too long.".into()));
+    }
+    sender
+        .check_destination(url)
+        .map_err(|error| AppError::Invalid(format!("Webhook URL: {error}.")))?;
+    Ok(())
+}
+
+fn validate_authorization(authorization: Option<&str>) -> AppResult<()> {
+    if let Some(value) = authorization
+        && (value.len() > MAX_HEADER || HeaderValue::from_str(value).is_err())
+    {
+        return Err(AppError::Invalid(
+            "The Authorization value must be one line of at most 4096 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn create_standalone(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(input): Json<CreateStandaloneWebhook>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    let value = create_standalone_with(
+        &state,
+        &user,
+        org,
+        input,
+        &Sender::for_config(&state.config),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(value)))
+}
+
+pub(super) async fn create_standalone_with(
+    state: &AppState,
+    user: &CurrentUser,
+    org: Uuid,
+    input: CreateStandaloneWebhook,
+    sender: &Sender,
+) -> AppResult<Value> {
+    let member = updates::member(state, user, org).await?;
+    let label = valid_webhook_label(input.label.as_deref())?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_connections \
+         WHERE actor_id=$1 AND org_id=$2 AND client_id=$3 AND revoked_at IS NULL AND expires_at>now()",
+    )
+    .bind(member)
+    .bind(org)
+    .bind(agent_access::WEBHOOK_CLIENT)
+    .fetch_one(&state.pool)
+    .await?;
+    if count >= MAX_STANDALONE_WEBHOOKS {
+        return Err(AppError::Invalid(
+            "Too many standalone webhooks. Remove an existing webhook before adding another."
+                .into(),
+        ));
+    }
+    let readable: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM projects \
+         WHERE org_id=$1 AND archived_at IS NULL \
+           AND authz_permission_valid($1, $2, id, 'read', false, ARRAY[]::uuid[]) \
+         ORDER BY name, id",
+    )
+    .bind(org)
+    .bind(member)
+    .fetch_all(&state.pool)
+    .await?;
+    let projects: Vec<Uuid> = match input.project_ids {
+        Some(ref requested) if !requested.is_empty() => readable
+            .into_iter()
+            .filter(|id| requested.contains(id))
+            .collect(),
+        _ => readable,
+    };
+    let Some(&home_project) = projects.first() else {
+        return Err(AppError::Invalid(
+            "No active project available for webhook notifications.".into(),
+        ));
+    };
+    let url = input.url.trim();
+    validate_url(sender, url)?;
+    let (authorization, secret) = receiver_credentials(url, input.authorization.as_deref())?;
+    let authorization = authorization.as_deref();
+    validate_authorization(authorization)?;
+    let default_events;
+    let raw_events = match input.events.as_deref() {
+        Some(list) => list,
+        None => {
+            default_events = vec![
+                THREAD_UPDATED.to_owned(),
+                DISCOVERY_UPDATED.to_owned(),
+                DECISION_REQUESTED.to_owned(),
+                MESSAGE_UPDATED.to_owned(),
+                THREAD_ACTIVITY.to_owned(),
+            ];
+            &default_events
+        }
+    };
+    let events = validate_events(raw_events)?;
+    // Test-first: verify the receiver accepts a signed test event before inserting any DB row.
+    send_test(sender, Uuid::new_v4(), url, authorization, &secret, false).await?;
+
+    let grant = agent_access::create_internal(
+        state,
+        member,
+        home_project,
+        agent_access::WEBHOOK_CLIENT,
+        &label,
+    )
+    .await?;
+    let cleanup = |pool: sqlx::PgPool, grant_id: Uuid| async move {
+        if let Ok(mut tx) = pool.begin().await {
+            let _ = agent_access::end_internal(&mut tx, grant_id, agent_access::WEBHOOK_CLIENT).await;
+            let _ = tx.commit().await;
+        }
+    };
+    if projects.len() > 1 {
+        let max_extra = agent_access::COVERED_PROJECTS_MAX;
+        let extra = &projects[1..projects.len().min(1 + max_extra)];
+        let mut tx = state.pool.begin().await?;
+        if let Err(err) = agent_access::cover(state, &mut tx, &grant, extra).await {
+            let _ = tx.rollback().await;
+            cleanup(state.pool.clone(), grant.id).await;
+            return Err(err);
+        }
+        tx.commit().await?;
+    }
+    let seen = if events.contains(&DECISION_REQUESTED) {
+        match sweep::observed_projects(state, &grant, None, false).await {
+            Ok(observed) => match sweep::seen(state, &observed, None).await {
+                Ok(seen) => seen,
+                Err(err) => {
+                    cleanup(state.pool.clone(), grant.id).await;
+                    return Err(err);
+                }
+            },
+            Err(err) => {
+                cleanup(state.pool.clone(), grant.id).await;
+                return Err(err);
+            }
+        }
+    } else {
+        store::Seen::default()
+    };
+    let batch = input.batch.unwrap_or(true);
+    match store::replace_studio(
+        &state.pool,
+        grant.id,
+        Some(store::StudioWebhook {
+            url,
+            auth_header: authorization,
+            secret: &secret,
+            events: &events,
+            seen: &seen,
+            batch,
+        }),
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            cleanup(state.pool.clone(), grant.id).await;
+            return Err(AppError::Invalid(
+                "This connection holds too many event subscriptions. Remove some first.".into(),
+            ));
+        }
+        Err(err) => {
+            cleanup(state.pool.clone(), grant.id).await;
+            return Err(err);
+        }
+    }
+    agent_access::audit_operation(state, &grant, "events.webhook.save", &json!({}), true).await?;
+    let stored = store::studio(&state.pool, grant.id).await?;
+    let profile = updates::shown_profile(&state.pool, grant.id).await?;
+    Ok(json!({
+        "connectionId": grant.id,
+        "label": label,
+        "standalone": true,
+        "host": stored.as_ref().map(|v| host(&v.url)).unwrap_or_else(|| host(url)),
+        "authorization": stored.as_ref().is_some_and(|v| v.authorization),
+        "events": stored.as_ref().map(|v| v.events.clone()).unwrap_or_default(),
+        "batch": stored.as_ref().is_none_or(|v| v.batch),
+        "profile": profile,
+        "lastDeliveryAt": stored.as_ref().and_then(|v| v.last_delivery_at),
+        "lastDeliveryError": stored.as_ref().and_then(|v| v.last_delivery_error.clone()),
+    }))
 }
 
 async fn save(
@@ -230,7 +511,7 @@ async fn save(
     show(State(state), user, Path(id)).await
 }
 
-async fn remove(
+pub(super) async fn remove(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
@@ -239,62 +520,132 @@ async fn remove(
     store::replace_studio(&state.pool, grant.id, None).await?;
     agent_access::audit_operation(&state, &grant, "events.webhook.remove", &json!({}), true)
         .await?;
+    if grant.client_id == agent_access::WEBHOOK_CLIENT {
+        let mut tx = state.pool.begin().await?;
+        agent_access::end_internal(&mut tx, grant.id, agent_access::WEBHOOK_CLIENT).await?;
+        tx.commit().await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Validate, send a signed test event that must be answered with 2xx, then store.
+async fn test_one(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let grant = owned(&state, &user, id).await?;
+    Ok(Json(
+        test_connection_with(&state, &grant, &Sender::for_config(&state.config)).await?,
+    ))
+}
+
+pub(super) async fn test_connection_with(
+    state: &AppState,
+    grant: &Grant,
+    sender: &Sender,
+) -> AppResult<Value> {
+    let creds = store::studio_credentials(
+        &state.pool,
+        grant.id,
+        state.config.harness_service_secret.as_deref(),
+    )
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let outcome = send_test(
+        sender,
+        grant.id,
+        &creds.url,
+        creds.auth_header.as_deref(),
+        &creds.secret,
+        true,
+    )
+    .await;
+    Ok(json!({
+        "connectionId": grant.id,
+        "kind": "webhook",
+        "host": host(&creds.url),
+        "delivered": outcome.is_ok(),
+        "error": outcome.err().map(|error| error.to_string()),
+    }))
+}
+
+/// Validate, send a signed test event that must be answered with 2xx (when URL or credentials
+/// changed), then store.
 pub(super) async fn configure(
     state: &AppState,
     grant: &Grant,
     input: Webhook,
     sender: &Sender,
 ) -> AppResult<()> {
-    let invalid = |message: &str| AppError::Invalid(message.into());
-    let url = input.url.trim();
-    if url.len() > MAX_URL {
-        return Err(invalid("The webhook URL is too long."));
-    }
-    sender
-        .check_destination(url)
-        .map_err(|error| AppError::Invalid(format!("Webhook URL: {error}.")))?;
-    let (authorization, secret) = receiver_credentials(url, input.authorization.as_deref())?;
-    let authorization = authorization.as_deref();
-    if let Some(value) = authorization
-        && (value.len() > MAX_HEADER || HeaderValue::from_str(value).is_err())
+    let new_label = if let Some(ref raw) = input.label
+        && grant.client_id == agent_access::WEBHOOK_CLIENT
     {
-        return Err(invalid(
-            "The Authorization value must be one line of at most 4096 characters.",
-        ));
+        Some(valid_webhook_label(Some(raw))?)
+    } else {
+        None
+    };
+    let events = validate_events(&input.events)?;
+    let provided_url = input
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let (url, authorization, secret, existing_batch, needs_test) = if let Some(url) = provided_url {
+        validate_url(sender, url)?;
+        let (authorization, secret) = receiver_credentials(url, input.authorization.as_deref())?;
+        validate_authorization(authorization.as_deref())?;
+        (url.to_owned(), authorization, secret, None, true)
+    } else {
+        let existing = store::studio_credentials(
+            &state.pool,
+            grant.id,
+            state.config.harness_service_secret.as_deref(),
+        )
+        .await?
+        .ok_or_else(|| AppError::Invalid("Provide the webhook URL.".into()))?;
+        let has_new_auth = input
+            .authorization
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|v| !v.is_empty());
+        let (authorization, secret, creds_changed) = if input.clear_authorization {
+            (None, existing.secret, true)
+        } else if has_new_auth {
+            let (auth, sec) = receiver_credentials(&existing.url, input.authorization.as_deref())?;
+            validate_authorization(auth.as_deref())?;
+            (auth, sec, true)
+        } else {
+            (existing.auth_header, existing.secret, false)
+        };
+        (
+            existing.url,
+            authorization,
+            secret,
+            Some(existing.batch),
+            creds_changed,
+        )
+    };
+
+    if needs_test {
+        send_test(
+            sender,
+            grant.id,
+            &url,
+            authorization.as_deref(),
+            &secret,
+            false,
+        )
+        .await?;
     }
-    let mut events: Vec<&str> = Vec::new();
-    for event in &input.events {
-        match event.as_str() {
-            name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED | MESSAGE_UPDATED
-            | THREAD_ACTIVITY | "setup.updated")
-                if !events.contains(&name) =>
-            {
-                events.push(name)
-            }
-            _ => {
-                return Err(invalid(
-                    "Choose any of thread.updated, discovery.updated, decision.requested, message.updated, thread.activity and setup.updated.",
-                ));
-            }
-        }
-    }
-    // Teammates' messages, and what happens on the threads the member follows, always reach
-    // the webhook; the member does not choose them.
-    for always in [MESSAGE_UPDATED, THREAD_ACTIVITY] {
-        if !events.contains(&always) {
-            events.push(always);
-        }
-    }
-    send_test(sender, grant.id, url, authorization, &secret, false).await?;
     let batch = match input.batch {
         Some(batch) => batch,
-        None => store::studio(&state.pool, grant.id)
-            .await?
-            .is_none_or(|view| view.batch),
+        None => match existing_batch {
+            Some(batch) => batch,
+            None => store::studio(&state.pool, grant.id)
+                .await?
+                .is_none_or(|view| view.batch),
+        },
     };
     // Read the proposals already waiting first; the transaction that saves the webhook
     // records them for its decision subscription, so they never arrive as events. The listing
@@ -310,8 +661,8 @@ pub(super) async fn configure(
         &state.pool,
         grant.id,
         Some(store::StudioWebhook {
-            url,
-            auth_header: authorization,
+            url: &url,
+            auth_header: authorization.as_deref(),
             secret: &secret,
             events: &events,
             seen: &seen,
@@ -320,9 +671,20 @@ pub(super) async fn configure(
     )
     .await?;
     if !stored {
-        return Err(invalid(
-            "This connection holds too many event subscriptions. Remove some first.",
+        return Err(AppError::Invalid(
+            "This connection holds too many event subscriptions. Remove some first.".into(),
         ));
+    }
+    if let Some(label) = new_label {
+        sqlx::query(
+            "UPDATE agent_connections SET label=$1 WHERE id=$2 AND actor_id=$3 AND client_id=$4 AND revoked_at IS NULL",
+        )
+        .bind(&label)
+        .bind(grant.id)
+        .bind(grant.actor_id)
+        .bind(agent_access::WEBHOOK_CLIENT)
+        .execute(&state.pool)
+        .await?;
     }
     Ok(())
 }
@@ -523,7 +885,7 @@ fn settings_step(agents: &str, provider: &str) -> String {
         ""
     };
     format!(
-        "Only when the person will not paste the receiver's values into this chat: as a last resort, in {PRODUCT_NAME}, open Settings > Agents ({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save. Never send them to Settings first.{grok}"
+        "Only when the person will not paste the receiver's values into this chat: as a last resort, in {PRODUCT_NAME}, open [Settings → Agents]({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save. Never send them to Settings first.{grok}"
     )
 }
 
@@ -607,7 +969,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         .map(|(event, origin, url)| json!({"event": event, "setIn": origin, "host": host(url)}))
         .collect();
     let receiver = receiver(provider);
-    let agents = format!("{}/#settings/agents", state.config.origin());
+    let agents = crate::system_mcp::links::SettingsPage::PersonalAgents.url(state.config.origin());
     let mut steps: Vec<String> = match provider {
         "openai" if !subscribed.is_empty() => vec![format!(
             "This client subscribed itself (events/subscribe) to {}. This alone does not establish teammate message delivery.",
@@ -631,7 +993,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         "webhooks": webhooks,
         "messageDelivery": message_delivery,
         "events": {
-            "thread.updated": "A thread's delivery started, reported progress, asked someone a question, is ready, blocked, completed, failed or was stopped, or its change became available to submit for review, was submitted for approval, approved or merged, or is held.",
+            "thread.updated": "A thread's delivery started, reported progress, asked someone a question, is ready, blocked, completed, failed or was stopped, or its change became available to submit for review, was submitted for approval, approved or merged, or is held. On project-wide subscriptions, source-change steps (submitted, approved, merged, held) go to members with a stake (followers, requester, or named reviewer), plus one first submitted notice to project approvers for newly raised changes, and drop duplicate merged/non-reviewer submitted copies already sent on thread.activity.",
             "discovery.updated": "A Discovery ask you started needs your input, reported progress, answered or failed.",
             "decision.requested": "A proposed knowledge document is waiting for you to accept or reject it (only when you may decide), then was accepted, rejected or withdrawn.",
             "message.updated": "A teammate sent you a message or replied, or acknowledged one you sent.",
@@ -682,6 +1044,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
                 )
             };
         }
+        offer["settingsUrl"] = json!(agents);
         help["suggestion"] = offer;
     }
     Ok(help)
@@ -743,8 +1106,9 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
                 "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.".to_string(),
                 format!("Only after update webhook succeeds, tell the person that {routine} now come to them, and name the host from the result."),
             ],
-            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: Settings > Agents > Webhook, at {agents}. If routines are unsupported, follow ifUnsupported instead."),
+            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: [Settings → Agents → Webhook]({agents}). If routines are unsupported, follow ifUnsupported instead."),
             "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
+            "settingsUrl": agents,
         });
     }
     if provider == "grok" {
@@ -779,13 +1143,14 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
             format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"{routine}\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
             format!(
-                "{grok_bot_save}First ask the person to paste the webhook URL and secret or Authorization value (if the receiver uses one) directly into this chat, then call update with path webhook?url=<its webhook URL> and that secret or Authorization value as body (or no body if the receiver requires none). Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok Bot's panel shows \"POST to\", \"key\" and \"header\": for an existing routine, ask for the \"POST to\" address and the \"key\" or the \"header\", and say that either one works, because {PRODUCT} accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: {PRODUCT} accepts a bare key, Bearer <key>, or Authorization: Bearer <key>. Never call update webhook with a placeholder address: call it only with the URL and secret or key you have. Never send the person to Settings first; only as a last resort if they will not paste the values into this chat, mention they can save it themselves in {PRODUCT} under Settings > Agents > Webhook ({agents})."
+                "{grok_bot_save}First ask the person to paste the webhook URL and secret or Authorization value (if the receiver uses one) directly into this chat, then call update with path webhook?url=<its webhook URL> and that secret or Authorization value as body (or no body if the receiver requires none). Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok Bot's panel shows \"POST to\", \"key\" and \"header\": for an existing routine, ask for the \"POST to\" address and the \"key\" or the \"header\", and say that either one works, because {PRODUCT} accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: {PRODUCT} accepts a bare key, Bearer <key>, or Authorization: Bearer <key>. Never call update webhook with a placeholder address: call it only with the URL and secret or key you have. Never send the person to Settings first; only as a last resort if they will not paste the values into this chat, mention they can save it themselves in {PRODUCT} under [Settings → Agents → Webhook]({agents})."
             ),
             input_box_step,
             format!("Only after update webhook succeeds, tell the person that {routine} now come to this chat, and name the host from the result."),
         ],
-        "ifYouCannotCreateIt": format!("Only if this host has a supported webhook receiver, ask the person to create a {receiver} with a webhook trigger and paste its URL and secret or Authorization value (if it uses one) directly into this chat, then call update webhook?url=<url> (with that value as body, or no body if the receiver requires none). Never send them to Settings first; only as a last resort if they will not paste them into this chat, they can save it in {PRODUCT} instead: Settings > Agents > Webhook, at {agents}. If no receiver is supported, follow ifUnsupported instead."),
+        "ifYouCannotCreateIt": format!("Only if this host has a supported webhook receiver, ask the person to create a {receiver} with a webhook trigger and paste its URL and secret or Authorization value (if it uses one) directly into this chat, then call update webhook?url=<url> (with that value as body, or no body if the receiver requires none). Never send them to Settings first; only as a last resort if they will not paste them into this chat, they can save it in {PRODUCT} instead: [Settings → Agents → Webhook]({agents}). If no receiver is supported, follow ifUnsupported instead."),
         "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
+        "settingsUrl": agents,
     })
 }
 
@@ -823,7 +1188,7 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
         ),
         "codex" => (
             format!(
-                "Let's set up your webhook {notify} Codex cannot receive updates by itself. Paste the webhook URL and secret (if it uses one) of any automation with a webhook trigger here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under Settings → Agents → Webhook instead). {skip}"
+                "Let's set up your webhook {notify} Codex cannot receive updates by itself. Paste the webhook URL and secret (if it uses one) of any automation with a webhook trigger here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under [Settings → Agents → Webhook]({agents}) instead). {skip}"
             ),
             format!(
                 "Let's set up your updates {notify} Codex cannot receive updates by itself. I can send them as Slack direct messages from the {PRODUCT} app, or connect any automation with a webhook trigger once you paste its URL and secret (if it uses one) here. Which one should we set up? {skip}"
@@ -845,7 +1210,7 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
         ),
         "cursor" => (
             format!(
-                "Let's set up your webhook {notify} In Grok Bot, I'll create a new \"{routine}\" webhook routine for you (just confirm the card) and wire up its secret automatically without you pasting any secret in chat — you'll only copy the webhook URL from the routine's sidebar if it isn't returned. For Cursor or any other webhook receiver: Paste the webhook URL and secret (if it uses one) here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under Settings → Agents → Webhook instead). {skip}"
+                "Let's set up your webhook {notify} In Grok Bot, I'll create a new \"{routine}\" webhook routine for you (just confirm the card) and wire up its secret automatically without you pasting any secret in chat — you'll only copy the webhook URL from the routine's sidebar if it isn't returned. For Cursor or any other webhook receiver: Paste the webhook URL and secret (if it uses one) here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under [Settings → Agents → Webhook]({agents}) instead). {skip}"
             ),
             format!(
                 "Let's set up your updates {notify} I can create a new \"{routine}\" webhook routine in Grok Bot (without you pasting any secret in chat), connect a Cursor automation or other webhook receiver once you paste its URL and secret (if it uses one) here, or send them as Slack direct messages from the {PRODUCT} app. Which one should we set up? {skip}"
@@ -856,7 +1221,7 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
         ),
         _ => (
             format!(
-                "Let's set up your webhook {notify} Paste the webhook URL and secret (if it uses one) of any automation with a webhook trigger, such as a Cursor automation or any webhook receiver, here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under Settings → Agents → Webhook instead). {skip}"
+                "Let's set up your webhook {notify} Paste the webhook URL and secret (if it uses one) of any automation with a webhook trigger, such as a Cursor automation or any webhook receiver, here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under [Settings → Agents → Webhook]({agents}) instead). {skip}"
             ),
             format!(
                 "Let's set up your updates {notify} I can connect any automation with a webhook trigger (such as a Cursor automation or any webhook receiver) once you paste its URL and secret (if it uses one) here, or send them as Slack direct messages from the {PRODUCT} app. Which one should we set up? {skip}"
@@ -889,6 +1254,7 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
     offer["ask"] = json!(ask);
     offer["onYes"] = choices[0]["steps"].clone();
     offer["choices"] = Value::Array(choices);
+    offer["settingsUrl"] = json!(agents);
     offer
 }
 
@@ -966,8 +1332,9 @@ mod repair_tests {
                 "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.",
                 format!("Only after update webhook succeeds, tell the person that {routine} now come to them, and name the host from the result."),
             ],
-            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: Settings > Agents > Webhook, at http://localhost/#settings/agents. If routines are unsupported, follow ifUnsupported instead."),
+            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: [Settings → Agents → Webhook](http://localhost/#settings/agents). If routines are unsupported, follow ifUnsupported instead."),
             "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
+            "settingsUrl": AGENTS,
         });
         let actual = claude();
         assert_eq!(
@@ -1421,6 +1788,29 @@ mod receiver_tests {
         ));
     }
 
+    /// Once a destination exists the offer is gone, so `ontology/updates` alone must still lead an
+    /// agent asked to "connect Slack" to the app's direct messages, or to the admin step without one.
+    #[test]
+    fn slack_stays_discoverable_after_updates_are_set_up() {
+        let updates = crate::system_mcp::tools::entity_section("updates")
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for expected in [
+            "When the person later asks to connect Slack, even with a webhook or a decline already saved, `read updates`.",
+            "on their yes, call `update updates?to=slack`",
+            "sends `/hamster updates` to the app in Slack to link their account or turn DMs back on if disabled",
+            "A test checks delivery, not their notification preferences.",
+            "when the instance has no Slack app with a default project",
+            "Send `slackSetupUrl` (not `settingsUrl`)",
+            "an admin clicks Connect if no app is connected.",
+            "Channel sync is a separate setting.",
+        ] {
+            assert!(updates.contains(expected), "{expected}");
+        }
+    }
+
     /// A grok.com automation verifies a Standard Webhooks signature made with its own
     /// `whsec_` signing secret (docs.x.ai/grok/automations/webhooks), and takes no bearer key.
     #[test]
@@ -1581,19 +1971,21 @@ mod receiver_tests {
         assert!(text.contains("paste them here"), "{text}");
     }
 
-    /// Every sentence that sends the person to Settings > Agents says it is only for a person
+    /// Every sentence that sends the person to Settings → Agents says it is only for a person
     /// who will not paste the values into this chat.
     #[test]
     fn every_settings_sentence_carries_the_condition() {
         for provider in ["grok", "cursor", "claude", "codex", "other", "openai"] {
             let text = told(provider);
-            for (at, _) in text.match_indices("Settings > Agents") {
-                let start = text[..at].rfind(". ").map_or(0, |dot| dot + 2);
-                let sentence = &text[start..at];
-                assert!(
-                    sentence.contains("will not paste") && sentence.contains("into this chat"),
-                    "{provider}: {sentence}"
-                );
+            for needle in ["Settings → Agents", "Settings > Agents"] {
+                for (at, _) in text.match_indices(needle) {
+                    let start = text[..at].rfind(". ").map_or(0, |dot| dot + 2);
+                    let sentence = &text[start..at];
+                    assert!(
+                        sentence.contains("will not paste") && sentence.contains("into this chat"),
+                        "{provider}: {sentence}"
+                    );
+                }
             }
         }
     }
@@ -1680,9 +2072,12 @@ mod receiver_tests {
             assert!(
                 ask.contains("Paste the webhook URL and secret (if it uses one)")
                     && ask.contains("if you prefer not to paste it in chat")
-                    && ask.contains("Hamster under Settings → Agents → Webhook instead"),
+                    && ask.contains(&format!(
+                        "Hamster under [Settings → Agents → Webhook]({AGENTS}) instead"
+                    )),
                 "{provider}: {ask}"
             );
+            assert_eq!(single["settingsUrl"], AGENTS, "{provider}: {single}");
             assert!(!ask.contains("Studio") && !ask.contains("Supabuild"));
 
             let webhook_choice = single["choices"]
@@ -1771,10 +2166,13 @@ mod receiver_tests {
                 && ask.contains("confirm the card")
                 && ask.contains("without you pasting any secret in chat")
                 && ask.contains("only copy the webhook URL from the routine's sidebar")
-                && ask.contains("Hamster under Settings → Agents → Webhook instead")
+                && ask.contains(&format!(
+                    "Hamster under [Settings → Agents → Webhook]({AGENTS}) instead"
+                ))
                 && ask.contains("If you'd rather skip this, just say no"),
             "cursor single ask: {ask}"
         );
+        assert_eq!(single["settingsUrl"], AGENTS);
         assert!(!ask.contains("Studio") && !ask.contains("Supabuild"));
 
         let multi = where_updates_go("cursor", receiver("cursor"), AGENTS, true);
@@ -1800,7 +2198,7 @@ mod receiver_tests {
             "never rotate or overwrite the secret on an existing routine",
             "copy only the webhook URL (\"POST to\") from the routine's sidebar",
             "never ask for the secret or key",
-            "Settings > Agents > Webhook",
+            "[Settings → Agents → Webhook](",
         ] {
             assert!(
                 choice_steps.contains(required),
@@ -1852,5 +2250,58 @@ mod receiver_tests {
             }
             assert!(!text.contains("Studio") && !text.contains("Supabuild"));
         }
+    }
+
+    /// `where_updates_go()` and `suggestion()` emit clickable Markdown hyperlinks for
+    /// `[Settings → Agents → Webhook]({agents})` / `[Settings → Agents]({agents})` and expose a
+    /// structured `settingsUrl` field pointing to `#settings/agents`.
+    #[test]
+    fn where_updates_go_and_suggestion_include_clickable_webhook_settings_link_and_url() {
+        let agents = "https://studio.example/#settings/agents";
+        let expected_webhook_link = format!("[Settings → Agents → Webhook]({agents})");
+        let expected_agents_link = format!("[Settings → Agents]({agents})");
+
+        for provider in ["codex", "cursor", "other"] {
+            let single = where_updates_go(provider, receiver(provider), agents, false);
+            assert_eq!(single["settingsUrl"], agents, "{provider}: {single}");
+            assert!(
+                single["ask"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&expected_webhook_link),
+                "{provider}: {}",
+                single["ask"]
+            );
+            assert!(
+                single["onYes"][2]
+                    .as_str()
+                    .unwrap()
+                    .contains(&expected_webhook_link),
+                "{provider}: {}",
+                single["onYes"][2]
+            );
+            assert!(
+                single["ifYouCannotCreateIt"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&expected_webhook_link),
+                "{provider}: {}",
+                single["ifYouCannotCreateIt"]
+            );
+        }
+
+        let claude = where_updates_go("claude", receiver("claude"), agents, false);
+        assert_eq!(claude["settingsUrl"], agents);
+        assert!(
+            claude["ifYouCannotCreateIt"]
+                .as_str()
+                .unwrap()
+                .contains(&expected_webhook_link),
+            "{claude}"
+        );
+
+        let step = settings_step(agents, "cursor");
+        assert!(step.contains(&expected_agents_link), "{step}");
+        assert!(!step.contains("Settings > Agents"), "{step}");
     }
 }

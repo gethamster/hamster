@@ -31,11 +31,20 @@ pub(super) async fn projection(state: &AppState, id: Uuid, actor: Uuid) -> AppRe
         .await?
         .ok_or(AppError::NotFound)
 }
-/// Connections Studio holds for the member (the Slack link, the incident hand-off). They act
-/// as the member, but they are not MCP clients, so the agent list does not offer Revoke for
-/// them. Revoke, rename and project changes by id still work: linking again and an install
-/// moving project use those routes.
-const STUDIO_HELD_CLIENTS: &[&str] = &["slack", "incident-handoff"];
+/// Studio-held internal connection used when a member delegates from Web Chief without an
+/// explicit external MCP grant. Never shown in Settings > Agents and auto-renewed on use.
+pub const WEB_CLIENT: &str = "studio-web";
+pub const WEB_CLIENT_LABEL: &str = "Studio Web";
+/// Studio-held connection for a standalone webhook added in Settings > Agents without an
+/// MCP agent client. Hidden from the MCP agent list, auto-renewed while its webhook and
+/// organization membership stay active, and revoked when its webhook is removed.
+pub const WEBHOOK_CLIENT: &str = "webhook";
+
+/// Connections Studio holds for the member (the Slack link, the incident hand-off, Studio Web,
+/// and standalone webhooks). They act as the member, but they are not MCP clients, so the agent
+/// list does not offer Revoke for them. Revoke, rename and project changes by id still work:
+/// linking again and an install moving project use those routes.
+const STUDIO_HELD_CLIENTS: &[&str] = &["slack", "incident-handoff", WEB_CLIENT, WEBHOOK_CLIENT];
 
 pub(super) async fn list(
     State(state): State<AppState>,
@@ -223,12 +232,24 @@ pub(super) async fn insert(
         .bind(grant.actor_id)
         .execute(&mut *conn)
         .await?;
-    let count:i64=sqlx::query_scalar("SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND ((revoked_at IS NULL AND expires_at>now()) OR created_at>now()-interval '5 minutes')")
-        .bind(grant.actor_id).fetch_one(&mut *conn).await?;
-    if count >= 50 {
-        return Err(AppError::Invalid(
-            "Too many agent connections. Revoke an existing connection or try again later.".into(),
-        ));
+    if !STUDIO_HELD_CLIENTS.contains(&grant.client_id.as_str()) {
+        let held: Vec<String> = STUDIO_HELD_CLIENTS
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND NOT client_id = ANY($2) AND ((revoked_at IS NULL AND expires_at>now()) OR created_at>now()-interval '5 minutes')",
+        )
+        .bind(grant.actor_id)
+        .bind(&held)
+        .fetch_one(&mut *conn)
+        .await?;
+        if count >= 50 {
+            return Err(AppError::Invalid(
+                "Too many agent connections. Revoke an existing connection or try again later."
+                    .into(),
+            ));
+        }
     }
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '30 days')")
         .bind(grant.id).bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(&grant.client_id).bind(label).bind(token.map(hash)).execute(&mut *conn).await?;
@@ -237,7 +258,7 @@ pub(super) async fn insert(
 /// Set the further projects a connection covers, replacing what it covered before. Each must
 /// be an active project of the connection's organization that the member can read now. The
 /// home project is always covered and is not stored again.
-pub(super) async fn cover(
+pub async fn cover(
     state: &AppState,
     conn: &mut sqlx::PgConnection,
     grant: &Grant,
@@ -693,7 +714,7 @@ mod tests {
                 .await?;
             let mut tx = pool.begin().await?;
             let mut ids = Vec::new();
-            for client in ["claude", "slack", "incident-handoff"] {
+            for client in ["claude", "slack", "incident-handoff", WEB_CLIENT, WEBHOOK_CLIENT] {
                 let grant = Grant {
                     id: Uuid::new_v4(),
                     actor_id: owner,

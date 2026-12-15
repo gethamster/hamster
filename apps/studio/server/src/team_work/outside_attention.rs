@@ -9,6 +9,7 @@ use super::*;
 
 /// The latest change raised on a thread from one repository and branch.
 pub(super) struct OutsideChange {
+    pub(super) id: String,
     pub(super) state: String,
     pub(super) requested_by: Uuid,
 }
@@ -54,7 +55,8 @@ pub(crate) fn open_work(thread: &str) -> String {
 /// rejected. Local sessions rarely close out, so a join must not keep a thread out of Done forever
 /// (Foundry, 26 November 2026: thread 87f0cfe2, both changes merged, read In progress for a join).
 pub(crate) const LIVE_JOIN: &str = "NOT EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=j.thread_id AND s.requested_by=j.actor_id \
-     AND (j.data->>'branch' IS NULL OR s.source_branch=j.data->>'branch') AND s.created_at>j.created_at AND s.state IN ('merged','rejected'))";
+     AND (j.data->>'branch' IS NULL OR s.source_branch=j.data->>'branch') AND s.created_at>j.created_at AND s.state IN ('merged','rejected')) \
+     AND NOT EXISTS(SELECT 1 FROM thread_external_changes x WHERE x.thread_id=j.thread_id AND x.raised_by=j.actor_id AND x.merged_at>j.created_at)";
 
 /// Each thread's latest change per repository and raised branch, and its knowledge proposals,
 /// for `threads`, which have no team work.
@@ -67,9 +69,12 @@ pub(super) async fn outside(
         return Ok(found);
     }
     let changes = sqlx::query(
-        "SELECT DISTINCT ON (s.thread_id,s.repository_id,s.source_branch) s.thread_id,s.state,s.requested_by \
-         FROM source_submissions s WHERE s.thread_id=ANY($1) AND s.source_branch IS NOT NULL \
-         ORDER BY s.thread_id,s.repository_id,s.source_branch,s.created_at DESC,s.id DESC",
+        "(SELECT DISTINCT ON (s.thread_id,s.repository_id,s.source_branch) s.thread_id,'submission:'||s.id::text AS change_id,s.state,s.requested_by \
+          FROM source_submissions s WHERE s.thread_id=ANY($1) AND s.source_branch IS NOT NULL \
+          ORDER BY s.thread_id,s.repository_id,s.source_branch,s.created_at DESC,s.id DESC) \
+         UNION ALL \
+         SELECT x.thread_id,x.provider||':'||x.external_repository_id||':'||x.external_change_id AS change_id,CASE WHEN x.merged_at IS NULL THEN 'pending' ELSE 'merged' END AS state,x.raised_by AS requested_by \
+         FROM thread_external_changes x WHERE x.thread_id=ANY($1) AND (x.merged_at IS NOT NULL OR x.closed_at IS NULL)",
     )
     .bind(threads)
     .fetch_all(&mut *conn)
@@ -80,6 +85,7 @@ pub(super) async fn outside(
             .or_default()
             .changes
             .push(OutsideChange {
+                id: row.get("change_id"),
                 state: row.get("state"),
                 requested_by: row.get("requested_by"),
             });
@@ -135,7 +141,7 @@ pub(super) async fn outside(
     Ok(found)
 }
 
-/// The `OutsideChange`s in the `changes` column (a JSON array of `{state, by}`).
+/// The `OutsideChange`s in the `changes` column (a JSON array of `{id, state, by}`).
 pub(super) fn changes_from(value: &Value) -> Vec<OutsideChange> {
     value
         .as_array()
@@ -143,6 +149,7 @@ pub(super) fn changes_from(value: &Value) -> Vec<OutsideChange> {
         .flatten()
         .filter_map(|c| {
             Some(OutsideChange {
+                id: c["id"].as_str().unwrap_or_default().to_owned(),
                 state: c["state"].as_str()?.to_owned(),
                 requested_by: c["by"].as_str()?.parse().ok()?,
             })
@@ -215,7 +222,12 @@ pub(super) fn derive_outside(outside: &Outside, viewer: Uuid) -> Option<Value> {
             json!({"kind":"knowledge_acceptance","message":format!("{count} proposed knowledge change{} awaiting acceptance or rejection.", if count == 1 { " is" } else { "s are" }),"count":count,"documentIds":outside.proposals}),
         ));
     }
-    asks.extend(open_change(&outside.changes, viewer, &outside.asked.thread));
+    let reviewers = if !outside.asked.changes.is_empty() {
+        &outside.asked.changes
+    } else {
+        &outside.asked.thread
+    };
+    asks.extend(open_change(&outside.changes, viewer, reviewers));
     if let Some(reason) = pick(asks) {
         return Some(reason);
     }
@@ -242,6 +254,7 @@ mod tests {
 
     fn change(state: &str, by: Uuid) -> OutsideChange {
         OutsideChange {
+            id: String::new(),
             state: state.into(),
             requested_by: by,
         }
@@ -412,7 +425,11 @@ mod tests {
     }
 
     fn asked(proposals: Vec<Uuid>, thread: Vec<Uuid>) -> Asked {
-        Asked { proposals, thread }
+        Asked {
+            proposals,
+            changes: Vec::new(),
+            thread,
+        }
     }
 
     /// Max, 26 November 2026: a pending proposal made the thread "Needs you" for every possible

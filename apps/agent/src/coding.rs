@@ -581,13 +581,46 @@ impl Supervisor {
                     "--verbose",
                     "--dangerously-skip-permissions",
                 ]);
+                command.args([
+                    "--mcp-config",
+                    &serde_json::json!({"mcpServers":{"hamster-web":{
+                        "command":"/usr/local/bin/system-agent", "args":["web-tools"]
+                    }}})
+                    .to_string(),
+                ]);
+                command.args([
+                    "--disallowedTools",
+                    if self.model.as_ref().is_some_and(|m| m["webSearch"] == true) {
+                        "WebFetch"
+                    } else {
+                        "WebSearch,WebFetch"
+                    },
+                ]);
                 let session = session.context("Claude sessions need a native ID")?;
                 command.args([if resume { "--resume" } else { "--session-id" }, session]);
             }
             Harness::Codex => {
                 command = tokio::process::Command::new("/usr/local/bin/system-agent");
-                command.args(["coding-exec", "codex"]);
+                command.args([
+                    "coding-exec",
+                    "codex",
+                    "-c",
+                    "mcp_servers.hamster-web.command=\"/usr/local/bin/system-agent\"",
+                    "-c",
+                    "mcp_servers.hamster-web.args=[\"web-tools\"]",
+                    "-c",
+                    if self.model.as_ref().is_some_and(|m| m["webSearch"] == true) {
+                        "web_search=\"live\""
+                    } else {
+                        "web_search=\"disabled\""
+                    },
+                ]);
                 command.arg("exec");
+                if lesson_hooks_available() {
+                    // Codex runs only hooks it has persisted trust for, and the coding home is
+                    // new each session; the lesson hooks are System's own, written below.
+                    command.arg("--dangerously-bypass-hook-trust");
+                }
                 if resume {
                     command.args([
                         "resume",
@@ -644,6 +677,7 @@ impl Supervisor {
         }
         let home = self.root.join("home");
         std::fs::create_dir_all(&home)?;
+        install_lesson_hooks(harness, &home, &self.root.join("codex-home"));
         command
             .current_dir(&self.app)
             .env_clear()
@@ -1355,6 +1389,76 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
     Ok(summary)
 }
 
+/// Installs lightweight local lesson-trigger hooks for Claude Code and Codex inside a delivery
+/// sandbox when `/sandbox/knowledge/lesson-index.json` is present. Purely additive and silent
+/// on failure so older Studios or missing indexes never block a coding session.
+fn lesson_hooks_available() -> bool {
+    Path::new("/sandbox/knowledge/lesson-index.json").exists()
+}
+
+fn install_lesson_hooks(harness: Harness, home: &Path, codex_home: &Path) {
+    if !lesson_hooks_available() {
+        return;
+    }
+    let pre_cmd = "/usr/local/bin/system-agent knowledge match-hook --phase pre";
+    let post_cmd = "/usr/local/bin/system-agent knowledge match-hook --phase post";
+    match harness {
+        Harness::Claude => {
+            let dir = home.join(".claude");
+            let path = dir.join("settings.json");
+            let _ = std::fs::create_dir_all(&dir);
+            let mut root: Value = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_else(|| json!({}));
+            if let Some(obj) = root.as_object_mut() {
+                obj.entry("hooks").or_insert_with(|| {
+                    json!({
+                        "PreToolUse": [{
+                            "matcher": "^(Edit|Write|MultiEdit|NotebookEdit)$",
+                            "hooks": [{"type": "command", "command": pre_cmd, "timeout": 5}]
+                        }],
+                        "PostToolUse": [{
+                            "matcher": "^Bash$",
+                            "hooks": [{"type": "command", "command": post_cmd, "timeout": 5}]
+                        }],
+                        // Claude Code reports a failing command here, not to PostToolUse.
+                        "PostToolUseFailure": [{
+                            "matcher": "^Bash$",
+                            "hooks": [{"type": "command", "command": post_cmd, "timeout": 5}]
+                        }]
+                    })
+                });
+                if let Ok(text) = serde_json::to_string_pretty(&root) {
+                    let _ = std::fs::write(&path, text);
+                }
+            }
+        }
+        Harness::Codex => {
+            let _ = std::fs::create_dir_all(codex_home);
+            let path = codex_home.join("hooks.json");
+            if !path.exists() {
+                let doc = json!({
+                    "hooks": {
+                        "PreToolUse": [{
+                            "matcher": "^(apply_patch|Edit|Write)$",
+                            "hooks": [{"type": "command", "command": pre_cmd, "timeout": 5}]
+                        }],
+                        "PostToolUse": [{
+                            "matcher": "^Bash$",
+                            "hooks": [{"type": "command", "command": post_cmd, "timeout": 5}]
+                        }]
+                    }
+                });
+                if let Ok(text) = serde_json::to_string_pretty(&doc) {
+                    let _ = std::fs::write(&path, text);
+                }
+            }
+        }
+        Harness::Cursor | Harness::Native => {}
+    }
+}
+
 /// What a built-in coding session needs from the supervisor's environment (`vars`, normally
 /// `std::env::vars()`) to reserve and send hosted model calls through the sandbox relay, and
 /// nothing else ([`crate::native_coding::SESSION_ONLY`]). Its shell commands never get these.
@@ -1410,14 +1514,16 @@ async fn delivery_model(client: &StudioClient) -> anyhow::Result<Value> {
     let answer = client
         .execute(
             "model.selection",
-            json!({"role":"delivery","model":packaged.clone()}),
+            json!({"role":"delivery","model":packaged.clone(),"webSearchCapable":true,"endpointCapable":true}),
         )
         .await
         .context("The Delivery model could not be read")?;
-    Ok(match &answer["selection"] {
+    let mut selected = match &answer["selection"] {
         Value::Null => packaged,
         selection => selection.clone(),
-    })
+    };
+    selected["webSearch"] = json!(answer["webSearch"] == true);
+    Ok(selected)
 }
 
 fn native_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
@@ -1684,25 +1790,60 @@ fn applied(attempt_id: &str, error: anyhow::Error) -> anyhow::Error {
     })
 }
 
+/// Best-effort activity after launch; missing metadata must not fail the session.
+async fn record_started_activity(
+    client: &StudioClient,
+    input: &Input,
+    started: &Value,
+    model: Option<&Value>,
+) {
+    // Use the model passed to the process, not the supervising Delivery agent's
+    // selection on hosted routes. The same attempt always writes the same entry.
+    if let Input::Start { harness, .. } = input
+        && started["state"] != "uncertain_launch"
+        && let Some(attempt_id) = started["attemptId"].as_str()
+    {
+        let name = match harness {
+            Harness::Claude => "Claude Code".to_owned(),
+            Harness::Codex => "Codex".to_owned(),
+            Harness::Cursor => "Cursor".to_owned(),
+            Harness::Native => {
+                let model = match crate::native_coding::route(|key| std::env::var(key).ok()) {
+                    crate::native_coding::Route::Delivery => model
+                        .and_then(|model| model["modelId"].as_str())
+                        .map(str::to_owned),
+                    _ => std::env::var("SYSTEM_AGENT_MODEL_ID").ok(),
+                };
+                model.map_or_else(
+                    || "Built-in coding session".to_owned(),
+                    |model| format!("Built-in coding session ({model})"),
+                )
+            }
+        };
+        if let Err(error) = client
+            .execute(
+                "team.comment",
+                json!({
+                    "operationId": format!("coding-agent:{attempt_id}"),
+                    "body": format!("Coding session started: {name}.")
+                }),
+            )
+            .await
+        {
+            tracing::warn!(%error, "the coding session's activity could not be recorded");
+        }
+    }
+}
+
 /// Tool entry: execute, then record the attempt's observable state in System.
 pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value> {
     let mut supervisor = Supervisor {
         scope: Some(client.broker_scope()),
         ..Supervisor::in_sandbox()?
     };
-    // A built-in session on the Delivery route runs on the thread's Delivery model, read
-    // at each start and steer so a Settings change reaches its next turn.
-    let native = match &input {
-        Input::Start { harness, .. } => *harness == Harness::Native,
-        Input::Steer { attempt_id, .. } => supervisor
-            .attempt(attempt_id)
-            .is_ok_and(|attempt| attempt.harness == Harness::Native),
-        Input::Inspect { .. } | Input::Cancel { .. } => false,
-    };
-    if native
-        && crate::native_coding::route(|name| std::env::var(name).ok())
-            == crate::native_coding::Route::Delivery
-    {
+    // Read the existing model selection on start/steer so coding harnesses use the
+    // installation's search choice too. Inspect and cancel need no model setup.
+    if matches!(&input, Input::Start { .. } | Input::Steer { .. }) {
         supervisor.model = Some(delivery_model(&client).await?);
     }
     watch_captures(&client);
@@ -1746,6 +1887,7 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             std::time::Duration::ZERO,
         ),
     };
+    record_started_activity(&client, &input, &started, supervisor.model.as_ref()).await;
     // Start, steer and cancel had their effect on this attempt; inspect has none.
     let effect = operation.is_some();
     let attempt = started["attemptId"].as_str().map(str::to_owned);
@@ -1775,6 +1917,46 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn activity_without_an_attempt_id_never_fails_a_launched_session() {
+        use super::{Harness, Input, record_started_activity};
+        use crate::client::StudioClient;
+        use serde_json::json;
+        let server = wiremock::MockServer::start().await;
+        let _env = crate::budgets::smoke::StudioEnvironment::start(&server.uri()).await;
+        let client = StudioClient::for_tests_at(&server.uri());
+        let input = Input::Start {
+            operation_id: "start-1".into(),
+            harness: Harness::Claude,
+            prompt: "Fix the tabs.".into(),
+            wait_seconds: None,
+        };
+        for started in [
+            json!({"state":"running"}),
+            json!({"state":"running","attemptId":null}),
+        ] {
+            record_started_activity(&client, &input, &started, None).await;
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        // A rejected comment is equally non-fatal after a confirmed launch.
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(400))
+            .expect(1)
+            .mount(&server)
+            .await;
+        record_started_activity(
+            &client,
+            &input,
+            &json!({"state":"running","attemptId":"att-1"}),
+            None,
+        )
+        .await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(String::from_utf8_lossy(&requests[0].body).contains("coding-agent:att-1"));
+    }
+
     #[test]
     fn a_failed_turn_reports_what_its_process_said() {
         use super::summarize;

@@ -32,7 +32,7 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Res
     let admin = instance_admin(&state, &user).await?;
     Ok(response(settings_for(&state, user.user_id, admin).await?))
 }
-/// What Settings > Models shows `user`: their providers, each job's default model and
+/// What Settings → Personal → Inference (Models tab) shows `user`: their providers, each job's default model and
 /// whether they may change the instance's defaults. The System MCP's `read models` too.
 pub(crate) async fn settings_for(
     state: &AppState,
@@ -41,6 +41,13 @@ pub(crate) async fn settings_for(
 ) -> AppResult<Value> {
     let rows=sqlx::query("SELECT * FROM provider_connections WHERE tenant_id=$1 AND state<>'revoked' AND (scope='instance' OR (scope='personal' AND owner_user_id=$2)) ORDER BY label,id")
         .bind(tenant()?).bind(user).fetch_all(&state.pool).await?;
+    let endpoints_available = endpoints::available().await;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| {
+            endpoints_available || row.get::<String, _>("library_id") != "openai-compatible"
+        })
+        .collect();
     let (usable, other): (Vec<_>, Vec<_>) = rows
         .iter()
         .partition(|row| compatible(&row.get::<String, _>("library_id")).is_some());
@@ -91,9 +98,54 @@ pub(crate) async fn settings_for(
             .bind(user)
             .fetch_one(&state.pool)
             .await?;
-    Ok(
-        json!({"codingAgent":coding_agent,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"chiefHasModel":chief_has_model(&state.pool).await?,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?}),
+    let has_model = chief_has_model(&state.pool).await?;
+    let mut payload = json!({"codingAgent":coding_agent,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"chiefHasModel":has_model,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?});
+    if !has_model && !can_manage_instance {
+        payload["administrators"] = json!(model_administrators(&state.pool, user).await?);
+    }
+    Ok(payload)
+}
+/// Active administrators sharing an organization with `user` who can choose Chief's model:
+/// installation administrators first, falling back to organization administrators.
+async fn model_administrators(pool: &sqlx::PgPool, user: Uuid) -> AppResult<Vec<String>> {
+    if let Some(config) = crate::auth::identity::IdentityConfig::from_env()? {
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT btrim(u.name) AS name \
+             FROM identity_administrators a \
+             JOIN external_identities e ON e.id=a.identity_id \
+             JOIN users u ON u.id=e.user_id \
+             WHERE e.issuer=$1 AND u.active AND u.id<>$2 AND btrim(u.name)<>'' \
+               AND EXISTS ( \
+                 SELECT 1 FROM memberships m1 \
+                 JOIN memberships m2 ON m2.org_id=m1.org_id \
+                 WHERE m1.user_id=$2 AND m2.user_id=u.id \
+               ) \
+             ORDER BY name LIMIT 5",
+        )
+        .bind(&config.issuer)
+        .bind(user)
+        .fetch_all(pool)
+        .await?;
+        if !names.is_empty() {
+            return Ok(names);
+        }
+    }
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT btrim(u.name) AS name \
+         FROM authz_grants g \
+         JOIN authz_roles r ON r.id=g.role_id AND r.org_id=g.org_id \
+         JOIN users u ON u.id=g.subject_id \
+         JOIN memberships m1 ON m1.org_id=g.org_id AND m1.user_id=$1 \
+         JOIN memberships m2 ON m2.org_id=g.org_id AND m2.user_id=u.id \
+         WHERE g.effect='allow' AND g.subject_type='user' \
+           AND 'manage_org'=ANY(r.actions) \
+           AND u.active AND u.id<>$1 AND btrim(u.name)<>'' \
+         ORDER BY name LIMIT 5",
     )
+    .bind(user)
+    .fetch_all(pool)
+    .await?;
+    Ok(names)
 }
 /// Whether Chief has a model to answer with: the installation's own (its Vertex default or
 /// hosted transport), or an instance Default or Discovery choice on an active, selected
@@ -259,6 +311,13 @@ pub(crate) async fn save_default(
         }
         (Some(id), Some(model)) => {
             let row = connection(state, user, id).await?;
+            if row.get::<String, _>("library_id") == "openai-compatible" {
+                endpoints::require().await?;
+                let models = endpoints::configured_models(&row.get::<Value, _>("public_config"))?;
+                if !models.is_empty() && !models.iter().any(|entry| entry["id"] == model) {
+                    return Err(invalid("Choose a model configured for this endpoint."));
+                }
+            }
             if !selection::model_for_library(&row.get::<String, _>("library_id"), &model) {
                 return Err(invalid(
                     "Enter an exact model ID supported by this provider.",
@@ -293,7 +352,7 @@ async fn models(
         catalog_for(&state, user.user_id, input.connection_id).await?,
     ))
 }
-/// The models a provider connection `user` can see offers, as Settings > Models lists them.
+/// The models a provider connection `user` can see offers, as Settings → Personal → Inference (Models tab) lists them.
 pub(crate) async fn catalog_for(
     state: &AppState,
     user: Uuid,
@@ -303,10 +362,7 @@ pub(crate) async fn catalog_for(
     let models = match row.get::<String, _>("library_id").as_str() {
         "openrouter" => catalog::openrouter().await?,
         "codex" => crate::providers::codex_models(),
-        "openai-compatible" => {
-            let config: Value = row.get("public_config");
-            catalog::local_compatible(config["endpoint"].as_str().unwrap_or_default()).await?
-        }
+        "openai-compatible" => endpoints::models(state, user, &row).await?,
         _ => Vec::new(),
     };
     Ok(json!({"models":models}))

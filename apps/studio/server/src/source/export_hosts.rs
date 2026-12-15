@@ -48,6 +48,15 @@ pub(super) struct Pull {
     pub(super) url: Option<String>,
 }
 
+/// The host's current state of one mirrored pull request, used for Layer B reconciliation.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct PullState {
+    pub(super) merged: bool,
+    pub(super) head_sha: Option<String>,
+    pub(super) merge_sha: Option<String>,
+    pub(super) base: Option<String>,
+}
+
 /// Resolved API target for a Git host repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum HostApi {
@@ -436,6 +445,59 @@ pub(super) fn close_call(api: &HostApi, number: &str, version: Option<u64>) -> C
     Call { method, url, body }
 }
 
+/// Read one pull request by its host number.
+pub(super) fn pull_state_call(api: &HostApi, number: &str) -> Call {
+    get(match api {
+        HostApi::Github { base, .. } | HostApi::Gitea { base } => format!("{base}/pulls/{number}"),
+        HostApi::Gitlab { base } => format!("{base}/merge_requests/{number}"),
+        HostApi::BitbucketCloud { base } => format!("{base}/pullrequests/{number}"),
+        HostApi::BitbucketServer { base, .. } => format!("{base}/pull-requests/{number}"),
+    })
+}
+
+fn non_empty_str(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Extract merged state, head SHA, merge commit SHA, and base branch from a host's
+/// pull request JSON response. Missing fields leave the corresponding option `None`.
+pub(super) fn parse_pull_state(api: &HostApi, item: &Value) -> PullState {
+    match api {
+        HostApi::Github { .. } | HostApi::Gitea { .. } => PullState {
+            merged: item["merged"].as_bool().unwrap_or(false),
+            head_sha: non_empty_str(&item["head"]["sha"]),
+            merge_sha: non_empty_str(&item["merge_commit_sha"]),
+            base: non_empty_str(&item["base"]["ref"]),
+        },
+        HostApi::Gitlab { .. } => PullState {
+            merged: item["state"].as_str() == Some("merged"),
+            head_sha: non_empty_str(&item["sha"]),
+            merge_sha: non_empty_str(&item["squash_commit_sha"])
+                .or_else(|| non_empty_str(&item["merge_commit_sha"])),
+            base: non_empty_str(&item["target_branch"]),
+        },
+        HostApi::BitbucketCloud { .. } => PullState {
+            merged: item["state"].as_str() == Some("MERGED"),
+            head_sha: non_empty_str(&item["source"]["commit"]["hash"]),
+            merge_sha: non_empty_str(&item["merge_commit"]["hash"]),
+            base: non_empty_str(&item["destination"]["branch"]["name"]),
+        },
+        HostApi::BitbucketServer { .. } => PullState {
+            merged: item["state"].as_str() == Some("MERGED"),
+            head_sha: non_empty_str(&item["fromRef"]["latestCommit"]),
+            merge_sha: non_empty_str(&item["properties"]["mergeCommit"]["id"]),
+            base: non_empty_str(&item["toRef"]["displayId"]).or_else(|| {
+                non_empty_str(&item["toRef"]["id"])
+                    .and_then(|s| s.strip_prefix("refs/heads/").map(str::to_owned))
+            }),
+        },
+    }
+}
+
 /// Post-merge comment call for hosts that do not automatically mark mirrored PRs merged
 /// (Gitea / Forgejo) or where a merge comment records the Hamster merge SHA (Bitbucket Server).
 pub(super) fn merge_comment_call(api: &HostApi, number: &str, text: &str) -> Option<Call> {
@@ -639,6 +701,20 @@ impl<'a> Client<'a> {
             return Ok(Some(closed));
         }
         Ok(None)
+    }
+
+    /// Read one pull request's merged state, head SHA, merge commit SHA, and base branch.
+    pub(super) async fn pull_state(
+        &mut self,
+        number: &str,
+    ) -> AppResult<Result<PullState, Response>> {
+        let response = self
+            .send_resolved(|api| pull_state_call(api, number))
+            .await?;
+        if !response.status.is_success() {
+            return Ok(Err(response));
+        }
+        Ok(Ok(parse_pull_state(self.active_api(), &response.json)))
     }
 }
 

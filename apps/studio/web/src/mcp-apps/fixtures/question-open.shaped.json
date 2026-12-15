@@ -1,0 +1,35 @@
+{
+  "structuredContent": {
+    "threadId": "4ab24ef5-c3dd-4e44-b42d-8a34254dad5e",
+    "threadTitle": "Frankfurt cutover dry run",
+    "threadState": "waiting",
+    "questionId": "q-1",
+    "question": "Which abort threshold should the 100% step use: the 25% step's, or a tighter one?",
+    "answer": null,
+    "options": [
+      {
+        "id": "same",
+        "label": "Keep 25% threshold"
+      },
+      {
+        "id": "tighter",
+        "label": "Tighten to 1% errors"
+      }
+    ],
+    "openCount": 1,
+    "studioUrl": "{origin}/threads/4ab24ef5-c3dd-4e44-b42d-8a34254dad5e",
+    "untrusted": [
+      "threadTitle",
+      "question",
+      "answer",
+      "options"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "question",
+      "title": "Question"
+    }
+  }
+}

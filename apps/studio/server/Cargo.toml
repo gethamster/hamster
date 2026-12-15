@@ -75,7 +75,7 @@ serde_yaml = "0.9"
 cap-std = "4"
 anyhow.workspace = true
 async-trait = "0.1"
-adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "6fe325610100855517ecabf6ed3e60d28986e398" }
+adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "9c68e501c46e282eb7647080addedb1500707e40" }
 axum.workspace = true
 base64.workspace = true
 casbin.workspace = true
@@ -89,6 +89,7 @@ http-body = "1"
 httpdate = "1"
 jsonschema = { version = "0.57", default-features = false }
 regex = "1"
+scraper = "0.24"
 rmcp = { version = "3.8", default-features = false, features = ["server", "transport-streamable-http-server"] }
 jsonwebtoken.workspace = true
 reqwest.workspace = true
@@ -114,6 +115,7 @@ studio-identity.workspace = true
 ring.workspace = true
 zeroize.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+fontdue = "0.9"
 
 [dev-dependencies]
 prost.workspace = true

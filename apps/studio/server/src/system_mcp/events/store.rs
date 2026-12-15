@@ -162,7 +162,8 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
 }
 
 /// A new `message.updated` subscription starts at the member's oldest message still waiting
-/// for them, so a message sent before the webhook existed still reaches it. The sweep skips
+/// for them that no client of theirs has had, so a message sent before the webhook existed
+/// still reaches it. The sweep skips
 /// older messages that no longer wait. Other events are untouched.
 async fn start_from_waiting_messages(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -171,7 +172,7 @@ async fn start_from_waiting_messages(
     sqlx::query("UPDATE mcp_event_subscriptions s SET observed_through=least(s.observed_through,( \
         SELECT min(t.created_at) FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id \
         JOIN agent_connections c ON c.id=s.grant_id \
-        WHERE r.recipient_id=c.actor_id AND t.org_id=c.org_id AND r.state='pending')) \
+        WHERE r.recipient_id=c.actor_id AND t.org_id=c.org_id AND r.state='pending' AND r.delivered_at IS NULL)) \
         WHERE s.id=$1 AND s.event=$2")
         .bind(subscription)
         .bind(super::MESSAGE_UPDATED)
@@ -566,6 +567,59 @@ pub struct StudioView {
     pub last_delivery_error: Option<String>,
 }
 
+/// Plaintext credentials of a grant's Studio-configured webhook, opened under their
+/// subscription's AAD so edits without a new URL can re-seal them under new subscription IDs
+/// and per-connection tests can sign directly.
+pub struct StudioCredentials {
+    pub url: String,
+    pub auth_header: Option<String>,
+    pub secret: String,
+    pub batch: bool,
+}
+
+pub async fn studio_credentials(
+    pool: &PgPool,
+    grant_id: Uuid,
+    configured_secret: Option<&str>,
+) -> AppResult<Option<StudioCredentials>> {
+    let row = sqlx::query(
+        "SELECT id, url, auth_header, auth_header_sealed, secret, secret_sealed, batch \
+         FROM mcp_event_subscriptions \
+         WHERE grant_id=$1 AND origin='studio' \
+         ORDER BY updated_at DESC, id LIMIT 1",
+    )
+    .bind(grant_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let sub_id: String = row.get("id");
+    let owner = grant_id.to_string();
+    let secret = column_seal::open_required_sealed(
+        configured_secret,
+        MCP_EVENT_SUBSCRIPTION_SECRET,
+        &sub_id,
+        &owner,
+        row.get("secret"),
+        row.get("secret_sealed"),
+    )?;
+    let auth_header = column_seal::open_optional_sealed(
+        configured_secret,
+        MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+        &sub_id,
+        &owner,
+        row.get("auth_header"),
+        row.get("auth_header_sealed"),
+    )?;
+    Ok(Some(StudioCredentials {
+        url: row.get("url"),
+        auth_header,
+        secret,
+        batch: row.get("batch"),
+    }))
+}
+
 pub async fn studio(pool: &PgPool, grant_id: Uuid) -> AppResult<Option<StudioView>> {
     type Row = (
         String,
@@ -719,7 +773,7 @@ pub async fn changed_invocations(
     Ok(sqlx::query_as("SELECT c.project_id,c.id,changed.at FROM agent_conversations c \
         CROSS JOIN LATERAL (SELECT GREATEST((SELECT e.recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC,e.harness_index DESC LIMIT 1),(SELECT max(o.updated_at) FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state<>'rejected'),c.created_at) AS active, \
             s.ended_at AS ended, s.created_at AS started, \
-            (SELECT COALESCE(GREATEST(b.revoked_at,w.updated_at),now()) FROM team_workspace_bindings b LEFT JOIN team_workspaces w ON w.project_id=b.project_id WHERE b.id=s.route_binding AND (w.project_id IS NULL OR w.phase IN ('stopping','suspended','lost') OR w.sandbox_id IS DISTINCT FROM b.sandbox_id)) AS moved, \
+            (SELECT COALESCE(GREATEST(b.revoked_at,w.updated_at),now()) FROM team_workspace_bindings b LEFT JOIN team_workspaces w ON w.project_id=b.project_id WHERE b.id=s.route_binding AND (w.project_id IS NULL OR w.sandbox_id IS DISTINCT FROM b.sandbox_id)) AS moved, \
             (SELECT max(p.deadline) FROM model_call_permits p WHERE p.conversation_id=c.id AND p.completion IS NULL AND p.deadline<=now()) AS expired \
             FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT * FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) s ON true) f \
         CROSS JOIN LATERAL (SELECT GREATEST(f.active,f.ended,f.started,(SELECT max(i.replied_at) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$1),CASE WHEN f.active+make_interval(mins=>$7)<=now() THEN f.active+make_interval(mins=>$7) END,CASE WHEN f.active+make_interval(mins=>$9)<=now() THEN f.active+make_interval(mins=>$9) END,CASE WHEN f.moved>=f.active AND f.moved<f.active+make_interval(mins=>$7) THEN LEAST(f.moved,now()) END,CASE WHEN f.expired>f.active THEN f.expired END) AS at) changed \

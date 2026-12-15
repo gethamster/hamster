@@ -86,6 +86,9 @@ pub(crate) async fn authorize_credential(
 const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND library_id NOT IN ('our-git','tailcat','dagger') AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=sandbox.org) OR (scope='personal' AND owner_user_id=sandbox.actor))";
 /// The one sandbox of `$2` (organization) and `$3` (actor), for `SANDBOX_CONNECTIONS`.
 const ONE_SANDBOX: &str = "(SELECT $2::uuid AS org,$3::uuid AS actor) sandbox";
+/// A coding subscription a sandbox can build with: Claude, Codex or Cursor signed in by subscription.
+const CODING_SUBSCRIPTION: &str =
+    "method='subscription' AND library_id IN ('claude-code','codex','cursor')";
 
 /// Which of these `(organization, actor)` thread sandboxes receive an active coding
 /// subscription, in one statement. Uses the same rule as [`selected`], so attention matches
@@ -101,8 +104,26 @@ pub(crate) async fn coding_subscriptions<'a>(
         return Ok(Default::default());
     }
     let (orgs, actors): (Vec<Uuid>, Vec<Uuid>) = sandboxes.iter().copied().unzip();
-    Ok(sqlx::query_as(&format!("SELECT sandbox.org,sandbox.actor FROM unnest($2::uuid[],$3::uuid[]) sandbox(org,actor) WHERE EXISTS(SELECT 1 FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND method='subscription' AND library_id IN ('claude-code','codex','cursor'))"))
+    Ok(sqlx::query_as(&format!("SELECT sandbox.org,sandbox.actor FROM unnest($2::uuid[],$3::uuid[]) sandbox(org,actor) WHERE EXISTS(SELECT 1 FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND {CODING_SUBSCRIPTION})"))
         .bind(tenant).bind(orgs).bind(actors).fetch_all(executor).await?.into_iter().collect())
+}
+/// The coding subscriptions the sandbox of `org` and `actor` builds with, by provider: claude,
+/// codex or cursor, as `update providers/subscription` names them.
+pub(crate) async fn coding_subscription_providers(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Uuid,
+) -> AppResult<Vec<String>> {
+    let Ok(tenant) = tenant() else {
+        return Ok(Vec::new());
+    };
+    let libraries: Vec<String> = sqlx::query_scalar(&format!("SELECT DISTINCT library_id FROM provider_connections,{ONE_SANDBOX} WHERE {SANDBOX_CONNECTIONS} AND {CODING_SUBSCRIPTION}"))
+        .bind(tenant).bind(org).bind(actor).fetch_all(pool).await?;
+    Ok(libraries
+        .iter()
+        .filter_map(|library| super::oauth::subscription(library))
+        .map(|(name, ..)| name.to_owned())
+        .collect())
 }
 /// Personal credentials override the same slot only in that person's private thread.
 pub(crate) async fn selected(

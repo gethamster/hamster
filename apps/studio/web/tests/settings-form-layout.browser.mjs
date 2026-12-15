@@ -77,9 +77,7 @@ try {
   await check('variables', 'Name', () => page.getByRole('button', { name: 'Add variable', exact: true }).click());
   await open('projects/project-1/source');
   await check('source', 'Repository name', async () => {
-    await page.getByRole('combobox', { name: 'Source provider settings', exact: true }).click();
-    await page.getByRole('option', { name: 'Built-in Git', exact: true }).click();
-    await page.locator('[role="option"]').filter({ hasText: /^Built-in Git$/ }).waitFor({ state: 'hidden' });
+    await page.getByRole('tab', { name: /^Built-in Git/ }).click();
     await page.getByRole('button', { name: 'Create repository', exact: true }).click();
   });
   await open('roles');

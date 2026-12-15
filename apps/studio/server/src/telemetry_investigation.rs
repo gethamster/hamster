@@ -54,6 +54,11 @@ pub async fn execute(
             })?;
     let client = crate::integrations::clients::Clients::configured(context.organization_id)?
         .within_signals_project(project);
+    if client.uses_private_signals(&backend, &tenant)?
+        && !crate::chat::audience::execution_context_allows_platform(state, context).await
+    {
+        return Err(AppError::NotFound);
+    }
     if input.action == "errors" {
         let query = error_query(&input.payload)?;
         let query = query
@@ -163,6 +168,7 @@ fn error_query(payload: &Value) -> AppResult<Vec<(String, String)>> {
                     | "cohort"
                     | "track"
                     | "code"
+                    | "error_id"
                     | "cursor"
             ) || value.is_none()
             {
@@ -214,5 +220,154 @@ mod tests {
         for id in ["", " invalid", "../query", "query/1", "é", &"x".repeat(129)] {
             assert!(!super::valid_operation_id(id));
         }
+        let filters = super::error_query(&serde_json::json!({
+            "scope": "system",
+            "error_id": "err-abc-123"
+        }))
+        .unwrap();
+        assert!(filters.iter().any(|(k, v)| k == "error_id" && v == "err-abc-123"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_private_signals_investigate_refuses_external_chat_origin() -> anyhow::Result<()>
+    {
+        use crate::{
+            error::AppError,
+            intelligence::ExecutionContext,
+            system_mcp::events::tests::{member, state_for},
+        };
+        use serde_json::json;
+        use uuid::Uuid;
+
+        const CHILD: &str = "STUDIO_SIGNALS_INVESTIGATE_ORIGIN_TEST_CHILD";
+        let test_name =
+            "telemetry_investigation::tests::postgres_private_signals_investigate_refuses_external_chat_origin";
+        if std::env::var(CHILD).as_deref() != Ok(test_name) {
+            let output = tokio::process::Command::new(std::env::current_exe()?)
+                .args([test_name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, test_name)
+                .env_remove("STUDIO_BACKEND_CREDENTIALS_JSON")
+                .env_remove("STUDIO_SIGNALS_URL")
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        studio_db::test_util::isolated("signals_investigate_origin", |pool| async move {
+            let state = state_for(pool.clone()).await?;
+            let owner = member(&state, "Signals owner").await?;
+            let shared_project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Shared','shared-proj','tenant-events','shared-backend')")
+                .bind(shared_project).bind(owner.org_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+                .bind(shared_project).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+
+            let credentials = json!({
+                "project-events": {
+                    "organizationId": owner.org_id,
+                    "tenantId": "tenant-events",
+                    "signalsConnection": {
+                        "studioProjectId": owner.project_id,
+                        "url": "http://untrusted.example.test/",
+                        "token": "platform-operator"
+                    }
+                },
+                "shared-backend": {
+                    "organizationId": owner.org_id,
+                    "tenantId": "tenant-events",
+                    "signalsToken": "shared-token"
+                }
+            });
+            #[allow(unsafe_code)]
+            unsafe {
+                std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", credentials.to_string());
+                std::env::set_var("STUDIO_SIGNALS_URL", "http://127.0.0.1:1");
+                std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1");
+                std::env::set_var(
+                    "STUDIO_HARNESS_SERVICE_SECRET",
+                    "signals-investigate-origin-fixture-secret-long-enough",
+                );
+            }
+
+            let ext_conv = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                .bind(ext_conv).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,'slack-ext-ask','system-agent')")
+                .bind(ext_conv).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external) VALUES($1,$2,'slack-ext-ask',ARRAY[$2],true)")
+                .bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+
+            let web_conv = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                .bind(web_conv).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,'studio-web-ask','system-agent')")
+                .bind(web_conv).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+
+            let args = json!({
+                "operationId": "op-errors-1",
+                "action": "errors",
+                "payload": {"scope": "system"}
+            });
+            let ctx = |project_id: Uuid, conversation_id: Option<Uuid>| ExecutionContext {
+                organization_id: owner.org_id,
+                actor_id: owner.actor_id,
+                initiating_actor_id: owner.actor_id,
+                conversation_id,
+                audience: vec![owner.actor_id],
+                project_id: Some(project_id),
+                resource_id: Some(project_id),
+                policy_revision: 1,
+                external_grant_id: None,
+                capabilities: vec!["signals.investigate".into()],
+            };
+
+            // Private-Signals project + external ask -> NotFound before any Signals call
+            let ext_res = super::execute(&state, &ctx(owner.project_id, Some(ext_conv)), args.clone()).await;
+            assert!(
+                matches!(ext_res, Err(AppError::NotFound)),
+                "external ask on private-Signals project must return NotFound, got {ext_res:?}"
+            );
+
+            // Private-Signals project + Studio web -> passes guard (reaches transport validation)
+            let web_res = super::execute(&state, &ctx(owner.project_id, Some(web_conv)), args.clone()).await;
+            assert!(
+                matches!(&web_res, Err(AppError::Unavailable(m)) if m == "Backend transport must be HTTPS or private loopback."),
+                "Studio web on private-Signals project must pass guard, got {web_res:?}"
+            );
+
+            // Shared-Signals (tenant) project + external ask -> behaves as before (not intercepted by guard)
+            let shared_res = super::execute(&state, &ctx(shared_project, Some(ext_conv)), args).await;
+            assert!(
+                matches!(&shared_res, Err(AppError::Invalid(m)) if m.contains("Product telemetry")),
+                "shared-Signals project stays on its existing scope path, got {shared_res:?}"
+            );
+
+            // Private-Signals project + external ask on signals.inspect -> NotFound before Signals call
+            let thread = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+                .bind(thread).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'T','B','delivery')")
+                .bind(thread).execute(&pool).await?;
+            let inspect_res = crate::integrations::inspect_signals(
+                &state,
+                &ctx(owner.project_id, Some(ext_conv)),
+                thread,
+            )
+            .await;
+            assert!(
+                matches!(inspect_res, Err(AppError::NotFound)),
+                "external ask on signals.inspect with private Signals must return NotFound, got {inspect_res:?}"
+            );
+            Ok(())
+        })
+        .await
     }
 }

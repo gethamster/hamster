@@ -328,6 +328,41 @@ fn manifest_rejects_duplicate_ports_and_docker_inputs() {
     assert!(prepare(&fixture.manifest, &fixture.state).is_err());
 }
 
+/// The gateway service as the Mac sandbox script composes it (HOME and DOCKER_HOST).
+fn with_gateway(fixture: &mut Fixture, inherit: Value, environment: Value) {
+    let mut gateway = fixture.profile["services"]["agent"].clone();
+    gateway["role"] = json!("service");
+    gateway["ports"] = json!({"http":18002});
+    gateway["stateDirectories"] = json!(["config/sandbox/gateway-state"]);
+    gateway["inheritEnvironment"] = inherit;
+    gateway["environment"] = environment;
+    fixture.profile["services"]["openshell-gateway"] = gateway;
+    fixture.write();
+}
+#[test]
+fn gateway_initializer_may_inherit_only_the_docker_endpoint() {
+    let mut fixture = Fixture::new(b"print('not-run')", None);
+    with_gateway(
+        &mut fixture,
+        json!(["HOME", "DOCKER_HOST"]),
+        json!({"XDG_STATE_HOME":"{state}/sbx"}),
+    );
+    read_profile(&fixture.manifest).unwrap();
+    for (inherit, environment) in [
+        (json!(["HOME", "DOCKER_CONFIG"]), json!({})),
+        (json!(["DOCKER_HOST", "DOCKER_CERT_PATH"]), json!({})),
+        (
+            json!(["HOME"]),
+            json!({"DOCKER_HOST":"unix:///tmp/docker.sock"}),
+        ),
+        (json!(["ADAM_SANDBOX_NETWORK_BEST_EFFORT"]), json!({})),
+    ] {
+        with_gateway(&mut fixture, inherit, environment);
+        let error = read_profile(&fixture.manifest).unwrap_err().to_string();
+        assert!(error.contains("not native inputs"), "{error}");
+    }
+}
+
 #[test]
 fn universal_binary_and_noncanonical_archive_paths_are_rejected() {
     for header in [

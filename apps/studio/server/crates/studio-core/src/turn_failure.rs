@@ -22,6 +22,16 @@ use crate::error::ModelRefusal;
 /// sentence says who failed: a call that did not start never reached the model.
 pub const READER_SENTENCES: &[(&str, &str, &str)] = &[
     (
+        "session_effect_outcome_unknown",
+        "Chief stopped before it could confirm the result of an operation.",
+        "Ask the people who run this Hamster installation to check the interrupted operation before continuing.",
+    ),
+    (
+        "workflow_execution_failed",
+        "Chief's conversation stopped unexpectedly.",
+        "Send a message to continue from the saved conversation.",
+    ),
+    (
         "model_call_not_started",
         "Hamster could not start the model call, so the model was not asked.",
         "Ask the people who run this Hamster installation to check Hamster, then send your message again.",
@@ -122,6 +132,16 @@ impl TurnFailure {
     /// `session.failed` when the turn recorded none. A `session.failed` that follows a
     /// `turn.failed` carries no envelope, so the turn's event is the one that says why.
     pub fn latest(events: &[Value]) -> Option<Self> {
+        if let Some(event) = events.iter().rev().find(|event| {
+            matches!(
+                event["type"].as_str(),
+                Some("turn.failed" | "session.failed")
+            )
+        }) && let Some(failure) = Self::from_event(event)
+            && failure.code == "session_effect_outcome_unknown"
+        {
+            return Some(failure);
+        }
         let failed = |kind: &str| events.iter().rev().find(|e| e["type"] == kind);
         failed("turn.failed")
             .or_else(|| failed("session.failed"))
@@ -227,7 +247,8 @@ fn envelope(envelope: &Value) -> Option<TurnFailure> {
         code: code.to_owned(),
         reason,
         next,
-        retryable: envelope["retryable"].as_bool().unwrap_or(false),
+        retryable: code != "session_effect_outcome_unknown"
+            && envelope["retryable"].as_bool().unwrap_or(false),
         effect: envelope["effect"]
             .as_str()
             .filter(|effect| matches!(*effect, "none" | "unknown" | "done"))
@@ -246,7 +267,12 @@ fn uncoded(data: &Value) -> TurnFailure {
         .filter(|code| is_code(code))
         .unwrap_or_else(|| UNKNOWN.0.to_owned());
     let (reason, next) = TurnFailure::known(&code).unwrap_or((UNKNOWN.1, UNKNOWN.2));
-    failure(&code, reason, next, true)
+    failure(
+        &code,
+        reason,
+        next,
+        code != "session_effect_outcome_unknown",
+    )
 }
 
 fn is_code(code: &str) -> bool {
@@ -283,6 +309,24 @@ mod tests {
 
     fn turn_failed(data: Value) -> Value {
         json!({"type":"turn.failed","meta":{"id":"01JDXV7Q2R9K"},"data":data})
+    }
+
+    #[test]
+    fn a_stopped_workflow_offers_the_saved_conversation() {
+        let event = json!({"type":"session.failed","data":{
+            "code":"WORKFLOW_EXECUTION_FAILED",
+            "message":"The prior Session usage handoff could not be verified.",
+            "details":{"errorId":"9de8bf72-f777-4167-803b-000aaf8cf7ff"}
+        }});
+        let failure = TurnFailure::from_event(&event).unwrap();
+        println!("restart failure replay: {}", failure.sentence_with_id());
+        assert_eq!(failure.reason, "Chief's conversation stopped unexpectedly.");
+        assert_eq!(
+            failure.next,
+            "Send a message to continue from the saved conversation."
+        );
+        assert!(failure.retryable);
+        assert!(!failure.sentence().contains("handoff"));
     }
 
     /// Foundry, 25 November 2026: the database pool refused model admission, and the
@@ -397,6 +441,26 @@ mod tests {
                     assert!(part.split_whitespace().count() <= 20, "{code}: {part}");
                 }
             }
+        }
+    }
+    #[test]
+    fn unconfirmed_effect_overrides_an_earlier_retryable_turn_failure() {
+        for data in [
+            json!({"code":"SESSION_EFFECT_OUTCOME_UNKNOWN"}),
+            json!({"code":"session_effect_outcome_unknown"}),
+            json!({"code":"SESSION_FAILED", "failure":{"code":"session_effect_outcome_unknown","retryable":true}}),
+        ] {
+            let mut data = data;
+            data["message"] = json!("private provider detail");
+            data["details"] = json!({"errorId":"interrupted-operation"});
+            let event = json!({"type":"session.failed","data":data});
+            let failure =
+                TurnFailure::latest(&[turn_failed(json!({"code":"MODEL_CALL_FAILED"})), event])
+                    .unwrap();
+            assert_eq!(failure.code, "session_effect_outcome_unknown");
+            assert!(!failure.retryable);
+            assert!(failure.next.contains("check the interrupted operation"));
+            assert!(!failure.sentence().contains("private provider detail"));
         }
     }
 }

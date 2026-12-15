@@ -238,6 +238,13 @@ pub struct Config {
     /// The App loaded from `github_app` at startup.
     #[serde(skip)]
     pub github: Option<std::sync::Arc<system_github_authority::App>>,
+    /// Test-only GitHub API host override for key-mode tests where `github` is `None`.
+    /// Never read from configuration and read only by test builds. It is present in
+    /// every build because the shared fixture (`tests/proxy.rs`) builds a `Config` both
+    /// inside this crate's tests and as an integration test against the plain library.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub github_api_override: Option<String>,
 }
 fn default_recheck() -> u64 {
     30

@@ -28,7 +28,8 @@ const HANDED_OFF: &str = "SYSTEM_UPDATE_HANDED_OFF";
 
 /// Run the same `update` command with the release's own updater. That replaces this process,
 /// so a return means no hand-off: `Ok` when the updater is this CLI, has already refused, or
-/// is unavailable, and `Err` when it could not start.
+/// is unavailable, or the release is held after a failed health check, and `Err` when it
+/// could not start.
 pub(super) fn hand_off(engine: &Engine<'_>, args: &[String], refusal: &str) -> Result<()> {
     if std::env::var_os(HANDED_OFF).is_some() {
         return Ok(());
@@ -47,13 +48,21 @@ pub(super) fn hand_off(engine: &Engine<'_>, args: &[String], refusal: &str) -> R
     Err(error).context("the release's own updater did not start")
 }
 
-/// Stage the selected track's signed updater. `None` when it is the CLI that runs now.
-fn release_updater(engine: &Engine<'_>) -> Result<Option<PathBuf>> {
+/// Stage the selected track's signed updater. `None` when it is the CLI that runs now or the
+/// release is held after a failed health check.
+pub(super) fn release_updater(engine: &Engine<'_>) -> Result<Option<PathBuf>> {
     let _lease = MaintenanceLease::try_acquire(&engine.config.state_dir)?;
     let track = engine.requested_track("")?;
     let Some((_, resolved)) = engine.track_release(track, None)? else {
         return Ok(None);
     };
+    if engine
+        .state
+        .read::<super::state::HeldRelease>("held-release.json")?
+        .is_some_and(|held| held.catalog_sha256 == resolved.release.catalog.sha256)
+    {
+        return Ok(None);
+    }
     let Some(pin) = resolved.release.artifacts.get("system-helper") else {
         return Ok(None);
     };

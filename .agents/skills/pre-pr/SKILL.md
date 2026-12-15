@@ -62,6 +62,11 @@ python3 -I apps/studio/scripts/migrations.py guard --base origin/main --squawk "
 
 Both must pass for the SQL change. Commit `schema.sql` only if the schema changes.
 Changes without migration SQL do not require these commands or a schema rewrite.
+`migrations.py guard` also enforces rollback safety: new migrations must be additive-only
+(or widen an existing `CHECK (col IN (...))` constraint to a superset; `DROP INDEX` and
+other destructive statements fail). No comment or marker passes a non-additive migration:
+the release build refuses it on every target. Backfill data in idempotent application code,
+and drop or rename in a later release, after no running Studio reads the old shape.
 
 ## 4. Affected checks
 

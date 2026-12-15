@@ -146,7 +146,7 @@ impl GithubStorage {
         )? {
             return Ok(None);
         }
-        let payload = super::verify::verify_payload(&envelope, super::portable::PUBLIC_KEY)?;
+        let payload = super::verify::verify_active_payload(&envelope, super::portable::PUBLIC_KEY)?;
         let tracks: serde_json::Value = serde_json::from_slice(&payload)?;
         let target = format!("{}-{}", self.scope, self.platform);
         let Some(uri) =

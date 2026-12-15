@@ -27,6 +27,19 @@ export function chiefModelChosen(settings) {
 
 export const LATER = 'To add a model later, open Settings → Inference under Instance, connect one on Connections, then choose Chief’s model on Models.'
 
+/** Plain-language notice when Chief has no model, naming administrators for non-admins when known. */
+export function noModelNoticeMessage(role, administrators = []) {
+  if (role === 'admin') return 'Chief has no model yet.'
+  const names = Array.isArray(administrators)
+    ? administrators.map(name => typeof name === 'string' ? name.trim() : '').filter(Boolean)
+    : []
+  if (names.length === 0) return 'Chief has no model yet. Ask an administrator to choose one.'
+  if (names.length === 1) return `Chief has no model yet. Ask ${names[0]} to choose one.`
+  if (names.length === 2) return `Chief has no model yet. Ask ${names[0]} or ${names[1]} to choose one.`
+  if (names.length === 3) return `Chief has no model yet. Ask ${names[0]}, ${names[1]}, or ${names[2]} to choose one.`
+  return `Chief has no model yet. Ask ${names[0]}, ${names[1]}, or another administrator to choose one.`
+}
+
 function storage(scope) {
   try { return scope.localStorage } catch { return undefined }
 }

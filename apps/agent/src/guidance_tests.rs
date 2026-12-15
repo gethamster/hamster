@@ -153,12 +153,50 @@ fn chief_checks_conflicts_asks_real_questions_and_speaks_plainly() {
     for needle in [
         "Before create_thread, check the request against work in flight",
         "ask with ask_question and give two to four concrete options",
+        "Before calling ask_question, write what you found so far in your reply text, because the member sees it with the question.",
         "leave file paths, document or revision IDs and timestamps out of replies",
-        "offer to invite someone to review it first",
+        "call `workspace_setup_help` with topic `invite` to share the link where an admin can invite someone to review it first",
         "Do not decide your own proposal for the member.",
     ] {
         assert!(chief.contains(needle), "{needle}");
     }
+}
+
+#[test]
+fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
+    let chief = flat("agent/instructions.md");
+    for required in [
+        "workspace_setup_help",
+        "connect Slack, connect Claude Code, Codex, Cursor or Antigravity, invite teammates",
+        "A Source step shown with your reply handles these steps in chat",
+        "awaits acceptance in Hamster",
+    ] {
+        assert!(chief.contains(required), "missing: {required}");
+    }
+    for removed in [
+        "team_progress",
+        "team_question",
+        "Enable only the capability groups the next step needs",
+        "awaits acceptance in Studio",
+        "(in Studio, on a proposal's card",
+        "In Slack or another chat where no card renders",
+    ] {
+        assert!(
+            !chief.contains(removed),
+            "stale rule still present: {removed}"
+        );
+    }
+}
+
+#[test]
+fn chief_instructions_embed_settings_links_inline() {
+    let chief = flat("agent/instructions.md");
+    assert!(
+        chief.contains(
+            "embedding each link inline as `[Settings → …](url)` instead of repeating the Settings path in plain text before the link"
+        ),
+        "Chief instructions must require inline Settings links without repeating the plain-text path"
+    );
 }
 
 #[test]
@@ -282,7 +320,8 @@ fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_th
     }
     let guide = flat("delivery/session.md");
     for needle in [
-        "gh pr create --base",
+        "Do not run `gh pr create` yourself",
+        "System opens (or updates) the pull request targeting the thread's base branch",
         "threads/<thread-id>",
         "merge, never force-push",
         "$AGENT_BROWSER_ARGS",
@@ -322,11 +361,11 @@ fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_th
 
 #[test]
 fn delivery_works_from_and_targets_the_base_branch_the_thread_cloned() {
-    // The thread clones Studio's base branch and points origin/HEAD at it. The remote's
-    // default branch is a different branch when the project sets one, and `gh pr create`
-    // without --base targets that default.
-    let guide = source("delivery/session.md");
-    assert!(guide.contains("gh pr create --base"));
+    // The thread clones Studio's base branch and points origin/HEAD at it. System opens the
+    // pull request targeting the thread's base branch after checks and evidence pass.
+    let guide = flat("delivery/session.md");
+    assert!(guide.contains("origin/HEAD"));
+    assert!(guide.contains("targeting the thread's base branch"));
     assert!(!guide.contains("from the default branch"));
 }
 
@@ -477,5 +516,47 @@ fn no_runtime_agent_is_told_to_plan_before_delivery() {
             env!("CARGO_MANIFEST_DIR")
         ))
         .exists()
+    );
+}
+
+#[test]
+fn chief_instructions_cover_wave2_workspace_tools_without_auto_merge() {
+    let chief = flat("agent/instructions.md");
+    for tool in [
+        "close_thread",
+        "reopen_thread",
+        "retry_thread",
+        "answer_thread_question",
+        "source_changes_list",
+        "source_change_get",
+        "source_change_comment",
+        "organization_list",
+        "organization_create_project",
+        "goals_list",
+        "goals_get",
+    ] {
+        assert!(chief.contains(tool), "missing {tool} in Chief instructions");
+    }
+    assert!(chief.contains("Chief never approves or merges changes"));
+}
+
+#[test]
+fn chief_never_asks_which_coding_agent_to_use() {
+    let chief = flat("agent/instructions.md");
+    assert!(
+        chief.contains("Strictly omit `codingAgent` unless the member's message explicitly names Claude Code, Codex, or Cursor"),
+        "{chief}"
+    );
+    assert!(
+        chief.contains("Never ask the member which coding agent to use"),
+        "{chief}"
+    );
+    assert!(
+        chief.contains("never claim any or multiple coding agents are connected"),
+        "{chief}"
+    );
+    assert!(
+        chief.contains("pass it as `codingAgent` (`claude`, `codex` or `cursor`)"),
+        "{chief}"
     );
 }

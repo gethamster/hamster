@@ -99,6 +99,7 @@ pub fn ask_question_definition() -> adam::ToolDefinition {
     }
     tool.description.push_str(" To ask the initiating member for outreach approval, omit teammateRouteId and explain the proposed recipient, issue and shared context. Before contacting a teammate, obtain that approval or use their existing explicit request to ask this person about this issue; then use teammate_prepare and include its verified teammateRouteId. The original session waits for the exact question, so do not suspend authorized delivery-now work to wait for outreach. Knowledge and Source approvals remain separate from permission to ask a question.");
     tool.description.push_str(&format!(" The person sees prompt as one line of at most {QUESTION_MAX_CHARS} characters with the options as buttons: ask one clear choice, give two to four options, put background in context and the thread or screenshot links in links."));
+    tool.description.push_str(" Never use ask_question to ask which coding agent (Claude Code, Codex, or Cursor) to use for a thread: omit codingAgent on create_thread unless the member explicitly named one.");
     tool
 }
 

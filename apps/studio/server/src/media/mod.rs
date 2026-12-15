@@ -87,6 +87,9 @@
 // the tests do.
 #![allow(dead_code, unused_imports)]
 mod access;
+pub(crate) mod chief;
+#[cfg(test)]
+mod chief_tests;
 mod composer;
 mod html;
 #[cfg(test)]
@@ -97,15 +100,19 @@ mod listing;
 mod member_link;
 mod read;
 mod session;
-mod store;
+pub(crate) mod share_link;
+#[cfg(test)]
+mod share_link_tests;
+pub(crate) mod store;
 mod sweep;
+mod text_preview;
 #[cfg(test)]
 pub(crate) mod tests;
 mod upload;
 
 pub(crate) use access::{
     Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach,
-    attachment_media, attachments, detach,
+    attachment_media, attachments, can_read, detach,
 };
 pub(crate) use composer::{
     MAX_MESSAGE_MEDIA, agent_parts, attach_to_message, change_evidence, payload_ids, target_media,
@@ -117,8 +124,13 @@ pub(crate) use member_link::{
     LIFE as MEMBER_LINK_LIFE, MemberLinks, issue as issue_member_links,
     issue_for as issue_member_links_for,
 };
-pub(crate) use read::{Rendition, Served, Streamed, read, readable, stream_original};
-pub(crate) use store::{Imported, NewMedia, create, create_with_id, finish, import};
+pub(crate) use read::{
+    Rendition, Served, Streamed, is_document_navigation, read, readable, stream_original,
+    stream_slack_image,
+};
+pub(crate) use store::{
+    Imported, NewMedia, copy_for_thread, create, create_with_id, finish, import, thread_copy_id,
+};
 pub use sweep::run;
 pub(crate) use sweep::sweep;
 pub(crate) use upload::{INLINE_BYTES, LINK_LIFE, Link, inline_image, link};
@@ -136,6 +148,7 @@ pub fn router() -> axum::Router<AppState> {
     read::routes()
         .merge(upload::routes())
         .merge(member_link::routes())
+        .merge(share_link::routes())
         .merge(composer::routes())
         .merge(session::routes())
 }

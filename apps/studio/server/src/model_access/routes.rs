@@ -261,6 +261,8 @@ async fn claim(
             "wire_sha256",
             "input_bytes",
             "max_output_tokens",
+            "web_search_capable",
+            "endpoint_capable",
         ],
     )?;
     let state = admission_pool::state(&state);

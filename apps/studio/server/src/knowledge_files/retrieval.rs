@@ -73,20 +73,37 @@ pub(super) async fn published_graph(
         Some(revision) => revision,
         None => head(state, project).await?.ok_or(AppError::NotFound)?,
     };
-    if let Some(graph) = graph::cached_graph(project, revision, storage.identity()) {
-        return Ok(graph);
-    }
-    let snapshot = load_unchecked(state, project, Some(revision), storage).await?;
-    Ok(graph::cached(project, revision, storage.identity(), || {
-        Graph::build(
-            revision,
-            snapshot
-                .files
-                .into_iter()
-                .map(|(id, path, content, _)| (id, path, content))
-                .collect(),
-        )
-    }))
+    graph::get_or_build(project, revision, storage.identity(), || async {
+        let (_, manifest) = manifest_at(state, project, Some(revision), storage).await?;
+        let parent = manifest
+            .parent_revision
+            .and_then(|id| graph::cached_graph(project, id, storage.identity()));
+        let indexed = futures::stream::iter(manifest.files)
+            .map(|file| {
+                let parent = parent.as_deref();
+                async move {
+                    if let Some(node) = parent.and_then(|g| g.nodes.get(&file.id))
+                        && node.path == file.path
+                        && node.object.as_ref() == Some(&file.object)
+                    {
+                        return Ok(Arc::clone(node));
+                    }
+                    let bytes = storage.read(&file.object).await?;
+                    let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
+                    Ok::<_, AppError>(Arc::new(graph::Node::index(
+                        file.id,
+                        file.path,
+                        content,
+                        Some(file.object),
+                    )))
+                }
+            })
+            .buffered(8)
+            .try_collect::<Vec<_>>()
+            .await?;
+        Ok(Graph::from_nodes(revision, indexed))
+    })
+    .await
 }
 
 /// Builds (or reuses) the derived graph for an authorized exact revision.
@@ -156,7 +173,7 @@ pub(super) async fn execute(
             let limit = input.limit.unwrap_or(10).clamp(1, 50);
             // A path filter applies before the limit, so rank every match, then keep the limit.
             let hits: Vec<_> = graph
-                .search(
+                .search_current(
                     &input.query,
                     input.standing.as_deref(),
                     &input.types,
@@ -205,6 +222,9 @@ pub(super) async fn execute(
                 // The body is already in the graph, so a one-line summary costs no read.
                 .map(|n| {
                     let mut document = graph.summary(n.id);
+                    if document["standing"] == "proposed" {
+                        document["contentSha256"] = json!(digest(n.content.as_bytes()));
+                    }
                     document["snippet"] = json!(graph.snippet(n.id, ""));
                     document["rationale"] = json!(graph.rationale(n.id));
                     document
@@ -228,9 +248,19 @@ pub(super) async fn execute(
             }
             .ok_or(AppError::NotFound)?;
             let mut document = graph.summary(node.id);
+            if let Some(current) = graph.successor(node.id) {
+                document["successor"] = graph.summary(current);
+                document["successor"]["content"] = json!(graph.nodes[&current].content);
+            }
             document["content"] = json!(node.content);
             document["rationale"] = json!(graph.rationale(node.id));
             Ok(json!({"revision":graph.revision,"document":document,"links":graph.links(node.id)}))
+        }
+        "knowledge.lesson_index" => {
+            let revision: Option<Uuid> = serde_json::from_value(args["revision"].clone())
+                .map_err(|_| invalid("Give revision as a revision ID."))?;
+            let graph = graph_at(state, authority, revision, storage).await?;
+            Ok(graph.lesson_index().json())
         }
         "knowledge.neighbors" => {
             let input: Neighbors = serde_json::from_value(args.clone()).map_err(|_| {

@@ -1,7 +1,7 @@
 # MCP Apps cards
 
 Follow the [Studio notes](../../../AGENTS.md) first. These notes cover the MCP Apps view (`View.tsx`, `bridge.ts`,
-`cards/`), its copy and shaping (`../mcp-apps-cards.mjs`), and the index page that shows them
+`cards/`), its copy and shaping (`../mcp-apps-cards.mjs`, and the thread page's timeline in `../thread-card-timeline.mjs`), and the index page that shows them
 (`../McpAppsIndex.tsx`, `../McpAppsIndexWeb.tsx`, `../mcp-apps-index.mjs`, `../flows`). Server paths below are relative to
 `apps/studio/server/src/system_mcp/`, or to `apps/studio/server/src/` for `team_work.rs`, `integrations/` and
 `source/`.
@@ -26,7 +26,7 @@ Which host a connection is comes from its OAuth client (`studio-identity` `agent
 `classify`): its redirects first (a host's own HTTPS callback pins it, `HOST_REDIRECTS`; a loopback callback never
 pins), then its configured provider, then its registered name (`registered_kind`).
 
-- **ChatGPT and Claude: the card.** Kinds in `CARD_KINDS` (`mcp_apps.rs`) get the seven card tools and the view
+- **ChatGPT and Claude: the card.** Kinds in `CARD_KINDS` (`mcp_apps.rs`) get the eight card tools and the view
   whether pinned or not, and pinning decides the rest: only a pinned host is `routed` (its model gets the routing
   instructions) and `decides` (its card may carry the person's own actions). The card renders in our iframe. The
   host draws its own chrome around it and passes its theme, style variables and fonts in `hostContext`, which
@@ -41,21 +41,32 @@ pins), then its configured provider, then its registered name (`registered_kind`
   or change, then the Studio link. A decision's card opens when the person asks (`events/settings.rs`
   `WATCH_INSTRUCTIONS`): it renders in a Work chat or a Chat; a card asked for in a dot was observed not to render,
   with every app. An event itself carries no images.
-- **Grok Bot and Codex: the card tools and the view, unpinned.** Both are in `CARD_KINDS`, so they get the seven
+- **Grok Bot and Codex: the card tools and the view, unpinned.** Both are in `CARD_KINDS`, so they get the eight
   card tools and the view like any card host; whether a card is drawn is the host's call. Codex registers by name and
   is never pinned (`registered_kind`); Grok Bot registers as Cursor, and over a loopback callback it is unpinned too.
   Unpinned hosts get no routing paragraph and no card actions (`decides`). Grok Bot's desktop app has an MCP Apps
   host behind its own feature gate, and its backend decides per chat whether a connector's view is shown; when it
   is not, the model reads the tool result (JSON text, plus a plain next-step line for a thread, `server.rs`
-  `with_walkthrough`) and writes its own reply. Grok Bot also hears MCP Events
-  ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Qualification).
+  `with_walkthrough`) and writes its own reply. Its frames are inline only (`availableDisplayModes: ["inline"]`), so a
+  list's Show all expands in place (`cards/shared.tsx` `useShowAll`), and the card fills the frame, so right-aligned
+  pills and names sit at the host's own edge; they grow to the reported height, and carry a `window.openai` shim for Apps SDK
+  views (with `setWidgetState` and `sendFollowUpMessage`), so the view tells ChatGPT by its `requestModal`, which the
+  shim lacks, or `setOpenInAppUrl` (`../mcp-apps-cards.mjs` `isChatGPTHost`), never by `window.openai` alone.
+  A write the view makes needs a recent click in the card, and a read is documented to run without one
+  ([Grok Bot's MCP page](https://docs.grok.com/grok-bot/mcp), MCP Apps); the fullscreen decisions page's own
+  `show_thread` read was observed refused there while it still drew that page inline. It no longer does
+  (`isFullLayout`), and the page keeps its Threads section on every host, showing a refusal as an error.
+  Grok Bot also hears MCP Events ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Qualification).
 
 ## Decisions, and why
 
 - **Images go to the card as widget-only data; the model gets image blocks and member links.** A thread's media
   reach the card as JPEG `data:` URLs in widget-only `_meta` (`mcp_apps.rs` `MEDIA_META`, filled in
-  `media_reads.rs` `with_images`); a video plays in the card from its member-scoped link on Studio's origin, which the
-  view's resource domains allow (`view_meta`). The model gets the same previews as image blocks after their captions,
+  `media_reads.rs` `with_images`), each with its preview's member-scoped link (`preview`). Those `data:` URLs share the
+  model's budget, so with several items each is small; the card draws one first, then the preview from its link once it
+  loads, at the same size (`pictureSource`), and keeps the `data:` URL where the link doesn't load. A video plays in the
+  card from its member-scoped link. Both links are on Studio's origin, which the view's resource domains allow
+  (`view_meta`). The model gets the same previews as image blocks after their captions,
   within claude.ai's tool result limit ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md)), and since
   decision 622a0587 (section 5.4) the read's `media` list carries a member-scoped `url` and `previewUrl` for each item:
   a link acts only as the reading member, lasts at most 24 hours and stops when their access ends. ChatGPT is observed
@@ -64,10 +75,11 @@ pins), then its configured provider, then its registered name (`registered_kind`
   Thread events still carry no images (`events/observe.rs` `thread_payload`, test
   `a_delivered_thread_payload_links_its_pull_request_and_preview_never_its_images`).
 - **A person's actions are card-only.** `decide_proposal` and the change actions (`ChangeAction`: submit, approve,
-  ask for changes) are app-only tools (`"visibility": ["app"]`), listed only where `decides` holds. Studio can't see
+  ask for changes, which no card calls now) are app-only tools (`"visibility": ["app"]`), listed only where `decides` holds. Studio can't see
   who clicked, so each also spends a one-time approval that `show_thread` mints and hands only to the card in
   widget-only `_meta`: submit and approve for the change's open step only, bound to the person, change and head; ask
-  for changes for a completed thread (`mcp_apps/approvals.rs` `for_card`, `APPROVAL_META`). The card draws Submit or
+  for changes for a completed thread, which the card no longer uses (`mcp_apps/approvals.rs` `for_card`,
+  `APPROVAL_META`). The card draws Submit or
   Approve only while it holds that step's approval (`../mcp-apps-cards.mjs` `changeAct`), so a failed mint or a host
   that drops `_meta` shows the change's Studio page, never a button Studio refuses. Never give the model a path
   to these.
@@ -91,17 +103,23 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - The status pill sits beside the title, on its first line.
 - Pills and affordances carry the information, not prose.
 - Expand is a small icon button at the top right, on the title's first line, never in the button row.
+- Cards hold no text fields: the host's own message box is the only place to type.
 - At most two actions inline, primary first; Capture's question options allow three (see Decisions).
 - One filled primary; any other action is outline.
 - Buttons are pills; chips and tags are not.
 - One relation chip inline; the rest fold into +N.
 - The person is a byline at the end of the action row, not a chip.
-- Inline holds four or five data points in three blocks, with no nested scroll and no drill-in; more is fullscreen.
+- Inline holds four or five data points in three blocks, with no nested scroll and no drill-in; more is fullscreen,
+  or in place where the host has no fullscreen (`useShowAll`).
 - One block gap (`--space-3`) between stacked blocks and `--space-4` card padding.
 - The title follows the host's type; two weights inline; no underline at rest.
 - One text scale on tokens and a 4px grid, no raw px for type or spacing, text at least 12px.
 - Sentence case, plain words, one vocabulary (`CARD_WORDS`, `THREAD_WORDS`).
-- Images live in the card as widget-only data; a video plays from its member link.
+- Images live in the card as widget-only data, sharpened from their member preview link when it loads; a video plays
+  from its member link.
+- The thread card's full page is Studio's thread page drawn from the `show_thread` read with Studio's own timeline
+  components and models (`thread-card-timeline.mjs`, `cards/ThreadTimeline.tsx`): no work panel, no composer, and its
+  one Open in Hamster in the heading.
 - No fake affordances, empty containers or helper text that repeats the heading.
 - Targets at least 24px for a pointer and 44px on touch.
 
@@ -114,12 +132,10 @@ Each is real today; say so on the flow screen it affects rather than hiding it.
   merged.
 - **Text agents can't submit or approve:** the change actions are app-only and listed only for pinned card hosts
   (test `mcp_apps::tests::mcp_apps_surface_is_gated`).
-- **Revising after delivery needs a new thread:** a follow-up to a completed thread is refused for the delivery
-  agent (`team_work.rs` `queue_follow_up`); Ask for changes after delivery reaches Chief instead
-  (`server.rs` `change_now`, `ChangeRequest::Ask` sends a member message, `integrations/delivery.rs` routes it). Chief
-  may still refuse to start the follow-up: delegation is refused (409) while the member has several active
-  connected clients in the project (`team_work.rs` `delegate_in`), so the card says only "Chief has your request."
-  (`../mcp-apps-cards.mjs` `THREAD_WORDS.asked`).
+- **Revising after delivery needs Hamster:** a follow-up to a completed thread is refused for the delivery agent
+  (`team_work.rs` `queue_follow_up`, and `message threads/<id>` answers `conflict`), and Ask for changes, which reaches
+  Chief, is app-only (`ask_for_changes`) and has no field in the card, so the host's agent can't send it. The card's
+  route is Open in Hamster.
 - **A pull request merged on github.com isn't announced:** only Studio's own approve marks the threads that link it
   as changed (`source/changes.rs`, `team_work.rs` `touch_linking`); the events sweep reads only threads and Our Git
   submissions that moved (`events/store.rs` `changed_threads`).
@@ -147,14 +163,21 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
 - A card acts in the connection's home project unless its call names another with `project` (`mcp_apps.rs`
   `PROJECT_ARGUMENT`). The result then carries the project, and `bridge.callTool` sends it back on every follow-up
   call (`../mcp-apps-cards.mjs` `cardProject`, `inProject`): a card never needs to pass it itself.
-- The seven card tools reach nothing the path tools don't: each is one path call under the connection's own grant
+- The eight card tools reach nothing the path tools don't: each is one path call under the connection's own grant
   (`mcp_apps.rs` module docs). They are drift to fold into paths: a new capability is a path route, never a card tool
   ([system-mcp-routes](../../../../../.agents/skills/system-mcp-routes/SKILL.md)). The person-only actions (`decide_proposal`, `ChangeAction`) have no path tool and
   are gated by `decides`.
 - Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
   the route for its case ("to look something up, use search or read"). Card
-  descriptions end by saying card hosts show a card, since unpinned card hosts read the same text. Listed titles are
-  short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
+  descriptions end by saying card hosts show a card, since unpinned card hosts read the same text; `find_decisions`,
+  `show_message` and `capture` draw none (`Card::draws`), so their descriptions say to answer in words: open a match
+  with `show_decision`, answer a message with `update messages/<messageId>` (no body acknowledges it), and report a
+  capture as saved, still saving, or Chief's question, answered with `update discovery/<invocationId>/requests/<requestId>`.
+  A retired card's view code stays while hosts can hold the old tool list: ChatGPT and Claude keep a connector's
+  tools until someone refreshes them, so `find_decisions`, `show_message` and `capture` keep their `TOOL_KINDS` entries
+  and still draw a list, a message card and a capture card there. Remove such an entry with the next bump of `web/chatgpt-view-version`: the
+  server then serves only the new view, which no cached tool list names.
+  Listed titles are short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
   organization title for the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests`
   `PREVIEW_CHARS`). The server instructions carry only what no description can. Rerun the golden prompts
   ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Golden prompts) after each change.

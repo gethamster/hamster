@@ -4,6 +4,7 @@ use super::{
     engine::{Engine, Hold, Host, UpdateConfig},
     model::{MAX_MANIFEST_BYTES, identifier},
     portable_source::GithubStorage,
+    portable_trust::{extend_trust_locked, running_selected_helper},
     source::Storage,
     state::MaintenanceLease,
 };
@@ -205,7 +206,7 @@ pub(super) fn supported() -> bool {
     platform() != "unsupported"
 }
 
-fn private_read(path: &Path) -> Result<Vec<u8>> {
+pub(super) fn private_read(path: &Path) -> Result<Vec<u8>> {
     use std::os::unix::fs::MetadataExt;
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
@@ -235,27 +236,6 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|e| e.error)?;
     fs::File::open(parent)?.sync_all()?;
-    Ok(())
-}
-
-// The caller holds the maintenance lease. An updated reader may extend only
-// its own authority, after the installed selection verifies with the old keys.
-fn extend_trust_locked(engine: &mut Engine<'_>, authority: &str) -> Result<()> {
-    let current = String::from_utf8(private_read(&engine.config.trusted_public_key)?)?;
-    ensure!(
-        current == engine.pem,
-        "native update trust changed during verification"
-    );
-    if current == authority {
-        return Ok(());
-    }
-    ensure!(
-        super::verify::trusted_subset(&current, authority)?,
-        "native update trust anchor differs from this System release"
-    );
-    engine.controller_catalog_locked()?;
-    write_private(&engine.config.trusted_public_key, authority.as_bytes())?;
-    engine.pem = authority.to_owned();
     Ok(())
 }
 
@@ -352,7 +332,7 @@ fn adopt(
         source.fetch_uri(&uri, MAX_MANIFEST_BYTES as u64, &mut envelope)?,
         "signed baseline release is unavailable"
     );
-    let manifest = super::verify_envelope(&envelope, public_key)?;
+    let manifest = super::verify::verify_active_envelope(&envelope, public_key)?;
     ensure!(
         manifest.release_id == *release && manifest.platform == platform(),
         "baseline identity or platform does not match this installation"
@@ -378,7 +358,7 @@ fn adopt_verified(
         .version
         .as_ref()
         .context("baseline release required")?;
-    let manifest = super::verify_envelope(envelope, public_key)?;
+    let manifest = super::verify::verify_active_envelope(envelope, public_key)?;
     ensure!(
         manifest.release_id == *release && manifest.platform == platform(),
         "baseline identity or platform does not match this installation"
@@ -452,7 +432,7 @@ pub(crate) fn register_install(
     }
     let envelope = private_read(&envelope_path)?;
     let catalog = private_read(&catalog_path)?;
-    let manifest = super::verify_envelope(&envelope, PUBLIC_KEY)?;
+    let manifest = super::verify::verify_active_envelope(&envelope, PUBLIC_KEY)?;
     let source: Box<dyn Storage> = match &input.source {
         crate::install::ReleaseSource::Directory(root) => {
             Box::new(super::portable_install::DirectoryStorage::new(root)?)
@@ -511,7 +491,7 @@ pub(crate) fn refresh_install(
     let mut engine = Engine::new(engine_config, &source, &host)?;
     {
         let _lease = MaintenanceLease::acquire(state)?;
-        extend_trust_locked(&mut engine, PUBLIC_KEY)?;
+        extend_trust_locked(&mut engine, PUBLIC_KEY, running_selected_helper)?;
     }
     engine.maybe_apply_track()
 }
@@ -531,11 +511,33 @@ fn register_poller(input: &crate::install::InstallOptions, state: &Path) -> Resu
         scope: &input.scope,
         private_config: private_config.as_deref(),
     };
-    let engine = Engine::new(engine_config(state, &config)?, &source, &host)?;
+    let mut engine = Engine::new(engine_config(state, &config)?, &source, &host)?;
+    register_engine_poller(
+        &mut engine,
+        input,
+        private_config.as_deref(),
+        PUBLIC_KEY,
+        running_selected_helper,
+    )
+}
+
+/// Every reader path uses the validated anchor and extension, never the anchor alone: a
+/// track receipt signed only by an added key would otherwise fail to verify.
+fn register_engine_poller(
+    engine: &mut Engine<'_>,
+    input: &crate::install::InstallOptions,
+    private_config: Option<&Path>,
+    authority: &str,
+    selected_helper: impl FnOnce(&Path, &Value) -> Result<bool>,
+) -> Result<()> {
+    {
+        let _lease = MaintenanceLease::acquire(&engine.config.state_dir)?;
+        extend_trust_locked(engine, authority, selected_helper)?;
+    }
     if engine.state.selection()?.track.is_none() || input.track.is_some() {
         engine.select_track(input.track.unwrap_or_default())?;
     }
-    super::portable_poller::register(&engine, &input.scope, private_config.as_deref())
+    super::portable_poller::register(engine, &input.scope, private_config)
 }
 
 fn selected_command(launcher: &Path, args: &[String]) -> std::process::Command {
@@ -621,7 +623,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
     } else {
         MaintenanceLease::acquire(&state)?
     };
-    extend_trust_locked(&mut engine, PUBLIC_KEY)?;
+    extend_trust_locked(&mut engine, PUBLIC_KEY, running_selected_helper)?;
     let selected = engine.controller_catalog_locked()?;
     let baseline: Value = serde_json::from_slice(&fs::read(&engine.config.catalog_path)?)?;
     // Legacy baseline helpers predate portable updates; the bootstrap remains their controller.
@@ -728,7 +730,7 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
     let mut engine = Engine::new(engine_config, &source, &host)?;
     {
         let _lease = MaintenanceLease::acquire(&state)?;
-        extend_trust_locked(&mut engine, public_key)?;
+        extend_trust_locked(&mut engine, public_key, running_selected_helper)?;
     }
     if options.update.action == Action::InstallReader {
         return engine.install_reader(

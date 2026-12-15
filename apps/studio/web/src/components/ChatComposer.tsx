@@ -31,18 +31,20 @@ type ChatComposerProps = {
   disabled?: boolean;
   submitDisabled?: boolean;
   /**
-   * Turns the send button into a stop button whose `confirmation` opens in a popover above it.
-   * The caller offers it for an empty draft and keeps it while its confirmation is open. A person's
-   * edit (typing, paste, drop, a file added) closes the confirmation, so a field they write in sits
-   * beside Send; text the caller puts back (a refused message) leaves it open.
-   * Enter never sends or stops while it is present.
+   * Turns the send button into a stop button. With `confirmation`, it opens a popover above the
+   * composer (callers typically offer confirmation for an empty draft, and a person's edit closes
+   * the confirmation while text the caller puts back leaves it open). With `onStop`, the stop
+   * button stops at once and may remain visible even while the person types a follow-up draft.
+   * Enter never sends or stops while `stopAction` is present.
    */
-  stopAction?: {
-    disabled?: boolean;
-    confirming: boolean;
-    onConfirmingChange: (confirming: boolean) => void;
-    confirmation: ReactNode;
-  };
+  stopAction?:
+    | {
+        disabled?: boolean;
+        confirming: boolean;
+        onConfirmingChange: (confirming: boolean) => void;
+        confirmation: ReactNode;
+      }
+    | { disabled?: boolean; onStop: () => void };
   textareaRef?: Ref<HTMLTextAreaElement>;
   textareaProps?: Omit<
     TextareaHTMLAttributes<HTMLTextAreaElement>,
@@ -53,6 +55,8 @@ type ChatComposerProps = {
   suggestions?: ReactNode;
   error?: string;
   recoveryAction?: { label: string; onSelect: () => void };
+  /** Retry and discard controls for a failed durable send whose draft is locked read-only. */
+  retryActions?: { onRetry: () => void; onDiscard: () => void };
   /** Compact controls (e.g. a project picker) placed beside `+`; on narrow screens they drop under the text. */
   controls?: ReactNode;
   /** Files picked from `+` → Upload files, pasted, or dropped on the composer. */
@@ -94,6 +98,7 @@ export function ChatComposer({
   suggestions,
   error,
   recoveryAction,
+  retryActions,
   controls,
   onFiles,
   accept = ATTACHMENT_ACCEPT,
@@ -216,7 +221,8 @@ export function ChatComposer({
   );
   const hasFiles = (transfer: DataTransfer | null) => !!transfer && Array.from(transfer.types).includes("Files");
   /** A person's edit while the stop confirmation is open closes it; nothing is sent or stopped. */
-  const edited = () => { if (stopAction?.confirming) stopAction.onConfirmingChange(false); };
+  const confirmStop = stopAction && "confirmation" in stopAction ? stopAction : undefined;
+  const edited = () => { if (confirmStop?.confirming) confirmStop.onConfirmingChange(false); };
   return (
     <form
       ref={form}
@@ -323,14 +329,16 @@ export function ChatComposer({
           ref={submitButton}
           label={stopAction ? "Stop work" : submitLabel}
           disabled={stopAction ? stopAction.disabled : disabled || submitDisabled || !!recoveryAction || !ready}
-          stop={stopAction && { expanded: stopAction.confirming, onSelect: () => stopAction.onConfirmingChange(true) }}
+          stop={stopAction && (confirmStop
+            ? { expanded: confirmStop.confirming, onSelect: () => confirmStop.onConfirmingChange(true) }
+            : { onSelect: () => { if ("onStop" in stopAction) stopAction.onStop(); } })}
         />
         </InputGroupAddon>
-        {stopAction && (
+        {confirmStop && (
           // Placed against the whole bar, end-aligned at the stop button's corner, so the text field is never covered.
           <ConfirmPopover button={submitButton} anchor={() => submitButton.current?.closest("[data-slot=input-group]") ?? null} popupRef={liftAboveConfirmation}
-            open={stopAction.confirming} onOpenChange={stopAction.onConfirmingChange} label="Stop work" side="top" align="end">
-            {stopAction.confirmation}
+            open={confirmStop.confirming} onOpenChange={confirmStop.onConfirmingChange} label="Stop work" side="top" align="end">
+            {confirmStop.confirmation}
           </ConfirmPopover>
         )}
       </InputGroup>
@@ -344,6 +352,16 @@ export function ChatComposer({
         <Button type="button" variant="secondary" size="sm" className="mt-3" disabled={disabled} onClick={recoveryAction.onSelect}>
           {recoveryAction.label}
         </Button>
+      )}
+      {!recoveryAction && retryActions && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button type="button" variant="secondary" size="sm" disabled={disabled || submitDisabled} onClick={retryActions.onRetry}>
+            Retry
+          </Button>
+          <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={retryActions.onDiscard}>
+            Discard
+          </Button>
+        </div>
       )}
     </form>
   );

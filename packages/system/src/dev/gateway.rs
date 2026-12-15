@@ -15,10 +15,9 @@ use std::{
 /// Hamster OSS turns OpenShell's upstream telemetry off on every gateway it starts.
 pub const OPENSHELL_TELEMETRY: (&str, &str) = ("OPENSHELL_TELEMETRY_ENABLED", "false");
 
-// The sandbox images OpenShell 0.1.6 was qualified with locally.
+// The base workload image. The sandbox and supervisor runtime images come from
+// the verified bundle in the pinned OpenShell component, as on native installs.
 pub(super) const DEFAULT_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378";
-const RUNTIME_IMAGE: &str = "ghcr.io/nvidia/openshell/sandbox@sha256:1038eb5c1f191fa3c34684fd7041b891c78ec570979d487f36e06e08f91bfb63";
-const SUPERVISOR_IMAGE: &str = "ghcr.io/nvidia/openshell/supervisor@sha256:ce859a7d77ee515d3fe0b3c7dc61286516f402eb1d25c761d806d9ae5ed96c0b";
 
 fn generate_pki(layout: &Layout, dir: &str) -> Result<()> {
     let output = layout.path(dir);
@@ -41,6 +40,7 @@ fn generate_pki(layout: &Layout, dir: &str) -> Result<()> {
 /// Listener TLS and an operator certificate bootstrap workspace membership.
 pub fn ensure_pki(layout: &Layout) -> Result<()> {
     generate_pki(layout, "tls")?;
+    crate::native_sandbox::crypto::refresh_signer(&layout.path("tls"))?;
     let operator = layout.path("tls/operator");
     if operator.join("tls.crt").is_file() {
         return Ok(());
@@ -195,8 +195,14 @@ pub fn write_config(layout: &Layout) -> Result<()> {
     let tls = layout.path("tls");
     let tls = tls.display();
     let gateway = slot().gateway();
-    let supervisor_image = std::env::var("SUPABUILD_OPENSHELL_SUPERVISOR_IMAGE")
-        .unwrap_or_else(|_| SUPERVISOR_IMAGE.to_owned());
+    let tools = layout
+        .openshell
+        .parent()
+        .context("the OpenShell CLI has no directory")?;
+    let (runtime_image, supervisor_image) =
+        crate::native_sandbox::runtime_images::load(std::path::Path::new("docker"), tools)?;
+    let supervisor_image =
+        std::env::var("SUPABUILD_OPENSHELL_SUPERVISOR_IMAGE").unwrap_or(supervisor_image);
     let mut config = format!(
         r#"[openshell]
 version = 2
@@ -204,6 +210,7 @@ version = 2
 name = "{gateway}"
 bind_address = "127.0.0.1:{port}"
 compute_driver = "docker"
+ssh_host_key_algorithm = "p384"
 guest_tls_ca = "{tls}/ca.crt"
 # Send each configuration change, such as a provider attach, over the
 # supervisor session at once. Supervisors without streamed configuration
@@ -237,7 +244,7 @@ sandbox_label = "{gateway}"
 supervisor_network_mode = "bridge"
 grpc_endpoint = "https://host.docker.internal:{port}"
 default_image = "{DEFAULT_IMAGE}"
-sandbox_runtime_image = "{RUNTIME_IMAGE}"
+sandbox_runtime_image = "{runtime_image}"
 supervisor_image = {supervisor_image}
 enable_bind_mounts = false
 "#,

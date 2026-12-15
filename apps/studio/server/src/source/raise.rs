@@ -59,7 +59,7 @@ pub(crate) const DESCRIPTION_MAX: usize = 1000;
 
 /// The member's description as the change keeps it: trimmed Markdown of at most
 /// [`DESCRIPTION_MAX`] characters. None when they gave none.
-pub(super) fn description(description: Option<&str>) -> AppResult<Option<String>> {
+pub(crate) fn description(description: Option<&str>) -> AppResult<Option<String>> {
     let Some(description) = description.map(str::trim).filter(|text| !text.is_empty()) else {
         return Ok(None);
     };
@@ -203,7 +203,14 @@ pub(super) async fn raise_as(
     .await?;
     // The thread's walkthrough is the change's evidence too.
     crate::team_work::screenshot::to_submission(state, actor, id).await;
-    show_evidence(state, actor, id, &raise.media).await?;
+    show_evidence(
+        state,
+        actor,
+        &format!("submission:{id}"),
+        None,
+        &raise.media,
+    )
+    .await?;
     Ok(id)
 }
 
@@ -239,14 +246,21 @@ async fn evidence_refusal(
     super::evidence_check::refusal(&paths, raise.media.len(), items, description)
 }
 
-/// Shows each of `media` on the raised change `id` as `actor`. An item they cannot show is
+/// Shows each of `media` on the raised change `change_id` as `actor`. An item they cannot show is
 /// refused with its reason; the change is already raised, so raising again shows the rest.
-async fn show_evidence(state: &AppState, actor: Uuid, id: Uuid, media: &[Uuid]) -> AppResult<()> {
+pub(crate) async fn show_evidence(
+    state: &AppState,
+    actor: Uuid,
+    change_id: &str,
+    head_sha: Option<&str>,
+    media: &[Uuid],
+) -> AppResult<()> {
     for item in media.iter().take(MEDIA_MAX) {
-        let target = crate::media::Target::new(
-            crate::media::TargetRef::Change(format!("submission:{id}")),
+        let mut target = crate::media::Target::new(
+            crate::media::TargetRef::Change(change_id.to_owned()),
             crate::media::Source::Upload,
         );
+        target.head_sha = head_sha.map(str::to_owned);
         crate::media::attach(state, actor, *item, target)
             .await
             .map_err(|error| match error {
@@ -459,7 +473,7 @@ async fn record(
             ));
         }
         Some((id, _, _, _)) => {
-            sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,file_stats=$6,merge_sha=NULL,approved_by=NULL,approved_at=NULL,requested_by=$7,description=COALESCE($8,description),updated_at=now() WHERE id=$1")
+            sqlx::query("UPDATE source_submissions SET head_pushed_at=CASE WHEN head_sha<>$3 THEN now() ELSE head_pushed_at END,base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,file_stats=$6,merge_sha=NULL,approved_by=NULL,approved_at=NULL,requested_by=$7,description=COALESCE($8,description),updated_at=now() WHERE id=$1")
                 .bind(id).bind(&frozen.base).bind(&frozen.head).bind(&frozen.tree)
                 .bind(frozen.state).bind(&frozen.file_stats).bind(actor).bind(description)
                 .execute(&mut *tx).await?;
@@ -493,6 +507,8 @@ async fn record(
     .await?;
     tx.commit().await?;
     super::export::wake();
+    crate::chat::unfurl::mark_dirty(&state.pool, "change", id).await;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", raise.thread_id).await;
     Ok(id)
 }
 

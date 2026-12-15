@@ -113,6 +113,11 @@ struct Fake {
     /// and the public key its signatures are checked against, once
     /// [`GitHub::tenant_app`] registered it.
     tenant_key: Option<(String, Vec<u8>)>,
+    /// Optional override for `POST /repos/{owner}/{repo}/pulls`:
+    /// `(status_code, optional_header, json_body)`.
+    pull_override: Option<(StatusCode, Option<(String, String)>, Value)>,
+    /// Next pull request number returned by the fake.
+    next_pull_number: u64,
 }
 
 #[derive(Clone, Default)]
@@ -188,6 +193,17 @@ impl GitHub {
         let public = public_key(pem);
         if let Ok(mut fake) = self.fake.lock() {
             fake.tenant_key = Some((pem.to_owned(), public));
+        }
+    }
+
+    /// Override `POST /repos/{owner}/{repo}/pulls` with a fixed status,
+    /// optional header, and JSON body. Pass `None` to restore normal 201 creation.
+    pub fn answer_pulls(
+        &self,
+        override_reply: Option<(StatusCode, Option<(String, String)>, Value)>,
+    ) {
+        if let Ok(mut fake) = self.fake.lock() {
+            fake.pull_override = override_reply;
         }
     }
 
@@ -571,6 +587,47 @@ async fn reply(
                 }
                 _ => StatusCode::NOT_FOUND.into_response(),
             }
+        }
+        // Open a pull request with the member's own user token (`ghu_<login>`).
+        ("POST", p) if p.starts_with("repos/") && p.ends_with("/pulls") => {
+            if let Some((status, header, body)) = fake.pull_override.clone() {
+                let mut builder = Response::builder().status(status);
+                if let Some((name, value)) = header {
+                    builder = builder.header(name, value);
+                }
+                return builder
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+            let Some(login) = bearer.strip_prefix("ghu_") else {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"message": "Bad credentials"})),
+                )
+                    .into_response();
+            };
+            let full_name = p
+                .trim_start_matches("repos/")
+                .trim_end_matches("/pulls");
+            let Some((repo_id, _)) = REPOSITORIES.iter().find(|(_, name)| *name == full_name)
+            else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            fake.next_pull_number += 1;
+            let number = fake.next_pull_number;
+            let author = user_id(login);
+            (
+                StatusCode::CREATED,
+                Json(json!({
+                    "number": number,
+                    "html_url": format!("https://github.com/{full_name}/pull/{number}"),
+                    "user": {"id": author, "login": login},
+                    "base": {"ref": json_body["base"], "repo": {"id": repo_id}},
+                    "head": {"ref": json_body["head"], "repo": {"id": repo_id}},
+                })),
+            )
+                .into_response()
         }
         ("GET", p) if p.ends_with("/permission") => {
             let mut parts = p.trim_start_matches("repos/").split('/');

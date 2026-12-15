@@ -1008,8 +1008,10 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // A receiver that cannot echo a challenge, as a Grok routine webhook.
     let (url, callback) = listen(false).await;
     let webhook = |events: &[&str]| settings::Webhook {
-        url: url.clone(),
+        url: Some(url.clone()),
         authorization: Some("Bearer routine-token".into()),
+        clear_authorization: false,
+        label: None,
         events: events.iter().map(|e| (*e).to_owned()).collect(),
         batch: None,
     };
@@ -1169,15 +1171,16 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Settings shows whether the receiver accepts events: delivered so far, then a 401.
     let view = store::studio(&pool, owner.id).await?.expect("webhook");
     assert!(view.last_delivery_at.is_some() && view.last_delivery_error.is_none());
-    callback.statuses.lock().unwrap().extend([401; 4]);
+    let before_401 = callback.seen.lock().unwrap().len();
+    callback.statuses.lock().unwrap().push(401);
     step(
         &state,
         thread,
         "UPDATE team_work SET state='completed',updated_at=now() WHERE thread_id=$1",
     )
     .await?;
-    received(&callback, 8).await;
-    // The outcome is recorded after the last retry's answer; wait for it rather than a fixed time.
+    let seen = received(&callback, before_401 + 1).await;
+    // Permanent 4xx fails on the first attempt without retries; wait for the recorded outcome.
     let mut view = store::studio(&pool, owner.id).await?.expect("webhook");
     for _ in 0..60 {
         if view.last_delivery_error.is_some() {
@@ -1186,9 +1189,15 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         view = store::studio(&pool, owner.id).await?.expect("webhook");
     }
+    assert_eq!(seen.len(), before_401 + 1, "401 is not retried");
+    assert_eq!(
+        callback.seen.lock().unwrap().len(),
+        before_401 + 1,
+        "401 is not retried"
+    );
     assert_eq!(
         view.last_delivery_error.as_deref(),
-        Some("Not delivered after retries. The webhook answered with a client error status.")
+        Some("Not delivered. The webhook answered with a client error status.")
     );
     // A thread-only failure does not yet establish that message delivery failed.
     let thread_only_help = settings::help(&state, &owner).await?;
@@ -2089,8 +2098,10 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         &state,
         &decider,
         settings::Webhook {
-            url: studio_url,
+            url: Some(studio_url),
             authorization: None,
+            clear_authorization: false,
+            label: None,
             events: vec![DECISION_REQUESTED.into()],
             batch: None,
         },
@@ -3501,10 +3512,18 @@ async fn postgres_missing_profiles_default_to_all_for_a_connection_and_balanced_
 
 #[test]
 fn balanced_delivery_sends_a_decision_and_a_message_and_not_progress() {
-    let decision = json!({"name": "decision.requested", "data": {"change": "requested"}});
+    let decision =
+        json!({"name": "decision.requested", "data": {"change": "requested", "awaited": true}});
+    let unawaited_decision =
+        json!({"name": "decision.requested", "data": {"change": "requested", "awaited": false}});
     let message = json!({"name": "message.updated", "data": {"change": "received"}});
     let progress = json!({"name": "thread.updated", "data": {"change": "progress"}});
     assert!(super::updates::allows_event("balanced", &decision, None));
+    assert!(!super::updates::allows_event(
+        "balanced",
+        &unawaited_decision,
+        None
+    ));
     assert!(super::updates::allows_event("balanced", &message, None));
     assert!(!super::updates::allows_event("balanced", &progress, None));
     assert!(super::updates::allows_event("all", &progress, None));
@@ -3741,6 +3760,858 @@ async fn postgres_discovery_sweep_reads_stored_history_without_harness_or_waking
         );
 
         server.abort();
+        Ok(())
+    })
+    .await
+}
+
+/// Project-wide `thread.updated` source-change steps are scoped by stake (with one first
+/// `submitted` notice for project approvers, excluding own raises) and deduplicated against
+/// `thread.activity`; single-thread subscriptions and Slack chat/bridge deliveries are
+/// unaffected, and suppressed events still advance stored observations and cursors so nothing
+/// replays.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_source_step_scoping_dedup_bridge_and_no_replay() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("source_step_scoping", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let requester = member(&state, "Requester").await?;
+        let approver = super::roleplay_eval::teammate(&state, &requester, "Approver").await?;
+        let follower_act =
+            super::roleplay_eval::teammate(&state, &requester, "FollowerAct").await?;
+        let follower_no_act =
+            super::roleplay_eval::teammate(&state, &requester, "FollowerNoAct").await?;
+        let unrelated = super::roleplay_eval::teammate(&state, &requester, "Unrelated").await?;
+
+        let thread_id: Uuid = crate::workspace::create_thread_as(
+            &state,
+            requester.actor_id,
+            crate::workspace::CreateThread {
+                org_id: requester.org_id,
+                project_id: Some(requester.project_id),
+                idea: "Scope webhook source steps".into(),
+                operation_id: "start-scope-test".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .unwrap()
+            .parse()?;
+
+        let (url, cb) = listen(true).await;
+        let sec = secret();
+
+        let add_sub = |grant_id: Uuid, event: &str, arguments: Value, origin: &str| {
+            let pool = pool.clone();
+            let sub_id = format!("sub_{}", Uuid::new_v4().simple());
+            let event = event.to_owned();
+            let url = url.clone();
+            let sec = sec.clone();
+            let origin = origin.to_owned();
+            async move {
+                let inserted = store::upsert(
+                    &pool,
+                    store::New {
+                        id: &sub_id,
+                        grant_id,
+                        event: &event,
+                        arguments: &arguments,
+                        url: &url,
+                        secret: &sec,
+                        expires_at: None,
+                        seen: &store::Seen::default(),
+                        origin: &origin,
+                        batch: false,
+                    },
+                )
+                .await?;
+                assert!(inserted);
+                let live = store::live(&pool).await?.1;
+                Ok::<store::Subscription, anyhow::Error>(
+                    live.into_iter().find(|s| s.id == sub_id).unwrap(),
+                )
+            }
+        };
+
+        // Subscriptions: requester, approver, and follower_act hold both thread.updated & thread.activity.
+        // follower_no_act and unrelated hold thread.updated only.
+        // single_thread holds a single-thread subscription (only=true) for unrelated.
+        // chat_sub holds a chat-origin subscription for unrelated.
+        let req_sub = add_sub(requester.id, THREAD_UPDATED, json!({}), "studio").await?;
+        add_sub(requester.id, THREAD_ACTIVITY, json!({}), "studio").await?;
+        let app_sub = add_sub(approver.id, THREAD_UPDATED, json!({}), "studio").await?;
+        add_sub(approver.id, THREAD_ACTIVITY, json!({}), "studio").await?;
+        let fact_sub = add_sub(follower_act.id, THREAD_UPDATED, json!({}), "studio").await?;
+        add_sub(follower_act.id, THREAD_ACTIVITY, json!({}), "studio").await?;
+        // `client` origin does not auto-backfill `thread.activity` (unlike `studio`), so
+        // `follower_no_act` holds `thread.updated` only.
+        let fno_sub = add_sub(follower_no_act.id, THREAD_UPDATED, json!({}), "client").await?;
+        let unr_sub = add_sub(unrelated.id, THREAD_UPDATED, json!({}), "studio").await?;
+        let only_sub = add_sub(
+            unrelated.id,
+            THREAD_UPDATED,
+            json!({"threadId": thread_id}),
+            "client",
+        )
+        .await?;
+        let chat_sub = add_sub(unrelated.id, THREAD_UPDATED, json!({}), super::chat::ORIGIN).await?;
+
+        // Subscribe requester, follower_act, and follower_no_act to the thread BEFORE recording activity.
+        {
+            let mut conn = pool.acquire().await?;
+            crate::thread_conversation::subscribe(
+                &mut conn,
+                requester.org_id,
+                thread_id,
+                &[
+                    requester.actor_id,
+                    follower_act.actor_id,
+                    follower_no_act.actor_id,
+                ],
+                crate::thread_conversation::Reason::Subscribed,
+            )
+            .await?;
+            sqlx::query(
+                "UPDATE thread_subscriptions SET updated_at = now() - interval '5 minutes' WHERE thread_id = $1",
+            )
+            .bind(thread_id)
+            .execute(&mut *conn)
+            .await?;
+            // Record matching thread_activity entries for submission:1 (raised at head1 and merged).
+            crate::thread_conversation::record(
+                &mut conn,
+                crate::thread_conversation::Entry {
+                    org: requester.org_id,
+                    project: Some(requester.project_id),
+                    thread: Some(thread_id),
+                    actor: Some(requester.actor_id),
+                    kind: "change",
+                    subject: Some(crate::thread_conversation::Subject::Change("submission:1")),
+                    addressed: Vec::new(),
+                    body: None,
+                    data: json!({"state": "raised", "headSha": "head1", "title": "Scope change"}),
+                    operation: "test-raised-1".into(),
+                },
+            )
+            .await?;
+            crate::thread_conversation::record(
+                &mut conn,
+                crate::thread_conversation::Entry {
+                    org: requester.org_id,
+                    project: Some(requester.project_id),
+                    thread: Some(thread_id),
+                    actor: Some(requester.actor_id),
+                    kind: "change",
+                    subject: Some(crate::thread_conversation::Subject::Change("submission:1")),
+                    addressed: Vec::new(),
+                    body: None,
+                    data: json!({"state": "merged", "headSha": "head1", "title": "Scope change"}),
+                    operation: "test-merged-1".into(),
+                },
+            )
+            .await?;
+        }
+
+        let make_outgoing = |sub: &store::Subscription,
+                             change: &str,
+                             source_change: Value,
+                             first_submitted: bool|
+         -> super::sweep::Outgoing {
+            let body = json!({
+                "eventId": format!("evt_{}_{change}", sub.id),
+                "name": THREAD_UPDATED,
+                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "data": {
+                    "threadId": thread_id,
+                    "change": change,
+                    "state": "completed",
+                    "sourceChange": source_change,
+                },
+                "cursor": null,
+            })
+            .to_string();
+            super::sweep::Outgoing {
+                subscription: sub.clone(),
+                id: format!("evt_{}_{change}", sub.id),
+                body,
+                first_submitted,
+            }
+        };
+
+        let submitted_head1 = json!({
+            "id": "submission:1",
+            "state": "pending",
+            "headSha": "head1",
+            "requestedById": requester.actor_id,
+            "canApprove": true,
+        });
+        let submitted_head1_non_approver = json!({
+            "id": "submission:1",
+            "state": "pending",
+            "headSha": "head1",
+            "requestedById": requester.actor_id,
+            "canApprove": false,
+        });
+        let submitted_reviewer = json!({
+            "id": "submission:1",
+            "state": "pending",
+            "headSha": "head1",
+            "requestedById": requester.actor_id,
+            "canApprove": false,
+            "forReviewer": true,
+        });
+        let merged_our_git = json!({
+            "id": "submission:1",
+            "state": "merged",
+            "headSha": "head1",
+            "requestedById": requester.actor_id,
+            "canApprove": true,
+        });
+        let merged_github = json!({
+            "id": "github:9:42",
+            "state": "merged",
+            "requestedById": requester.actor_id,
+            "canApprove": false,
+        });
+
+        // 1. First submitted: approver (non-follower) hears ONCE; repeat head suppressed; own raise suppressed.
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&app_sub, "submitted", submitted_head1.clone(), true)
+            )
+            .await?,
+            "approver should hear first submitted on a newly raised change"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&app_sub, "submitted", submitted_head1.clone(), false)
+            )
+            .await?,
+            "approver without stake must not hear repeat head push"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&req_sub, "submitted", submitted_head1.clone(), true)
+            )
+            .await?,
+            "own submitted raise must be suppressed"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(
+                    &unr_sub,
+                    "submitted",
+                    submitted_head1_non_approver.clone(),
+                    true
+                )
+            )
+            .await?,
+            "unrelated non-approver must not hear submitted"
+        );
+
+        // 2. R2 dedup on submitted & merged: with vs without thread.activity subscription.
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(
+                    &fact_sub,
+                    "submitted",
+                    submitted_head1_non_approver.clone(),
+                    true
+                )
+            )
+            .await?,
+            "follower with thread.activity drops duplicate submitted"
+        );
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&fact_sub, "submitted", submitted_reviewer.clone(), true)
+            )
+            .await?,
+            "named reviewer still hears submitted immediately"
+        );
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(
+                    &fno_sub,
+                    "submitted",
+                    submitted_head1_non_approver.clone(),
+                    true
+                )
+            )
+            .await?,
+            "follower without thread.activity keeps submitted"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&fact_sub, "merged", merged_our_git.clone(), false)
+            )
+            .await?,
+            "follower with thread.activity drops duplicate merged"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&req_sub, "merged", merged_our_git.clone(), false)
+            )
+            .await?,
+            "requester with thread.activity drops duplicate merged (hears own merge via thread.activity)"
+        );
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&fno_sub, "merged", merged_our_git.clone(), false)
+            )
+            .await?,
+            "follower without thread.activity keeps merged"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&app_sub, "merged", merged_our_git.clone(), false)
+            )
+            .await?,
+            "non-follower approver has no stake on merged"
+        );
+        // Finding 5 safety: a merge with no thread_activity row (e.g. GitHub PR) is NOT dropped.
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&fact_sub, "merged", merged_github.clone(), false)
+            )
+            .await?,
+            "merge without thread_activity entry must not be dropped"
+        );
+
+        // 3. Approved & held stay for stake-holders, suppressed for non-stake.
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&fact_sub, "approved", submitted_head1.clone(), false)
+            )
+            .await?
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&app_sub, "approved", submitted_head1.clone(), false)
+            )
+            .await?
+        );
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&req_sub, "held", submitted_head1.clone(), false)
+            )
+            .await?
+        );
+
+        // 4. Single-thread subscription (`only`) keeps every step.
+        for change in ["submitted", "approved", "merged", "held"] {
+            assert!(
+                super::sweep::source_step_allows(
+                    &pool,
+                    &make_outgoing(&only_sub, change, submitted_head1_non_approver.clone(), false)
+                )
+                .await?,
+                "single-thread subscription must keep {change}"
+            );
+        }
+
+        // 5. End-to-end deliver_and_commit: suppressed event sends 0 HTTP requests AND still
+        // commits its observation row and advances observed_through so nothing replays.
+        let new_cursor = chrono::Utc::now() + chrono::Duration::seconds(5);
+        let obs_key = r#"{"state":"completed","source":"pending:head1","seen_submissions":["submission:1"]}"#;
+        let sender = Sender::for_config(&state.config);
+        super::sweep::deliver_and_commit(
+            &state,
+            &sender,
+            vec![super::sweep::SubscriptionSweep {
+                subscription_id: unr_sub.id.clone(),
+                deliveries: vec![super::sweep::PendingDelivery {
+                    subscription_id: unr_sub.id.clone(),
+                    observations: vec![(thread_id, obs_key.to_owned())],
+                    events: vec![make_outgoing(
+                        &unr_sub,
+                        "submitted",
+                        submitted_head1_non_approver.clone(),
+                        true,
+                    )],
+                }],
+                observed_through: Some(new_cursor),
+            }],
+        )
+        .await;
+        assert!(
+            cb.seen.lock().unwrap().is_empty(),
+            "suppressed event must not hit webhook receiver"
+        );
+        let stored_key: Option<String> = sqlx::query_scalar(
+            "SELECT state_key FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+        )
+        .bind(&unr_sub.id)
+        .bind(thread_id)
+        .fetch_optional(&pool)
+        .await?;
+        assert_eq!(
+            stored_key.as_deref(),
+            Some(obs_key),
+            "suppressed event must still commit its observation key"
+        );
+        let advanced: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT observed_through FROM mcp_event_subscriptions WHERE id=$1",
+        )
+        .bind(&unr_sub.id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            advanced >= new_cursor - chrono::Duration::milliseconds(1),
+            "suppressed event must still advance observed_through cursor"
+        );
+
+        // 6. Slack chat origin subscription takes the chat::prompts::record branch before the
+        // webhook source-step filter (and post_bridge_event runs before both), advancing its
+        // observation and cursor without touching the webhook receiver.
+        let chat_event = make_outgoing(
+            &chat_sub,
+            "submitted",
+            submitted_head1_non_approver.clone(),
+            false,
+        );
+        super::sweep::deliver_and_commit(
+            &state,
+            &sender,
+            vec![super::sweep::SubscriptionSweep {
+                subscription_id: chat_sub.id.clone(),
+                deliveries: vec![super::sweep::PendingDelivery {
+                    subscription_id: chat_sub.id.clone(),
+                    observations: vec![(thread_id, obs_key.to_owned())],
+                    events: vec![chat_event],
+                }],
+                observed_through: Some(new_cursor),
+            }],
+        )
+        .await;
+        let chat_obs: Option<String> = sqlx::query_scalar(
+            "SELECT state_key FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+        )
+        .bind(&chat_sub.id)
+        .bind(thread_id)
+        .fetch_optional(&pool)
+        .await?;
+        assert_eq!(
+            chat_obs.as_deref(),
+            Some(obs_key),
+            "chat-origin subscription must complete its own branch and commit observations"
+        );
+
+        Ok(())
+    })
+    .await
+}
+
+/// Standalone webhooks (`client_id = "webhook"`):
+/// - 0-project org returns HTTP 400 (`AppError::Invalid`) without touching `agent_connections`.
+/// - Test-first failure leaves 0 rows in `agent_connections`.
+/// - Two webhooks on the same host (`127.0.0.1`) both appear in `updates::state()` without collapsing.
+/// - Per-webhook test fires ONLY that webhook.
+/// - `PUT .../webhook` with omitted `url` preserves sealed secret + auth header (re-sealed under new AAD) and updates events & label.
+/// - `sweep` auto-renews active standalone webhooks with studio subscriptions + active org membership.
+/// - `DELETE .../webhook` removes studio subscriptions AND revokes the standalone connection.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_standalone_webhooks_end_to_end() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("standalone_webhooks_e2e", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let sender = Sender::loopback();
+
+        // 1. User in an org with 0 active projects gets HTTP 400 (AppError::Invalid) and 0 DB rows.
+        let empty_user_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'NoProj',$2)")
+            .bind(empty_user_id)
+            .bind(format!("{empty_user_id}@example.test"))
+            .execute(&pool)
+            .await?;
+        let empty_org = state.authz.bootstrap_org(empty_user_id).await?;
+        let empty_user = crate::auth::CurrentUser {
+            user_id: empty_user_id,
+            session_id: Uuid::new_v4(),
+        };
+        let (ok_url_1, cb_1) = listen(false).await;
+        let err = settings::create_standalone_with(
+            &state,
+            &empty_user,
+            empty_org,
+            settings::CreateStandaloneWebhook {
+                label: Some("Empty Org Hook".into()),
+                url: ok_url_1.clone(),
+                authorization: None,
+                events: None,
+                batch: None,
+                project_ids: None,
+            },
+            &sender,
+        )
+        .await
+        .expect_err("0-project org must fail");
+        assert!(matches!(err, AppError::Invalid(_)), "expected Invalid, got {err:?}");
+        let empty_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_connections WHERE actor_id=$1",
+        )
+        .bind(empty_user_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(empty_rows, 0, "0-project failure must leave 0 connection rows");
+        assert!(cb_1.seen.lock().unwrap().is_empty(), "must fail before sending test");
+
+        // 2. Member with an active project (no MCP connections at all!).
+        let actor = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Standalone',$2)")
+            .bind(actor)
+            .bind(format!("{actor}@example.test"))
+            .execute(&pool)
+            .await?;
+        let org = state.authz.bootstrap_org(actor).await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Main','main')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(actor)
+            .execute(&pool)
+            .await?;
+        let user = crate::auth::CurrentUser {
+            user_id: actor,
+            session_id: Uuid::new_v4(),
+        };
+
+        // 3. Test-first failure: receiver returns 400 -> leaves 0 rows in agent_connections.
+        let (fail_url, fail_cb) = listen(false).await;
+        fail_cb.statuses.lock().unwrap().push(400);
+        let fail_err = settings::create_standalone_with(
+            &state,
+            &user,
+            org,
+            settings::CreateStandaloneWebhook {
+                label: Some("Bad Hook".into()),
+                url: fail_url,
+                authorization: None,
+                events: None,
+                batch: None,
+                project_ids: None,
+            },
+            &sender,
+        )
+        .await
+        .expect_err("400 test response must fail creation");
+        assert!(matches!(fail_err, AppError::Invalid(_)), "expected Invalid, got {fail_err:?}");
+        let rows_after_fail: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_connections WHERE actor_id=$1",
+        )
+        .bind(actor)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(rows_after_fail, 0, "failed test-first create must leave 0 rows in agent_connections");
+
+        // 4. Create 2 standalone webhooks on the SAME host (127.0.0.1).
+        let (ok_url_2, cb_2) = listen(false).await;
+        let created_1 = settings::create_standalone_with(
+            &state,
+            &user,
+            org,
+            settings::CreateStandaloneWebhook {
+                label: Some("Claude Code".into()),
+                url: ok_url_1.clone(),
+                authorization: Some("Bearer claude-token".into()),
+                events: Some(vec![THREAD_UPDATED.into()]),
+                batch: None,
+                project_ids: None,
+            },
+            &sender,
+        )
+        .await?;
+        let created_2 = settings::create_standalone_with(
+            &state,
+            &user,
+            org,
+            settings::CreateStandaloneWebhook {
+                label: Some("Orca".into()),
+                url: ok_url_2.clone(),
+                authorization: Some("Bearer orca-secret".into()),
+                events: Some(vec![THREAD_UPDATED.into(), DECISION_REQUESTED.into()]),
+                batch: None,
+                project_ids: None,
+            },
+            &sender,
+        )
+        .await?;
+        let id_1 = Uuid::parse_str(created_1["connectionId"].as_str().unwrap())?;
+        let id_2 = Uuid::parse_str(created_2["connectionId"].as_str().unwrap())?;
+        assert_eq!(created_1["label"], "Claude Code");
+        assert_eq!(created_1["standalone"], true);
+        assert_eq!(created_2["label"], "Orca");
+        assert_eq!(created_2["standalone"], true);
+
+        // Both webhooks appear in updates::state() without collapsing despite same host (127.0.0.1).
+        let upd = updates::state(&pool, org, actor).await?;
+        let dests = upd["destinations"].as_array().unwrap();
+        assert_eq!(dests.len(), 2, "distinct webhooks on same host must not collapse: {upd}");
+        let labels: Vec<&str> = dests.iter().map(|d| d["label"].as_str().unwrap()).collect();
+        assert!(labels.contains(&"Claude Code") && labels.contains(&"Orca"), "{upd}");
+        assert!(dests.iter().all(|d| d["standalone"] == true && d["events"].is_array()), "{upd}");
+
+        // Standalone webhook is included in team_messages delivery reach.
+        let grant_1 = agent_access::home_grant(&state, id_1).await?;
+        let reach = crate::team_messages::message_delivery(&pool, &grant_1).await?;
+        assert_eq!(reach["member"], "receiving", "{reach}");
+        assert_eq!(reach["connection"], "receiving", "{reach}");
+
+        // 5. Per-webhook test fires ONLY webhook #1 (webhook #2 gets 0 new requests).
+        let before_1 = cb_1.seen.lock().unwrap().len();
+        let before_2 = cb_2.seen.lock().unwrap().len();
+        let test_res = settings::test_connection_with(&state, &grant_1, &sender).await?;
+        assert_eq!(test_res["delivered"], true, "{test_res}");
+        assert_eq!(test_res["connectionId"], id_1.to_string());
+        assert_eq!(cb_1.seen.lock().unwrap().len(), before_1 + 1);
+        assert_eq!(cb_2.seen.lock().unwrap().len(), before_2, "per-webhook test must not blast webhook #2");
+
+        // 6. PUT .../webhook with omitted URL updates events & label while preserving sealed auth & secret.
+        let grant_2 = agent_access::home_grant(&state, id_2).await?;
+        settings::configure(
+            &state,
+            &grant_2,
+            settings::Webhook {
+                url: None,
+                authorization: None,
+                clear_authorization: false,
+                label: Some("Orca Alerts".into()),
+                events: vec![DISCOVERY_UPDATED.into()],
+                batch: None,
+            },
+            &sender,
+        )
+        .await?;
+        let upd_after_edit = updates::state(&pool, org, actor).await?;
+        let edited = upd_after_edit["destinations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["connectionId"] == id_2.to_string())
+            .expect("edited webhook present");
+        assert_eq!(edited["label"], "Orca Alerts");
+        let edited_events: Vec<&str> = edited["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(edited_events.contains(&DISCOVERY_UPDATED));
+        assert!(!edited_events.contains(&THREAD_UPDATED));
+        // Prove re-sealed credentials under new subscription AAD still open & deliver with original auth header.
+        let test_2 = settings::test_connection_with(&state, &grant_2, &sender).await?;
+        assert_eq!(test_2["delivered"], true, "{test_2}");
+        let last_headers = cb_2.seen.lock().unwrap().last().unwrap().0.clone();
+        assert_eq!(
+            last_headers.get("authorization").and_then(|v| v.to_str().ok()),
+            Some("Bearer orca-secret"),
+            "preserved authorization header must be re-sealed and sent"
+        );
+
+        // 7. Scoped auto-renewal in sweep: expires_at < now()+15d with studio sub + active membership renews.
+        sqlx::query("UPDATE agent_connections SET expires_at = now() + interval '5 days' WHERE id=$1")
+            .bind(id_1)
+            .execute(&pool)
+            .await?;
+        let orphan_grant = agent_access::create_internal(
+            &state,
+            actor,
+            project,
+            agent_access::WEBHOOK_CLIENT,
+            "Orphan",
+        )
+        .await?;
+        sqlx::query("UPDATE agent_connections SET expires_at = now() + interval '5 days' WHERE id=$1")
+            .bind(orphan_grant.id)
+            .execute(&pool)
+            .await?;
+        sweep::sweep(&state, &sender).await?;
+        let renewed_1: bool = sqlx::query_scalar(
+            "SELECT expires_at > now() + interval '20 days' FROM agent_connections WHERE id=$1",
+        )
+        .bind(id_1)
+        .fetch_one(&pool)
+        .await?;
+        let renewed_orphan: bool = sqlx::query_scalar(
+            "SELECT expires_at > now() + interval '20 days' FROM agent_connections WHERE id=$1",
+        )
+        .bind(orphan_grant.id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(renewed_1, "active standalone webhook with studio sub must auto-renew");
+        assert!(!renewed_orphan, "standalone webhook without studio sub must NOT auto-renew");
+
+        // 8. DELETE .../webhook on standalone WEBHOOK_CLIENT removes subscriptions AND revokes connection.
+        let status = settings::remove(
+            axum::extract::State(state.clone()),
+            user.clone(),
+            axum::extract::Path(id_1),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let subs_left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1",
+        )
+        .bind(id_1)
+        .fetch_one(&pool)
+        .await?;
+        let revoked: bool = sqlx::query_scalar(
+            "SELECT revoked_at IS NOT NULL AND token_hash IS NULL FROM agent_connections WHERE id=$1",
+        )
+        .bind(id_1)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(subs_left, 0, "delete must remove all studio subscriptions");
+        assert!(revoked, "delete on standalone webhook must revoke connection");
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL and knowledge storage"]
+async fn postgres_decision_build_routes_one_brief_to_the_deciders_receiver() -> anyhow::Result<()> {
+    use crate::knowledge_files::{acceptance, build};
+    studio_db::test_util::isolated("decision_local_build", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let (owner, editor) = decider_and_editor(&state).await?;
+        let created = crate::workspace::create_thread_in_context(
+            &state,
+            owner.actor_id,
+            crate::workspace::CreateThread {
+                org_id: owner.org_id,
+                project_id: Some(owner.project_id),
+                idea: "Record project handoffs".into(),
+                operation_id: "local-build-thread".into(),
+                attachment_ids: vec![],
+            },
+            Some(owner.project_id),
+        )
+        .await?;
+        let thread: Uuid = serde_json::from_value(created["id"].clone())?;
+        let doc = propose(&state, &editor, "local-build", "Record handoffs").await?;
+        let attached = knowledge(
+            &state,
+            &owner,
+            "knowledge.attach",
+            json!({"threadId":thread,"documentId":doc}),
+        )
+        .await?;
+        let request = || build::Request {
+            thread_id: thread,
+            destination: build::Destination::Local,
+        };
+        let decision = || acceptance::Decide {
+            file_id: doc,
+            revision: serde_json::from_value(attached["revision"].clone()).unwrap(),
+            action: "accept".into(),
+            rationale: String::new(),
+        };
+        let accept = || {
+            build::accept(
+                &state,
+                &owner,
+                "build-once",
+                decision(),
+                acceptance::Channel::Studio,
+                request(),
+            )
+        };
+        assert!(matches!(accept().await, Err(crate::error::AppError::Invalid(message)) if message == build::DISCONNECTED));
+        let reviewer = reviewer(&state, &owner).await?;
+        assert!(build::choices(&state, reviewer.actor_id, owner.org_id, owner.project_id, thread)
+            .await?.is_null());
+        let cloud = build::Request { thread_id: thread, destination: build::Destination::Cloud };
+        assert!(build::accept(&state, &reviewer, "denied-spend", decision(), acceptance::Channel::Studio, cloud)
+            .await.is_err());
+        assert!(
+            build::accept(
+                &state,
+                &editor,
+                "denied",
+                decision(),
+                acceptance::Channel::Studio,
+                request()
+            )
+            .await
+            .is_err()
+        );
+        let (url, callback) = listen(true).await;
+        settings::configure(
+            &state,
+            &owner,
+            settings::Webhook {
+                url: Some(url),
+                authorization: None,
+                clear_authorization: false,
+                label: None,
+                events: vec![THREAD_ACTIVITY.into()],
+                batch: Some(false),
+            },
+            &Sender::loopback(),
+        )
+        .await?;
+        assert_eq!(
+            build::choices(
+                &state,
+                owner.actor_id,
+                owner.org_id,
+                owner.project_id,
+                thread
+            )
+            .await?["local"],
+            true
+        );
+        assert_eq!(
+            accept().await?["buildStatus"],
+            "Build queued for your local agent."
+        );
+        assert_eq!(accept().await?["replayed"], true);
+        for _ in 0..2 {
+            sweep::sweep(&state, &Sender::loopback()).await?;
+        }
+        let seen = received(&callback, 1).await;
+        let briefs: Vec<_> = seen
+            .iter()
+            .filter(|(_, body, _)| body["data"]["data"]["via"] == "decision")
+            .collect();
+        assert_eq!(briefs.len(), 1, "{seen:?}");
+        let data = &briefs[0].1["data"];
+        assert_eq!(data["yours"], true);
+        assert_eq!(data["threadId"], thread.to_string());
+        assert!(data["body"].as_str().unwrap().contains("Implement the decision"));
+        assert_eq!(data["data"]["documentId"], doc.to_string());
+        assert!(data["data"]["revision"].is_string());
+        assert!(data["data"]["buildReceiver"].is_null());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(&pool)
+                .await?,
+            0
+        );
         Ok(())
     })
     .await

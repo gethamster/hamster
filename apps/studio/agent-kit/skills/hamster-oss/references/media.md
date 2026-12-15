@@ -44,7 +44,8 @@ frame, retry or failed attempt.
 1. Describe the file:
    `python3 <this skill's folder>/scripts/media.py describe <file>`.
    It prints the media `type`, `size` and `sha256`, and refuses a file the instance would
-   refuse (SVG, an unknown type, too large).
+   refuse (SVG, an unknown type, too large). `type`, `size` and `sha256` are required to
+   get an `uploadUrl`, and are only omitted for the inline `data:` URL fallback below.
 2. Create the item on the thread:
    `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
    with the caption as body: one line of at most 200 characters that says what it shows,
@@ -58,6 +59,10 @@ frame, retry or failed attempt.
 4. Record it in the work file's `## Media` section:
    `- <mediaId> <caption> (thread)`. Mark the ones meant as evidence with `evidence`, and
    the side for a pair, for example `- <mediaId> Settings page before (thread, evidence, before)`.
+5. When posting the thread comment that presents key UX media (`&media=<mediaId>,…`), pass
+   `&milestone=proposed_ux` for a pre-build prototype or mockup and `&milestone=as_built_ux`
+   for verified before/after screenshots or walkthroughs of the finished UI. Leave routine
+   intermediate progress comments untagged (existing untagged threads still work automatically).
 
 A failed create or upload never blocks the developer's work: follow `error.recovery`,
 or say in one line that the screenshot was not shared, and carry on. A link that expired
@@ -124,12 +129,21 @@ example Claude in Chrome), in a new tab.
 
 ### Lightweight HTML surface mockups
 
-When showing before/after evidence for a surface change — such as a Slack card or thread
-layout, an MCP client card, or a static/copy UI change — where booting the full app or
-capturing a live external surface is not necessary, you can render a **basic self-contained
-HTML mockup** that faithfully represents the surface (for example, side-by-side before vs.
-after, or separate before/after views) and capture it to a **PNG** via headless Chrome or
-Playwright.
+Mockups illustrate an idea; they are not evidence that a changed component renders.
+For before/after evidence, use the repository's existing browser-fixture pattern:
+headless Chromium mounts the real component and intercepts API requests with fixture
+replies. This needs no running backend stack. Find the runner with
+`rg --files -g '*.browser.mjs' -g '*playwright*'`, read its documented launch command,
+browser executable and screenshot-output options, then run the matching scenario on the
+base revision and the change head. Inspect and attach both captures. Do not pick an
+unrelated fixture merely because it runs; adapt the nearest existing fixture when needed.
+
+For Slack Block Kit, exercise the real payload builder and summarize its observed result
+in the evidence page. Add a Block Kit preview image if the repository has a renderer;
+otherwise show the relevant payload fields in a readable table. Raw JSON is optional and
+collapsed. Live workspace delivery is a separate external check, not a reason to skip capturing the local payload.
+
+If a mockup is also useful for illustrating an idea:
 
 - **Upload the mockup itself with its picture, or a PNG of it:** where the instance takes
   `.html` media (above), the mockup can go up as it is, with its picture; otherwise capture it
@@ -155,12 +169,14 @@ Match the validation and evidence to what changed:
 - Always attach a **before/after screenshot pair** (`&side=before` / `&side=after`, one
   `&pair=<pair>`) and the **final state**, so wrapping, truncation and surrounding context
   are visible. Take the before shot from the base branch if you did not keep one.
-- **Copy or static visual only:** a lightweight render is enough (frontend dev server,
-  component harness/Storybook, mocked state, an already-running slot, or a basic
-  self-contained HTML surface mockup captured to PNG — see
-  [Lightweight HTML surface mockups](#lightweight-html-surface-mockups)) — no need to boot
-  the full backend stack.
-- **Wired or interactive UI:** validate against the running stack.
+- **Copy or static visual only:** capture the real component in the existing browser
+  fixture with fixture API replies, component harness/Storybook or an already-running
+  slot. Headless Chromium needs no full backend stack. A hand-written HTML mockup is not
+  a substitute for the real component.
+- **Wired or interactive UI:** use the browser fixture for captures and exercise the
+  changed local runtime boundary as below.
+- **Slack Block Kit:** show the payload summary and a Block Kit preview image in the
+  evidence page when a renderer exists; keep raw JSON optional and collapsed.
 
 Attach screenshots already on the thread to the raised change without uploading again:
 
@@ -171,23 +187,57 @@ example `submission:<id>`. The attachment records the change's head. With no upl
 session (`media: no`, or nothing was shared yet), create the items directly with
 `target=change:<changeId>`, which also puts them on the thread.
 
+### Designed evidence page
+
+Evidence should show the value at a glance. Attach **one designed `.html` media page**,
+starting from [the reusable template](../templates/evidence.html). The page contains:
+
+- A short headline saying what changed and why the result matters.
+- Key observed numbers in a chart or table: before/after timings with units, memory
+  over steps, or pass/fail counts. Label the base and head, exact command, environment,
+  sample size where relevant, and any limits. Never invent numbers or infer improvement
+  from one noisy test duration. Use a concise observed-outcome table if no numeric claim fits.
+- Real before/after screenshots side by side when UI changed, with labels and alt text.
+  Keep the separately attached screenshot pair required by the existing evidence check.
+  Remove this section for a non-UI change; mockups do not prove a component rendered.
+- Optional raw logs or payload excerpts in a closed `<details>` section at the bottom,
+  or omit them. Never make a log dump, JSON lines or a test-output wall the main evidence.
+
+Copy the template under `.hamster-oss/media/`, replace its clearly marked example values
+with actual observations, and remove unused sections. The table is readable without the
+chart library; the chart uses the same table values. Embed screenshots as data URLs so
+there are no local or private image links. Keep the page under 2 MiB, follow light/dark
+`data-theme`, and load libraries only from an allowed CDN with an exact pinned version.
+Escape raw text before placing it inside `<pre>`; redact secrets and private data everywhere.
+Inspect the rendered page at desktop and phone width, including dark theme.
+
+Use `python3 <this skill>/scripts/media.py describe <page.html>`, then create and upload
+it as in [As you go](#as-you-go), with `target=change:<changeId>`. Before raising, use
+`target=thread:<threadId>` and pass `&media=<mediaId>` with the raise. Upload a screenshot
+poster first and pass its id as `&poster=<imageMediaId>` for chat clients.
+
 ### 2. Backend and non-UI changes
 
-- **Pure logic, human docs, comments, or internal refactors (not agent-facing skills or
-  prompts):** targeted unit/integration tests are enough. Put the exact command and pass
-  summary (plus a small before→after snippet if an output or contract changed) in the
-  change description or a change comment (`create changes/<changeId>/comments?key=<key>`).
-  No terminal screenshots.
+- **Every change to code or configuration carries the designed evidence page.** The
+  description explains the result in a line; the page makes it reviewable. The instance
+  may say "No evidence needed": attach it anyway. A change only to human docs, comments,
+  tests or lock files needs no item.
+- **Pure logic or internal refactors (not agent-facing skills or prompts):** targeted
+  unit/integration tests are enough. Show the measured pass/fail counts and exact command
+  in the page. For a performance or memory claim, chart the benchmark's measurements
+  with units and context; keep raw output optional and collapsed.
 - **Crosses a runtime boundary** (HTTP/MCP routes, auth/permissions, logging/stdout format,
   DB/migrations, Slack/webhooks, nginx/proxy, background jobs/sync): **live-validate before
   raising** — boot the compiled binary or local stack (e.g. scratch Postgres, Docker,
   `cargo dev`, or a check fixture), exercise the real changed path (real HTTP/MCP/DB/proxy
   calls), and capture the **real observed output** — a downstream surface screenshot if
   visible (web UI, Slack message, MCP client, Signals trace), otherwise captured JSON log
-  lines, HTTP response headers/body, DB query/state, live proxy output, or event payload
-  on the thread/change (in the change description, a change comment
-  `create changes/<changeId>/comments?key=<key>`, or a [Result note](notes.md#result) on
-  the thread for heavy runs).
+  lines, HTTP response headers/body, DB query/state, live proxy output, or event payload,
+  summarized in the evidence page above (a [Result note](notes.md#result) on the
+  thread as well for heavy runs). Include the exact command and tested commit on the
+  page, and attach it at the change's head. If the head changes, rerun the affected
+  check and refresh the evidence page. A description or a comment alone does not count: the
+  evidence check counts items on the change.
   - **Not valid blockers:** "I didn't start Postgres/Docker", "the local stack wasn't
     already running", or "unit tests already cover this" are never valid reasons to skip
     the live check.
@@ -214,9 +264,9 @@ a before-and-after multi-agent behavioral eval** as its verification:
   at least two real agents/models (for example Gemini, Claude, Codex) to confirm the
   intended behavioral improvement and check for regressions.
 - **Attach the eval evidence before raising:** put the before/after behavioral eval summary
-  and key transcripts/excerpts on the thread (as a comment, or a
-  [Result note](notes.md#result) for full transcripts) and in the change description (or a
-  change comment). Even when a wording edit shows no observable behavioral difference,
+  on the designed evidence page, with key excerpts optional and collapsed at the bottom.
+  Put the page on the thread and the change; summarize the result in the change description.
+  Even when a wording edit shows no observable behavioral difference,
   record what the eval showed rather than treating it as "nothing to show".
 - **When multiple agents are blocked:** if the environment blocks running multiple agents,
   state explicitly which agents ran, which were blocked, and why in the change description
@@ -224,8 +274,8 @@ a before-and-after multi-agent behavioral eval** as its verification:
 
 ### Guardrails
 
-- **Never screenshot test runner output** (for example `cargo test` PNGs) — keep test
-  results as text.
+- **Never screenshot test runner output** (for example `cargo test` PNGs) — attach test
+  results as a chart or table on the evidence page.
 - **Mockups illustrate; live checks prove runtime behavior:** a basic self-contained HTML
   surface mockup captured to PNG is great for before/after layout, copy, or message-format
   changes without booting the full stack, but it never replaces live validation across a
@@ -239,7 +289,14 @@ a before-and-after multi-agent behavioral eval** as its verification:
   screenshots.
 
 Mark the work file's close-out item "Evidence attached to the change" done once the
-required screenshots or text evidence are on the change.
+designed evidence page and any required screenshot pair are on the change.
+
+When the raise returns `evidenceCheck.state: blocked`, finish the local checks, captures
+and designed evidence page first. Only a check that truly needs live third-party access may remain under
+`Not checked here:`: name the live Slack workspace, GitHub.com, hosted tenant or other
+service and explain why it is unreachable. Record the same explicit declaration as
+`live-check-blocked: external: <service>; <unreachable check and why>` in the work file.
+The kit reminds and attaches; this rule adds no Studio enforcement.
 
 Raising the branch again at a new head keeps the evidence; reviewers see it labelled
 with the head it was taken at. Attach a new final state when the UI changed since.

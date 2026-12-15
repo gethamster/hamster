@@ -315,6 +315,7 @@ fn project_submission(row: &Value) -> Change {
         url: row["url"].as_str().map(str::to_owned),
         author: row["author"].as_str().map(str::to_owned),
         state: state.into(),
+        reason: None,
         merge_sha: row["merge"].as_str().map(str::to_owned),
         blockers,
         can_review: state == "pending",
@@ -492,7 +493,7 @@ pub(super) async fn submission(
         let heads = crate::source::follow::previous_heads(state, org, id, &change.head_sha).await?;
         change.previous_heads = (!heads.is_empty()).then_some(heads);
     }
-    // A rejected change's thread branch is retired; its record stands without a diff.
+    // A rejected change's record stands without a diff.
     if detail && change.state != "rejected" {
         let id = change
             .repository_id
@@ -1118,6 +1119,7 @@ fn project_thread_change(
         url: None,
         author: None,
         state: "available".into(),
+        reason: None,
         merge_sha: None,
         blockers: Vec::new(),
         can_review: true,

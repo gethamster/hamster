@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+pub(crate) mod help;
+pub(crate) mod remaining;
 pub(crate) mod operations;
 pub(crate) mod pickups;
 pub(crate) mod quiet;
@@ -29,6 +31,26 @@ pub const EVENT: &str = "thread.activity";
 pub const PAGE: i64 = 50;
 /// The longest comment or note, in characters.
 pub const BODY_MAX: usize = 4000;
+/// Explicit milestone tags a comment can carry in `thread_activity.data["milestone"]`.
+pub const MILESTONES: [&str; 4] = ["proposed_ux", "as_built_ux", "review", "decision"];
+
+/// Validates an optional explicit milestone tag on a comment.
+/// Unknown values are refused with `AppError::Invalid` naming the allowed values.
+pub fn parse_milestone(raw: Option<&str>) -> AppResult<Option<&'static str>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "proposed_ux" => Ok(Some("proposed_ux")),
+        "as_built_ux" => Ok(Some("as_built_ux")),
+        "review" => Ok(Some("review")),
+        "decision" => Ok(Some("decision")),
+        _ => Err(AppError::Invalid(format!(
+            "milestone must be one of: {}. Nothing was posted.",
+            MILESTONES.join(", ")
+        ))),
+    }
+}
 
 /// What an entry is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +144,16 @@ pub async fn record(conn: &mut PgConnection, entry: Entry<'_>) -> AppResult<Uuid
         .bind(&entry.operation)
         .fetch_one(&mut *conn)
         .await?),
+    }
+}
+
+/// "passed", "failed at “<step>”" or "held at “<step>”": a release check's verdict in words, from
+/// a `checked` change entry's data or one of a change line's `checks`.
+pub fn check_verdict(check: &Value) -> String {
+    let status = check["check"].as_str().unwrap_or("checked");
+    match check["step"].as_str().filter(|step| !step.is_empty()) {
+        Some(step) if status != "passed" => format!("{status} at “{step}”"),
+        _ => status.to_owned(),
     }
 }
 
@@ -299,6 +331,20 @@ pub async fn record_change_with(
     actor: Option<Uuid>,
     extra: Value,
 ) -> AppResult<()> {
+    record_change_keyed(conn, submission, state, actor, extra, None).await
+}
+
+/// [`record_change_with`] for a state a change can reach more than once at one head, such as a
+/// release check on each build that contains it: `key` names the occurrence, and each key is
+/// recorded once.
+pub async fn record_change_keyed(
+    conn: &mut PgConnection,
+    submission: Uuid,
+    state: &'static str,
+    actor: Option<Uuid>,
+    extra: Value,
+    key: Option<&str>,
+) -> AppResult<()> {
     type Row = (
         Uuid,
         Uuid,
@@ -340,7 +386,10 @@ pub async fn record_change_with(
                 }
                 data
             },
-            operation: format!("change:{state}:{submission}:{head}"),
+            operation: match key {
+                Some(key) => format!("change:{state}:{submission}:{key}"),
+                None => format!("change:{state}:{submission}:{head}"),
+            },
         },
     )
     .await?;
@@ -722,19 +771,21 @@ pub async fn media_links(
         return Ok(json!([]));
     }
     let links = crate::media::issue_member_links(state, grant.id, ids).await?;
-    let described: Vec<(Uuid, String, String)> =
-        sqlx::query_as("SELECT id,kind,caption FROM media WHERE id=ANY($1) AND state='ready'")
-            .bind(ids)
-            .fetch_all(&state.pool)
-            .await?;
+    let described: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id,kind,media_type,caption FROM media WHERE id=ANY($1) AND state='ready'",
+    )
+    .bind(ids)
+    .fetch_all(&state.pool)
+    .await?;
     Ok(json!(
         ids.iter()
             .filter_map(|id| {
-                let (_, kind, caption) = described.iter().find(|(d, _, _)| d == id)?;
+                let (_, kind, media_type, caption) =
+                    described.iter().find(|(d, _, _, _)| d == id)?;
                 Some(match links.iter().find(|link| link.media_id == *id) {
-                    Some(link) => json!({"id": id, "kind": kind, "caption": caption, "access": true,
+                    Some(link) => json!({"id": id, "kind": kind, "mediaType": media_type, "caption": caption, "access": true,
                         "url": link.url, "previewUrl": link.preview_url, "linksExpireAt": link.expires_at}),
-                    None => json!({"id": id, "kind": kind, "caption": caption, "access": false,
+                    None => json!({"id": id, "kind": kind, "mediaType": media_type, "caption": caption, "access": false,
                         "note": "You don't have access to this image. Ask the sender to add you to the thread it is on, or ask an admin of this instance for access to that project."}),
                 })
             })
@@ -855,12 +906,14 @@ pub const SETTLE_SECONDS: i64 = 300;
 
 /// A change's outcomes. They are news about the change, not an echo of what someone wrote, so
 /// they reach every follower, the member who merged it included.
-pub const OUTCOMES: [&str; 3] = ["merged", "published", "deployed"];
+pub const OUTCOMES: [&str; 4] = ["merged", "published", "deployed", "checked"];
 
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
 /// recorded since they started following it, or addressed to them; never their own, except a
-/// change's [`OUTCOMES`] and what their delivery sandbox wrote (a comment it posts carries their
-/// name, and they follow the work through it). A teammate
+/// change's [`OUTCOMES`], what their delivery sandbox wrote (a comment it posts carries their
+/// name, and they follow the work through it) and, on `connection`, their own comments meant
+/// for their agent ([`own_comment_sql`], decision "A member's own comments reach the agent
+/// working that thread"). A teammate
 /// message reaches its recipients as `message.updated`, which names the thread, so they do not
 /// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
 /// when). `only` keeps one thread's.
@@ -877,10 +930,14 @@ pub async fn changed(
     only: Option<Uuid>,
     since: DateTime<Utc>,
     limit: i64,
+    connection: Option<(Uuid, &str)>,
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
-    Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
+    // A local build is addressed to one receiver, even when the member has
+    // several listening sessions or does not follow this thread.
+    let build = "(e.actor_id=$4 AND e.kind='comment' AND e.data->>'via'='decision' AND e.data->>'buildReceiver'=$10)";
+    Ok(sqlx::query_as(&format!("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox')) \
+        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox') OR {own} OR {build}) \
         AND (CASE WHEN e.kind='change' AND e.data->>'state'='raised' \
             THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$2 END) \
@@ -889,10 +946,73 @@ pub async fn changed(
         AND NOT (e.kind='message' AND $4=ANY(e.addressed)) \
         AND (e.kind<>'picked_up' OR $4=ANY(e.addressed)) \
         AND ($5::uuid IS NULL OR t.thread=$5) \
-        AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
-        ORDER BY e.created_at,e.id LIMIT $6")
-        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..])
+        AND ({build} OR $4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
+        ORDER BY e.created_at,e.id LIMIT $6", own = own_comment_sql()))
+        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..]).bind(connection.map(|c| c.0)).bind(connection.map(|c| c.1))
         .fetch_all(pool).await?)
+}
+
+/// The data `via` of a comment a member wrote by hand in Studio's composer (or a card that
+/// sends the composer's command). A Slack reply is `via: "slack"`.
+pub const VIA_STUDIO: &str = "studio";
+
+/// When the member's own comment `e` (actor `$4`) reaches their connection `$9`: it is
+/// meant for their agent, and `$9` is the agent working the thread for them.
+///
+/// - **Their own words.** Written by hand in Studio, or as a Slack reply whose sender Slack
+///   proved is a full member of the install's workspace (`chatProven`: no guest, Connect or
+///   deactivated user). The subject of a comment never proves who wrote it. Help,
+///   claims, media-only comments and comments addressed to someone else (unless they call the
+///   agent) are not instructions. Only a hand-written comment can call
+///   their agent (`forAgent`, `@agent` or naming themselves): an agent connection's comment that
+///   names the member ("Ready for @Max") is never their instruction, and its progress is not
+///   their words, so agents are not flooded with their own work. A delivery sandbox's comment (`agent`) is told by the clause
+///   above, and Chief's (written as the member, with no connection) is not their words.
+/// - **Meant for the agent.** An @-mention always; otherwise the member's agent is actively
+///   working the thread: a local session of theirs joined it, or the comment is on a change they
+///   raised (the worker that owns the change).
+/// - **Which connection.** The local session that
+///   joined the thread (its newest join) while it is live: not revoked, not expired, and
+///   listening for `thread.activity` with its last delivery accepted (a closed terminal's
+///   receiver that fails is not live). Otherwise every other live connection of the member (their
+///   coordinator), which routes it to the right worker. Once one of their agents picked it up,
+///   it goes nowhere else.
+pub fn own_comment_sql() -> &'static str {
+    "(e.kind='comment' AND e.actor_id=$4 AND $9::uuid IS NOT NULL AND e.data->>'agent' IS NULL \
+        AND NOT (e.data ? 'connection') \
+        AND NOT EXISTS(SELECT 1 FROM thread_activity p WHERE p.org_id=e.org_id AND p.kind='picked_up' AND p.subject_kind='entry' AND p.subject_id=e.id::text AND p.actor_id=$4) \
+        AND (e.data->>'via'='studio' OR (e.data->>'via'='slack' AND e.data->'chatProven'='true'::jsonb)) \
+        AND coalesce(e.data->>'kind','') NOT IN ('help','claim') AND btrim(coalesce(e.body,''))<>'' \
+        AND (e.data->>'forAgent'='true' OR NOT EXISTS(SELECT 1 FROM unnest(e.addressed) a WHERE a<>$4)) \
+        AND (e.data->>'forAgent'='true' \
+            OR EXISTS(SELECT 1 FROM audit_events j WHERE j.org_id=e.org_id AND j.resource_id=t.thread AND j.action='local_session' AND j.actor_id=$4) \
+            OR (e.subject_kind='change' AND EXISTS(SELECT 1 FROM source_submissions r WHERE 'submission:'||r.id::text=e.subject_id AND r.requested_by=$4))) \
+        AND (SELECT CASE WHEN live.id IS NULL THEN true ELSE live.id=$9 END FROM (SELECT (SELECT c.id FROM agent_connections c \
+                WHERE c.id::text=(SELECT j.data->>'connection' FROM audit_events j WHERE j.org_id=e.org_id AND j.resource_id=t.thread AND j.action='local_session' AND j.actor_id=$4 ORDER BY j.id DESC LIMIT 1) \
+                AND c.actor_id=$4 AND c.revoked_at IS NULL AND c.expires_at>now() \
+                AND EXISTS(SELECT 1 FROM mcp_event_subscriptions s WHERE s.grant_id=c.id AND s.event='thread.activity' AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL)) AS id) live))"
+}
+
+/// A hold's line: who held what and why, and that its expiry is only a backstop.
+fn hold_summary(by: &str, data: &Value, body: Option<&str>) -> String {
+    let what = data["holds"].as_str().unwrap_or("a release");
+    let until = data["expiresAt"]
+        .as_str()
+        .and_then(|at| at.parse::<DateTime<Utc>>().ok())
+        .map(|at| at.format("%-d %b %H:%M UTC").to_string())
+        .unwrap_or_default();
+    let why = body.map(|why| format!(": {why}")).unwrap_or_default();
+    match data["action"].as_str() {
+        Some("placed") => {
+            format!("{by} held {what}{why} (ends with its cause; backstop {until})")
+        }
+        Some("renewed") => format!("{by} renewed the hold on {what} to {until}{why}"),
+        Some("lifted") => format!("{by} lifted the hold on {what}{why}"),
+        _ => match data["endReason"].as_str() {
+            Some("expired") => format!("The hold on {what} reached its backstop and ended"),
+            _ => format!("The hold on {what} ended{why}"),
+        },
+    }
 }
 
 /// Every `thread_activity.kind` recorded in the database and emitted on `thread.activity`.
@@ -916,10 +1036,12 @@ pub enum ActivityKind {
     Nudge,
     Idle,
     Overlap,
+    /// A hold placed, renewed, lifted or ended on a release, track or rollout (`thread_holds`).
+    Hold,
 }
 
 /// All known `thread_activity` kinds, in canonical order.
-pub const KINDS: [&str; 18] = [
+pub const KINDS: [&str; 19] = [
     "joined",
     "participant_added",
     "participant_removed",
@@ -938,6 +1060,7 @@ pub const KINDS: [&str; 18] = [
     "nudge",
     "idle",
     "overlap",
+    "hold",
 ];
 
 /// User-facing `outcome` states that are primary timeline items and mirrored to Slack two-way sync.
@@ -980,7 +1103,7 @@ impl Visibility {
 }
 
 impl ActivityKind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Joined,
         Self::ParticipantAdded,
         Self::ParticipantRemoved,
@@ -999,6 +1122,7 @@ impl ActivityKind {
         Self::Nudge,
         Self::Idle,
         Self::Overlap,
+        Self::Hold,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1021,6 +1145,7 @@ impl ActivityKind {
             Self::Nudge => "nudge",
             Self::Idle => "idle",
             Self::Overlap => "overlap",
+            Self::Hold => "hold",
         }
     }
 
@@ -1044,6 +1169,7 @@ impl ActivityKind {
             "nudge" => Some(Self::Nudge),
             "idle" => Some(Self::Idle),
             "overlap" => Some(Self::Overlap),
+            "hold" => Some(Self::Hold),
             _ => None,
         }
     }
@@ -1059,7 +1185,8 @@ impl ActivityKind {
             | Self::Shared
             | Self::Proposal
             | Self::Decision
-            | Self::Overlap => Visibility::Primary,
+            | Self::Overlap
+            | Self::Hold => Visibility::Primary,
             Self::Outcome => match data["state"].as_str() {
                 Some(state) if MIRROR_OUTCOME_STATES.contains(&state) => Visibility::Primary,
                 _ => Visibility::Hidden,
@@ -1085,6 +1212,7 @@ impl ActivityKind {
             | Self::Proposal
             | Self::Decision
             | Self::Overlap
+            | Self::Hold
             | Self::Outcome => true,
             Self::Joined
             | Self::ParticipantAdded
@@ -1186,13 +1314,46 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
             .await?
             .into_iter()
             .collect();
+    let mut media_ids: Vec<Uuid> = rows
+        .iter()
+        .filter(|row| matches!(row.get::<String, _>("kind").as_str(), "comment" | "message"))
+        .flat_map(|row| {
+            let data: Value = row.get("data");
+            data["mediaIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().and_then(|s| Uuid::parse_str(s).ok()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    media_ids.sort_unstable();
+    media_ids.dedup();
+    let media_kinds: std::collections::HashMap<Uuid, String> = if media_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, String)>("SELECT id,kind FROM media WHERE id=ANY($1)")
+            .bind(&media_ids)
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect()
+    };
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let id: Uuid = row.get("id");
         let kind: String = row.get("kind");
         let subject_kind: Option<String> = row.get("subject_kind");
         let subject_id: Option<String> = row.get("subject_id");
-        let data: Value = row.get("data");
+        let mut data: Value = row.get("data");
+        // Keep internal routing and Slack rendering metadata out of public activity.
+        if let Some(fields) = data.as_object_mut() {
+            if matches!(kind.as_str(), "proposal" | "revision") {
+                fields.remove("deciders");
+            }
+            fields.remove("connection");
+            fields.remove("buildReceiver");
+        }
         let mut body: Option<String> = row.get("body");
         if kind == "message"
             && let Some(message) = subject_id.as_deref().and_then(|s| Uuid::parse_str(s).ok())
@@ -1235,14 +1396,83 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
             "data": data,
             "threadId": row.get::<Option<Uuid>, _>("thread_id"),
         });
-        entry["summary"] = json!(summary(&entry));
+        entry["summary"] = json!(summary_with_media_kinds(&entry, &media_kinds));
         out.push(entry);
     }
     Ok(out)
 }
 
+/// Formats the media noun phrase for a `comment` or `message` entry's `data.mediaIds`, using
+/// `media_kinds` (from the `media` table) or `entry.media` when present.
+///
+/// - `html` -> `"a page"` / `"{n} pages"`
+/// - `video` -> `"a video"` / `"{n} videos"`
+/// - `image` (or unknown) -> `"an image"` / `"{n} images"`
+/// - mixed kinds -> `"{n} items"`
+fn media_attachment_phrase(
+    entry: &Value,
+    media_kinds: &std::collections::HashMap<Uuid, String>,
+) -> Option<String> {
+    let ids = entry["data"]["mediaIds"].as_array()?;
+    let count = ids.len();
+    if count == 0 {
+        return None;
+    }
+    let mut images = 0usize;
+    let mut videos = 0usize;
+    let mut pages = 0usize;
+    let media_items = entry["media"].as_array();
+    for id_val in ids {
+        let id_str = id_val.as_str().unwrap_or_default();
+        let kind = Uuid::parse_str(id_str)
+            .ok()
+            .and_then(|uuid| media_kinds.get(&uuid).map(String::as_str))
+            .or_else(|| {
+                media_items.and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item["id"].as_str() == Some(id_str))
+                        .and_then(|item| item["kind"].as_str())
+                })
+            });
+        match kind {
+            Some("html") => pages += 1,
+            Some("video") => videos += 1,
+            _ => images += 1,
+        }
+    }
+    let distinct_kinds = usize::from(images > 0) + usize::from(videos > 0) + usize::from(pages > 0);
+    let phrase = if distinct_kinds > 1 {
+        format!("{count} items")
+    } else if pages > 0 {
+        if count == 1 {
+            "a page".to_owned()
+        } else {
+            format!("{count} pages")
+        }
+    } else if videos > 0 {
+        if count == 1 {
+            "a video".to_owned()
+        } else {
+            format!("{count} videos")
+        }
+    } else if count == 1 {
+        "an image".to_owned()
+    } else {
+        format!("{count} images")
+    };
+    Some(phrase)
+}
+
 /// An entry in plain words, as a timeline line or an event's summary says it.
 pub fn summary(entry: &Value) -> String {
+    summary_with_media_kinds(entry, &std::collections::HashMap::new())
+}
+
+fn summary_with_media_kinds(
+    entry: &Value,
+    media_kinds: &std::collections::HashMap<Uuid, String>,
+) -> String {
     // What a delivery sandbox wrote carries its member's name, and says whose sandbox it is.
     let sandbox = (entry["data"]["agent"] == crate::team_work::SANDBOX_AGENT
         && entry["kind"] == "comment")
@@ -1307,22 +1537,30 @@ pub fn summary(entry: &Value) -> String {
             } else {
                 "messaged"
             };
-            let shown = data["mediaIds"].as_array().map_or(0, Vec::len);
-            let with = match shown {
-                0 => String::new(),
-                1 => " with an image".to_owned(),
-                n => format!(" with {n} images"),
-            };
+            let with = media_attachment_phrase(entry, media_kinds)
+                .map(|phrase| format!(" with {phrase}"))
+                .unwrap_or_default();
             format!("{by} {verb} {}{with}", names(&entry["to"]))
         }
+        "comment" if data["kind"] == help::KIND && entry["about"].is_null() => {
+            format!("{by} added help to the thread")
+        }
+        "comment" if data["kind"] == help::KIND => format!("{by} added help to {what}{title}"),
+        // A claim on an item of the thread's remaining work (`remaining`).
+        "comment" if data["kind"] == remaining::KIND => {
+            match data["item"]["text"].as_str().filter(|text| !text.is_empty()) {
+                Some(item) => format!("{by} claimed “{item}” from what is still coming"),
+                None => format!("{by} claimed an item of what is still coming"),
+            }
+        }
         "comment" if entry["about"].is_null() => {
-            let shown = data["mediaIds"].as_array().map_or(0, Vec::len);
-            match (entry["body"].is_string(), shown) {
-                (_, 0) => format!("{by} commented on the thread"),
-                (false, 1) => format!("{by} added an image to the thread"),
-                (false, n) => format!("{by} added {n} images to the thread"),
-                (true, 1) => format!("{by} commented on the thread with an image"),
-                (true, n) => format!("{by} commented on the thread with {n} images"),
+            match (
+                entry["body"].is_string(),
+                media_attachment_phrase(entry, media_kinds),
+            ) {
+                (_, None) => format!("{by} commented on the thread"),
+                (false, Some(phrase)) => format!("{by} added {phrase} to the thread"),
+                (true, Some(phrase)) => format!("{by} commented on the thread with {phrase}"),
             }
         }
         "comment" => format!("{by} commented on {what}{title}"),
@@ -1390,35 +1628,64 @@ pub fn summary(entry: &Value) -> String {
                 Some(environment) => format!("The change{title} is live in {environment}"),
                 None => format!("The change{title} is live"),
             },
+            // A release check ran on a build that contains it: no one is named for that either.
+            Some("checked") => {
+                let again = match (data["rerun"] == true, data["runs"].as_u64()) {
+                    (true, Some(runs)) => format!(" again (run {runs})"),
+                    (true, None) => " again".to_owned(),
+                    _ => String::new(),
+                };
+                let target = data["deploymentTarget"]
+                    .as_str()
+                    .filter(|target| !target.is_empty())
+                    .map(|target| format!(" on {target}"))
+                    .unwrap_or_default();
+                format!(
+                    "The change{title} was checked{again}{target}: {}",
+                    check_verdict(data)
+                )
+            }
             state => {
                 let verb = match state {
                     Some("merged") => "merged",
                     Some("rejected") => "rejected",
                     _ => "raised",
                 };
-                format!("{by} {verb} the change{title}")
+                // A change raised for an item of the thread's remaining work names it.
+                let item = data["item"]["text"]
+                    .as_str()
+                    .filter(|item| !item.is_empty() && verb == "raised")
+                    .map(|item| format!(" for “{item}”"))
+                    .unwrap_or_default();
+                format!("{by} {verb} the change{title}{item}")
             }
         },
-        // A burst told as one entry (`runs`) counts its images and videos.
+        // A burst told as one entry (`runs`) counts its images, videos and pages.
         "media" if data["images"].is_number() => {
             let count = |n: u64, one: &str, many: &str| match n {
                 0 => None,
                 1 => Some(one.to_owned()),
                 n => Some(format!("{n} {many}")),
             };
-            let what = [
+            let parts: Vec<String> = [
                 count(data["images"].as_u64().unwrap_or(0), "an image", "images"),
                 count(data["videos"].as_u64().unwrap_or(0), "a video", "videos"),
+                count(data["pages"].as_u64().unwrap_or(0), "a page", "pages"),
             ]
             .into_iter()
             .flatten()
-            .collect::<Vec<_>>()
-            .join(" and ");
+            .collect();
+            let what = match parts.as_slice() {
+                [] => "an item".to_owned(),
+                [one] => one.clone(),
+                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            };
             format!("{by} added {what} to the thread")
         }
         "media" => {
             let what = match data["kind"].as_str() {
                 Some("video") => "a video",
+                Some("html") => "a page",
                 _ => "an image",
             };
             let caption = data["caption"]
@@ -1429,6 +1696,25 @@ pub fn summary(entry: &Value) -> String {
         }
         "nudge" => format!("{by} nudged {}", names(&entry["to"])),
         "idle" => "The thread went idle: it has had no activity for 24 hours".to_owned(),
+        "hold" => hold_summary(by, data, entry["body"].as_str()),
+        "overlap" if data["conflictingFiles"].is_array() => format!(
+            "The trial merge with “{}” found conflicts in {}. Coordinate the edits on the two threads.",
+            data["title"].as_str().unwrap_or_default(),
+            data["conflictingFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+        ),
+        // Linked by what the two threads' changes and sessions touch (`workspace/scope.rs`).
+        "overlap" if data["matchedBy"] == "scope" => match data["title"].as_str() {
+            Some(title) => format!(
+                "This thread and “{title}” work in the same code ({}): the people on both threads were told, so each can see the other's progress",
+                data["why"]
+                    .as_str()
+                    .and_then(|why| why.strip_prefix("Both threads work in "))
+                    .map(|place| place.trim_end_matches('.'))
+                    .unwrap_or("the same repository")
+            ),
+            None => "This thread and a private thread work in the same code: the people on both threads were told"
+                .to_owned(),
+        },
         "overlap" => match data["title"].as_str() {
             Some(title) => format!(
                 "This thread overlaps “{title}”: the people on both threads were told, so they can work together or drop one"
@@ -1456,6 +1742,20 @@ pub fn summary(entry: &Value) -> String {
             let acting_for = acting_for
                 .map(|member| format!(" for {member}"))
                 .unwrap_or_default();
+            // The answer to a help entry says what came of it: "Max's local session declined
+            // Andrew's help “…”: Already fixed on main".
+            if let Some(outcome) = data["outcome"].as_str() {
+                let did = match outcome {
+                    "used" => "used",
+                    "handed-on" => "handed on",
+                    _ => "declined",
+                };
+                let note = data["note"]
+                    .as_str()
+                    .map(|note| format!(": {note}"))
+                    .unwrap_or_default();
+                return format!("{who} {did} {whose} help{words}{acting_for}{note}");
+            }
             let what = match data["on"].as_str() {
                 Some("message") => "message",
                 _ => "comment",
@@ -1503,6 +1803,34 @@ fn capitalized(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::summary;
+
+    #[test]
+    fn a_release_check_is_told_with_its_verdict_step_and_target_and_a_rerun_as_a_rerun() {
+        let told = |data: serde_json::Value| {
+            summary(&json!({
+                "kind": "change",
+                "about": {"kind": "change", "id": "submission:1", "title": "Stronger keys"},
+                "data": data,
+            }))
+        };
+        assert_eq!(
+            told(json!({"state": "checked", "check": "failed", "step": "native install: first start", "deploymentTarget": "standalone-linux-x86_64", "runs": 1, "rerun": false})),
+            "The change “Stronger keys” was checked on standalone-linux-x86_64: failed at “native install: first start”"
+        );
+        assert_eq!(
+            told(json!({"state": "checked", "check": "passed", "step": null, "deploymentTarget": "standalone-linux-x86_64", "runs": 2, "rerun": true})),
+            "The change “Stronger keys” was checked again (run 2) on standalone-linux-x86_64: passed"
+        );
+        assert_eq!(
+            told(json!({"state": "checked", "check": "held", "step": "waits for the Standalone result", "deploymentTarget": "kubernetes-hosted", "runs": 1, "rerun": false})),
+            "The change “Stronger keys” was checked on kubernetes-hosted: held at “waits for the Standalone result”"
+        );
+        // The other outcomes read as they did.
+        assert_eq!(
+            told(json!({"state": "published"})),
+            "The change “Stronger keys” is published"
+        );
+    }
 
     #[test]
     fn a_pickup_says_who_acted_on_whose_comment() {
@@ -1776,6 +2104,155 @@ mod tests {
     }
 
     #[test]
+    fn media_summaries_match_attachment_kinds_for_pages_videos_images_and_mixed() {
+        let by = json!({"memberId": "a", "name": "Edwin"});
+        let id1 = uuid::Uuid::new_v4();
+        let id2 = uuid::Uuid::new_v4();
+        let id1_s = id1.to_string();
+        let id2_s = id2.to_string();
+
+        // Single media entries (`kind == "media"`).
+        assert_eq!(
+            summary(&json!({
+                "kind": "media",
+                "by": by,
+                "data": {"kind": "html", "caption": "Validation report", "mediaIds": [id1_s]}
+            })),
+            "Edwin added a page to the thread: “Validation report”"
+        );
+        assert_eq!(
+            summary(&json!({
+                "kind": "media",
+                "by": by,
+                "data": {"kind": "video", "caption": "Demo", "mediaIds": [id1_s]}
+            })),
+            "Edwin added a video to the thread: “Demo”"
+        );
+        assert_eq!(
+            summary(&json!({
+                "kind": "media",
+                "by": by,
+                "data": {"kind": "image", "caption": "Shot", "mediaIds": [id1_s]}
+            })),
+            "Edwin added an image to the thread: “Shot”"
+        );
+
+        // Comments without and with body, using `entry["media"]` kinds.
+        let comment = |body: serde_json::Value, media: serde_json::Value, ids: serde_json::Value| {
+            summary(&json!({
+                "kind": "comment",
+                "by": by,
+                "about": null,
+                "body": body,
+                "data": {"mediaIds": ids},
+                "media": media,
+            }))
+        };
+        assert_eq!(
+            comment(json!(null), json!([{"id": id1_s, "kind": "html"}]), json!([id1_s])),
+            "Edwin added a page to the thread"
+        );
+        assert_eq!(
+            comment(
+                json!(null),
+                json!([{"id": id1_s, "kind": "html"}, {"id": id2_s, "kind": "html"}]),
+                json!([id1_s, id2_s]),
+            ),
+            "Edwin added 2 pages to the thread"
+        );
+        assert_eq!(
+            comment(
+                json!("Report attached"),
+                json!([{"id": id1_s, "kind": "html"}]),
+                json!([id1_s]),
+            ),
+            "Edwin commented on the thread with a page"
+        );
+        assert_eq!(
+            comment(
+                json!("Both reports"),
+                json!([{"id": id1_s, "kind": "html"}, {"id": id2_s, "kind": "html"}]),
+                json!([id1_s, id2_s]),
+            ),
+            "Edwin commented on the thread with 2 pages"
+        );
+        assert_eq!(
+            comment(json!(null), json!([{"id": id1_s, "kind": "video"}]), json!([id1_s])),
+            "Edwin added a video to the thread"
+        );
+        assert_eq!(
+            comment(
+                json!("See clip"),
+                json!([{"id": id1_s, "kind": "video"}, {"id": id2_s, "kind": "video"}]),
+                json!([id1_s, id2_s]),
+            ),
+            "Edwin commented on the thread with 2 videos"
+        );
+        assert_eq!(
+            comment(json!(null), json!([{"id": id1_s, "kind": "image"}]), json!([id1_s])),
+            "Edwin added an image to the thread"
+        );
+        assert_eq!(
+            comment(
+                json!(null),
+                json!([{"id": id1_s, "kind": "image"}, {"id": id2_s, "kind": "html"}]),
+                json!([id1_s, id2_s]),
+            ),
+            "Edwin added 2 items to the thread"
+        );
+        assert_eq!(
+            comment(
+                json!("Shot and report"),
+                json!([{"id": id1_s, "kind": "image"}, {"id": id2_s, "kind": "html"}]),
+                json!([id1_s, id2_s]),
+            ),
+            "Edwin commented on the thread with 2 items"
+        );
+
+        // Database-looked-up `media_kinds` map (used by `render` before `with_reader_media`).
+        let mut kinds = std::collections::HashMap::new();
+        kinds.insert(id1, "html".to_owned());
+        kinds.insert(id2, "video".to_owned());
+        assert_eq!(
+            super::summary_with_media_kinds(
+                &json!({
+                    "kind": "comment",
+                    "by": by,
+                    "about": null,
+                    "body": null,
+                    "data": {"mediaIds": [id1_s]},
+                }),
+                &kinds,
+            ),
+            "Edwin added a page to the thread"
+        );
+        assert_eq!(
+            super::summary_with_media_kinds(
+                &json!({
+                    "kind": "message",
+                    "by": by,
+                    "to": [{"name": "Max"}],
+                    "data": {"mediaIds": [id1_s, id2_s]},
+                }),
+                &kinds,
+            ),
+            "Edwin messaged Max with 2 items"
+        );
+        assert_eq!(
+            super::summary_with_media_kinds(
+                &json!({
+                    "kind": "message",
+                    "by": by,
+                    "to": [{"name": "Max"}],
+                    "data": {"replyTo": "m1", "mediaIds": [id1_s]},
+                }),
+                &kinds,
+            ),
+            "Edwin replied to Max with a page"
+        );
+    }
+
+    #[test]
     fn every_activity_kind_is_explicitly_classified_and_allowlisted() {
         use super::{ActivityKind, KINDS, MIRROR_OUTCOME_STATES, Visibility};
 
@@ -1880,7 +2357,141 @@ mod tests {
                 "outcome",
                 "media",
                 "overlap",
+                "hold",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn media_links_emits_media_type_for_gif_and_other_media() -> anyhow::Result<()> {
+        use uuid::Uuid;
+
+        let _env_guard = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "test-media-links-signing-secret-0123456789",
+            );
+        }
+
+        let result = studio_db::test_util::isolated("thread_conversation_media_links_media_type", |pool| async move {
+            let mut state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let mut config = (*state.config).clone();
+            config.harness_service_secret = Some("test-media-links-signing-secret-0123456789".into());
+            state.config = std::sync::Arc::new(config);
+            let owner = Uuid::new_v4();
+            let outsider = Uuid::new_v4();
+            for (uid, name) in [(owner, "Owner"), (outsider, "Outsider")] {
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,$3)")
+                    .bind(uid)
+                    .bind(format!("{uid}@example.test"))
+                    .bind(name)
+                    .execute(&pool)
+                    .await?;
+            }
+            let org = state.authz.bootstrap_org(owner).await?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Media',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(format!("media-{project}"))
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let thread_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+                .bind(thread_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+            let gif_id = Uuid::new_v4();
+            let sha = "a".repeat(64);
+            sqlx::query(
+                "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+                 VALUES($1,$2,$3,$4,'image','image/gif',42,$5,'Animated demo',$6,'ready',now())",
+            )
+            .bind(gif_id)
+            .bind(org)
+            .bind(project)
+            .bind(owner)
+            .bind(&sha)
+            .bind(json!({"store": "s3", "key": format!("media/{org}/{project}/{gif_id}"), "version": "v1", "sha256": sha}))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+                 VALUES($1,$2,'thread',$3,'upload',$4)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(gif_id)
+            .bind(thread_id.to_string())
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+
+            let owner_conn = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                 VALUES($1,$2,$3,$4,'mcp','Owner','h-own',now() + interval '1 day')",
+            )
+            .bind(owner_conn)
+            .bind(org)
+            .bind(project)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+            let owner_grant = crate::agent_access::home_grant(&state, owner_conn).await?;
+
+            let allowed = super::media_links(&state, &owner_grant, &[gif_id]).await?;
+            let allowed_items = allowed.as_array().expect("media_links array");
+            assert_eq!(allowed_items.len(), 1);
+            assert_eq!(allowed_items[0]["access"], json!(true));
+            assert_eq!(allowed_items[0]["mediaType"], json!("image/gif"));
+
+            let outsider_conn = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                 VALUES($1,$2,$3,$4,'mcp','Outsider','h-out',now() + interval '1 day')",
+            )
+            .bind(outsider_conn)
+            .bind(org)
+            .bind(project)
+            .bind(outsider)
+            .execute(&pool)
+            .await?;
+            let outsider_grant = crate::agent_access::Grant {
+                id: outsider_conn,
+                actor_id: outsider,
+                org_id: org,
+                project_id: project,
+                client_id: "mcp".into(),
+            };
+
+            let denied = super::media_links(&state, &outsider_grant, &[gif_id]).await?;
+            let denied_items = denied.as_array().expect("media_links array");
+            assert_eq!(denied_items.len(), 1);
+            assert_eq!(denied_items[0]["access"], json!(false));
+            assert_eq!(denied_items[0]["mediaType"], json!("image/gif"));
+
+            Ok(())
+        })
+        .await;
+
+        unsafe {
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+        }
+        result
     }
 }

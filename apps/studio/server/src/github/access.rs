@@ -18,6 +18,27 @@ use uuid::Uuid;
 #[path = "access_tests.rs"]
 pub(crate) mod tests;
 
+/// Typed outcome of `POST /v1/github/pulls` on sandbox access (interface level 3).
+#[derive(Debug)]
+pub(crate) enum OpenPullOutcome {
+    /// GitHub created the pull request as the member.
+    Opened(wire::OpenedPullRequest),
+    /// GitHub reported 422 "pull request already exists" (e.g. concurrent raise race).
+    AlreadyExists,
+    /// Timeout or 5xx on POST: outcome on GitHub is unknown; caller should re-list before failing.
+    Uncertain(AppError),
+    /// Member has no linked GitHub account or stored user token is unusable/revoked.
+    MustLinkGitHub,
+    /// Empty-body 404 from an older sandbox access (level 1 or 2) without `/v1/github/pulls`.
+    Unsupported,
+    /// GitHub refused PR creation (422, e.g. no commits ahead or branch missing).
+    Refused,
+    /// GitHub returned 404 for the repository or branch under the member's token.
+    NotFound,
+    /// GitHub returned 403 / refused under the member's token.
+    Forbidden,
+}
+
 #[derive(Clone)]
 pub(crate) struct Client {
     access: SandboxAccess,
@@ -82,10 +103,14 @@ impl Client {
             .await
     }
 
-    /// Outcomes for the request's binders, with no token.
+    /// Outcomes (and additive collaborator levels when served) for the request's binders, with no token.
     pub(crate) async fn checks(&self, request: &wire::ChecksRequest) -> AppResult<wire::Decided> {
-        self.decided(wire::route::CHECKS, request, request.binders.len())
-            .await
+        self.decided(
+            wire::route::CHECKS_WITH_LEVELS,
+            request,
+            request.binders.len(),
+        )
+        .await
     }
 
     async fn decided<Req: Serialize>(
@@ -102,12 +127,42 @@ impl Client {
                 decided.outcomes.len(),
             )));
         }
+        if !decided.levels.is_empty() && decided.levels.len() != binders {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "sandbox access answered {} levels for {binders} binders",
+                decided.levels.len(),
+            )));
+        }
         Ok(decided)
     }
 
     pub(crate) async fn link(&self, request: &wire::LinkRequest) -> AppResult<wire::Linked> {
         self.send(Method::POST, wire::route::LINK, Some(request))
             .await
+    }
+
+    /// Refresh a linked member's installations and reach from GitHub via
+    /// `POST /v1/github/links/{member}/sync` (interface level 4).
+    /// Returns `Ok(None)` when talking to an older sandbox access (empty-body 404)
+    /// or when the member has no usable stored user token yet.
+    pub(crate) async fn sync(&self, member: Uuid) -> AppResult<Option<wire::Linked>> {
+        let path = wire::path(wire::route::MEMBER_SYNC, &[("member", &member.to_string())]);
+        match self.access.github::<_, wire::Linked>(Method::POST, &path, NONE).await {
+            Ok(linked) => Ok(Some(linked)),
+            Err(Error::Http {
+                status: 404,
+                code: None,
+                empty_body: true,
+                ..
+            }) => Ok(None),
+            Err(Error::Http {
+                code: Some(code), ..
+            }) if matches!(
+                Refusal::from_code(&code),
+                Some(Refusal::MemberNotLinked | Refusal::MemberCredentialUnusable)
+            ) => Ok(None),
+            Err(error) => Err(failed(&path, error)),
+        }
     }
 
     pub(crate) async fn device(&self, member: Uuid) -> AppResult<wire::DeviceStarted> {
@@ -197,6 +252,53 @@ impl Client {
     pub(crate) async fn remove_app(&self) -> AppResult<()> {
         self.send(Method::DELETE, wire::route::APP, NONE).await
     }
+
+    /// Open a pull request on GitHub as the member via `POST /v1/github/pulls` (interface level 3).
+    /// Treats only an empty-body 404 as older sandbox access; a 404 with a fixed refusal code is
+    /// handled as its real refusal. Timeouts and 5xx answers return [`OpenPullOutcome::Uncertain`]
+    /// so the caller can re-list before reporting a failure.
+    pub(crate) async fn open_pull_request(
+        &self,
+        request: &wire::OpenPullRequest,
+    ) -> AppResult<OpenPullOutcome> {
+        let path = wire::route::PULLS;
+        match self
+            .access
+            .github::<_, wire::OpenedPullRequest>(Method::POST, path, Some(request))
+            .await
+        {
+            Ok(opened) => Ok(OpenPullOutcome::Opened(opened)),
+            Err(Error::Http {
+                status: 404,
+                code: None,
+                empty_body: true,
+                ..
+            }) => Ok(OpenPullOutcome::Unsupported),
+            Err(Error::Http {
+                code: Some(code),
+                status,
+                ..
+            }) => match Refusal::from_code(&code) {
+                Some(Refusal::PullRequestExists) => Ok(OpenPullOutcome::AlreadyExists),
+                Some(Refusal::MemberNotLinked | Refusal::MemberCredentialUnusable) => {
+                    Ok(OpenPullOutcome::MustLinkGitHub)
+                }
+                Some(Refusal::PullRequestRefused) => Ok(OpenPullOutcome::Refused),
+                Some(Refusal::GitHubNotFound) => Ok(OpenPullOutcome::NotFound),
+                Some(Refusal::GitHubRefused) => Ok(OpenPullOutcome::Forbidden),
+                Some(Refusal::GitHubUnavailable) => {
+                    Ok(OpenPullOutcome::Uncertain(from_refusal(Refusal::GitHubUnavailable)))
+                }
+                Some(other) if status >= 500 => Ok(OpenPullOutcome::Uncertain(from_refusal(other))),
+                _ => Err(answer(status, Some(&code))),
+            },
+            Err(error @ Error::Unavailable) => Ok(OpenPullOutcome::Uncertain(failed(path, error))),
+            Err(error @ Error::Http { status, .. }) if status >= 500 => {
+                Ok(OpenPullOutcome::Uncertain(failed(path, error)))
+            }
+            Err(error) => Err(failed(path, error)),
+        }
+    }
 }
 
 /// The member has not approved their device authorization yet.
@@ -243,6 +345,12 @@ pub(super) fn from_refusal(refusal: Refusal) -> AppError {
                 .into(),
         ),
         Refusal::DevicePending => AppError::Conflict(DEVICE_PENDING.into()),
+        // Pull-request creation refusals (interface level 3); handled directly in
+        // `Client::open_pull_request` and mapped here for completeness.
+        Refusal::MemberCredentialUnusable => AppError::ReauthenticationRequired,
+        Refusal::PullRequestExists | Refusal::PullRequestRefused => {
+            AppError::Conflict(refusal.code().into())
+        }
         Refusal::InvalidRequest => {
             AppError::Invalid("Sandbox access refused the GitHub request.".into())
         }

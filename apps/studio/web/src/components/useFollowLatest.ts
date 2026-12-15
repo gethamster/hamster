@@ -43,6 +43,18 @@ export function useFollowLatest(
     else stick(element);
   }, [scrollRef, stick]);
 
+  /** Release bottom-pinning before a programmatic jump so ResizeObserver does not snap back to the bottom. */
+  const unpin = useCallback(() => {
+    pinned.current = false;
+    const element = scrollRef.current;
+    if (element) {
+      lastTop.current = element.scrollTop;
+      settle(element);
+    } else {
+      setAway(true);
+    }
+  }, [scrollRef, settle]);
+
   // Every conversation opens at its latest, before the first paint.
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -96,5 +108,5 @@ export function useFollowLatest(
     if (!pinned.current) setUnseen(true);
   }, [activity]);
 
-  return { away, unseen, jumpToLatest, pinned };
+  return { away, unseen, jumpToLatest, unpin, pinned };
 }

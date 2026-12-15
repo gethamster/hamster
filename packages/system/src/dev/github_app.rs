@@ -202,13 +202,25 @@ pub fn run(layout: &Layout, local_origin: String, args: &[&str]) -> Result<()> {
     let secret = dir.join("client-secret");
     write_private(&key, &field("pem")?)?;
     write_private(&secret, &field("client_secret")?)?;
-    let settings = format!(
+    let mut settings = format!(
         "STUDIO_GITHUB_APP_ID={}\nSTUDIO_GITHUB_APP_SLUG={slug}\nSTUDIO_GITHUB_CLIENT_ID={}\nSTUDIO_GITHUB_CLIENT_SECRET_FILE={}\nSTUDIO_GITHUB_PRIVATE_KEY_FILE={}\n",
         field("id")?,
         field("client_id")?,
         secret.display(),
         key.display()
     );
+    if let Some(webhook_secret) = app["webhook_secret"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let webhook_file = dir.join("webhook-secret");
+        write_private(&webhook_file, webhook_secret)?;
+        settings.push_str(&format!(
+            "STUDIO_GITHUB_WEBHOOK_SECRET_FILE={}\n",
+            webhook_file.display()
+        ));
+    }
     write_private(&dir.join("studio.env"), &settings)?;
     let install = format!("https://github.com/apps/{slug}/installations/new");
     if options.includes(&local_origin) {
@@ -268,13 +280,34 @@ mod tests {
         );
         assert_eq!(manifest["request_oauth_on_install"], false);
         assert!(manifest.get("setup_url").is_none());
-        // GitHub refuses a hook URL it cannot reach (localhost), active or not.
-        assert!(manifest.get("hook_attributes").is_none());
+        // Hosted public HTTPS origin registers the Studio webhook;
+        // local-only Apps omit hook_attributes because GitHub refuses localhost URLs.
+        assert_eq!(
+            manifest["hook_attributes"],
+            json!({
+                "url": "https://studio.example.test/api/v1/github/webhook",
+                "active": true
+            })
+        );
+        assert_eq!(
+            manifest["default_events"],
+            json!([
+                "pull_request",
+                "pull_request_review",
+                "issues",
+                "issue_comment",
+                "workflow_run",
+                "check_run"
+            ])
+        );
         let local_only = super::manifest(&Options::parse(&["--local"], local.clone()).unwrap());
+        assert!(local_only.get("hook_attributes").is_none());
+        assert_eq!(local_only["default_events"], json!([]));
+        assert_eq!(local_only["request_oauth_on_install"], true);
         assert!(!local_only.to_string().contains("/webhook"));
         assert_eq!(
             manifest["default_permissions"],
-            json!({"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"})
+            json!({"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read", "issues": "read", "actions": "read"})
         );
         assert!(Options::parse(&[], local.clone()).unwrap().includes(&local));
         assert_eq!(manifest["public"], false);

@@ -1,0 +1,934 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  Film,
+  LayoutTemplate,
+  Maximize2,
+  MoveHorizontal,
+} from "lucide-react";
+import { cn } from "cn";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { HtmlFrame } from "./HtmlFrame";
+import { ImageLightbox, useStudioTheme } from "./ImageLightbox";
+import { AboutPill } from "./MessageAbout";
+import { milestoneDotClass } from "./MilestoneBadge";
+import { MarkdownView } from "../MarkdownView";
+import { videoPreviewSrc, type MediaTileImage } from "../media-card.mjs";
+import { shortDate, type MilestoneTarget, type ThreadMilestone } from "../thread-milestones.mjs";
+import { eventTime } from "../thread-timeline.mjs";
+import {
+  deriveHumanComments,
+  deriveMilestoneArtifacts,
+  deriveThreadContext,
+  deriveVisualAids,
+  deriveWhereWereAt,
+  type BeforeAfterVisualAid,
+  type SingleVisualAid,
+  type WhereWereAtTone,
+} from "../thread-overview.mjs";
+import type { ThreadDetail } from "../thread-shapes";
+
+const ROW_CAP = 6;
+const COMMENT_CAP = 6;
+const RECENT_COMMENTS = 5;
+
+function statusToneDotClass(tone: WhereWereAtTone): string {
+  if (tone === "done") return "bg-success";
+  if (tone === "wait") return "bg-warning";
+  return "bg-info";
+}
+
+function milestoneActionLabel(item: ThreadMilestone): string {
+  if (item.kind === "change") return item.status === "done" ? "Open" : "Review";
+  if (item.status !== "done" && item.kind === "question") return "Answer";
+  return "View";
+}
+
+function SingleAidCard({
+  aid,
+  inspectId,
+  dotClass,
+  fullWidth = false,
+  onInspect,
+}: {
+  aid: SingleVisualAid;
+  inspectId: string;
+  dotClass: string;
+  fullWidth?: boolean;
+  onInspect: (tile: MediaTileImage, group: MediaTileImage[]) => void;
+}) {
+  const { tile } = aid;
+  const dateLabel = aid.at ? shortDate(aid.at) : "";
+  return (
+    <article
+      data-visual-card={inspectId}
+      className={cn(
+        "flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover",
+        fullWidth && "sm:col-span-2",
+      )}
+    >
+      <header
+        data-visual-card-header={inspectId}
+        className="flex items-center justify-between gap-2 border-b border-border bg-surface-panel px-3 py-2"
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} aria-hidden="true" />
+          <span className="truncate text-xs font-semibold tracking-tight text-foreground">
+            {aid.label}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Badge
+            variant="outline"
+            className="h-5 rounded-pill border-border bg-surface-subtle px-2 text-xs font-medium text-muted-foreground"
+          >
+            {aid.badge}
+          </Badge>
+          {tile.kind !== "video" && (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              data-visual-inspect={inspectId}
+              aria-label={`Inspect ${aid.label}: ${tile.name}`}
+              title="Inspect full screen"
+              onClick={() => onInspect(tile, [tile])}
+              className="size-6 rounded-control border-border bg-surface-panel text-foreground hover:border-stroke-hover hover:bg-hover"
+            >
+              <Maximize2 className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+        </div>
+      </header>
+      <div
+        className={cn(
+          "relative aspect-16/10 overflow-hidden bg-surface-subtle",
+          fullWidth && "max-h-72",
+        )}
+      >
+        {tile.kind === "html" ? (
+          <HtmlFrame
+            src={tile.src}
+            title={tile.name}
+            className="h-full rounded-none border-0"
+            onExpand={() => onInspect(tile, [tile])}
+            hideExpand
+            hideShowMore
+          />
+        ) : tile.kind === "video" ? (
+          <video
+            className="block h-full w-full bg-surface-subtle object-contain"
+            src={videoPreviewSrc(tile.src, tile.poster)}
+            poster={tile.poster}
+            controls
+            preload="metadata"
+            playsInline
+            aria-label={tile.name}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => onInspect(tile, [tile])}
+            aria-label={`Inspect ${aid.label}: ${tile.name}`}
+            className="group/stage block h-full w-full cursor-zoom-in p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+          >
+            <img
+              src={tile.src}
+              alt={tile.name}
+              width={tile.width}
+              height={tile.height}
+              loading="lazy"
+              className="block h-full w-full object-contain"
+            />
+          </button>
+        )}
+      </div>
+      <footer className="flex items-center justify-between gap-2 border-t border-border bg-surface-panel px-3 py-2 text-xs text-muted-foreground">
+        <span className="min-w-0 truncate" title={aid.caption}>
+          {aid.caption}
+        </span>
+        {dateLabel && <span className="shrink-0 tabular-nums">{dateLabel}</span>}
+      </footer>
+    </article>
+  );
+}
+
+function BeforeAfterCard({
+  aid,
+  onInspect,
+}: {
+  aid: BeforeAfterVisualAid;
+  onInspect: (tile: MediaTileImage, group: MediaTileImage[]) => void;
+}) {
+  const [mode, setMode] = useState<"side-by-side" | "split">("side-by-side");
+  const [split, setSplit] = useState(50);
+  const pairs = useMemo(
+    () =>
+      aid.pairs.length > 0
+        ? aid.pairs
+        : [
+            {
+              id: "default",
+              caption: aid.caption,
+              before: aid.before,
+              after: aid.after,
+              at: aid.at,
+              orientation: "unknown" as const,
+              theme: null,
+            },
+          ],
+    [aid],
+  );
+  const pairsKey = useMemo(() => pairs.map(pair => pair.id).join("|"), [pairs]);
+  const [pairIndex, setPairIndex] = useState(0);
+
+  useEffect(() => {
+    setPairIndex(0);
+  }, [pairsKey]);
+
+  const safeIndex = Math.min(pairIndex, pairs.length - 1);
+  const activePair = pairs[safeIndex];
+  const isPortrait = activePair.orientation === "portrait";
+  const pairImages = [activePair.before, activePair.after];
+  const dateLabel = activePair.at ? shortDate(activePair.at) : "";
+
+  return (
+    <article
+      data-visual-card="asbuilt"
+      data-ba-mode={mode}
+      data-ba-pair-id={activePair.id}
+      data-ba-orientation={activePair.orientation}
+      className="flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover sm:col-span-2"
+    >
+      <header
+        data-visual-card-header="asbuilt"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-panel px-3 py-2"
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
+          <span className="truncate text-xs font-semibold tracking-tight text-foreground">
+            {aid.label}
+          </span>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {pairs.length > 1 && (
+            <div
+              role="group"
+              aria-label="Switch before and after pair"
+              className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-subtle p-0.5"
+            >
+              <button
+                type="button"
+                data-ba-pair-prev
+                aria-label="Previous comparison pair"
+                onClick={() => setPairIndex(current => (current - 1 + pairs.length) % pairs.length)}
+                className="inline-flex size-5 items-center justify-center rounded-pill text-muted-foreground transition-colors hover:bg-surface-panel hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+              >
+                <ChevronLeft className="size-3.5" aria-hidden="true" />
+              </button>
+              <span
+                data-ba-pair-counter
+                className="px-1 text-xs font-medium text-muted-foreground tabular-nums"
+              >
+                {safeIndex + 1} / {pairs.length}
+              </span>
+              <button
+                type="button"
+                data-ba-pair-next
+                aria-label="Next comparison pair"
+                onClick={() => setPairIndex(current => (current + 1) % pairs.length)}
+                className="inline-flex size-5 items-center justify-center rounded-pill text-muted-foreground transition-colors hover:bg-surface-panel hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+              >
+                <ChevronRight className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          <div
+            role="group"
+            aria-label="Compare before and after view"
+            className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-subtle p-0.5"
+          >
+            {(
+              [
+                { id: "side-by-side", label: "Side-by-side" },
+                { id: "split", label: "Split" },
+              ] as const
+            ).map(option => (
+              <button
+                key={option.id}
+                type="button"
+                data-ba-toggle={option.id}
+                aria-pressed={mode === option.id}
+                onClick={() => setMode(option.id)}
+                className={cn(
+                  "h-5 rounded-pill px-2 text-xs font-medium transition-colors",
+                  mode === option.id
+                    ? "bg-surface-panel text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            data-visual-inspect="asbuilt"
+            aria-label={`Inspect ${aid.label}`}
+            title="Inspect full screen"
+            onClick={() => onInspect(activePair.after, pairImages)}
+            className="size-6 rounded-control border-border bg-surface-panel text-foreground hover:border-stroke-hover hover:bg-hover"
+          >
+            <Maximize2 className="size-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+      </header>
+
+      {mode === "side-by-side" ? (
+        <div
+          data-ba-stage="side-by-side"
+          className="grid grid-cols-1 divide-y divide-border bg-surface-subtle sm:grid-cols-2 sm:divide-x sm:divide-y-0"
+        >
+          {(
+            [
+              { side: "before", label: "Before", tile: activePair.before },
+              { side: "after", label: "After", tile: activePair.after },
+            ] as const
+          ).map(pane => (
+            <button
+              key={pane.side}
+              type="button"
+              data-ba-pane={pane.side}
+              onClick={() => onInspect(pane.tile, pairImages)}
+              aria-label={`Inspect ${pane.label}: ${pane.tile.name}`}
+              className={cn(
+                "group/stage relative block w-full cursor-zoom-in overflow-hidden bg-surface-subtle p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong",
+                isPortrait ? "aspect-3/4 max-h-112" : "aspect-16/10",
+              )}
+            >
+              <img
+                src={pane.tile.src}
+                alt={pane.tile.name}
+                width={pane.tile.width}
+                height={pane.tile.height}
+                loading="lazy"
+                className="block h-full w-full object-contain"
+              />
+              <span className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
+                {pane.label}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div
+          data-ba-stage="split"
+          className={cn(
+            "relative overflow-hidden bg-surface-subtle select-none",
+            isPortrait ? "aspect-4/3 max-h-112" : "aspect-16/10",
+          )}
+        >
+          <img
+            src={activePair.after.src}
+            alt={activePair.after.name}
+            width={activePair.after.width}
+            height={activePair.after.height}
+            loading="lazy"
+            className="absolute inset-0 block h-full w-full object-contain"
+          />
+
+          <div
+            className="absolute inset-0 overflow-hidden"
+            style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}
+          >
+            <img
+              src={activePair.before.src}
+              alt={activePair.before.name}
+              width={activePair.before.width}
+              height={activePair.before.height}
+              loading="lazy"
+              className="block h-full w-full object-contain"
+            />
+          </div>
+
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 z-10 w-0.5 bg-foreground"
+            style={{ left: `${split}%` }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 z-10 flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-surface-panel text-secondary-foreground shadow-xs"
+            style={{ left: `${split}%` }}
+          >
+            <MoveHorizontal className="size-3" />
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={split}
+            data-ba-slider
+            aria-label="Compare before and after"
+            onChange={event => setSplit(Number(event.target.value))}
+            className="absolute inset-0 z-10 m-0 h-full w-full cursor-ew-resize opacity-0"
+          />
+
+          <span className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 rounded-control border border-border bg-surface-panel px-1.5 py-0.5 text-label font-medium text-muted-foreground">
+            Before
+          </span>
+          <span className="pointer-events-none absolute right-2.5 bottom-2.5 z-10 rounded-control border border-border bg-surface-panel px-1.5 py-0.5 text-label font-medium text-muted-foreground">
+            After
+          </span>
+        </div>
+      )}
+
+      <footer className="flex items-center justify-between gap-2 border-t border-border bg-surface-panel px-3 py-2 text-xs text-muted-foreground">
+        <span className="min-w-0 truncate" title={activePair.caption}>
+          {activePair.caption}
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {dateLabel && <span className="tabular-nums">{dateLabel}</span>}
+          <Badge
+            variant="outline"
+            className="h-5 rounded-pill border-border bg-surface-subtle px-2 text-xs font-medium text-muted-foreground"
+          >
+            {aid.badge}
+          </Badge>
+        </div>
+      </footer>
+    </article>
+  );
+}
+
+function ArtifactThumbnailStrip({
+  tiles,
+  onInspect,
+}: {
+  tiles: MediaTileImage[];
+  onInspect: (tile: MediaTileImage, group: MediaTileImage[]) => void;
+}) {
+  const imageTiles = tiles.filter(tile => tile.kind === "image");
+  return (
+    <div className="flex flex-wrap items-start gap-2">
+      {tiles.map(tile => {
+        if (tile.kind === "html") {
+          return (
+            <button
+              key={tile.key}
+              type="button"
+              data-artifact-thumb={tile.key}
+              onClick={() => onInspect(tile, [tile])}
+              className="flex h-16 max-w-44 min-w-28 flex-col justify-between rounded-control border border-border bg-surface-subtle px-2.5 py-2 text-left transition-colors hover:border-stroke-hover hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+            >
+              <span className="inline-flex items-center gap-1 text-label font-medium text-muted-foreground">
+                <LayoutTemplate className="size-3 shrink-0" aria-hidden="true" />
+                <span>Prototype</span>
+              </span>
+              <span className="w-full truncate text-xs font-medium text-foreground" title={tile.name}>
+                {tile.name}
+              </span>
+            </button>
+          );
+        }
+        if (tile.kind === "video") {
+          return (
+            <div
+              key={tile.key}
+              data-artifact-thumb={tile.key}
+              className="flex h-16 max-w-44 min-w-28 flex-col overflow-hidden rounded-control border border-border bg-surface-subtle"
+            >
+              <video
+                className="block h-full w-full object-cover"
+                src={videoPreviewSrc(tile.src, tile.poster)}
+                poster={tile.poster}
+                controls
+                preload="metadata"
+                playsInline
+                aria-label={tile.name}
+              />
+              <span className="sr-only">
+                <Film className="size-3" aria-hidden="true" />
+                {tile.name}
+              </span>
+            </div>
+          );
+        }
+        return (
+          <button
+            key={tile.key}
+            type="button"
+            data-artifact-thumb={tile.key}
+            onClick={() => onInspect(tile, imageTiles)}
+            aria-label={`Inspect ${tile.name}`}
+            className="group/thumb flex max-w-28 cursor-zoom-in flex-col overflow-hidden rounded-control border border-border bg-surface-subtle p-0 text-left transition-colors hover:border-stroke-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+          >
+            <img
+              src={tile.src}
+              alt={tile.name}
+              width={tile.width}
+              height={tile.height}
+              loading="lazy"
+              className="block h-16 w-28 object-cover"
+            />
+            <span className="w-full truncate px-1.5 py-1 text-label text-muted-foreground" title={tile.name}>
+              {tile.name}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Thread Visual Overview v2: inline Context, cohesive Where we're at (with latest visual
+ * proofs folded right beneath the status line), borderless Remaining / Done columns with
+ * inline expandable milestone artifacts, and inline human Discussion.
+ */
+export function ThreadOverview({
+  thread,
+  projects,
+  milestones,
+  onSelectMilestone,
+  onOpenArtifact,
+}: {
+  thread: ThreadDetail;
+  projects: { id: string; name: string }[];
+  milestones: ThreadMilestone[];
+  onSelectMilestone: (target: MilestoneTarget) => void;
+  onOpenArtifact: (id: string) => void;
+}) {
+  const theme = useStudioTheme() === "dark" ? "dark" : "light";
+  const context = useMemo(() => deriveThreadContext(thread, projects), [thread, projects]);
+  const whereWereAt = useMemo(() => deriveWhereWereAt(thread, milestones), [thread, milestones]);
+  const visualAids = useMemo(() => deriveVisualAids(thread, { theme }), [thread, theme]);
+  const milestoneArtifacts = useMemo(
+    () => deriveMilestoneArtifacts(thread, milestones),
+    [thread, milestones],
+  );
+  const humanComments = useMemo(() => deriveHumanComments(thread), [thread]);
+
+  const [expandedMilestones, setExpandedMilestones] = useState<Set<string>>(() => new Set());
+  const milestoneItemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+  const [showAllRemaining, setShowAllRemaining] = useState(false);
+  const [showAllDone, setShowAllDone] = useState(false);
+  const [showEarlierComments, setShowEarlierComments] = useState(false);
+  const [lightbox, setLightbox] = useState<{ image: MediaTileImage; images: MediaTileImage[] } | null>(null);
+
+  useEffect(() => {
+    if (expandedMilestones.size === 0 || lightbox !== null) return;
+
+    function handlePointerDown(event: PointerEvent) {
+      const target = event.target as Node | null;
+      if (!target) return;
+      for (const key of expandedMilestones) {
+        const container = milestoneItemRefs.current.get(key);
+        if (container?.contains(target)) return;
+      }
+      setExpandedMilestones(new Set());
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setExpandedMilestones(new Set());
+      }
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [expandedMilestones, lightbox]);
+
+  const remaining = useMemo(() => milestones.filter(item => item.status !== "done"), [milestones]);
+  const done = useMemo(() => milestones.filter(item => item.status === "done"), [milestones]);
+
+  const visibleRemaining = showAllRemaining ? remaining : remaining.slice(0, ROW_CAP);
+  const visibleDone = showAllDone ? done : done.slice(0, ROW_CAP);
+
+  const hiddenCommentCount = humanComments.length > COMMENT_CAP && !showEarlierComments
+    ? humanComments.length - RECENT_COMMENTS
+    : 0;
+  const visibleComments = hiddenCommentCount > 0
+    ? humanComments.slice(-RECENT_COMMENTS)
+    : humanComments;
+
+  const hasBothVisuals = Boolean(visualAids.proposed && visualAids.asBuilt);
+  const hasAnyVisual = Boolean(visualAids.proposed || visualAids.asBuilt);
+  const hasFullWidthAsBuilt = visualAids.asBuilt?.mode === "before_after";
+
+  function openLightbox(image: MediaTileImage, images: MediaTileImage[]) {
+    setLightbox({ image, images: images.length ? images : [image] });
+  }
+
+  function toggleMilestone(key: string) {
+    setExpandedMilestones(current => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  const renderMilestoneRow = (item: ThreadMilestone, isDone: boolean) => {
+    const artifacts = milestoneArtifacts[item.key] ?? [];
+    const hasArtifacts = artifacts.length > 0;
+    const isExpanded = hasArtifacts && expandedMilestones.has(item.key);
+    const changeHref = item.target?.type === "change" && item.target.href ? item.target.href : null;
+    const actionLabel = milestoneActionLabel(item);
+    const rowBody = (
+      <>
+        <span
+          className={cn("mt-2 size-1.5 shrink-0 rounded-full", milestoneDotClass(item.status))}
+          aria-hidden="true"
+        />
+        <span className="mt-0.5 shrink-0 rounded-control border border-border bg-surface-subtle px-1.5 py-0.5 text-label font-medium text-muted-foreground">
+          {item.stageLabel}
+        </span>
+        <span className="grid min-w-0 flex-1 gap-0.5">
+          <span
+            className={cn(
+              "min-w-0 text-sm leading-snug font-medium break-words",
+              isDone ? "text-secondary-foreground group-hover/row:text-foreground" : "text-foreground",
+            )}
+          >
+            {item.title}
+          </span>
+          {item.meta && (
+            <span className="text-xs text-muted-foreground">{item.meta}</span>
+          )}
+        </span>
+      </>
+    );
+    const rowClass =
+      "group/row flex w-full min-w-0 items-start gap-2.5 rounded-control px-2 py-2.5 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong";
+
+    return (
+      <li
+        key={item.key}
+        ref={node => {
+          if (node) milestoneItemRefs.current.set(item.key, node);
+          else milestoneItemRefs.current.delete(item.key);
+        }}
+        className="min-w-0"
+      >
+        {changeHref && !hasArtifacts ? (
+          <a
+            href={changeHref}
+            data-overview-milestone={item.kind}
+            data-overview-milestone-key={item.key}
+            data-overview-group={isDone ? "done" : "remaining"}
+            className={cn(rowClass, "no-underline")}
+          >
+            {rowBody}
+            <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control border border-border bg-surface-panel px-2 py-0.5 text-xs font-medium text-secondary-foreground transition-colors group-hover/row:border-stroke-hover group-hover/row:text-foreground">
+              <span>{actionLabel}</span>
+            </span>
+          </a>
+        ) : changeHref && hasArtifacts ? (
+          <div className="group/row flex w-full min-w-0 flex-wrap items-start gap-1 rounded-control transition-colors hover:bg-hover sm:flex-nowrap">
+            <button
+              type="button"
+              data-overview-milestone={item.kind}
+              data-overview-milestone-key={item.key}
+              data-overview-group={isDone ? "done" : "remaining"}
+              aria-expanded={isExpanded}
+              onClick={() => toggleMilestone(item.key)}
+              className="flex min-w-0 flex-1 items-start gap-2.5 rounded-control px-2 py-2.5 text-left focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+            >
+              {rowBody}
+              <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control border border-border bg-surface-panel px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:border-stroke-hover group-hover/row:text-foreground">
+                <span className="tabular-nums">
+                  {artifacts.length} {artifacts.length === 1 ? "visual" : "visuals"}
+                </span>
+                {isExpanded ? (
+                  <ChevronDown className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="size-3.5" aria-hidden="true" />
+                )}
+              </span>
+            </button>
+            <a
+              href={changeHref}
+              data-overview-change-link={item.key}
+              onClick={event => event.stopPropagation()}
+              className="mt-2.5 mr-2 inline-flex shrink-0 items-center gap-1 rounded-control border border-border bg-surface-panel px-2 py-0.5 text-xs font-medium text-secondary-foreground no-underline transition-colors hover:border-stroke-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+            >
+              <span>{actionLabel}</span>
+            </a>
+          </div>
+        ) : (
+          <button
+            type="button"
+            data-overview-milestone={item.kind}
+            data-overview-milestone-key={item.key}
+            data-overview-group={isDone ? "done" : "remaining"}
+            aria-expanded={hasArtifacts ? isExpanded : undefined}
+            onClick={() => (hasArtifacts ? toggleMilestone(item.key) : onSelectMilestone(item.target))}
+            className={rowClass}
+          >
+            {rowBody}
+            <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-control border border-border bg-surface-panel px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover/row:border-stroke-hover group-hover/row:text-foreground">
+              {hasArtifacts ? (
+                <>
+                  <span className="tabular-nums">
+                    {artifacts.length} {artifacts.length === 1 ? "visual" : "visuals"}
+                  </span>
+                  {isExpanded ? (
+                    <ChevronDown className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="size-3.5" aria-hidden="true" />
+                  )}
+                </>
+              ) : (
+                <span>{actionLabel}</span>
+              )}
+            </span>
+          </button>
+        )}
+
+        {isExpanded && (
+          <div
+            data-milestone-drawer={item.key}
+            className="mt-1 mb-2.5 ml-4 flex flex-col gap-2.5 border-l border-border py-1.5 pl-3"
+          >
+            <ArtifactThumbnailStrip tiles={artifacts} onInspect={openLightbox} />
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <button
+                type="button"
+                data-milestone-jump={item.key}
+                onClick={() =>
+                  onSelectMilestone(
+                    item.target.type === "change" ? { ...item.target, href: null } : item.target,
+                  )
+                }
+                className="font-medium text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+              >
+                Jump to timeline
+              </button>
+              {changeHref && (
+                <a
+                  href={changeHref}
+                  className="inline-flex items-center gap-1 font-medium text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+                >
+                  <span>{actionLabel}</span>
+                  <ExternalLink className="size-3" aria-hidden="true" />
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+      </li>
+    );
+  };
+
+  return (
+    <div data-thread-overview className="flex flex-col gap-6 pt-1 pb-6">
+      {/* 1. Context (omits duplicate H1 summary; project chip and metadata live in header Row 2) */}
+      {context.summary && (
+        <section aria-label="Context" data-overview-section="context" className="flex flex-col gap-2">
+          <p className="m-0 max-w-prose text-sm leading-relaxed text-secondary-foreground">
+            {context.summary}
+          </p>
+        </section>
+      )}
+
+      {/* 2. Where we're at (crisp status banner + visual cards with header chrome) */}
+      <section aria-label="Where we’re at" data-overview-section="where-were-at" className="flex flex-col gap-3">
+        <div className="flex items-center gap-2.5 rounded-panel border border-border bg-surface-subtle px-3.5 py-2.5">
+          <span
+            className={cn("size-1.5 shrink-0 rounded-full", statusToneDotClass(whereWereAt.tone))}
+            aria-hidden="true"
+          />
+          <p data-overview-status className="m-0 text-sm leading-snug font-medium text-foreground">
+            {whereWereAt.sentence}
+          </p>
+        </div>
+
+        {hasAnyVisual && (
+          <div
+            data-overview-visuals
+            className={cn("grid grid-cols-1 gap-4", hasBothVisuals && "sm:grid-cols-2")}
+          >
+            {visualAids.proposed && visualAids.proposed.mode === "single" && (
+              <SingleAidCard
+                aid={visualAids.proposed}
+                inspectId="proposed"
+                dotClass="bg-info"
+                fullWidth={hasFullWidthAsBuilt}
+                onInspect={openLightbox}
+              />
+            )}
+            {visualAids.asBuilt &&
+              (visualAids.asBuilt.mode === "before_after" ? (
+                <BeforeAfterCard aid={visualAids.asBuilt} onInspect={openLightbox} />
+              ) : (
+                <SingleAidCard
+                  aid={visualAids.asBuilt}
+                  inspectId="asbuilt"
+                  dotClass="bg-success"
+                  onInspect={openLightbox}
+                />
+              ))}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Full-width stacked Needs attention -> Completed (Needs attention collapses when empty) */}
+      {milestones.length > 0 && (
+        <section
+          aria-label="Milestones"
+          data-overview-section="milestones"
+          className="flex flex-col gap-6"
+        >
+          {remaining.length > 0 && (
+            <div data-overview-column="remaining" className="min-w-0">
+              <div className="mb-2 flex items-center justify-between px-1">
+                <h2 className="m-0 text-label font-semibold tracking-wide text-muted-foreground uppercase">
+                  Needs attention
+                </h2>
+                <span className="text-xs font-medium text-muted-foreground tabular-nums">
+                  {remaining.length}
+                </span>
+              </div>
+              <ul
+                className="m-0 flex list-none flex-col divide-y divide-border border-y border-border p-0"
+                role="list"
+              >
+                {visibleRemaining.map(item => renderMilestoneRow(item, false))}
+              </ul>
+              {remaining.length > ROW_CAP && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-overview-overflow="remaining"
+                  aria-expanded={showAllRemaining}
+                  onClick={() => setShowAllRemaining(current => !current)}
+                  className="mt-1.5 h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {showAllRemaining ? "Show fewer" : `+${remaining.length - ROW_CAP} more`}
+                </Button>
+              )}
+            </div>
+          )}
+
+          {done.length > 0 && (
+            <div data-overview-column="done" className="min-w-0">
+              <div className="mb-2 flex items-center justify-between px-1">
+                <h2 className="m-0 text-label font-semibold tracking-wide text-muted-foreground uppercase">
+                  Completed
+                </h2>
+                <span className="text-xs font-medium text-muted-foreground tabular-nums">
+                  {done.length}
+                </span>
+              </div>
+              <ul
+                className="m-0 flex list-none flex-col divide-y divide-border border-y border-border p-0"
+                role="list"
+              >
+                {visibleDone.map(item => renderMilestoneRow(item, true))}
+              </ul>
+              {done.length > ROW_CAP && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-overview-overflow="done"
+                  aria-expanded={showAllDone}
+                  onClick={() => setShowAllDone(current => !current)}
+                  className="mt-1.5 h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {showAllDone ? "Show fewer" : `+${done.length - ROW_CAP} more`}
+                </Button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 4. Inline Discussion (human comments) */}
+      {humanComments.length > 0 && (
+        <section
+          aria-label="Discussion"
+          data-overview-section="discussion"
+          className="border-t border-border pt-5"
+        >
+          <div className="mb-3 flex items-center justify-between px-2">
+            <h2 className="m-0 text-label font-semibold tracking-wide text-muted-foreground uppercase">
+              Discussion
+            </h2>
+            <span className="text-xs font-medium text-muted-foreground tabular-nums">
+              {humanComments.length}
+            </span>
+          </div>
+
+          {hiddenCommentCount > 0 && (
+            <div className="mb-2 px-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                data-discussion-earlier
+                onClick={() => setShowEarlierComments(true)}
+                className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+              >
+                Show {hiddenCommentCount} earlier {hiddenCommentCount === 1 ? "comment" : "comments"}
+              </Button>
+            </div>
+          )}
+
+          <ul className="m-0 flex list-none flex-col gap-3 p-0" role="list">
+            {visibleComments.map(comment => (
+              <li
+                key={comment.id}
+                data-overview-comment={comment.id}
+                className="flex min-w-0 flex-col gap-1.5 rounded-control px-2 py-1.5"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-semibold text-foreground">
+                    {comment.outgoing ? "You" : comment.author}
+                  </span>
+                  {comment.at && (
+                    <time dateTime={comment.at} className="text-muted-foreground tabular-nums">
+                      {eventTime(comment.at)}
+                    </time>
+                  )}
+                  {comment.about && (
+                    <AboutPill about={comment.about} onOpenArtifact={onOpenArtifact} />
+                  )}
+                </div>
+                {comment.text && (
+                  <div className="text-sm leading-relaxed text-secondary-foreground">
+                    <MarkdownView compact frontmatter={false} content={comment.text} />
+                  </div>
+                )}
+                {comment.tiles.length > 0 && (
+                  <div className="pt-1">
+                    <ArtifactThumbnailStrip tiles={comment.tiles} onInspect={openLightbox} />
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <ImageLightbox
+        image={lightbox?.image ?? null}
+        images={lightbox?.images ?? []}
+        onChange={next => setLightbox(current => (current ? { ...current, image: next } : null))}
+        onClose={() => setLightbox(null)}
+      />
+    </div>
+  );
+}

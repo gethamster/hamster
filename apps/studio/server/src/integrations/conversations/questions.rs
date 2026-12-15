@@ -24,6 +24,7 @@ pub(crate) enum Ending {
     ThreadDone,
     ThreadStopped,
     SourceGone,
+    AskCancelled,
 }
 
 impl Ending {
@@ -35,6 +36,7 @@ impl Ending {
             Self::ThreadDone => "thread_done",
             Self::ThreadStopped => "thread_stopped",
             Self::SourceGone => "source_gone",
+            Self::AskCancelled => "ask_cancelled",
         }
     }
 
@@ -45,6 +47,7 @@ impl Ending {
             Some("thread_done") => Self::ThreadDone,
             Some("thread_stopped") => Self::ThreadStopped,
             Some("source_gone") => Self::SourceGone,
+            Some("ask_cancelled") => Self::AskCancelled,
             _ => Self::SessionEnded,
         }
     }
@@ -69,6 +72,9 @@ impl Ending {
             }
             Self::SourceGone => {
                 "What this question was about changed or was removed, so it can no longer be answered."
+            }
+            Self::AskCancelled => {
+                "This ask was stopped before the question was answered, so it can no longer be answered."
             }
         }
     }

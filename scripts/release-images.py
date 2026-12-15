@@ -80,11 +80,14 @@ def changed_images(paths):
                            'apps/studio/server/examples/thread-minion/github-installation.profile.yaml'),
         'sandbox-preview': ('apps/studio/web', 'apps/agent/extensions/service-lifecycle', 'packages/identity',
                             'packages/platform-telemetry', 'packages/sandbox-access/proto', 'packages/sandbox-preview'),
-        'model-broker': ('packages/model-broker', 'apps/agent/extensions/model-federation',
+        'model-broker': ('packages/model-broker',
+                         'apps/agent/src/web_research/openrouter_search_fixture.rs',
+                         'apps/agent/extensions/model-federation',
                          'apps/agent/extensions/otlp-export', 'apps/agent/extensions/service-lifecycle'),
         'thread-minion': environment,
         'team-workspace': environment,
     }
+    inputs['model-broker'] += ('packages/provider-library', 'packages/sandbox-access/proto')
     return {name for name, roots in inputs.items() if any(
         path in common or any(path == root or path.startswith(root + '/') for root in roots)
         for path in paths

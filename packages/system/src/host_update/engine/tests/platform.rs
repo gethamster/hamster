@@ -26,7 +26,7 @@ impl Host for PlatformHost<'_> {
 }
 
 fn replatform(fixture: &Fixture, release_id: &str, platform: &str) {
-    let key = SigningKey::from_bytes((&[11u8; 32]).into()).expect("fixture key");
+    let key = SigningKey::from_bytes((&[11u8; 48]).into()).expect("fixture key");
     let catalog_key = format!("releases/{release_id}/catalog.json");
     let manifest_key = format!("releases/{release_id}/manifest.json");
     let (os, architecture) = platform.split_once('-').expect("platform pair");

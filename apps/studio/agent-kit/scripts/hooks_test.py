@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -58,6 +59,8 @@ class Base(unittest.TestCase):
         self.saved_env = {k: os.environ.pop(k) for k in CLEARED if k in os.environ}
         os.environ["XDG_CONFIG_HOME"] = str(base / "config")
         os.environ["CODEX_HOME"] = str(self.home / ".codex")
+        # The kit's Git token store and state stay in the test's home too.
+        os.environ["HAMSTER_OSS_HOME"] = str(self.home / ".hamster-oss")
 
     def tearDown(self):
         for key in CLEARED:
@@ -105,6 +108,31 @@ class SwitchOnTest(Base):
         self.assertIsNone(self.run_hook("start"))
         self.assertIsNone(self.run_hook("stop"))
         self.assertFalse((self.repo / ".hamster-oss").exists())
+
+    def test_clean_install_with_empty_repositories_nudges_until_populated(self):
+        self.connect_claude()
+        hooks._write_json(
+            hooks.instances_path(self.home),
+            {URL: {"name": "foundry", "kit": {"installed": "dev+1"}}},
+        )
+        sh(self.repo, "git", "remote", "add", "origin", "git@github.com:someone/else.git")
+        # Clean install with no saved repositories breaks the deadlock via a one-line nudge.
+        text = self.context()
+        self.assertIn("read source", text)
+        self.assertIn(f"repos --url {URL}", text)
+        # Edit gate and stop hook stay silent until the repo is confirmed as a project repo.
+        self.assertIsNone(self.run_hook("pre", tool_name="Edit", tool_input={"file_path": "a.rs"}))
+        self.assertIsNone(self.run_hook("stop"))
+        # Explicit opt-out still silences start_context.
+        self.write(".hamster-oss/off", "")
+        self.assertIsNone(self.run_hook("start"))
+        (self.repo / ".hamster-oss" / "off").unlink()
+        # Once repositories are populated, unrelated git repos are completely silent again.
+        hooks.save_repositories(URL, SOURCE, self.home, NOW)
+        self.assertIsNone(self.run_hook("start"))
+        # Saving an empty list with refreshedAt also stays silent (no infinite nudge loop).
+        hooks.save_repositories(URL, {"provider": "our_git", "repositories": []}, self.home, NOW)
+        self.assertIsNone(self.run_hook("start"))
 
     def test_project_repository_switches_on(self):
         self.connect_claude()
@@ -229,6 +257,70 @@ class EditGateTest(Base):
         self.assertEqual(refused["hookSpecificOutput"]["permissionDecision"], "deny")
         self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: t\njoined: yes\n")
         self.assertIsNone(self.edit(**call))
+
+    def test_before_edit_matches_only_the_file_and_other_threads_once(self):
+        from unittest.mock import patch
+        own = "10000000-0000-0000-0000-000000000000"
+        self.write(".hamster-oss/work.md", f"# Idea\nthread: {own}\njoined: yes\n")
+        data = {"changes": [
+            {"threadId": own, "title": "Own work", "files": ["src/a.rs"]},
+            {"threadId": "b", "title": "Folder", "files": ["src/b.rs"]},
+            {"threadId": "c", "title": "Other work", "files": ["src/a.rs"],
+             "progress": "Updating prices"},
+        ]}
+        call = {"tool_name": "Edit", "tool_input": {"file_path": str(self.repo / "src/a.rs")}}
+        with patch.object(hooks, "stored_git_token", return_value="fixture"), \
+                patch.object(hooks.urllib.request, "urlopen",
+                             return_value=io.StringIO(json.dumps(data))) as fetch:
+            hint = self.edit(**call)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Updating prices", hint)
+            self.assertNotIn("Own work", hint)
+            self.assertNotIn("Folder", hint)
+            self.assertIsNone(self.edit(**call))
+            self.assertEqual(fetch.call_count, 1)
+            self.assertNotIn("a.rs", fetch.call_args.args[0].full_url)
+
+    def test_outside_symlink_does_not_hide_other_files_in_a_patch(self):
+        self.write(".hamster-oss/work.md", "# Small fix\nscale: small\n")
+        (self.repo / "elsewhere").symlink_to(self.home, target_is_directory=True)
+        changes = [{"threadId": "other", "files": ["src/lib.rs"], "title": "Pricing"}]
+        with mock.patch.object(hooks, "stored_git_token", return_value="fixture"), \
+                mock.patch.object(hooks.urllib.request, "urlopen",
+                                  return_value=io.StringIO(json.dumps({"changes": changes}))):
+            hint = self.edit(tool_name="apply_patch", tool_input={
+                "filePaths": ["elsewhere/private", "../other", "src/lib.rs"]})
+        self.assertIn("Pricing", str(hint))
+        self.assertNotIn("private", str(hint))
+
+    def test_github_signed_in_read_reaches_first_edit_without_git_credentials(self):
+        self.write(".hamster-oss/work.md", "# Small fix\nscale: small\n")
+        sh(self.repo, "git", "remote", "set-url", "origin", "git@github.com:acme/app.git")
+        hooks.save_repositories(URL, {"provider": "github", "repositories": [
+            {"fullName": "acme/app"}]}, self.home, NOW)
+        path = "changes?openFiles=acme%2Fapp"
+        self.assertIn(path, self.context())
+        row = {"provider": "github", "repository": "acme/app", "title": "Price review",
+               "progress": "Updating cents", "files": ["src/app.rs"], "threadId": None,
+               "studioUrl": URL[:-4] + "/projects/p/changes/github:9:1"}
+        reply = {"openFiles": "acme/app", "changes": [row, {**row, "title": "Unrelated",
+                                                           "files": ["src/other.rs"]}]}
+        request = {"tool_input": {"path": path}, "tool_response": {
+            "content": [{"type": "text", "text": json.dumps(reply)}]}}
+        edit = {"tool_name": "Edit", "tool_input": {"file_path": "src/app.rs"}}
+        with mock.patch.object(hooks, "stored_git_token", side_effect=AssertionError) as token:
+            self.run_hook("post", tool_name="mcp__another__read", **request)
+            self.assertIn(path, str(self.edit(**edit)))
+            self.run_hook("post", tool_name="mcp__foundry__read", **request)
+            hint = str(self.edit(**edit))
+            self.assertIn("Price review", hint)
+            self.assertIn("Updating cents", hint)
+            self.assertNotIn("Unrelated", hint)
+            self.assertIsNone(self.edit(**edit))
+            self.assertIn(path, str(self.edit(session="s2", **edit)))
+            self.run_hook("post", tool_name="mcp__foundry__read",
+                          tool_input={"path": path}, tool_response={"isError": True})
+            self.assertIn(path, str(self.edit(tool_name="Edit", tool_input={"file_path": "src/b.rs"})))
+            token.assert_not_called()
 
     def test_a_small_fix_is_never_refused(self):
         self.write(".hamster-oss/work.md", "# Typo\nscale: small\n")
@@ -445,6 +537,7 @@ class WorkFileTest(Base):
     def test_main_branch_skips_the_thread(self):
         sh(self.repo, "git", "checkout", "-q", "main")
         self.assertIn("skip the thread", self.context())
+        self.assertIn("Leave branch advice out of setup", self.context())
 
     def test_stop_nags_once_for_a_feature_without_a_thread(self):
         for name in ("a.rs", "b.rs", "c.rs"):
@@ -468,14 +561,15 @@ class WorkFileTest(Base):
         self.work_file(folder=".supabuild")
         self.write("a.rs")
         self.assertIn("Resume the work file .supabuild/work.md", self.context())
-        self.assertIn("1 lesson(s)", self.run_hook("stop")["reason"])
+        self.assertIn("1 lesson candidate(s)", self.run_hook("stop")["reason"])
         self.assertFalse((self.repo / ".hamster-oss").exists())
 
     def test_stop_asks_for_lessons_and_not_close_out_before_push(self):
         self.write("a.rs")
         self.work_file()
         reason = self.run_hook("stop")["reason"]
-        self.assertIn("1 lesson(s)", reason)
+        self.assertIn("1 lesson candidate(s)", reason)
+        self.assertIn("4-part team bar", reason)
         self.assertNotIn("close-out", reason)
 
     def test_stop_asks_for_close_out_once_pushed(self):
@@ -507,7 +601,7 @@ class WorkFileTest(Base):
         self.assertIn(f"read threads/{thread}/guidance) and work from it", text)
         self.write("a.rs")
         reason = self.run_hook("stop")["reason"]
-        self.assertIn(f"publish each as its own note on the thread (&thread={thread})", reason)
+        self.assertIn(f"4-part team bar on the thread (&thread={thread})", reason)
 
     def raised_work_file(self, evidence="- [ ] Evidence attached to the change\n", media=""):
         thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
@@ -526,13 +620,13 @@ class WorkFileTest(Base):
         self.assertIn("no before and after is recorded", reason)
         self.assertIn("A comment or a ticked checkbox is not evidence", reason)
         self.assertIn("target=change:<changeId>", reason)
-        self.assertIn("live-check-blocked: <why>", reason)
+        self.assertIn("live-check-blocked: external: <service>", reason)
         self.assertIsNone(self.run_hook("stop"))
         self.assertIsNotNone(self.run_hook("stop", session="s2"))
 
     def test_evidence_nag_needs_a_ui_file_a_raise_and_no_evidence(self):
         self.raised_work_file()
-        self.write("server/src/lib.rs")
+        self.write("docs/guide.md")
         self.write("web/src/Page.test.tsx")
         self.assertIsNone(self.run_hook("stop"))
         # A ticked checkbox alone is no longer evidence; a recorded before and after on the
@@ -544,7 +638,7 @@ class WorkFileTest(Base):
             evidence="- [x] Evidence attached to the change\n",
             media="media-before: yes\nmedia-after: yes\nevidence-on-change: yes")
         self.assertIsNone(self.run_hook("stop", session="s3"))
-        self.raised_work_file(media="live-check-blocked: the page needs a Slack workspace")
+        self.raised_work_file(media="live-check-blocked: external: live Slack workspace; delivery needs workspace access, local payload attached")
         self.assertIsNone(self.run_hook("stop", session="s4"))
         # Not committed, pushed or raised yet: nothing to ask for.
         self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
@@ -574,7 +668,7 @@ class WorkFileTest(Base):
         reason = self.run_hook("stop")["reason"]
         self.assertIn("is committed, but no before and after is recorded", reason)
         self.write(".hamster-oss/work.md", "# Fix\nscale: small\nlive-check-blocked: needs a phone\n")
-        self.assertIsNone(self.run_hook("stop", session="s2"))
+        self.assertIn("headless Chromium", self.run_hook("stop", session="s2")["reason"])
 
     def test_a_ui_fix_with_no_work_file_gets_the_evidence_reminder(self):
         self.commit_ui()
@@ -589,6 +683,121 @@ class WorkFileTest(Base):
         self.write("web/src/Page.tsx")
         reason = self.run_hook("stop")["reason"]
         self.assertIn("are on the thread, but not on the change", reason)
+
+    def test_media_text_turns_raw_output_into_a_page_the_instance_accepts(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "kit_media", hooks.KIT_ROOT / "skills" / hooks.SKILL / "scripts" / "media.py")
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        out = self.repo / "out.txt"
+        out.write_text("running 2 tests\n\x1b]0;title\x07\x1b]8;;https://x.test\x1b\\"
+                       "\x1b[32mtest a ... ok\x1b[0m\x1b]8;;\x1b\\\n<b>&x</b>\n")
+        made = media.text_page(str(out), "cargo test <store>")
+        self.assertEqual(made["type"], "text/html")
+        page = Path(made["file"]).read_text()
+        self.assertTrue(page.startswith("<!doctype html>"))
+        self.assertIn("<title>cargo test &lt;store&gt;</title>", page)
+        self.assertIn("<pre>running 2 tests\ntest a ... ok\n&lt;b&gt;&amp;x&lt;/b&gt;</pre>", page)
+        self.assertIn(f"size={len(page.encode())}&sha256=", made["query"])
+        out.write_text(" \n")
+        with self.assertRaises(media.Refused):
+            media.text_page(str(out), "empty")
+
+    def test_code_files_leave_out_screens_prose_tests_and_inert_files(self):
+        names = ["crates/adam-session/src/session/delivery_state.rs",
+                 "managed-releases/release_check_runner.py", "distribution/install.sh",
+                 "apps/agent/Cargo.toml", "README.md", "web/src/Page.tsx", "Cargo.lock",
+                 "crates/adam-session/tests/delivery_journal_prefix.rs", ".gitignore",
+                 "src/store_tests.rs", "docs/flow.png"]
+        self.assertEqual(hooks.code_files(names), names[:4])
+
+    def test_stop_reminds_once_for_a_raised_code_change_without_output(self):
+        self.raised_work_file()
+        self.write("server/src/lib.rs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("changes code (server/src/lib.rs)", reason)
+        self.assertIn("Attach one designed evidence page", reason)
+        self.assertIn("media.py describe <page.html>", reason)
+        self.assertIn("templates/evidence.html", reason)
+        self.assertIn("raw logs optional and collapsed", reason)
+        self.assertNotIn("media.py text", reason)
+        self.assertIsNone(self.run_hook("stop"))
+        # Evidence on the change, or a stated reason, answers it; so does not being raised.
+        self.raised_work_file(media="evidence-on-change: yes")
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+        self.raised_work_file(media="live-check-blocked: external: hosted tenant; credentials unavailable, local smoke attached")
+        self.assertIsNone(self.run_hook("stop", session="s3"))
+        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
+        self.assertIsNone(self.run_hook("stop", session="s4"))
+
+    def raise_call(self, query="", reply=None, session="s1"):
+        thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
+        change = "submission:15039ed0-58f1-8691-94fa-9a67d61b7687"
+        return self.run_hook(
+            "post", session=session, tool_name="mcp__foundry__create",
+            tool_input={"path": f"threads/{thread}/changes?key=k&branch=feature{query}",
+                        "body": "What changed."},
+            tool_response=reply or {"changeId": change, "state": "pending"})
+
+    def test_a_raise_of_backend_code_without_media_is_reminded_once_and_never_refused(self):
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        self.write("server/src/lib.rs")
+        out = self.raise_call()
+        context = out["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("decision", out)
+        self.assertIn("changes code (server/src/lib.rs)", context)
+        self.assertIn("target=change:submission:15039ed0-58f1-8691-94fa-9a67d61b7687", context)
+        self.assertIn("under .hamster-oss/media/", context)
+        # A second raise in the same session does not repeat it; a new session hears it once.
+        self.assertIsNone(self.raise_call())
+        # Said at the raise, so the end of the session does not say it again.
+        self.write(
+            ".hamster-oss/work.md",
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=c1\n")
+        self.assertIsNone(self.run_hook("stop"))
+        self.assertIsNotNone(self.raise_call(session="s2"))
+
+    def test_a_raise_with_media_a_refused_raise_or_docs_only_gets_no_reminder(self):
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        self.write("server/src/lib.rs")
+        self.assertIsNone(self.raise_call("&media=m1"))
+        self.assertIsNone(self.raise_call(reply={"error": {"code": "conflict"}}))
+        (self.repo / "server/src/lib.rs").unlink()
+        self.write("docs/guide.md")
+        self.assertIsNone(self.raise_call())
+
+    def test_blocked_raise_reminds_for_real_ui_and_output_even_with_media(self):
+        self.raised_work_file(media="live-check-blocked: no running local Studio stack\nevidence-on-change: yes")
+        self.write("web/src/WebSearchSettings.tsx")
+        self.write("web/tests/web-search-settings.browser.mjs")
+        reply = {"changeId": "submission:15039ed0-58f1-8691-94fa-9a67d61b7687",
+                 "evidenceCheck": {"reason": "missing {local stack}", "state": "blocked"}}
+        # MCP text blocks contain escaped JSON, as real clients send it to the hook.
+        wrapped = {"content": [{"type": "text", "text": json.dumps(reply)}]}
+        out = self.raise_call("&media=mockup", reply=wrapped)
+        self.assertNotIn("decision", out)  # Remind, never add a product/raise gate.
+        text = out["hookSpecificOutput"]["additionalContext"]
+        for expected in ("evidence check is blocked", "headless Chromium",
+                         "cd web && node tests/web-search-settings.browser.mjs",
+                         "rendered payload JSON", "Block Kit preview", "raw logs optional and collapsed",
+                         "media.py describe <page.html>", "GitHub.com", "hosted tenant"):
+            self.assertIn(expected, text)
+        self.assertIsNone(self.raise_call("&media=mockup", reply=wrapped))
+
+    def test_blocked_backend_raise_and_local_excuses_still_prompt(self):
+        self.raised_work_file(media="live-check-blocked: no running local Studio stack")
+        self.write("server/src/lib.rs")
+        self.assertIn("raw logs optional and collapsed", self.run_hook("stop")["reason"])
+        out = self.raise_call(reply={"evidenceCheck": {"state": "blocked"}})
+        self.assertIn("raw logs optional and collapsed", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_named_external_exception_preserves_developer_media_opt_out(self):
+        self.raised_work_file(media="media: no")
+        self.write("server/src/lib.rs")
+        self.assertIsNone(self.run_hook("stop"))
+        self.assertIsNone(self.raise_call())
+        self.assertIsNone(self.raise_call(reply={"evidenceCheck": {"state": "blocked"}}))
 
     def test_media_calls_record_the_evidence_in_the_work_file(self):
         self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
@@ -626,7 +835,7 @@ class WorkFileTest(Base):
     def test_a_raised_server_change_does_not_ask_for_the_web_build(self):
         self.raised_work_file()
         self.write("apps/studio/server/src/lib.rs")
-        self.assertIsNone(self.run_hook("stop"))
+        self.assertNotIn("npm run build", self.run_hook("stop")["reason"])
 
     def test_the_web_build_nag_waits_until_the_change_is_raised(self):
         self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
@@ -749,6 +958,65 @@ class ProgressTest(Base):
     def shared(self, path, at=NOW, reply='{"entryId":"e1"}'):
         return self.post(at, tool_name="mcp__foundry__create", tool_input={"path": path},
                          tool_response=reply)
+
+    def test_start_shows_help_waiting_only_when_the_last_call_returned_some(self):
+        self.work()
+        self.assertNotIn("help entr", self.context())
+        self.assertNotIn("help teammates", self.context())
+        # A solo thread: a comment whose result carries no help writes nothing.
+        self.shared(f"threads/{THREAD}/comments?key=c0")
+        self.assertNotIn("help-waiting", self.fields())
+        # The owner's join returns help, wrapped in the text block a client gives it.
+        help_reply = json.dumps({"threadId": THREAD, "help": {
+            "answer": "Teammates added help", "entries": [{"entryId": "e1"}], "waiting": 2}})
+        self.shared(f"threads/{THREAD}/participants?key=j1",
+                    reply=[{"type": "text", "text": help_reply}])
+        self.assertEqual(self.fields()["help-waiting"], "2")
+        text = self.context(session="s2")
+        self.assertIn("2 help entries from teammates waited on this thread", text)
+        self.assertIn("answer each once (used, handed on or declined", text)
+        # Help on another thread, a refused call or a plain pickup change nothing.
+        other = "11111111-2222-3333-4444-555555555555"
+        self.shared(f"threads/{other}/comments?key=c1", reply=help_reply.replace('"waiting": 2', '"waiting": 5'))
+        self.shared(f"threads/{THREAD}/comments?key=c2",
+                    reply='{"error":{"code":"forbidden","message":"no"}}')
+        self.shared(f"threads/{THREAD}/conversation/e9/pickups?key=p0")
+        self.assertEqual(self.fields()["help-waiting"], "2")
+        # Each answer counts one down; the last brings the line to nothing.
+        self.shared(f"threads/{THREAD}/conversation/e1/pickups?key=p1&outcome=used")
+        self.assertIn("1 help entry from teammates", self.context(session="s3"))
+        self.shared(f"threads/{THREAD}/conversation/e2/pickups?key=p2&outcome=declined",
+                    reply='{"pickedUp":true}')
+        self.assertEqual(self.fields()["help-waiting"], "0")
+        self.assertNotIn("help entr", self.context(session="s4"))
+        # A later raise that returns help again sets the count from it.
+        self.shared(f"threads/{THREAD}/changes?key=r1&repository=x&branch=feature&head=abc",
+                    reply=help_reply.replace('"waiting": 2', '"waiting": 1'))
+        self.assertEqual(self.fields()["help-waiting"], "1")
+
+    def test_help_waiting_follows_project_paths_and_counts_each_entry_once(self):
+        self.work()
+        help_reply = json.dumps({"help": {"waiting": 2}})
+        project = "projects/6347876f-a50f-4660-8610-786d3694b582"
+        # A call in another project the connection covers counts as on the thread.
+        self.shared(f"{project}/threads/{THREAD}/comments?key=c1", reply=help_reply)
+        self.assertEqual(self.fields()["help-waiting"], "2")
+        # A retried answer, or a second answer to the same entry, counts once.
+        for key in ("p1", "p1", "p2"):
+            self.shared(f"{project}/threads/{THREAD}/conversation/e1/pickups?key={key}&outcome=used")
+        self.assertEqual(self.fields()["help-waiting"], "1")
+        self.assertIn("1 help entry from teammates", self.context(session="s2"))
+        # The other entry still counts.
+        self.shared(f"threads/{THREAD}/conversation/e2/pickups?key=p3&outcome=declined",
+                    reply='{"pickedUp":true}')
+        self.assertEqual(self.fields()["help-waiting"], "0")
+        # A fresh count starts the answered list again: Studio's count already leaves them out.
+        self.shared(f"threads/{THREAD}/changes?key=r1&repository=x&branch=feature&head=abc",
+                    reply=json.dumps({"help": {"waiting": 1}}))
+        self.assertEqual(self.fields()["help-waiting"], "1")
+        self.assertEqual(self.fields().get("help-answered", ""), "")
+        self.shared(f"threads/{THREAD}/conversation/e3/pickups?key=p4&outcome=used")
+        self.assertEqual(self.fields()["help-waiting"], "0")
 
     def test_start_says_join_first_until_joined_and_never_raise_early(self):
         text = self.context()
@@ -1159,7 +1427,7 @@ class DesignNudgeTest(Base):
 
 
 REPO = Path(__file__).resolve().parents[4]
-POST_MATCHER = "^(Bash|mcp__.+__(create|update|message))$"
+POST_MATCHER = "^(Bash|mcp__.+__(read|create|update|message))$"
 FAKE_HOOKS = "import sys\nopen(sys.argv[0] + '.log', 'a').write(sys.stdin.read().strip() + '\\n')\n"
 
 
@@ -1197,10 +1465,10 @@ class PostHookCommandTest(unittest.TestCase):
             matcher = self.post_group(name)["matcher"]
             self.assertEqual(matcher, POST_MATCHER, name)
             pattern = re.compile(matcher)
-            for tool in ("Bash", "mcp__foundry__create", "mcp__hamster__update",
-                         "mcp__foundry__message"):
+            for tool in ("Bash", "mcp__foundry__read", "mcp__foundry__create",
+                         "mcp__hamster__update", "mcp__foundry__message"):
                 self.assertTrue(pattern.search(tool), (name, tool))
-            for tool in ("Write", "Edit", "Read", "mcp__foundry__read", "mcp__foundry__search",
+            for tool in ("Write", "Edit", "Read", "mcp__foundry__search",
                          "BashOutput"):
                 self.assertFalse(pattern.search(tool), (name, tool))
 
@@ -1296,22 +1564,44 @@ class PreEditHookConfigTest(unittest.TestCase):
             self.assertIn("pre --client antigravity", gate["hooks"][0]["command"])
             post = entry["PostToolUse"][0]
             post_pattern = re.compile(post["matcher"])
-            for tool in ("run_command", "call_mcp_tool", "mcp__foundry__create"):
+            for tool in ("run_command", "call_mcp_tool", "mcp__foundry__create", "mcp__foundry__read"):
                 self.assertTrue(post_pattern.search(tool), (path, tool))
             for tool in ("read_file", "write_file"):
                 self.assertFalse(post_pattern.search(tool), (path, tool))
             self.assertIn("post --client antigravity", post["hooks"][0]["command"])
+            for marker in ("lesson-index", "exited with code", "lessons-pending", "fatal:", "npm ERR!"):
+                self.assertIn(marker, post["hooks"][0]["command"], (path, marker))
+            pre_inv = entry["PreInvocation"][0]
+            self.assertEqual(pre_inv["type"], "command")
+            self.assertIn("pre-inv --client antigravity", pre_inv["command"])
+            self.assertIn(".pending-nudge.json", pre_inv["command"])
+
+
+class PreFilterMarkersTest(unittest.TestCase):
+    def test_every_post_pre_filter_passes_piped_failure_lines(self):
+        """A piped failure exits 0, so only its output reaches the kit: every PostToolUse
+        shell pre-filter must pass the failure lines the kit reads (Edwin's review)."""
+        for path in (".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json",
+                     "apps/studio/agent-kit/claude/plugin/hooks/hooks.json",
+                     "apps/studio/agent-kit/codex/hooks.json",
+                     "apps/studio/agent-kit/antigravity/hooks.json"):
+            text = (REPO / path).read_text()
+            for marker in ("error:", "FAILED", "panicked at", "fatal:", "Traceback (most",
+                           "npm ERR!"):
+                self.assertIn(f"*'{marker}'*", text, (path, marker))
 
 
 class KitTest(Base):
     def build(self):
         version_dir = hooks.kit_home(self.home) / "pending"
-        result = build_kit.main(["--mcp-url", URL, "--release", "r1", "--out", str(version_dir)])
+        result = build_kit.main(["--release", "r1", "--out", str(version_dir)])
         final = version_dir.parent / result["version"]
         version_dir.rename(final)
         return result["version"], final
 
     def kit_command(self, kit_dir, *args):
+        if args and args[0] == "install" and "--url" not in args:
+            args = (*args, "--url", URL)
         done = subprocess.run(
             [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), *args],
             capture_output=True, text=True, cwd=self.repo,
@@ -1320,23 +1610,89 @@ class KitTest(Base):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
-    def test_build_is_stable_and_fills_in_only_the_instance(self):
+    def test_build_is_stable_and_names_no_instance(self):
         files = build_kit.source_files()
-        one = build_kit.bundle(files, build_kit.kit_version(files, "r1"),
-                               build_kit.instance(URL))
-        two = build_kit.bundle(files, build_kit.kit_version(files, "r1"),
-                               build_kit.instance("https://acme.tryhamster.dev/mcp"))
-        self.assertEqual(json.loads(one["manifest.json"])["version"],
-                         json.loads(two["manifest.json"])["version"])
-        self.assertEqual(json.loads(two["instance.json"])["name"], "acme")
+        one = build_kit.bundle(files, build_kit.kit_version(files, "r1"))
+        two = build_kit.bundle(files, build_kit.kit_version(files, "r1"))
+        self.assertEqual(one, two)
+        self.assertNotIn("instance.json", one)
+        self.assertNotIn("capy/mcp.json", one)
+        self.assertNotIn("instance", json.loads(one["manifest.json"]))
+        for name, data in one.items():
+            self.assertNotIn(b"{{MCP_", data, name)
+            if name.endswith(".json"):
+                self.assertNotIn(b"mcpServers", data, name)
         plugin = json.loads(one["claude/plugin/.claude-plugin/plugin.json"])
         self.assertEqual(plugin["name"], "hamster-oss")
         self.assertIn("claude/plugin/skills/hamster-oss/SKILL.md", one)
         self.assertIn("claude/plugin/scripts/hooks.py", one)
         self.assertNotIn("scripts/hooks_test.py", one)
         self.assertNotIn("scripts/build_kit.py", one)
-        with self.assertRaises(SystemExit):
-            build_kit.instance("https://acme.tryhamster.dev")
+
+    def test_fast_register_with_client_matches_install_for_a_second_instance(self):
+        _, kit_dir = self.build()
+        burn = "https://theburn.tryhamster.dev/mcp"
+        self.kit_command(kit_dir, "install", "--client", "capy", "--url", URL)
+        # read / on a second instance: missing_instance, so the agent fast-registers.
+        source = json.dumps({"provider": "our_git", "repositories": [
+            {"fullName": "burn/app", "cloneUrl": "https://theburn.tryhamster.dev/git/burn/app.git"}]})
+        done = subprocess.run(
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "repos",
+             "--client", "capy", "--url", burn],
+            input=source, capture_output=True, text=True, cwd=self.repo,
+            env={**os.environ, "HOME": str(self.home)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.kit_command(kit_dir, "signed-in", "--client", "capy", "--url", burn)
+        self.assertTrue(git_credential.configured("https://theburn.tryhamster.dev"))
+        self.assertEqual(hooks.load_instances(self.home)[burn]["clients"], ["capy"])
+        self.assertEqual(
+            hooks.find_instance("capy", self.repo, self.home, burn), ("hamster-theburn", burn))
+        # Without --client (older guidance), nothing is claimed for a client.
+        hooks.main(["signed-in", "--url", "https://other.tryhamster.dev/mcp"], home=self.home)
+        self.assertNotIn("https://other.tryhamster.dev/mcp", hooks.load_instances(self.home))
+
+    def test_capy_plugin_repository_is_the_kits_capy_folder(self):
+        files = build_kit.source_files()
+        version = build_kit.kit_version(files, "r1")
+        repo = build_kit.capy_plugin(files, version)
+        built = build_kit.bundle(files, version)
+        for name, data in repo.items():
+            if name != "README.md":
+                self.assertEqual(data, built[f"capy/{name}"], name)
+        self.assertIn("skills/hamster-oss/SKILL.md", repo)
+        self.assertIn("hooks.ts", repo)
+        self.assertNotIn("mcp.json", repo)
+        self.assertIn(b"install --client capy --url", repo["README.md"])
+        hooks_ts = repo["hooks.ts"].decode()
+        self.assertIn('"agent-kit", "current", "scripts", "hooks.py"', hooks_ts)
+        self.assertNotIn("{{", hooks_ts)
+
+    def test_install_registers_the_instance_it_is_given(self):
+        _, kit_dir = self.build()
+        burn = "https://theburn.tryhamster.dev/mcp"
+        refused = self.kit_command(kit_dir, "install", "--client", "capy", "--url", "")
+        self.assertEqual(refused["reason"], "url_required", refused)
+        self.assertFalse(hooks.instances_path(self.home).exists())
+        bad = self.kit_command(kit_dir, "install", "--client", "capy", "--url", "theburn")
+        self.assertEqual(bad["reason"], "bad_url", bad)
+        first = self.kit_command(kit_dir, "install", "--client", "capy", "--url", burn + "/")
+        self.assertEqual(first["instance"], burn)
+        self.assertIsNone(first["git"])
+        self.assertEqual(list(hooks.load_instances(self.home)), [burn])
+        # One known instance: an update without --url keeps it.
+        again = self.kit_command(kit_dir, "install", "--client", "codex", "--url", "")
+        self.assertEqual(again["instance"], burn)
+        self.kit_command(kit_dir, "install", "--client", "capy", "--url", URL)
+        self.assertEqual(sorted(hooks.load_instances(self.home)), [URL, burn])
+        self.assertEqual(hooks.load_instances(self.home)[burn]["clients"], ["capy", "codex"])
+        # Two known: refuse rather than guess.
+        two = self.kit_command(kit_dir, "install", "--client", "codex", "--url", "")
+        self.assertEqual(two["reason"], "url_required", two)
+        self.assertEqual(two["known"], [URL, burn])
+        self.assertEqual(
+            hooks.find_instance("capy", self.repo, self.home, burn), ("hamster-theburn", burn))
+        unknown = self.kit_command(kit_dir, "install", "--client", "windsurf")
+        self.assertEqual(unknown["reason"], "unsupported", unknown)
 
     def test_codex_install_doctor_and_uninstall_keep_the_persons_hooks(self):
         version, kit_dir = self.build()
@@ -1356,6 +1712,7 @@ class KitTest(Base):
         config = json.loads((self.home / ".codex" / "hooks.json").read_text())
         self.assertEqual(len(config["hooks"]["SessionStart"]), 2)
         self.assertEqual(len(config["hooks"]["Stop"]), 1)
+        hooks.main(["repos", "--url", URL], io.StringIO(json.dumps(SOURCE)), self.home, NOW)
         report = self.kit_command(kit_dir, "doctor", "--client", "codex")
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["client_setup"], {"skill": True, "hooks": 4})
@@ -1381,13 +1738,14 @@ class KitTest(Base):
         for client, path, skill, expected_hooks in (
                 ("cursor", cursor, self.home / ".cursor" / "skills" / "hamster-oss", 3),
                 ("antigravity", antigravity,
-                 self.home / ".gemini" / "config" / "skills" / "hamster-oss", 4)):
+                 self.home / ".gemini" / "config" / "skills" / "hamster-oss", 5)):
             self.kit_command(kit_dir, "install", "--client", client)
             self.kit_command(kit_dir, "install", "--client", client)  # again: no duplicates
             text = path.read_text()
             self.assertEqual(text.count(f"pre --client {client}"), 1, text)
             if client == "antigravity":
                 self.assertEqual(text.count("post --client antigravity"), 2, text)  # fast-path + idle branch
+                self.assertEqual(text.count("pre-inv --client antigravity"), 1, text)
             self.assertIn("mine", text)
             self.assertTrue((skill / "SKILL.md").is_file())
             report = self.kit_command(kit_dir, "doctor", "--client", client)
@@ -1398,12 +1756,136 @@ class KitTest(Base):
             self.assertIn("mine", path.read_text())
             self.assertFalse(skill.exists())
 
+    def test_antigravity_upgrade_over_four_hook_config_keeps_custom_hooks(self):
+        version, kit_dir = self.build()
+        antigravity = self.home / ".gemini" / "config" / "hooks.json"
+        hooks._write_json(antigravity, {
+            "my-custom": {"PreInvocation": [{"type": "command", "command": "my-custom-hook"}]},
+            "hamster-oss-kit": {
+                "SessionStart": [{"type": "command", "command": ": hamster-oss-kit; old start"}],
+                "PreToolUse": [{"matcher": "^write_file$", "hooks": [{"type": "command", "command": ": hamster-oss-kit; old pre"}]}],
+                "PostToolUse": [{"matcher": "^run_command$", "hooks": [{"type": "command", "command": ": hamster-oss-kit; old post"}]}],
+                "Stop": [{"type": "command", "command": ": hamster-oss-kit; old stop"}],
+            },
+        })
+        result = self.kit_command(kit_dir, "install", "--client", "antigravity")
+        self.assertEqual(result["version"], version)
+        config = json.loads(antigravity.read_text())
+        self.assertIn("my-custom", config)
+        self.assertEqual(config["my-custom"]["PreInvocation"][0]["command"], "my-custom-hook")
+        self.assertIn("PreInvocation", config["hamster-oss-kit"])
+        self.assertNotIn("old start", antigravity.read_text())
+        report = self.kit_command(kit_dir, "doctor", "--client", "antigravity")
+        self.assertTrue(report["client_setup"]["skill"], report)
+        self.assertEqual(report["client_setup"]["hooks"], 5, report)
+
+    def test_github_clone_needs_no_instance_helper_even_when_creation_is_available(self):
+        _, kit_dir = self.build()
+        origin = URL.removesuffix("/mcp")
+        source = {"provider": "github", "ourGitCreationAvailable": True, "repositories": [
+            {"provider": "github", "fullName": "acme/app",
+             "cloneUrl": "https://github.com/acme/app.git"}]}
+        self.kit_command(kit_dir, "install", "--client", "capy")
+        self.assertEqual(git_credential.configured(origin), [])
+        # An earlier kit always installed this pair. Keep the person's other settings.
+        current = hooks.kit_home(self.home) / "current"
+        git_credential.configure(origin, current / "scripts" / "hooks.py")
+        key = f"credential.{origin}/git.username"
+        sh(self.repo, "git", "config", "--global", key, "mine")
+        hooks.main(["repos", "--client", "capy", "--url", URL],
+                   io.StringIO(json.dumps(source)), self.home, NOW)
+        self.assertEqual(git_credential.configured(origin), [])
+        self.assertEqual(git_credential._git_config("--get", key).stdout.strip(), "mine")
+        sh(self.repo, "git", "config", "--global", f"credential.{origin}/git.helper", "mine")
+        self.kit_command(kit_dir, "install", "--client", "capy")
+        report = self.kit_command(kit_dir, "doctor", "--client", "capy")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["git"], [])
+        self.kit_command(kit_dir, "uninstall", "--client", "capy")
+        self.assertEqual(git_credential.configured(origin), ["mine"])
+
+    def test_uninstall_clears_legacy_helper_before_github_sync(self):
+        _, kit_dir = self.build()
+        self.kit_command(kit_dir, "install", "--client", "capy")
+        origin = URL.removesuffix("/mcp")
+        script = hooks.kit_home(self.home) / "current" / "scripts" / "hooks.py"
+        git_credential.configure(origin, script)
+        # An older kit saved this list without syncing the helper to the provider.
+        hooks.save_repositories(URL, {"provider": "github", "repositories": [
+            {"fullName": "acme/app"}]}, self.home, NOW)
+        self.assertTrue(git_credential.configured(origin))
+        self.kit_command(kit_dir, "uninstall", "--client", "capy")
+        self.assertEqual(git_credential.configured(origin), [])
+
+    def test_capy_install_update_doctor_and_uninstall(self):
+        version, kit_dir = self.build()
+        plugin = self.home / ".capy" / "plugins" / "hamster-oss"
+        installed = self.kit_command(kit_dir, "install", "--client", "capy")
+        self.assertEqual(installed["client"], "capy")
+        self.assertEqual(installed["version"], version)
+        self.assertIsNone(installed["git"])
+        self.assertEqual(installed["plugin"], str(plugin))
+        self.assertTrue((plugin / "plugin.json").is_file())
+        self.assertFalse((plugin / "mcp.json").exists())
+        self.assertTrue((plugin / "hooks.ts").is_file())
+        self.assertIn("gethamster/hamster-oss-capy-plugin", installed["next"])
+        self.assertTrue((plugin / "skills" / "hamster-oss" / "SKILL.md").is_file())
+        self.assertFalse((plugin / "skills" / "hamster-oss-coordinator").exists())
+
+        manifest = json.loads((plugin / "plugin.json").read_text())
+        self.assertEqual(manifest["version"], version)
+        self.assertEqual(manifest["extensions"]["ai.capy"]["hooks"], "./hooks.ts")
+        self.assertNotIn("recipes", manifest["extensions"]["ai.capy"])
+        hooks_ts = (plugin / "hooks.ts").read_text()
+        self.assertEqual(hooks_ts.encode(), (kit_dir / "capy" / "hooks.ts").read_bytes())
+        self.assertNotIn(str(self.home), hooks_ts)
+        for event_name in ("sessionStart", "userPrompt", "beforeTool", "afterTool", "stop"):
+            self.assertIn(f"{event_name}:", hooks_ts)
+        self.assertNotIn('match: ["bash"]', hooks_ts)
+        self.assertIn("MCP_WRITE_TOOL", hooks_ts)
+
+        # Idempotent re-install / update
+        again = self.kit_command(kit_dir, "install", "--client", "capy")
+        self.assertEqual(again["version"], version)
+        self.assertEqual(
+            hooks.find_instance("capy", self.repo, self.home, URL),
+            ("hamster-foundry", URL),
+        )
+
+        report = self.kit_command(kit_dir, "doctor", "--client", "capy")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(
+            report["client_setup"],
+            {"plugin": True, "skill": True, "hooks": True},
+        )
+        self.assertEqual(report["git"], [])
+
+        removed = self.kit_command(kit_dir, "uninstall", "--client", "capy")
+        self.assertTrue(removed["uninstalled"], removed)
+        self.assertFalse(plugin.exists())
+        self.assertEqual(git_credential.configured("https://foundry.tryhamster.dev"), [])
+        self.assertIsNone(hooks.find_instance("capy", self.repo, self.home, URL))
+
+    def test_capy_uninstall_removes_symlinked_plugin_dir(self):
+        _, kit_dir = self.build()
+        target = self.home / "external-capy-plugin"
+        target.mkdir(parents=True)
+        (target / "keep.txt").write_text("do not delete target\n")
+        plugin = self.home / ".capy" / "plugins" / "hamster-oss"
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        plugin.symlink_to(target)
+        removed = self.kit_command(kit_dir, "uninstall", "--client", "capy")
+        self.assertTrue(removed["uninstalled"], removed)
+        self.assertFalse(plugin.is_symlink())
+        self.assertFalse(plugin.exists())
+        self.assertTrue((target / "keep.txt").is_file())
+
     def test_an_update_keeps_the_version_before_and_removes_older_ones(self):
         base = hooks.kit_home(self.home)
         dirs = []
         for release in ("r1", "r2", "r3"):
             out = base / "pending"
-            result = build_kit.main(["--mcp-url", URL, "--release", release, "--out", str(out)])
+            result = build_kit.main(["--release", release, "--out", str(out)])
             out.rename(base / result["version"])
             dirs.append(base / result["version"])
             # Once per client: a second client's install keeps the same version before.
@@ -1427,6 +1909,48 @@ class KitTest(Base):
         )
         self.assertEqual((done.returncode, done.stdout), (0, ""))
 
+    def test_claude_detection_handles_long_plugin_and_marketplace_output(self):
+        version, kit_dir = self.build()
+        fake_bin = Path(self.tmp.name) / "fake-bin"
+        fake_bin.mkdir()
+        log_path = Path(self.tmp.name) / "claude-calls.log"
+        fake_claude = fake_bin / "claude"
+        fake_claude.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            f"with open({str(log_path)!r}, 'a') as f:\n"
+            "    f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "args = sys.argv[1:]\n"
+            "padding = '\\n'.join(f'other-entry-{{i:03d}} ' + 'x' * 50 for i in range(30))\n"
+            "if args == ['plugin', 'marketplace', 'list']:\n"
+            "    print('hamster-oss (local)\\n' + padding)\n"
+            "elif args == ['plugin', 'list']:\n"
+            "    print('hamster-oss@hamster-oss (enabled)\\n' + padding)\n"
+            "else:\n"
+            "    print('ok ' + 'y' * 1200)\n"
+        )
+        fake_claude.chmod(0o755)
+        env = {**os.environ, "HOME": str(self.home), "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
+        done = subprocess.run(
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "install", "--client", "claude",
+             "--url", URL],
+            capture_output=True, text=True, cwd=self.repo, env=env, check=True)
+        result = json.loads(done.stdout)
+        self.assertTrue(result["ok"], result)
+        calls = log_path.read_text().splitlines()
+        self.assertIn("plugin marketplace update hamster-oss", calls)
+        self.assertNotIn(f"plugin marketplace add {hooks.kit_home(self.home) / 'current' / 'claude'}", calls)
+        self.assertIn("plugin update hamster-oss@hamster-oss", calls)
+        self.assertNotIn("plugin install hamster-oss@hamster-oss", calls)
+        for step in result["steps"]:
+            self.assertLessEqual(len(step["output"]), 800)
+
+        doc = subprocess.run(
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "doctor", "--client", "claude"],
+            capture_output=True, text=True, cwd=self.repo, env=env, check=True)
+        report = json.loads(doc.stdout)
+        self.assertTrue(report["client_setup"]["plugin"], report)
+        self.assertTrue(report["ok"], report)
 
 
 class FakeStudio(BaseHTTPRequestHandler):
@@ -1634,7 +2158,7 @@ class GitCredentialTest(Base):
     def doctor(self, ls_remote=None):
         url = f"{self.origin}/mcp"
         hooks._write_json(hooks.instances_path(self.home), {url: {"repositories": [
-            {"fullName": "a/b", "cloneUrl": f"{self.origin}/git/a/b.git"}]}})
+            {"fullName": "a/b", "provider": "our_git", "cloneUrl": f"{self.origin}/git/a/b.git"}]}})
         listed = ls_remote or (lambda clone_url: {"ok": True, "detail": ""})
         return kit_module().git_check(self.origin, self.home, ls_remote=listed)
 
@@ -1783,6 +2307,7 @@ class AntigravityTest(Base):
         media_nudge = hooks.post_context("antigravity", self.repo, self.home,
                                          media_at, media_payload)
         self.assertIn("shot.png", media_nudge or "")
+        self.assertIn("scripts/media.py describe <file>", media_nudge or "")
         # Idle marker older than IDLE_MINUTES triggers idle nudge
         idle_at = later + dt.timedelta(minutes=60)
         idle_nudge = hooks.post_context("antigravity", self.repo, self.home, idle_at,
@@ -1810,6 +2335,385 @@ class AntigravityTest(Base):
         # A different conversationId gets its own reminder
         other = self.agy("stop", {"conversationId": "conv-b", "continuationActive": False})
         self.assertEqual(other["decision"], "continue")
+
+    def test_antigravity_post_enqueues_pending_nudge(self):
+        self.connect()
+        self.write(
+            ".hamster-oss/work.md",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={self.THREAD}\njoined: yes\n",
+        )
+        self.write("src/app.py", "print(1)\n")
+        sh(self.repo, "git", "add", "src/app.py")
+        sh(self.repo, "git", "commit", "-q", "-m", "feat: app")
+        later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
+        result = self.agy("post", {
+            "conversationId": "conv-parent",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'feat: app'"}},
+        }, now=later)
+        self.assertEqual(result, {})
+        staged_path = self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE
+        self.assertTrue(staged_path.is_file())
+        staged = json.loads(staged_path.read_text())
+        self.assertEqual(staged["conversationId"], "conv-parent")
+        self.assertIn("committed on a branch", staged["nudge"])
+        self.assertEqual(staged["enqueuedAt"], hooks.stamp(later))
+
+    def test_antigravity_pre_inv_pops_and_injects_system_message(self):
+        self.write(
+            ".hamster-oss/.pending-nudge.json",
+            json.dumps({
+                "conversationId": "conv-parent",
+                "nudge": "Progress (hamster-oss skill): Share a short comment on the thread.",
+                "enqueuedAt": "2026-12-09T05:00:00Z",
+            }),
+        )
+        out = self.agy("pre-inv", {"conversationId": "conv-parent"})
+        self.assertEqual(out, {
+            "injectSteps": [{
+                "systemMessage": {
+                    "systemMessage": "Progress (hamster-oss skill): Share a short comment on the thread.",
+                }
+            }],
+            "terminationBehavior": "",
+        })
+        self.assertFalse((self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE).exists())
+        # Follow-up invocation returns {} with no duplicate injection
+        self.assertEqual(self.agy("pre-inv", {"conversationId": "conv-parent"}), {})
+
+    def test_antigravity_pre_inv_skips_subagent_conversation(self):
+        staged_path = self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE
+        self.write(
+            ".hamster-oss/.pending-nudge.json",
+            json.dumps({
+                "conversationId": "conv-parent",
+                "nudge": "Progress (hamster-oss skill): Parent nudge.",
+                "enqueuedAt": "2026-12-09T05:00:00Z",
+            }),
+        )
+        # Subagent with a different conversationId must NOT steal or unlink the parent's nudge
+        self.assertEqual(self.agy("pre-inv", {"conversationId": "conv-subagent"}), {})
+        self.assertTrue(staged_path.is_file())
+        # Parent still receives it on its next invocation
+        out = self.agy("pre-inv", {"conversationId": "conv-parent"})
+        self.assertEqual(
+            out["injectSteps"][0]["systemMessage"]["systemMessage"],
+            "Progress (hamster-oss skill): Parent nudge.",
+        )
+        self.assertFalse(staged_path.exists())
+
+    def test_antigravity_pre_inv_fast_path_noop(self):
+        # Without .pending-nudge.json, pre-inv returns {} without calling git/repo_root
+        real_repo_root = hooks.repo_root
+        def fail_repo_root(*_a, **_kw):
+            raise AssertionError("pre-inv must not call repo_root on fast-path noop")
+        hooks.repo_root = fail_repo_root
+        try:
+            self.assertEqual(self.agy("pre-inv", {"conversationId": "conv-parent"}), {})
+        finally:
+            hooks.repo_root = real_repo_root
+        # Also verify the shell fast-path command in both hooks.json files returns {} with no python/git
+        for path in (REPO / ".agents/hooks.json", REPO / "apps/studio/agent-kit/antigravity/hooks.json"):
+            (entry,) = json.loads(path.read_text()).values()
+            cmd = entry["PreInvocation"][0]["command"].replace("{{HOOKS_PY}}", "/nonexistent/hooks.py")
+            done = subprocess.run(
+                ["sh", "-c", cmd],
+                input=json.dumps({"conversationId": "conv-parent", "cwd": str(self.repo)}),
+                text=True, capture_output=True, cwd=self.home,  # PWD differs from repo cwd, like ~/.gemini/config
+                env={"PATH": "/usr/bin:/bin"},  # no python3/git needed on idle fast path
+            )
+            self.assertEqual(done.returncode, 0, (path, done.stderr))
+            self.assertEqual(json.loads(done.stdout), {}, (path, done.stdout))
+        # And when .pending-nudge.json exists, antigravity/hooks.json finds it via stdin cwd even when PWD != repo
+        self.write(
+            ".hamster-oss/.pending-nudge.json",
+            json.dumps({"conversationId": "conv-parent", "nudge": "Progress: hello", "enqueuedAt": "2026-12-09T05:00:00Z"}),
+        )
+        (entry,) = json.loads((REPO / "apps/studio/agent-kit/antigravity/hooks.json").read_text()).values()
+        cmd = entry["PreInvocation"][0]["command"].replace("{{HOOKS_PY}}", str(Path(hooks.__file__)))
+        done = subprocess.run(
+            ["sh", "-c", cmd],
+            input=json.dumps({"conversationId": "conv-parent", "cwd": str(self.repo)}),
+            text=True, capture_output=True, cwd=self.home,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = json.loads(done.stdout)
+        self.assertEqual(out["injectSteps"][0]["systemMessage"]["systemMessage"], "Progress: hello")
+        self.assertEqual(out["terminationBehavior"], "")
+        self.assertFalse((self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE).exists())
+
+
+class CapyHooksTest(unittest.TestCase):
+    """Capy native hook event payloads and return shapes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name) / "home"
+        self.home.mkdir()
+        self.repo = Path(self.tmp.name) / "repo"
+        self.repo.mkdir()
+        sh(self.repo, "git", "init", "-q", "-b", "main")
+        sh(self.repo, "git", "remote", "add", "origin",
+           "https://foundry.tryhamster.dev/git/acme/app.git")
+        sh(self.repo, "git", "config", "user.email", "test@example.com")
+        sh(self.repo, "git", "config", "user.name", "Test")
+        (self.repo / "a.txt").write_text("base\n")
+        sh(self.repo, "git", "add", "a.txt")
+        sh(self.repo, "git", "commit", "-q", "-m", "init")
+        sh(self.repo, "git", "checkout", "-q", "-b", "feature/capy")
+        self.now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
+        hooks.save_repositories(
+            URL,
+            {"provider": "our_git", "repositories": [
+                {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app.git"}
+            ]},
+            self.home,
+            self.now,
+        )
+        plugin = self.home / ".capy" / "plugins" / "hamster-oss"
+        hooks._write_json(plugin / "mcp.json", {"mcpServers": {"hamster-foundry": {"url": URL}}})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_capy(self, event, payload):
+        return hooks.main(
+            [event, "--client", "capy"],
+            stdin=io.StringIO(json.dumps({"cwd": str(self.repo), **payload})),
+            home=self.home,
+            now=self.now,
+            fetch=lambda _url: None,
+        )
+
+    def test_capy_five_hook_events(self):
+        # 1. sessionStart -> {context}
+        started = self.run_capy("start", {"source": "start", "threadCode": "APP-1"})
+        self.assertIn("context", started)
+        self.assertIn("hamster-foundry", started["context"])
+
+        # 2. beforeTool -> {block} before join on edit/write/apply_patch, allows work file
+        for payload in (
+            {"tool": "edit", "input": {"filePath": str(self.repo / "a.txt"), "oldString": "base", "newString": "new"}},
+            {"tool": "write", "input": {"filePath": str(self.repo / "b.txt"), "content": "hi"}},
+            {"tool": "apply_patch", "input": {"patch": "", "filePaths": [str(self.repo / "a.txt")]}},
+        ):
+            blocked = self.run_capy("pre", payload)
+            self.assertIn("block", blocked, payload)
+            self.assertIn("joined", blocked["block"])
+        self.assertIsNone(self.run_capy(
+            "pre",
+            {"tool": "write", "input": {"filePath": str(self.repo / ".hamster-oss" / "work.md"), "content": ""}},
+        ))
+
+        # Join the thread in work.md; beforeTool now allows edits
+        work = self.repo / ".hamster-oss" / "work.md"
+        work.parent.mkdir(exist_ok=True)
+        work.write_text(
+            "# Capy test\nscale: feature\nthread: https://foundry.tryhamster.dev/threads/"
+            "11111111-1111-1111-1111-111111111111\njoined: yes\nchange: none\ndecision: none\n"
+        )
+        self.assertIsNone(self.run_capy(
+            "pre",
+            {"tool": "edit", "input": {"filePath": str(self.repo / "a.txt")}},
+        ))
+
+        # 3. afterTool on bash git commit -> {context} directly
+        (self.repo / "a.txt").write_text("changed\n")
+        sh(self.repo, "git", "add", "a.txt")
+        sh(self.repo, "git", "commit", "-q", "-m", "feat: change")
+        posted = self.run_capy(
+            "post",
+            {"tool": "bash", "input": {"command": "git commit -m 'feat: change'"}, "isError": False, "summary": ""},
+        )
+        self.assertIn("context", posted)
+        self.assertIn("Progress", posted["context"])
+
+        # 4. userPrompt (pre-inv) -> pops staged nudge as {context}
+        (self.repo / ".hamster-oss" / hooks.PENDING_NUDGE_FILE).write_text(json.dumps({
+            "conversationId": "APP-1",
+            "nudge": "Pending capy nudge",
+            "enqueuedAt": "2026-12-10T12:00:00Z",
+        }))
+        prompted = self.run_capy("pre-inv", {"text": "continue", "threadCode": "APP-1"})
+        self.assertEqual(prompted, {"context": "Pending capy nudge"})
+
+        # 5. stop -> {block} on attempt 1, silent on attempt > 1
+        stopped = self.run_capy("stop", {"session_id": "APP-1", "reason": "end_turn", "attempt": 1, "maxAttempts": 3})
+        self.assertIn("block", stopped)
+        self.assertIsNone(self.run_capy(
+            "stop", {"session_id": "APP-1", "reason": "end_turn", "attempt": 2, "maxAttempts": 3}
+        ))
+
+
+class CapyWorkspaceTest(Base):
+    """Capy device workspaces: a folder of checkouts that is not one itself."""
+
+    THREAD = "11111111-1111-1111-1111-111111111111"
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.tmp.name).resolve()
+        self.ws = base / "ws"
+        self.ws.mkdir()
+        self.app = self.checkout("app", "https://foundry.tryhamster.dev/git/acme/app.git")
+        self.app2 = self.checkout("app2", "https://foundry.tryhamster.dev/git/acme/app2.git")
+        self.other = self.checkout("other", "https://github.com/acme/other.git")
+        (self.ws / "plain").mkdir()
+        (self.ws / "link").symlink_to(self.app)
+        self.outside = self.checkout("outside", "https://foundry.tryhamster.dev/git/acme/app.git",
+                                     folder=base)
+        (self.ws / "out").symlink_to(self.outside)
+        sh(self.app, "git", "checkout", "-q", "-b", "feature/capy")
+        self.now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
+        hooks.save_repositories(URL, {"provider": "our_git",
+            "studioUrl": URL.removesuffix("/mcp") + "/#settings/projects/demo/source", "repositories": [
+            {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app.git"},
+            {"fullName": "acme/app2", "repositoryId": "r2",
+             "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app2.git"},
+        ]}, self.home, self.now)
+        plugin = self.home / ".capy" / "plugins" / "hamster-oss"
+        hooks._write_json(plugin / "mcp.json", {"mcpServers": {"hamster-foundry": {"url": URL}}})
+
+    def checkout(self, name, remote, folder=None):
+        repo = (folder or self.ws) / name
+        repo.mkdir()
+        sh(repo, "git", "init", "-q", "-b", "main")
+        sh(repo, "git", "remote", "add", "origin", remote)
+        sh(repo, "git", "config", "user.email", "test@example.com")
+        sh(repo, "git", "config", "user.name", "Test")
+        (repo / "a.txt").write_text("base\n")
+        sh(repo, "git", "add", "a.txt")
+        sh(repo, "git", "commit", "-q", "-m", "init")
+        return repo
+
+    def run_capy(self, event, payload, client="capy"):
+        return hooks.main(
+            [event, "--client", client],
+            stdin=io.StringIO(json.dumps({"cwd": str(self.ws), **payload})),
+            home=self.home,
+            now=self.now,
+            fetch=lambda _url: None,
+        )
+
+    def edit(self, path):
+        return self.run_capy("pre", {"tool": "edit", "input": {"filePath": str(path)}})
+
+    def join(self, repo, thread=THREAD, joined="no"):
+        work = repo / ".hamster-oss" / "work.md"
+        work.parent.mkdir(exist_ok=True)
+        work.write_text(f"# Work\nscale: feature\nthread: https://foundry.tryhamster.dev/threads/"
+                        f"{thread}\njoined: {joined}\nchange: none\ndecision: none\n")
+        return work
+
+    def test_start_announces_connected_instance_once_despite_corrupt_work(self):
+        self.join(self.app).write_bytes(b"\xff")
+        with mock.patch.object(hooks, "update_line", side_effect=AssertionError("version check")):
+            context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
+        self.assertIn("write no work-file lines", context)
+        self.assertIn("inspect the matching open changes for that repository", context)
+        self.assertIn("read its guidance first, check for waiting help", context)
+        self.assertNotIn("repos --url", context)
+
+    def test_start_prompts_once_for_stale_repository_list(self):
+        self.now += dt.timedelta(days=2)
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(context.count("repos --url"), 1)
+
+    def test_edit_matches_cache_only_in_the_checkout_that_owns_the_file(self):
+        for root, name in ((self.app, "first"), (self.app2, "second")):
+            self.join(root, joined="yes")
+            (root / ".hamster-oss" / "lesson-index.json").write_text(json.dumps({"lessons": [{
+                "id": name, "paths": ["src"], "fix": f"Use the {name} checkout's fix."}]}))
+        context = self.edit("app2/src/a.txt")["context"]
+        self.assertIn("Use the second checkout's fix.", context)
+        self.assertNotIn("Use the first checkout's fix.", context)
+
+    def test_batched_edit_shares_one_lesson_budget(self):
+        for root, ids in ((self.app, ("first",)), (self.app2, ("second", "third"))):
+            self.join(root, joined="yes")
+            (root / ".hamster-oss" / "lesson-index.json").write_text(json.dumps({"lessons": [
+                {"id": name, "paths": ["src"], "fix": name * 800} for name in ids]}))
+        result = self.run_capy("pre", {"tool": "apply_patch", "input": {
+            "filePaths": ["app/src/a.txt", "app2/src/b.txt"]}})
+        self.assertEqual(result["context"].count("[Lesson "), 2)
+        self.assertLessEqual(len(result["context"]), 1600)
+        self.assertIn("[Lesson first", result["context"])
+        self.assertIn("[Lesson second", result["context"])
+        state = json.loads((self.app2 / ".hamster-oss" / "lessons-injected.json").read_text())
+        self.assertEqual(state["injectedIds"], ["second"])
+
+    def test_budget_deferred_lesson_matches_on_a_later_edit(self):
+        for root, name, title in ((self.app, "first", "First"), (self.app2, "second", "X" * 700)):
+            self.join(root, joined="yes")
+            (root / ".hamster-oss" / "lesson-index.json").write_text(json.dumps({"lessons": [{
+                "id": name, "paths": ["src"], "title": title, "fix": "x" * 800}]}))
+        result = self.run_capy("pre", {"tool": "apply_patch", "input": {
+            "filePaths": ["app/src/a.txt", "app2/src/b.txt"]}})
+        self.assertIn("[Lesson first", result["context"])
+        self.assertNotIn("[Lesson second", result["context"])
+        self.assertIn("[Lesson second", self.edit("app2/src/b.txt")["context"])
+
+    def test_start_skips_inaccessible_checkout(self):
+        inaccessible = self.ws / "a-inaccessible" / ".git"
+        inaccessible.parent.mkdir()
+        exists = Path.exists
+
+        def check(path):
+            if path == inaccessible:
+                raise PermissionError(path)
+            return exists(path)
+
+        with mock.patch.object(Path, "exists", check):
+            context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertIn("Hamster instance 'foundry'", context)
+
+    def test_start_names_every_github_checkout_of_one_instance(self):
+        for name in ("web", "api"):
+            self.checkout(name, f"https://github.com/acme/{name}.git")
+        hooks.save_repositories(URL, {"provider": "github", "repositories": [
+            {"provider": "github", "fullName": "acme/web"},
+            {"provider": "github", "fullName": "acme/api"}]}, self.home, self.now)
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
+        self.assertIn("openFiles=acme%2Fapi", context)
+        self.assertIn("openFiles=acme%2Fweb", context)
+
+    def test_edit_uses_contained_paths_and_allows_work_file_repair(self):
+        self.join(self.app).write_bytes(b"\xff")
+        self.assertIsNone(self.edit("app/a.txt"))
+        for order in (["app/a.txt", "app2/a.txt"], ["app2/a.txt", "app/a.txt"]):
+            result = self.run_capy("pre", {"tool": "apply_patch", "input": {"filePaths": order}})
+            self.assertIn("In app2:", result["block"])
+        self.assertIsNone(self.edit("app/.hamster-oss/work.md"))
+        (self.app / ".hamster-oss" / "work.md").unlink()
+        self.assertIsNone(self.edit("other/a.txt"))
+        self.assertIsNone(self.edit("out/a.txt"))
+        refusal = self.edit("app2/a.txt")["block"]
+        self.assertIn("In app2:", refusal)
+        self.assertIn("after a successful join, record 'joined: yes'", refusal)
+        self.join(self.app, joined="yes")
+        self.assertIsNone(self.edit("app/a.txt"))
+        result = self.run_capy("pre", {"tool": "apply_patch", "input": {
+            "filePaths": ["app/a.txt", "app2/a.txt", "out/a.txt"]}})
+        self.assertIn("In app2:", result["block"])
+
+    def test_workspace_never_records_join_receipts_or_runs_stop(self):
+        work = self.join(self.app)
+        for failed in (True, False):
+            self.assertIsNone(self.run_capy("post", {"tool": "hamster-foundry.create",
+                "input": {"path": f"threads/{self.THREAD}/participants?key=k"},
+                "summary": "{}", "isError": failed}))
+        self.assertIn("joined: no", work.read_text())
+        self.assertIn("block", self.edit("app/a.txt"))
+        self.assertIsNone(self.run_capy("stop", {"session_id": "APP-1"}))
+
+    def test_disabled_and_unrelated_workspaces_stay_quiet(self):
+        for repo in (self.app, self.app2):
+            (repo / ".hamster-oss").mkdir()
+            (repo / ".hamster-oss" / "off").touch()
+        self.assertIsNone(self.run_capy("start", {"source": "start"}))
+        self.assertIsNone(self.edit("app/a.txt"))
+        self.assertFalse((self.app / ".hamster-oss" / ".gitignore").exists())
 
 
 class OfflineCheckAndMarkerTest(unittest.TestCase):
@@ -1842,9 +2746,39 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         hooks._write_json(base / "installed.json", installed)
         hooks._write_json(hooks.instances_path(self.home), instances)
 
+    def check(self, argv):
+        """The check's state for the named client, without its rows and next step."""
+        res = hooks.main(argv, home=self.home)
+        self.assertEqual([r["client"] for r in res["clients"]],
+                         ["claude-code", "codex", "cursor", "antigravity", "capy"])
+        return {k: res[k] for k in ("ok", "version", "installedVersion", "reason")}
+
+    def test_check_has_a_row_per_shipped_client_and_refuses_an_unknown_one(self):
+        self._write_kit("1.0.0+aaaa", {"capy": "1.0.0+aaaa", "codex": "0.9.0+zzzz"},
+                        {self.url: {"name": "foundry", "repositories": ["acme/app"]}})
+        res = hooks.main(["check", "--client", "capy", "--url", self.url], home=self.home)
+        self.assertEqual(res["reason"], "ok", res)
+        rows = {r["client"]: r for r in res["clients"]}
+        self.assertEqual(rows["capy"]["state"], "installed")
+        self.assertEqual(rows["capy"]["installedVersion"], "1.0.0+aaaa")
+        self.assertIn(".capy/plugins/hamster-oss", rows["capy"]["location"])
+        self.assertEqual(rows["codex"]["state"], "outdated")
+        self.assertEqual(rows["cursor"]["state"], "not_installed")
+        self.assertIn(f"install --client cursor --url {self.url}", rows["cursor"]["next"])
+        missing = hooks.main(["check", "--client", "cursor", "--url", self.url], home=self.home)
+        self.assertEqual(missing["reason"], "missing_client")
+        self.assertIn(f"install --client cursor --url {self.url}", missing["next"])
+        unknown = hooks.main(["check", "--client", "windsurf"], home=self.home)
+        self.assertEqual((unknown["ok"], unknown["reason"]), (False, "unsupported"))
+        self.assertEqual(unknown["supported"],
+                         ["claude-code", "codex", "cursor", "antigravity", "capy"])
+        # A hook named with an unknown client stays quiet instead of failing.
+        self.assertIsNone(hooks.main(["start", "--client", "windsurf"], stdin=io.StringIO("{}"),
+                                     home=self.home))
+
     def test_check_covers_all_offline_states_without_subprocesses(self):
         # 1. missing_kit on empty HOME
-        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -1858,7 +2792,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             {"codex": "1.0.0+aaaa"},
             {self.url: {"name": "foundry", "repositories": ["acme/app"]}},
         )
-        res = hooks.main(["check", "--client", "claude-code", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude-code", "--url", self.url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -1872,7 +2806,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             {"claude": "1.0.0+aaaa"},
             {self.url: {"name": "foundry", "repositories": ["acme/app"]}},
         )
-        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+bbbb"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+bbbb"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+bbbb",
@@ -1881,7 +2815,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         })
 
         # 4. missing_instance when checking a 2nd instance not in instances.json
-        res = hooks.main(["check", "--client", "claude", "--url", self.other_url, "--version", "1.0.0+aaaa"], home=self.home)
+        res = self.check(["check", "--client", "claude", "--url", self.other_url, "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": False,
             "version": "1.0.0+aaaa",
@@ -1889,14 +2823,63 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             "reason": "missing_instance",
         })
 
-        # 5. ok when installed, up to date, and instance registered
-        res = hooks.main(["check", "--client", "claude", "--url", self.url + "/", "--version", "1.0.0+aaaa"], home=self.home)
+        # 4b. missing_repos when Session 1 install registered the instance without repos/refreshedAt
+        self._write_kit(
+            "1.0.0+aaaa",
+            {"claude": "1.0.0+aaaa"},
+            {self.url: {"name": "foundry", "kit": {"installed": "1.0.0+aaaa"}}},
+        )
+        res = self.check(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"])
+        self.assertEqual(res, {
+            "ok": False,
+            "version": "1.0.0+aaaa",
+            "installedVersion": "1.0.0+aaaa",
+            "reason": "missing_repos",
+        })
+
+        # 5. ok when installed, up to date, and instance repos registered (even if empty list)
+        hooks.save_repositories(
+            self.url,
+            {"provider": "our_git", "repositories": []},
+            self.home,
+            self.now,
+        )
+        res = self.check(["check", "--client", "claude", "--url", self.url + "/", "--version", "1.0.0+aaaa"])
         self.assertEqual(res, {
             "ok": True,
             "version": "1.0.0+aaaa",
             "installedVersion": "1.0.0+aaaa",
             "reason": "ok",
         })
+
+    def test_start_context_omits_active_marker_until_repos_registered(self):
+        hooks._write_json(
+            self.home / ".claude.json",
+            {"mcpServers": {"foundry": {"type": "http", "url": self.url}}},
+        )
+        # Session 1 install registers the instance without repositories/refreshedAt.
+        self._write_kit(
+            "1.0.0+aaaa",
+            {"claude": "1.0.0+aaaa"},
+            {self.url: {"name": "foundry", "kit": {"installed": "1.0.0+aaaa"}}},
+        )
+        # Force repo on via .hamster-oss/on so start_context runs.
+        (self.repo / ".hamster-oss").mkdir(parents=True, exist_ok=True)
+        (self.repo / ".hamster-oss" / "on").write_text("")
+        ctx = hooks.start_context("claude", self.repo, self.home, self.now, fetch=lambda *_: None)
+        self.assertIsNotNone(ctx)
+        self.assertNotIn(f"hamster-oss agent-kit 1.0.0+aaaa active ({self.url}).", ctx)
+
+        # After Session 2 saves repos, the active marker appears.
+        hooks.save_repositories(
+            self.url,
+            {"provider": "github", "repositories": [{"fullName": "acme/app"}]},
+            self.home,
+            self.now,
+        )
+        ctx_after = hooks.start_context("claude", self.repo, self.home, self.now, fetch=lambda *_: None)
+        self.assertIsNotNone(ctx_after)
+        self.assertIn(f"hamster-oss agent-kit 1.0.0+aaaa active ({self.url}).", ctx_after)
 
     def test_start_context_emits_active_kit_marker_when_installed_and_registered(self):
         hooks._write_json(
@@ -1939,6 +2922,511 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         self.assertIsNotNone(ctx)
         self.assertIn(f"hamster-oss agent-kit 1.0.0+aaaa active ({self.url}).", ctx)
         self.assertNotIn(f"active ({trailing})", ctx)
+
+    def test_github_repository_keeps_clone_url_and_id(self):
+        hooks.save_repositories(
+            self.url,
+            {
+                "provider": "github",
+                "repositories": [
+                    {
+                        "fullName": "owner/repo",
+                        "baseBranch": "main",
+                        "provider": "github",
+                        "repositoryId": "9",
+                        "cloneUrl": "https://github.com/owner/repo.git",
+                    }
+                ],
+            },
+            self.home,
+            self.now,
+        )
+        instances = hooks.load_instances(self.home)
+        entry = instances[self.url]
+        repo = entry["repositories"][0]
+        self.assertEqual(repo["cloneUrl"], "https://github.com/owner/repo.git")
+        self.assertEqual(repo["repositoryId"], "9")
+        self.assertEqual(
+            hooks.repository_keys(self.url, repo),
+            {("github.com", "owner/repo")},
+        )
+
+    def test_close_out_covers_an_external_host(self):
+        skill = (
+            Path(__file__).resolve().parents[1] / "skills/hamster-oss/SKILL.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("gh pr create", skill)
+        self.assertIn("&number=", skill)
+        self.assertIn("&base=", skill)
+
+
+
+class FakeReply(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+INDEX = {"revision": "rev-1", "count": 2, "lessons": [
+    {"id": "9ca2cbbe-0000-4000-8000-000000000001", "shortId": "9ca2cbbe",
+     "path": "lessons/sqlite-lock.md", "title": "SQLite writer queue returns database is locked",
+     "paths": ["apps/studio/server/src/knowledge_files"], "errors": ["database is locked"],
+     "commands": ["cargo test"], "fix": "Serialize SQLite writes through the single writer queue."},
+    {"id": "af1fd001-0000-4000-8000-000000000002", "shortId": "af1fd001",
+     "path": "lessons/kata-symlink.md", "title": "Move to Kata refused with absolute symlink",
+     "paths": ["apps/agent/src"], "errors": ["a path led outside of the filesystem"],
+     "commands": ["docker run"], "fix": "Carry normalized absolute symlink targets as link text."},
+]}
+
+
+class LessonIndexRefreshTest(Base):
+    """The session-start hook caches the lesson index itself with the member's Git token, so
+    failing-command and first-edit triggers fire without the agent reading the index."""
+
+    TOKEN = "hog_" + "a" * 43
+
+    def setUp(self):
+        super().setUp()
+        self.connect_claude()
+        self.link_project()
+        self.requests = []
+        self.answer = INDEX
+
+    def sign_in_git(self, expires=None):
+        git_credential.FileStore().put("https://foundry.tryhamster.dev", {
+            "token": self.TOKEN, "scope": "git:write",
+            "expiresAt": int((expires or NOW + dt.timedelta(days=30)).timestamp())})
+
+    def opener(self, request, timeout):
+        self.requests.append((request.full_url, request.get_header("Authorization"), timeout))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return FakeReply(json.dumps(self.answer).encode())
+
+    def start(self, client="claude", now=NOW):
+        refresh = lambda root, url, home, at: hooks.refresh_lessons(  # noqa: E731
+            root, url, home, at, opener=self.opener)
+        return hooks.start_context(client, self.repo, self.home, now, refresh=refresh,
+                                   fetch=lambda origin: None)
+
+    def index(self):
+        path = self.repo / ".hamster-oss" / "lesson-index.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def log(self):
+        path = self.repo / ".hamster-oss" / "lessons.log"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_start_caches_the_index_and_both_triggers_fire(self):
+        self.sign_in_git()
+        self.assertIn("Hamster instance 'foundry'", self.start())
+        self.assertEqual(len(self.requests), 1)
+        url, auth, timeout = self.requests[0]
+        self.assertTrue(url.startswith("https://foundry.tryhamster.dev/agent-kit/lesson-index?"))
+        self.assertIn("repository=gethamster%2Foss-system", url)
+        self.assertNotIn("revision=", url)
+        self.assertEqual(auth, git_credential._basic(self.TOKEN))
+        self.assertLessEqual(timeout, 2)
+        self.assertEqual(self.index()["revision"], "rev-1")
+        self.assertEqual(len(self.index()["lessons"]), 2)
+
+        # A failing command whose output names a lesson's error injects it, at most 2.
+        out = self.run_hook("post", hook_event_name="PostToolUseFailure", tool_name="Bash",
+                            tool_input={"command": "cargo test -p studio"},
+                            error="Exit code 101\nError: database is locked")
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[Lesson 9ca2cbbe", text)
+        self.assertIn("Serialize SQLite writes", text)
+        self.assertNotIn("af1fd001", text)
+
+        # The first edit in a lesson's code area injects it.
+        self.write(".hamster-oss/work.md", "scale: small\n")
+        out = self.run_hook("pre", tool_name="Edit",
+                            tool_input={"file_path": str(self.repo / "apps/agent/src/run.rs")})
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[Lesson af1fd001", text)
+        self.assertLessEqual(text.count("[Lesson "), 2)
+
+        log = self.log()
+        self.assertEqual([(e["event"], e.get("outcome") or e.get("kind")) for e in log],
+                         [("index", "cached"), ("fired", "error"), ("fired", "path")])
+        self.assertEqual(log[1]["lessonIds"], ["9ca2cbbe-0000-4000-8000-000000000001"])
+        self.assertEqual(log[2]["lessonIds"], ["af1fd001-0000-4000-8000-000000000002"])
+        self.assertNotIn(self.TOKEN, (self.repo / ".hamster-oss" / "lessons.log").read_text())
+
+    def test_refresh_runs_once_per_window_and_sends_the_cached_revision(self):
+        self.sign_in_git()
+        self.start()
+        self.start(now=NOW + dt.timedelta(minutes=5))
+        self.assertEqual(len(self.requests), 1)
+        self.answer = {"revision": "rev-1", "unchanged": True}
+        self.start(now=NOW + dt.timedelta(minutes=11))
+        self.assertEqual(len(self.requests), 2)
+        self.assertIn("revision=rev-1", self.requests[1][0])
+        self.assertEqual(len(self.index()["lessons"]), 2)
+        self.assertEqual(self.log()[-1]["outcome"], "unchanged")
+        self.answer = {**INDEX, "revision": "rev-2", "lessons": INDEX["lessons"][:1], "count": 1}
+        self.start(now=NOW + dt.timedelta(minutes=22))
+        self.assertEqual(self.index()["revision"], "rev-2")
+        self.assertEqual(len(self.index()["lessons"]), 1)
+
+    def test_every_client_refreshes_at_start(self):
+        self.sign_in_git()
+        for client in hooks.HOOK_CLIENTS:
+            for name in ("lesson-index.json", "lesson-index-attempt.json"):
+                (self.repo / ".hamster-oss" / name).unlink(missing_ok=True)
+            self.start(client=client)
+            self.assertIsNotNone(self.index(), client)
+        self.assertEqual(len(self.requests), len(hooks.HOOK_CLIENTS))
+
+    def test_no_sign_in_or_a_failure_never_blocks_the_session(self):
+        self.assertIn("Hamster instance 'foundry'", self.start())
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.log()[-1]["outcome"], "no-git-sign-in")
+        self.sign_in_git(expires=NOW + dt.timedelta(minutes=1))  # about to expire: not used
+        self.start()
+        self.assertEqual(self.requests, [])
+        self.sign_in_git()
+        for error, outcome in (
+            (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "refused"),
+            (urllib.error.URLError("timed out"), "unreachable"),
+        ):
+            self.answer = error
+            asked = len(self.requests)
+            at = NOW + dt.timedelta(minutes=20 * (asked + 1))
+            self.assertIn("Hamster instance 'foundry'", self.start(now=at))
+            self.assertEqual(self.log()[-1]["outcome"], outcome)
+            # A failed ask is not repeated at every session start: once per window.
+            self.start(now=at + dt.timedelta(minutes=5))
+            self.assertEqual(len(self.requests), asked + 1)
+        self.assertIsNone(self.index())
+
+    def test_antigravity_run_command_failure_fires_from_its_result(self):
+        """Antigravity sends a command's output as `result` (seen in agy on 12 Dec 2026)."""
+        self.sign_in_git()
+        self.start(client="antigravity")
+        payload = {
+            "hookEventName": "PostToolUse", "error": "", "conversationId": "c1",
+            "result": "Command exited with code 2.\n\nCommand output:\nError: database is locked\r\n",
+            "toolCall": {"args": {"CommandLine": "cargo test -p studio"}, "name": "run_command"},
+        }
+        self.assertEqual(self.run_hook("post", client="antigravity", **payload), {})
+        staged = json.loads((self.repo / ".hamster-oss" / ".pending-nudge.json").read_text())
+        self.assertIn("[Lesson 9ca2cbbe", json.dumps(staged))
+        self.assertEqual(self.log()[-1]["kind"], "error")
+        passed = {**payload, "result": "Command exited with code 0.\n\nCommand output:\nerror: 0 found\r\n",
+                  "toolCall": {"args": {"CommandLine": "cargo build"}, "name": "run_command"}}
+        self.run_hook("post", client="antigravity", **passed)
+        self.assertEqual(sum(1 for e in self.log() if e["event"] == "fired"), 1)
+
+    def test_exit_code_words_inside_other_output_do_not_hide_a_failure(self):
+        """Only Antigravity's leading header names the exit code; a step that printed
+        "exited with code 0" earlier in another client's output is not a pass."""
+        self.sign_in_git()
+        self.start(client="codex")
+        out = self.run_hook("post", client="codex", tool_name="Bash",
+                            tool_input={"command": "cargo test -p studio"},
+                            tool_response="setup exited with code 0\nError: database is locked")
+        self.assertIn("[Lesson 9ca2cbbe", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_a_chained_retry_that_passes_counts_as_a_recovery(self):
+        """Seen live: Claude applied the lesson as `make widget-cache && make widgets`."""
+        self.sign_in_git()
+        self.start()
+        self.run_hook("post", hook_event_name="PostToolUseFailure", tool_name="Bash",
+                      tool_input={"command": "cargo test -p studio"},
+                      error="Exit code 101\nError: database is locked")
+        self.run_hook("post", tool_name="Bash",
+                      tool_input={"command": "cargo clean -p studio && cargo test -p studio"},
+                      tool_response={"stdout": "test result: ok", "stderr": "", "interrupted": False})
+        state = json.loads((self.repo / ".hamster-oss" / "lessons-injected.json").read_text())
+        self.assertEqual(state["recoveries"], 1)
+        self.assertEqual(state["pendingCommands"], {})
+
+    def test_a_failure_piped_through_tail_or_head_still_fires(self):
+        """Seen on Foundry on 12 Dec 2026: `cargo test ... | tail -30` exited 0, so Claude Code
+        sent it to PostToolUse as a pass and no lesson fired."""
+        self.sign_in_git()
+        self.start()
+        out = self.run_hook("post", hook_event_name="PostToolUse", tool_name="Bash",
+                            tool_input={"command": "cargo test -p studio --lib | tail -20"},
+                            tool_response={"stdout": "   Compiling studio\nerror: database is locked",
+                                           "stderr": "", "interrupted": False})
+        self.assertIn("[Lesson 9ca2cbbe", out["hookSpecificOutput"]["additionalContext"])
+        # The same command passing through the pipe now counts as the recovery.
+        self.run_hook("post", hook_event_name="PostToolUse", tool_name="Bash",
+                      tool_input={"command": "cargo test -p studio --lib | tail -20"},
+                      tool_response={"stdout": "test result: ok. 3 passed; 0 failed",
+                                     "stderr": "", "interrupted": False})
+        state = json.loads((self.repo / ".hamster-oss" / "lessons-injected.json").read_text())
+        self.assertEqual(state["recoveries"], 1)
+
+    def test_antigravity_piped_failure_fires_despite_exit_code_zero(self):
+        self.sign_in_git()
+        self.start(client="antigravity")
+        payload = {
+            "hookEventName": "PostToolUse", "error": "", "conversationId": "c1",
+            "result": "Command exited with code 0.\n\nCommand output:\n"
+                      "error: database is locked\r\n",
+            "toolCall": {"args": {"CommandLine": "cargo test -p studio 2>&1 | head -40"},
+                         "name": "run_command"},
+        }
+        self.assertEqual(self.run_hook("post", client="antigravity", **payload), {})
+        staged = json.loads((self.repo / ".hamster-oss" / ".pending-nudge.json").read_text())
+        self.assertIn("[Lesson 9ca2cbbe", json.dumps(staged))
+
+    def test_cargo_test_cut_off_by_head_still_fires(self):
+        """Edwin's review: `cargo test | head` can stop before `test result: FAILED.`."""
+        self.sign_in_git()
+        self.start()
+        out = self.run_hook("post", hook_event_name="PostToolUse", tool_name="Bash",
+                            tool_input={"command": "cd apps/studio && cargo test -p studio | head -5"},
+                            tool_response={"stdout": "running 3 tests\ntest a ... ok\n"
+                                                     "test sqlite::write ... FAILED\n"
+                                                     "database is locked",
+                                           "stderr": "", "interrupted": False})
+        self.assertIn("[Lesson 9ca2cbbe", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_a_passing_or_unrelated_pipeline_does_not_fire(self):
+        self.sign_in_git()
+        self.start()
+        for command, stdout in (
+            # Passing: a summary that names failures is not a failure line.
+            ("cargo test -p studio | tail -20", "test result: ok. 3 passed; 0 failed\n"
+                                                "database is locked retried and passed"),
+            # Failing lines from a command no lesson names: reading a log is not running it.
+            ("cat build.log | tail -5", "error: database is locked"),
+            ("grep -h error: notes.txt | head", "error: database is locked"),
+            # `||` is not a pipe.
+            ("cargo test -p studio || true", "error: database is locked"),
+            # The pipe reads an old log; the earlier `cargo test` in the chain passed.
+            ("cargo test -p studio && cat old.log | tail", "error: database is locked"),
+        ):
+            out = self.run_hook("post", hook_event_name="PostToolUse", tool_name="Bash",
+                                tool_input={"command": command},
+                                tool_response={"stdout": stdout, "stderr": "",
+                                               "interrupted": False})
+            self.assertIsNone(out, command)
+        self.assertFalse(any(e["event"] == "fired" for e in self.log()))
+
+    def test_a_repository_outside_our_git_is_not_asked_for(self):
+        self.sign_in_git()
+        sh(self.repo, "git", "remote", "set-url", "origin", "https://github.com/gethamster/oss-system")
+        hooks.save_repositories(URL, {"provider": "github", "repositories": [
+            {"fullName": "gethamster/oss-system", "provider": "github"}]}, self.home, NOW)
+        self.start()
+        self.assertEqual(self.requests, [])
+
+class LessonTriggersTest(unittest.TestCase):
+    """Local hooks cache `lesson-index` on read and inject <=2 lessons on failing commands
+    or unseen code areas while deduplicating and tracking post-trigger recoveries."""
+
+    def test_caches_index_matches_error_and_area_and_tracks_recovery(self):
+        import lesson_triggers  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            index_payload = {
+                "tool_name": "mcp__foundry__read",
+                "tool_input": {"path": "knowledge/lesson-index"},
+                "tool_response": json.dumps({
+                    "revision": "rev-1",
+                    "count": 2,
+                    "lessons": [
+                        {
+                            "id": "9ca2cbbe-0000-4000-8000-000000000001",
+                            "shortId": "9ca2cbbe",
+                            "path": "lessons/sqlite-lock.md",
+                            "title": "SQLite writer queue returns database is locked",
+                            "paths": ["apps/studio/server/src/knowledge_files"],
+                            "errors": ["database is locked"],
+                            "commands": ["cargo test"],
+                            "fix": "Serialize SQLite writes through the single writer queue.",
+                        },
+                        {
+                            "id": "af1fd001-0000-4000-8000-000000000002",
+                            "shortId": "af1fd001",
+                            "path": "lessons/kata-symlink.md",
+                            "title": "Move to Kata refused with absolute symlink",
+                            "paths": ["apps/agent/src"],
+                            "errors": ["a path led outside of the filesystem"],
+                            "commands": ["docker run"],
+                            "fix": "Carry normalized absolute symlink targets as link text.",
+                        },
+                    ],
+                }),
+            }
+            self.assertTrue(lesson_triggers.cache_index_from_tool(root, index_payload))
+            self.assertTrue((root / ".hamster-oss/lesson-index.json").exists())
+
+            # Failing command injects the matching lesson once.
+            fail = {
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test -p studio"},
+                "tool_response": {"exit_code": 101, "stderr": "Error: database is locked"},
+            }
+            hit = lesson_triggers.match_command(root, fail)
+            self.assertIsNotNone(hit)
+            self.assertIn("9ca2cbbe", hit)
+            self.assertIn("database is locked", hit)
+            # Duplicate failure does not inject the same lesson again.
+            self.assertIsNone(lesson_triggers.match_command(root, fail))
+
+            # Subsequent passing command records a post-trigger recovery.
+            ok = {
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test -p studio"},
+                "tool_response": {"exit_code": 0, "stdout": "test result: ok"},
+            }
+            self.assertIsNone(lesson_triggers.match_command(root, ok))
+            state = json.loads((root / ".hamster-oss/lessons-injected.json").read_text())
+            self.assertEqual(state["recoveries"], 1)
+
+            # Entering a new code area injects the path-matched lesson once.
+            area_hit = lesson_triggers.match_edit(root, [str(root / "apps/agent/src/coding.rs")])
+            self.assertIsNotNone(area_hit)
+            self.assertIn("af1fd001", area_hit)
+            # Second edit in the same area stays quiet.
+            self.assertIsNone(
+                lesson_triggers.match_edit(root, [str(root / "apps/agent/src/delivery_run.rs")])
+            )
+            self.assertEqual(len(state["recoveredEvents"]), 1)
+            self.assertEqual(
+                state["recoveredEvents"][0]["lessonId"],
+                "9ca2cbbe-0000-4000-8000-000000000001",
+            )
+
+    def test_capy_payloads_and_stale_guidance_refresh_nudge(self):
+        import lesson_triggers  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Guidance read when cache is missing nudges to read knowledge/lesson-index.
+            guidance_read = {
+                "tool": "mcp__foundry__read",
+                "input": {"path": "threads/5b4c9a43-bc41-4e81-986c-91ece12f865b/guidance"},
+                "summary": json.dumps({
+                    "threadId": "5b4c9a43-bc41-4e81-986c-91ece12f865b",
+                    "guidance": {"revision": "rev-1", "lessonIndexRevision": "rev-2"},
+                }),
+            }
+            nudge = lesson_triggers.stale_index_nudge(root, guidance_read)
+            self.assertIsNotNone(nudge)
+            self.assertIn("read knowledge/lesson-index", nudge)
+
+            # Caching lesson-index via Capy read payload at rev-2 silences the nudge.
+            capy_index = {
+                "tool": "mcp__foundry__read",
+                "input": {"path": "knowledge/lesson-index"},
+                "summary": json.dumps({
+                    "revision": "rev-2",
+                    "count": 1,
+                    "lessons": [{
+                        "id": "9ca2cbbe-0000-4000-8000-000000000001",
+                        "shortId": "9ca2cbbe",
+                        "path": "lessons/sqlite-lock.md",
+                        "title": "SQLite writer queue returns database is locked",
+                        "paths": ["apps/studio/server"],
+                        "errors": ["database is locked"],
+                        "commands": [],
+                        "fix": "Serialize SQLite writes through the single writer queue.",
+                    }],
+                }),
+            }
+            self.assertTrue(lesson_triggers.cache_index_from_tool(root, capy_index))
+            self.assertIsNone(lesson_triggers.stale_index_nudge(root, guidance_read))
+
+            # Capy failing bash payload matches error and passing bash records recovery.
+            capy_fail = {
+                "tool": "bash",
+                "input": {"command": "cargo test -p studio"},
+                "isError": True,
+                "exitCode": 101,
+                "summary": "stderr: database is locked",
+            }
+            hit = lesson_triggers.match_command(root, capy_fail)
+            self.assertIsNotNone(hit)
+            self.assertIn("9ca2cbbe", hit)
+            capy_ok = {
+                "tool": "bash",
+                "input": {"command": "cargo test -p studio"},
+                "isError": False,
+                "exitCode": 0,
+                "summary": "ok",
+            }
+            self.assertIsNone(lesson_triggers.match_command(root, capy_ok))
+            state = json.loads((root / ".hamster-oss/lessons-injected.json").read_text())
+            self.assertEqual(state["recoveries"], 1)
+            self.assertEqual(len(state["recoveredEvents"]), 1)
+
+            # Commit nudge mentions create threads/<id>/lesson-uses when a thread is given.
+            commit_msg = lesson_triggers.match_commit(
+                root, thread="5b4c9a43-bc41-4e81-986c-91ece12f865b"
+            )
+            self.assertIn(
+                "create threads/5b4c9a43-bc41-4e81-986c-91ece12f865b/lesson-uses",
+                commit_msg or "",
+            )
+
+    def test_claude_failure_event_injects_and_marker_lets_passing_retry_count(self):
+        import lesson_triggers  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".hamster-oss").mkdir()
+            (root / ".hamster-oss/lesson-index.json").write_text(json.dumps({"lessons": [{
+                "id": "9ca2cbbe-0000-4000-8000-000000000001", "shortId": "9ca2cbbe",
+                "path": "lessons/sqlite-lock.md", "title": "SQLite returns database is locked",
+                "paths": [], "errors": ["database is locked"], "commands": [], "fix": "Retry."}]}))
+            # Claude Code sends a failing command to PostToolUseFailure, output in `error`.
+            failure = {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                       "tool_input": {"command": "./check.sh"},
+                       "error": "Exit code 1\nError: database is locked"}
+            self.assertIn("9ca2cbbe", lesson_triggers.match_command(root, failure) or "")
+            marker = root / ".hamster-oss/lessons-pending"
+            self.assertTrue(marker.exists(), "the shell pre-filter needs the marker")
+            # The passing retry arrives on PostToolUse; "0 failed" there is not a failure.
+            passed = {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                      "tool_input": {"command": "./check.sh"},
+                      "tool_response": {"stdout": "3 passed; 0 failed", "stderr": ""}}
+            self.assertIsNone(lesson_triggers.match_command(root, passed))
+            state = json.loads((root / ".hamster-oss/lessons-injected.json").read_text())
+            self.assertEqual(state["recoveries"], 1)
+            self.assertFalse(marker.exists())
+
+    def test_pipeline_head_and_failure_lines(self):
+        import lesson_triggers as t  # noqa: PLC0415
+
+        self.assertEqual(t._pipeline_head("cargo test -p studio | tail -20"), "cargo test -p studio")
+        self.assertEqual(t._pipeline_head("make 2>&1 |& tee log | head"), "make 2>&1")
+        self.assertEqual(t._pipeline_head("cd x && cargo test|tail"), "cargo test")
+        # Only the command feeding the pipe: an earlier command in a chain is not its head.
+        self.assertEqual(t._pipeline_head("cargo test && cat old.log | tail"), "cat old.log")
+        self.assertEqual(t._pipeline_head("make || cargo test 2>&1 | head"), "cargo test 2>&1")
+        self.assertEqual(t._pipeline_head("cd x; cargo test | head"), "cargo test")
+        self.assertEqual(t._pipeline_head("cd x\ncargo test | head"), "cargo test")
+        self.assertEqual(t._pipeline_head("echo 'a && b' | tail"), "echo 'a && b'")
+        for plain in ("a || b", 'echo "x|y"', "echo 'a|b' && ls", "ls"):
+            self.assertIsNone(t._pipeline_head(plain), plain)
+        failing = ("error: could not compile", "error[E0425]: cannot find value",
+                   "fatal: not a git repository", "thread 'main' panicked at src/x.rs",
+                   "test result: FAILED. 1 passed; 2 failed", "FAILED tests/a.py::b",
+                   "Traceback (most recent call last):", "npm ERR! code 1", "Exit code 2",
+                   # `cargo test | head` cut off before the summary still shows the test.
+                   "test prices::rounds_to_cents ... FAILED")
+        for text in failing:
+            self.assertIsNotNone(t._pipe_masked_head("x | tail", "ok\n" + text), text)
+        passing = ("test result: ok. 3 passed; 0 failed", "warning: unused import",
+                   "not found in cache, fetching", "0 errors", "exit code 0",
+                   "Some tests failed earlier but were retried",
+                   "test prices::rounds_to_cents ... ok", "test flaky ... FAILED earlier, retried")
+        for text in passing:
+            self.assertIsNone(t._pipe_masked_head("x | tail", text), text)
+        # Claude Code's reply is a dict: its lines are read, not its JSON.
+        reply = json.dumps({"stdout": "Compiling\nerror: boom", "stderr": ""})
+        self.assertEqual(t._pipe_masked_head("cargo build | tail", reply), "cargo build")
 
 
 def kit_module():

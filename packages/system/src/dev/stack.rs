@@ -304,6 +304,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<C
         ]);
     }
     for name in model_settings.into_iter().chain([
+        "STUDIO_OPENAI_COMPATIBLE_ENDPOINTS",
         "STUDIO_BACKEND_CREDENTIALS_JSON",
         "STUDIO_PROJECT_SECRETS_GCLOUD",
         "STUDIO_PROJECT_SECRETS_PROJECT",
@@ -321,6 +322,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<C
         "STUDIO_MANAGED_RELEASES_ORGANIZATIONS",
         "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
         "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
+        "STUDIO_SIGNALS_GITHUB_GRANTS_JSON",
         "STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID",
         "STUDIO_HOSTED_FEEDBACK_SENDERS_JSON",
         "STUDIO_VOCABULARY_SOURCES_JSON",
@@ -339,6 +341,14 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<C
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_ID",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE",
     ]) {
+        if let Some(value) = env::var_os(name) {
+            studio.env(name, value);
+        }
+    }
+    for name in [
+        "STUDIO_GITHUB_WEBHOOK_SECRET",
+        "STUDIO_GITHUB_WEBHOOK_SECRET_FILE",
+    ] {
         if let Some(value) = env::var_os(name) {
             studio.env(name, value);
         }

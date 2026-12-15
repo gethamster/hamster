@@ -22,6 +22,7 @@ struct Selection {
     /// The base URL of a provider whose endpoint comes from its connection
     /// (`openai-compatible`), as this sandbox reaches it.
     base_url: Option<String>,
+    transport: Option<String>,
     /// What the selected model advertises; absent when nothing advertises one.
     context_window_tokens: Option<u64>,
     /// The reasoning level Settings asks of this model; absent keeps the model's own default.
@@ -33,9 +34,224 @@ struct Selection {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Response {
     selection: Option<Selection>,
+    #[serde(default)]
+    web_search: bool,
     /// What the packaged model advertises when no Settings choice applies.
     #[serde(default)]
     context_window_tokens: Option<u64>,
+    /// The reasoning level Studio resolved for the packaged model when no Settings choice applies.
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    /// The output one call asks for on the packaged model, sized for the reasoning level in effect.
+    #[serde(default)]
+    max_output_tokens: Option<u64>,
+}
+
+/// Resolve a search only when Automatic and the current OpenRouter selection
+/// authorize it. Other settings keep Studio's existing search implementation.
+pub(crate) struct WebSearchModel {
+    pub model: SharedModel,
+    pub output: u64,
+    pub reasoning: Option<adam::Reasoning>,
+}
+
+const MODEL_SELECTION_CACHE_MAX_ENTRIES: usize = 256;
+const MODEL_SELECTION_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ModelSelectionKey {
+    turn: crate::client::TurnContextKey,
+    role: String,
+    packaged_provider: String,
+    packaged_model_id: String,
+    packaged_reasoning_capable: bool,
+}
+
+struct CachedModelSelection {
+    cell: Arc<tokio::sync::OnceCell<serde_json::Value>>,
+    created: std::time::Instant,
+}
+
+fn model_selection_cache()
+-> &'static std::sync::Mutex<std::collections::BTreeMap<ModelSelectionKey, CachedModelSelection>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<ModelSelectionKey, CachedModelSelection>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+}
+
+pub(crate) fn evict_turn_model_selection(session_id: &str, turn_id: &str) {
+    if session_id.is_empty() || turn_id.is_empty() {
+        return;
+    }
+    let Ok(mut cache) = model_selection_cache().lock() else {
+        return;
+    };
+    cache.retain(|key, _| !(key.turn.session == session_id && key.turn.turn == turn_id));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_model_selection_cache() {
+    if let Ok(mut cache) = model_selection_cache().lock() {
+        cache.clear();
+    }
+}
+
+fn is_model_selection_eviction_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<crate::client::CapabilityError>()
+            .is_some_and(|cap| {
+                matches!(
+                    cap.status,
+                    reqwest::StatusCode::UNAUTHORIZED
+                        | reqwest::StatusCode::FORBIDDEN
+                        | reqwest::StatusCode::CONFLICT
+                )
+            })
+    })
+}
+
+async fn fetch_model_selection(
+    client: &crate::client::StudioClient,
+    role: &str,
+    packaged: &serde_json::Value,
+    packaged_reasoning_capable: bool,
+) -> anyhow::Result<serde_json::Value> {
+    fetch_model_selection_with_ttl(
+        client,
+        role,
+        packaged,
+        packaged_reasoning_capable,
+        MODEL_SELECTION_CACHE_TTL,
+    )
+    .await
+}
+
+async fn fetch_model_selection_with_ttl(
+    client: &crate::client::StudioClient,
+    role: &str,
+    packaged: &serde_json::Value,
+    packaged_reasoning_capable: bool,
+    ttl: std::time::Duration,
+) -> anyhow::Result<serde_json::Value> {
+    let arguments = if packaged_reasoning_capable {
+        json!({
+            "role": role,
+            "model": packaged,
+            "webSearchCapable": true,
+            "packagedReasoningCapable": true,
+            "endpointCapable": true,
+        })
+    } else {
+        json!({
+            "role": role,
+            "model": packaged,
+            "webSearchCapable": true,
+            "endpointCapable": true,
+        })
+    };
+    let Some(turn) = client.turn_context_key() else {
+        return client.execute("model.selection", arguments).await;
+    };
+    let key = ModelSelectionKey {
+        turn: turn.clone(),
+        role: role.to_owned(),
+        packaged_provider: packaged["provider"].as_str().unwrap_or_default().to_owned(),
+        packaged_model_id: packaged["modelId"].as_str().unwrap_or_default().to_owned(),
+        packaged_reasoning_capable,
+    };
+    let cell = {
+        let Ok(mut cache) = model_selection_cache().lock() else {
+            return client.execute("model.selection", arguments).await;
+        };
+        cache.retain(|_, entry| entry.created.elapsed() < ttl);
+        if let Some(entry) = cache.get(&key) {
+            entry.cell.clone()
+        } else {
+            if cache.len() >= MODEL_SELECTION_CACHE_MAX_ENTRIES
+                && let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.created)
+                    .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest);
+            }
+            let cell = Arc::new(tokio::sync::OnceCell::new());
+            cache.insert(
+                key,
+                CachedModelSelection {
+                    cell: cell.clone(),
+                    created: std::time::Instant::now(),
+                },
+            );
+            cell
+        }
+    };
+    let value = cell
+        .get_or_try_init(|| async {
+            match client.execute("model.selection", arguments).await {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    if is_model_selection_eviction_error(&error) {
+                        evict_turn_model_selection(&turn.session, &turn.turn);
+                        crate::client::evict_turn_context(&turn.session, &turn.turn);
+                    }
+                    Err(error)
+                }
+            }
+        })
+        .await?;
+    Ok(value.clone())
+}
+
+pub(crate) async fn openrouter_search_model(
+    client: &crate::client::StudioClient,
+) -> anyhow::Result<Option<WebSearchModel>> {
+    let packaged = ExecutionConfig::from_env()?;
+    let packaged_model = json!({
+        "provider": packaged.provider.name(),
+        "modelId": packaged.model_id,
+    });
+    let response: Response = serde_json::from_value(
+        fetch_model_selection(
+            client,
+            role(crate::minion::thread_minion()),
+            &packaged_model,
+            false,
+        )
+        .await?,
+    )?;
+    if !response.web_search {
+        return Ok(None);
+    }
+    let (provider, model, output, reasoning) = match response.selection {
+        Some(selection) => (
+            selection.provider,
+            selection.model_id,
+            selection_output_tokens(selection.max_output_tokens).unwrap_or(16_384),
+            selection_reasoning(selection.reasoning_effort.as_deref()),
+        ),
+        None => (
+            packaged.provider.name().into(),
+            packaged.model_id,
+            16_384,
+            None,
+        ),
+    };
+    if provider != "openrouter" {
+        return Ok(None);
+    }
+    let config = ExecutionConfig::parse("studio", &provider, Some(&model))?;
+    let AgentModel::Static(StaticModel::Instance(instance)) = config.definition("Web search").model
+    else {
+        anyhow::bail!("The selected search model is unavailable.");
+    };
+    Ok(Some(WebSearchModel {
+        model: crate::budgets::wrap(attached_model(&instance)?),
+        output,
+        reasoning,
+    }))
 }
 
 pub(crate) fn definition(
@@ -79,22 +295,29 @@ async fn resolve(
         return Ok(fallback);
     };
     let client = match crate::guidance::admitted_transport(auth, &ctx.session.id)? {
-        Some(client) => client,
+        Some(client) => client.with_turn(ctx.turn.as_ref().map(|t| t.id.clone())),
         // A resumed step need not replay turn admission. Revalidate the authored
         // root through Studio instead of depending on a process-local cache.
-        None => crate::capabilities::admit_root_client(auth, &ctx.session.id).await?,
+        None => {
+            crate::capabilities::admit_root_client(
+                auth,
+                &ctx.session.id,
+                ctx.turn.as_ref().map(|t| t.id.as_str()),
+            )
+            .await?
+        }
     };
     let role = role(crate::minion::thread_minion());
-    let response: Response = serde_json::from_value(
-        client
-            .execute("model.selection", json!({"role":role,"model":packaged}))
-            .await?,
-    )?;
+    let response: Response =
+        serde_json::from_value(fetch_model_selection(&client, role, &packaged, true).await?)?;
     let Some(selection) = response.selection else {
-        return Ok(with_advertised_window(
-            fallback,
-            response.context_window_tokens,
-        ));
+        let mut chosen = with_packaged_selection(fallback, &response);
+        crate::model_broker::select_web_search(
+            &mut chosen,
+            packaged["provider"].as_str().unwrap_or(""),
+            response.web_search,
+        );
+        return Ok(chosen);
     };
     anyhow::ensure!(
         matches!(
@@ -135,6 +358,7 @@ async fn resolve(
     if let Some(tokens) = selection_output_tokens(selection.max_output_tokens) {
         crate::model_broker::ask_for_output(&mut chosen, tokens);
     }
+    crate::model_broker::select_web_search(&mut chosen, &selection.provider, response.web_search);
     Ok(chosen)
 }
 
@@ -176,7 +400,7 @@ fn compatible_selection(
         model_id: selection.model_id.clone(),
         base_url: Some(base_url.into()),
         api_key_env: Some("OPENAI_API_KEY".into()),
-        api: Some(ModelApi::ChatCompletions),
+        api: Some(compatible_api(selection)?),
         provider_options: None,
     });
     let mut chosen = selected(model, window, fallback);
@@ -185,6 +409,40 @@ fn compatible_selection(
         crate::model_broker::ask_for_output(&mut chosen, tokens);
     }
     Ok(chosen)
+}
+
+fn compatible_api(selection: &Selection) -> anyhow::Result<ModelApi> {
+    match selection.transport.as_deref().unwrap_or("chat") {
+        "chat" => Ok(ModelApi::ChatCompletions),
+        "responses" => Ok(ModelApi::Responses),
+        _ => anyhow::bail!(
+            "The selected endpoint uses an unsupported API. Reconnect it in Settings."
+        ),
+    }
+}
+
+/// A host-only descriptor distinguishes customer Responses calls from fixed OpenAI.
+/// The broker still reserves the canonical wire provider, with an explicit capability.
+struct EndpointResponses(SharedModel);
+impl adam::model::LanguageModel for EndpointResponses {
+    fn provider(&self) -> &str {
+        "openai-compatible.responses"
+    }
+    fn model_id(&self) -> &str {
+        self.0.model_id()
+    }
+    fn stream(
+        &self,
+        request: adam::model::ModelRequest,
+    ) -> adam::BoxFuture<'_, ModelResult<adam::model::ModelStream>> {
+        self.0.stream(request)
+    }
+    fn verified_terminal_usage(
+        &self,
+        part: &adam::model::ModelStreamPart,
+    ) -> Option<adam::model::ModelUsage> {
+        self.0.verified_terminal_usage(part)
+    }
 }
 
 /// The model a built-in coding session calls on the Delivery route
@@ -213,7 +471,7 @@ pub(crate) fn coding_model(selection: &serde_json::Value) -> anyhow::Result<Shar
         "anthropic" => ("anthropic", ModelApi::Messages, None),
         _ => (
             "openai",
-            ModelApi::ChatCompletions,
+            compatible_api(&selection)?,
             Some(
                 selection
                     .base_url
@@ -309,6 +567,19 @@ fn with_advertised_window(fallback: ModelSelection, advertised: Option<u64>) -> 
     }
 }
 
+/// Applies Studio's advertised window, reasoning level, and output allowance for a packaged
+/// model when no Settings model choice applies.
+fn with_packaged_selection(fallback: ModelSelection, response: &Response) -> ModelSelection {
+    let mut chosen = with_advertised_window(fallback, response.context_window_tokens);
+    if let Some(reasoning) = selection_reasoning(response.reasoning_effort.as_deref()) {
+        chosen.reasoning = Some(reasoning);
+    }
+    if let Some(tokens) = selection_output_tokens(response.max_output_tokens) {
+        crate::model_broker::ask_for_output(&mut chosen, tokens);
+    }
+    chosen
+}
+
 /// Resolve only exact attached provider descriptors, never arbitrary endpoints or saved logins.
 // Preserve the upstream structured ModelError at the provider boundary.
 #[allow(clippy::result_large_err)]
@@ -322,13 +593,16 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
         return codex::attached_model(instance);
     }
     let compatible = instance.provider == "openai"
-        && instance.api == Some(ModelApi::ChatCompletions)
+        && matches!(
+            instance.api,
+            Some(ModelApi::ChatCompletions | ModelApi::Responses)
+        )
         && instance
             .base_url
             .as_deref()
             .is_some_and(compatible_base_url);
     let (key, api) = match instance.provider.as_str() {
-        "openai" if compatible => ("OPENAI_API_KEY", ModelApi::ChatCompletions),
+        "openai" if compatible => ("OPENAI_API_KEY", instance.api.expect("compatible API")),
         "openrouter" => ("OPENROUTER_API_KEY", ModelApi::ChatCompletions),
         "tuara" => ("TUARA_API_KEY", ModelApi::ChatCompletions),
         "openai" => ("OPENAI_API_KEY", ModelApi::Responses),
@@ -342,11 +616,6 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
     {
         return Err(ModelError::config(
             "Selected provider descriptor does not match its attached transport.",
-        ));
-    }
-    if compatible && crate::model_broker::enabled() {
-        return Err(ModelError::config(
-            "The hosted transport does not support this selected provider.",
         ));
     }
     let auth = if crate::model_broker::enabled() {
@@ -372,6 +641,17 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
                     .with_base_url(base)
                     .with_provider(format!("{}.chat", instance.provider), &instance.provider),
             )
+        }
+        "openai" if compatible && api == ModelApi::Responses => {
+            let model: SharedModel = Arc::new(
+                OpenAiResponsesModel::new(&instance.model_id, auth)
+                    .with_base_url(instance.base_url.as_deref().unwrap_or_default()),
+            );
+            if crate::model_broker::enabled() {
+                Arc::new(EndpointResponses(model))
+            } else {
+                model
+            }
         }
         "openai" if compatible => Arc::new(
             OpenAiChatModel::new(&instance.model_id, auth)
@@ -509,6 +789,26 @@ mod advertised_window_tests {
     }
 
     #[test]
+    fn compatible_responses_keeps_the_selected_transport_and_endpoint() {
+        let mut selection: Selection = serde_json::from_value(json!({
+            "provider":"openai-compatible", "modelId":"customer-model", "transport":"responses",
+            "baseUrl":"https://models.example/v1"
+        }))
+        .unwrap();
+        let chosen = compatible_selection(&selection, &packaged()).unwrap();
+        let StaticModel::Instance(instance) = chosen.model else {
+            panic!("explicit descriptor")
+        };
+        assert_eq!(instance.api, Some(ModelApi::Responses));
+        assert_eq!(
+            instance.base_url.as_deref(),
+            Some("https://models.example/v1")
+        );
+        selection.transport = Some("unknown".into());
+        assert!(compatible_selection(&selection, &packaged()).is_err());
+    }
+
+    #[test]
     fn packaged_model_uses_its_advertised_window() {
         let selection = with_advertised_window(packaged(), Some(1_048_576));
         assert_eq!(selection.model_context_window_tokens, Some(1_048_576));
@@ -558,5 +858,403 @@ mod advertised_window_tests {
         }}))
         .unwrap();
         assert!(selected.selection.unwrap().context_window_tokens.is_none());
+    }
+
+    #[test]
+    fn packaged_selection_applies_reasoning_and_output_tokens_when_present() {
+        let with_reasoning: Response = serde_json::from_value(json!({
+            "selection": null,
+            "contextWindowTokens": 1_048_576,
+            "reasoningEffort": "low",
+            "maxOutputTokens": 12_288
+        }))
+        .unwrap();
+        let chosen = with_packaged_selection(packaged(), &with_reasoning);
+        assert_eq!(chosen.model_context_window_tokens, Some(1_048_576));
+        assert_eq!(chosen.reasoning, Some(adam::Reasoning::Low));
+        assert!(chosen.model_options.is_some());
+
+        // Older Studio omitting reasoning fields keeps the packaged fallback intact.
+        let legacy: Response = serde_json::from_value(json!({
+            "selection": null,
+            "contextWindowTokens": 1_048_576
+        }))
+        .unwrap();
+        let fallback_chosen = with_packaged_selection(packaged(), &legacy);
+        assert_eq!(fallback_chosen.model_context_window_tokens, Some(1_048_576));
+        assert_eq!(fallback_chosen.reasoning, None);
+        assert!(fallback_chosen.model_options.is_none());
+    }
+}
+
+#[cfg(test)]
+mod model_selection_cache_tests {
+    use super::{
+        MODEL_SELECTION_CACHE_TTL, clear_model_selection_cache, evict_turn_model_selection,
+        fetch_model_selection, fetch_model_selection_with_ttl,
+    };
+    use crate::client::{StudioClient, clear_turn_context_cache, evict_turn_context};
+    use serde_json::{Value, json};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+    const OPS_PATH: &str = "/internal/agent/conversations/conversation/operations";
+
+    fn selection_body(model_id: &str) -> Value {
+        json!({
+            "selection": {
+                "provider": "openrouter",
+                "modelId": model_id,
+                "contextWindowTokens": 200_000,
+                "connectionId": "conn-1",
+                "connectionRevision": 1
+            },
+            "webSearch": false
+        })
+    }
+
+    fn context_body(revision: i64) -> Value {
+        json!({
+            "organizationId": "org",
+            "actorId": "actor",
+            "initiatingActorId": "actor",
+            "conversationId": "conversation",
+            "audience": [],
+            "policyRevision": revision,
+            "capabilities": ["memory.recall", "projects.search", "team.progress"]
+        })
+    }
+
+    fn packaged() -> Value {
+        json!({"provider": "openrouter", "modelId": "particle-ai/particle-1"})
+    }
+
+    #[tokio::test]
+    async fn model_selection_coalesces_within_turn_and_isolates_tenant_and_key_fields() {
+        let studio = MockServer::start().await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        clear_model_selection_cache();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        struct Counter(Arc<AtomicUsize>);
+        impl Respond for Counter {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                assert_eq!(body["capability"], "model.selection");
+                let n = self.0.fetch_add(1, Ordering::AcqRel) + 1;
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(20))
+                    .set_body_json(selection_body(&format!("model-{n}")))
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(OPS_PATH))
+            .respond_with(Counter(hits.clone()))
+            .mount(&studio)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/internal/agent/conversations/conversation-2/operations",
+            ))
+            .respond_with(Counter(hits.clone()))
+            .mount(&studio)
+            .await;
+
+        let base = format!("{}/", studio.uri());
+        let pkg = packaged();
+        let client_t1 = StudioClient::for_tests_at(&base).with_turn(Some("turn-1".into()));
+
+        // Concurrent + sequential calls within the same turn coalesce to 1 HTTP hit.
+        let (r1, r2, r3) = tokio::join!(
+            fetch_model_selection(&client_t1, "discovery", &pkg, true),
+            fetch_model_selection(&client_t1, "discovery", &pkg, true),
+            fetch_model_selection(&client_t1, "discovery", &pkg, true),
+        );
+        assert_eq!(r1.unwrap()["selection"]["modelId"], "model-1");
+        assert_eq!(r2.unwrap()["selection"]["modelId"], "model-1");
+        assert_eq!(r3.unwrap()["selection"]["modelId"], "model-1");
+        let r4 = fetch_model_selection(&client_t1, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(r4["selection"]["modelId"], "model-1");
+        assert_eq!(hits.load(Ordering::Acquire), 1);
+
+        // Different role never shares cache entry.
+        let delivery = fetch_model_selection(&client_t1, "delivery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(delivery["selection"]["modelId"], "model-2");
+        assert_eq!(hits.load(Ordering::Acquire), 2);
+
+        // Different packaged_reasoning_capable never shares cache entry.
+        let search_sel = fetch_model_selection(&client_t1, "discovery", &pkg, false)
+            .await
+            .unwrap();
+        assert_eq!(search_sel["selection"]["modelId"], "model-3");
+        assert_eq!(hits.load(Ordering::Acquire), 3);
+
+        // Different turn never shares cache entry.
+        let client_t2 = StudioClient::for_tests_at(&base).with_turn(Some("turn-2".into()));
+        let t2 = fetch_model_selection(&client_t2, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(t2["selection"]["modelId"], "model-4");
+        assert_eq!(hits.load(Ordering::Acquire), 4);
+
+        // Different actor never shares cache entry.
+        let other_actor = client_t1
+            .clone()
+            .with_test_scope("conversation", "actor-2", None);
+        let a2 = fetch_model_selection(&other_actor, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(a2["selection"]["modelId"], "model-5");
+        assert_eq!(hits.load(Ordering::Acquire), 5);
+
+        // Different conversation never shares cache entry.
+        let other_conv = client_t1
+            .clone()
+            .with_test_scope("conversation-2", "actor", None);
+        let c2 = fetch_model_selection(&other_conv, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(c2["selection"]["modelId"], "model-6");
+        assert_eq!(hits.load(Ordering::Acquire), 6);
+
+        // Different external_grant never shares cache entry.
+        let other_grant =
+            client_t1
+                .clone()
+                .with_test_scope("conversation", "actor", Some("grant-1"));
+        let g1 = fetch_model_selection(&other_grant, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(g1["selection"]["modelId"], "model-7");
+        assert_eq!(hits.load(Ordering::Acquire), 7);
+
+        // None/empty turn bypasses cache on every call.
+        let client_no_turn = StudioClient::for_tests_at(&base).with_turn(None);
+        fetch_model_selection(&client_no_turn, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        fetch_model_selection(&client_no_turn, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(hits.load(Ordering::Acquire), 9);
+    }
+
+    #[tokio::test]
+    async fn model_selection_errors_are_never_cached_and_auth_or_conflict_evicts() {
+        let studio = MockServer::start().await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        clear_model_selection_cache();
+        clear_turn_context_cache();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        struct Scripted(Arc<AtomicUsize>);
+        impl Respond for Scripted {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let n = self.0.fetch_add(1, Ordering::AcqRel);
+                if body["capability"] == "context" {
+                    return ResponseTemplate::new(200).set_body_json(context_body(n as i64 + 1));
+                }
+                match n {
+                    // 0 = context initial, 1 = 401, 2 = 403, 3 = 409, 4+ = 200
+                    1 => ResponseTemplate::new(401).set_body_json(json!({"error": "unauthorized"})),
+                    2 => ResponseTemplate::new(403).set_body_json(json!({"error": "forbidden"})),
+                    3 => ResponseTemplate::new(409).set_body_json(json!({"error": "conflict"})),
+                    _ => ResponseTemplate::new(200)
+                        .set_body_json(selection_body(&format!("recovered-{n}"))),
+                }
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(OPS_PATH))
+            .respond_with(Scripted(hits.clone()))
+            .mount(&studio)
+            .await;
+
+        let base = format!("{}/", studio.uri());
+        let pkg = packaged();
+        let client = StudioClient::for_tests_at(&base).with_turn(Some("turn-err".into()));
+
+        // Seed turn context first (hit 0).
+        let ctx1 = client.context_for_turn().await.unwrap();
+        assert_eq!(ctx1.policy_revision, 1);
+
+        // 401, 403, 409 are never cached and evict turn context.
+        assert!(
+            fetch_model_selection(&client, "discovery", &pkg, true)
+                .await
+                .is_err()
+        );
+        assert!(
+            fetch_model_selection(&client, "discovery", &pkg, true)
+                .await
+                .is_err()
+        );
+        assert!(
+            fetch_model_selection(&client, "discovery", &pkg, true)
+                .await
+                .is_err()
+        );
+
+        // Next call succeeds and is cached.
+        let ok = fetch_model_selection(&client, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(ok["selection"]["modelId"], "recovered-4");
+        let cached = fetch_model_selection(&client, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(cached["selection"]["modelId"], "recovered-4");
+        assert_eq!(hits.load(Ordering::Acquire), 5);
+
+        // Context was evicted by the 401/403/409 so it refetches.
+        let ctx2 = client.context_for_turn().await.unwrap();
+        assert_eq!(ctx2.policy_revision, 6);
+        assert_eq!(hits.load(Ordering::Acquire), 6);
+    }
+
+    #[tokio::test]
+    async fn model_selection_ttl_is_30s_and_eviction_is_turn_scoped() {
+        assert_eq!(MODEL_SELECTION_CACHE_TTL, Duration::from_secs(30));
+
+        let studio = MockServer::start().await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        clear_model_selection_cache();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        struct Counter(Arc<AtomicUsize>);
+        impl Respond for Counter {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                let n = self.0.fetch_add(1, Ordering::AcqRel) + 1;
+                ResponseTemplate::new(200).set_body_json(selection_body(&format!("m-{n}")))
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(OPS_PATH))
+            .respond_with(Counter(hits.clone()))
+            .mount(&studio)
+            .await;
+
+        let base = format!("{}/", studio.uri());
+        let pkg = packaged();
+        let t1 = StudioClient::for_tests_at(&base).with_turn(Some("turn-1".into()));
+        let t2 = StudioClient::for_tests_at(&base).with_turn(Some("turn-2".into()));
+
+        let v1 =
+            fetch_model_selection_with_ttl(&t1, "discovery", &pkg, true, Duration::from_millis(25))
+                .await
+                .unwrap();
+        let v2 = fetch_model_selection(&t2, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(v1["selection"]["modelId"], "m-1");
+        assert_eq!(v2["selection"]["modelId"], "m-2");
+        assert_eq!(hits.load(Ordering::Acquire), 2);
+
+        // Evicting turn-1 leaves turn-2 cached.
+        evict_turn_model_selection("session", "turn-1");
+        let v2_again = fetch_model_selection(&t2, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(v2_again["selection"]["modelId"], "m-2");
+        assert_eq!(hits.load(Ordering::Acquire), 2);
+
+        // turn-1 refetches after eviction.
+        let v1_refetched =
+            fetch_model_selection_with_ttl(&t1, "discovery", &pkg, true, Duration::from_millis(25))
+                .await
+                .unwrap();
+        assert_eq!(v1_refetched["selection"]["modelId"], "m-3");
+        assert_eq!(hits.load(Ordering::Acquire), 3);
+
+        // TTL expiry refetches.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let v1_expired =
+            fetch_model_selection_with_ttl(&t1, "discovery", &pkg, true, Duration::from_millis(25))
+                .await
+                .unwrap();
+        assert_eq!(v1_expired["selection"]["modelId"], "m-4");
+        assert_eq!(hits.load(Ordering::Acquire), 4);
+    }
+
+    #[tokio::test]
+    async fn multi_step_turn_coalesces_five_tool_and_five_model_calls_then_evicts() {
+        let studio = MockServer::start().await;
+        let _env =
+            crate::budgets::smoke::StudioEnvironment::start(&format!("{}/", studio.uri())).await;
+        clear_model_selection_cache();
+        clear_turn_context_cache();
+
+        let context_hits = Arc::new(AtomicUsize::new(0));
+        let selection_hits = Arc::new(AtomicUsize::new(0));
+        struct Counter {
+            context: Arc<AtomicUsize>,
+            selection: Arc<AtomicUsize>,
+        }
+        impl Respond for Counter {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                match body["capability"].as_str() {
+                    Some("context") => {
+                        let n = self.context.fetch_add(1, Ordering::AcqRel) + 1;
+                        ResponseTemplate::new(200).set_body_json(context_body(n as i64))
+                    }
+                    Some("model.selection") => {
+                        let n = self.selection.fetch_add(1, Ordering::AcqRel) + 1;
+                        ResponseTemplate::new(200).set_body_json(selection_body(&format!("m-{n}")))
+                    }
+                    other => panic!("unexpected capability: {other:?}"),
+                }
+            }
+        }
+        Mock::given(method("POST"))
+            .and(path(OPS_PATH))
+            .respond_with(Counter {
+                context: context_hits.clone(),
+                selection: selection_hits.clone(),
+            })
+            .mount(&studio)
+            .await;
+
+        let base = format!("{}/", studio.uri());
+        let pkg = packaged();
+        let client = StudioClient::for_tests_at(&base).with_turn(Some("turn-multi".into()));
+
+        // 5 tool calls (context_for_turn) + 5 model steps (fetch_model_selection) -> 1 + 1 HTTP hits.
+        for _ in 0..5 {
+            let ctx = client.context_for_turn().await.unwrap();
+            assert_eq!(ctx.policy_revision, 1);
+            let sel = fetch_model_selection(&client, "discovery", &pkg, true)
+                .await
+                .unwrap();
+            assert_eq!(sel["selection"]["modelId"], "m-1");
+        }
+        assert_eq!(context_hits.load(Ordering::Acquire), 1);
+        assert_eq!(selection_hits.load(Ordering::Acquire), 1);
+
+        // Simulated mutating tool / turn-end eviction forces both to refetch on next call.
+        evict_turn_context("session", "turn-multi");
+        evict_turn_model_selection("session", "turn-multi");
+
+        let ctx_after = client.context_for_turn().await.unwrap();
+        assert_eq!(ctx_after.policy_revision, 2);
+        let sel_after = fetch_model_selection(&client, "discovery", &pkg, true)
+            .await
+            .unwrap();
+        assert_eq!(sel_after["selection"]["modelId"], "m-2");
+        assert_eq!(context_hits.load(Ordering::Acquire), 2);
+        assert_eq!(selection_hits.load(Ordering::Acquire), 2);
     }
 }

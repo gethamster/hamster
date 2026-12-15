@@ -121,13 +121,7 @@ def reconcile(state, issuer, org, project, request, write, check_private, ca_fil
 
 
 def signing_key(state, request, write, check_private):
-    """Use Ed25519 for new installations; never rotate an installed issuer here.
-
-    New installations stay on Ed25519 until every verifier that accepts RSA (Studio,
-    sandbox access, the agent and OpenShell) is released on every track. On 5 December
-    new installations signed with RSA-4096 while the released verifiers accepted only
-    Ed25519, and a fresh Linux install could not start Chief's owner sandbox. Moving
-    new installations to RSA is a separate change once those consumers ship."""
+    """Use RSA-4096 for new installations; preserve explicit installed rotations."""
     prefix = "/zitadel.webkey.v2.WebKeyService/"
     keys = request(prefix + "ListWebKeys", {}, None).get("webKeys", [])
     active = [key for key in keys if key.get("state") == "STATE_ACTIVE"]
@@ -137,14 +131,16 @@ def signing_key(state, request, write, check_private):
         # Existing issuers need an explicit, staged rotation after every client
         # can verify the new algorithm and has refreshed its cached public keys.
         return
-    if any("ed25519" in key for key in active):
+    if any(key.get("rsa", {}).get("bits") in ("RSA_BITS_3072", "RSA_BITS_4096", 2, 3)
+           or key.get("ecdsa", {}).get("curve") in ("ECDSA_CURVE_P384", "ECDSA_CURVE_P512", 2, 3)
+           for key in active):
         return
-    path = state / "ed25519-key.json"
+    path = state / "signing-key.json"
     if path.exists():
         check_private(path)
         record = json.loads(path.read_text())
     else:
-        key = request(prefix + "CreateWebKey", {"ed25519": {}}, None)
+        key = request(prefix + "CreateWebKey", {"rsa": {"bits": "RSA_BITS_4096", "hasher": "RSA_HASHER_SHA256"}}, None)
         record = {"id": key["id"]}
         write(path, json.dumps(record))
     # This issuer has no completed installation and therefore no cached clients.

@@ -93,7 +93,7 @@ export function ConnectAgentPanel({
 
           <div className="flex items-start justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3.5 py-3">
             <p
-              className="min-w-0 flex-1 select-all font-mono text-[13px] leading-relaxed text-foreground break-words"
+              className="min-w-0 flex-1 select-all font-mono text-sm leading-relaxed text-foreground break-words"
               data-testid="connect-prompt-text"
             >
               {prompt}
@@ -140,7 +140,7 @@ export function ConnectAgentPanel({
                 onClick={() => void copySlackCommand()}
                 aria-label={slackCopied ? 'Slack command copied' : `Copy ${slackParts.command}`}
                 title={slackCopied ? 'Copied' : `Copy ${slackParts.command}`}
-                className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 align-baseline font-mono text-[11px] text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2"
+                className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 align-baseline font-mono text-xs text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2"
               >
                 <code>{slackParts.command}</code>
                 {slackCopied ? (

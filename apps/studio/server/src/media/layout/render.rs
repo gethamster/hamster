@@ -79,7 +79,8 @@ fn wanted(entry: &Entry) -> Vec<ItemFile> {
     };
     let preview = match item.kind {
         Kind::Image => item.preview_object.is_some(),
-        Kind::Video | Kind::Html => entry.poster_ready,
+        Kind::Video => entry.poster_ready,
+        Kind::Html => item.preview_object.is_some() || entry.poster_ready,
     };
     let mut files = Vec::with_capacity(2);
     if original {

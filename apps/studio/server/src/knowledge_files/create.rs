@@ -201,7 +201,30 @@ async fn with_topic(
             let content = topics::with_keys(&new.content, &topic.keys)?;
             Ok((File { content, ..new }, Some(topic)))
         }
-        None if author == Author::DeliverySandbox => Ok((new, None)),
+        None if author == Author::DeliverySandbox => {
+            if let Ok(concept) = okf::parse(&new.content) {
+                let (paths, _, commands) = super::lesson_index::extract_triggers(&concept);
+                let mut inferred: Vec<String> = Vec::new();
+                for key in paths
+                    .into_iter()
+                    .filter_map(|p| p.split('/').nth(1).or_else(|| p.split('/').next()).map(str::to_owned))
+                    .chain(commands.into_iter().filter_map(|c| c.split_whitespace().next().map(str::to_owned)))
+                {
+                    if inferred.len() < 3 && !key.is_empty() && !inferred.contains(&key) {
+                        inferred.push(key);
+                    }
+                }
+                if !inferred.is_empty() {
+                    let topic = topics::Topic {
+                        keys: inferred,
+                        from: "triggers",
+                    };
+                    let content = topics::with_keys(&new.content, &topic.keys)?;
+                    return Ok((File { content, ..new }, Some(topic)));
+                }
+            }
+            Ok((new, None))
+        }
         None => Err(topics::missing(
             &okf::parse(&new.content)
                 .map(|c| c.title)

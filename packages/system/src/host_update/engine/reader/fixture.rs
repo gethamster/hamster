@@ -1,7 +1,7 @@
 use super::super::*;
 use crate::host_update::{ReleaseManifest, model};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use p256::{
+use p384::{
     ecdsa::{Signature, SigningKey, signature::Signer},
     pkcs8::{EncodePublicKey, LineEnding},
 };
@@ -175,7 +175,7 @@ impl Fixture {
         let root = temp.path().canonicalize().unwrap();
         let state = root.join("state");
         fs::create_dir(&state).unwrap();
-        let key = SigningKey::from_bytes((&[13u8; 32]).into()).unwrap();
+        let key = SigningKey::from_bytes((&[13u8; 48]).into()).unwrap();
         let pem = key
             .verifying_key()
             .to_public_key_pem(LineEnding::LF)

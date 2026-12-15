@@ -297,10 +297,12 @@ async fn unlink_member(
 /// whoever holds the key forgets their account. If forgetting fails, nothing
 /// stands on it: Studio, which names every binder, no longer has the account.
 async fn forget(state: &AppState, authority: &Authority, member: Uuid) -> AppResult<()> {
+    super::cache::invalidate_member(member);
     tokens::unbind_member(state, member).await?;
     if let Err(error) = authority.unlink(member).await {
         tracing::warn!(%member, %error, "sandbox access still records an unlinked GitHub account");
     }
+    super::cache::invalidate_member(member);
     Ok(())
 }
 
@@ -309,9 +311,11 @@ pub(super) async fn install(
     user: CurrentUser,
     Path(org): Path<Uuid>,
 ) -> AppResult<Response> {
-    Ok(no_store(
-        begin_install(&state, user.user_id, org, false).await?,
-    ))
+    let (mut started, connect_url) = begin_install_inner(&state, user.user_id, org, false).await?;
+    if let Some(fields) = started.as_object_mut() {
+        fields.insert("connectUrl".into(), Value::String(connect_url));
+    }
+    Ok(no_store(started))
 }
 
 /// Starts connecting the GitHub App installations this member can access.
@@ -326,6 +330,15 @@ pub(crate) async fn begin_install(
     org: Uuid,
     device: bool,
 ) -> AppResult<Value> {
+    Ok(begin_install_inner(state, member, org, device).await?.0)
+}
+
+async fn begin_install_inner(
+    state: &AppState,
+    member: Uuid,
+    org: Uuid,
+    device: bool,
+) -> AppResult<(Value, String)> {
     let app = GitHubApp::current().await?;
     state.authz.check(member, org, org, "manage_org").await?;
     let flow = start(state, &app, member, Some(org), None).await?;
@@ -337,7 +350,8 @@ pub(crate) async fn begin_install(
     if device && let Some(code) = super::device::start(state, &app, member, org).await {
         add_code(&mut started, code);
     }
-    Ok(started)
+    let connect_url = app.install_connect_url(&flow);
+    Ok((started, connect_url))
 }
 
 /// Starts linking this member's own GitHub account from their agent: the browser link,
@@ -378,6 +392,7 @@ pub(super) struct Callback {
     state: Option<String>,
     code: Option<String>,
     installation_id: Option<i64>,
+    setup_action: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -398,9 +413,24 @@ impl FlowPurpose {
 
 pub(super) async fn callback(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Result<CurrentUser, AppError>,
     Query(input): Query<Callback>,
 ) -> Response {
+    // An install started without a Studio flow state (e.g. from GitHub's App
+    // page or an agent's installUrl) lands here when the App requests OAuth on
+    // install. Never exchange the code or require a session; send the browser
+    // to the friendly Studio landing without logging a failure or notifying
+    // the member's agent.
+    if input.state.is_none()
+        && (input.installation_id.is_some() || input.setup_action.is_some())
+    {
+        return error_redirect("finish-in-studio", "&githubScope=organization");
+    }
+    let user = match user {
+        Ok(user) => user,
+        Err(error) => return error.into_response(),
+    };
+    let requested = input.setup_action.as_deref() == Some("request");
     // Return to the settings page that started the flow: an organization's
     // installations, or the member's own account link.
     let purpose = match input.state.as_deref() {
@@ -449,9 +479,13 @@ pub(super) async fn callback(
             recorded = linked;
             format!("/?githubConnected=1{scope}")
         }
-        Ok(Next::Authorize(url)) => url,
+        Ok(Next::Continue(url)) => url,
         Err(error) => {
-            let code = failure_code(&error);
+            let code = if requested && matches!(error, AppError::NotFound) {
+                "requested"
+            } else {
+                failure_code(&error)
+            };
             if code == "failed" {
                 tracing::warn!(%error, "GitHub connection failed");
             }
@@ -478,7 +512,7 @@ pub(super) async fn callback(
         } else {
             failure_cause(detail)
         };
-        let detail = super::device::browser_failed(
+        let _ = super::device::browser_failed(
             &state,
             purpose,
             user.user_id,
@@ -486,9 +520,7 @@ pub(super) async fn callback(
             cause,
         )
         .await;
-        // Browser guidance and notifications share the recovery owner; an unknown
-        // callback's event is factual while the browser retains manual guidance.
-        return (StatusCode::BAD_REQUEST, detail).into_response();
+        return error_redirect(detail, scope);
     } else if !replayed && location.contains("githubConnected=1") && !scope.is_empty() {
         // Only an organization's installations connect GitHub for setup: a member
         // linking their own account connects no installation.
@@ -515,6 +547,12 @@ pub(super) async fn callback(
         });
     }
     Redirect::to(&location).into_response()
+}
+
+/// Redirect the browser (or popup) back to Studio with the failure code so the page closes
+/// the popup and broadcasts the error to the opener instead of leaving a raw 400 page open.
+pub(super) fn error_redirect(code: &str, scope: &str) -> Response {
+    Redirect::to(&format!("/?githubConnectionError={code}{scope}")).into_response()
 }
 
 /// The callback's code for a failed connect, which [`failure_cause`] explains.
@@ -544,6 +582,12 @@ pub(super) fn failure_cause(code: &str) -> &'static str {
         "not-installed" => {
             "This GitHub account has write access to no repository the App is installed on. Install the App on the account or organization that owns the repository, or add the repository to the App's repository list. Then try again."
         }
+        "requested" => {
+            "A GitHub organization owner must approve the install. Then select Reconnect."
+        }
+        "finish-in-studio" => {
+            "The GitHub App is installed. Go back to where you started and continue there."
+        }
         "expired" => "The GitHub code or connect link expired or was already used.",
         "forbidden" => {
             "This GitHub user needs write access to a repository in the installation, and the member must be an admin of this instance."
@@ -570,7 +614,8 @@ async fn just_connected(pool: &sqlx::PgPool, member: Uuid) -> AppResult<bool> {
 enum Next {
     /// Connected; for a member's own link, the account it recorded.
     Done(Option<LinkedAccount>),
-    Authorize(String),
+    /// The next GitHub page in the same popup: authorization, or the App's install page.
+    Continue(String),
 }
 
 async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppResult<Next> {
@@ -579,13 +624,18 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
     // One use, bound to the signed-in member who started it.
     let (org, stored_installation) = take_flow(&state.pool, &flow, user.user_id).await?;
     let installation = input.installation_id.or(stored_installation);
+    // Connect starts with GitHub authorization, which connects every installation the member
+    // reaches. When it reaches none, the same popup continues to GitHub's install page, which
+    // returns here with the new installation. An install callback or a requested install never
+    // continues, so the flow goes to the install page at most once.
+    let may_install = installation.is_none() && input.setup_action.is_none();
     let Some(code) = input.code else {
         // An installation without user authorization: authenticate the member first.
         let Some(org) = org else {
             return Err(AppError::LoginExpired);
         };
         let flow = start(state, &app, user.user_id, Some(org), installation).await?;
-        return Ok(Next::Authorize(
+        return Ok(Next::Continue(
             app.authorize_url(&flow, app.redirect_uri()?),
         ));
     };
@@ -609,8 +659,14 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
             organization,
         )
         .await?;
-    let account = finish_link(state, user.user_id, org, &linked).await?;
-    Ok(Next::Done(Some(account)))
+    match finish_link(state, user.user_id, org, &linked).await {
+        Ok(account) => Ok(Next::Done(Some(account))),
+        Err(AppError::NotFound) if may_install && org.is_some() => {
+            let flow = start(state, &app, user.user_id, org, None).await?;
+            Ok(Next::Continue(app.install_connect_url(&flow)))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The GitHub account a link recorded for a member, and the other account it
@@ -677,6 +733,10 @@ pub(super) async fn finish_link(
     linked: &wire::Linked,
 ) -> AppResult<LinkedAccount> {
     let previous = record_link(&state.pool, member, linked).await?;
+    super::cache::invalidate_member(member);
+    if let Some(org) = org {
+        super::cache::invalidate_org(org);
+    }
     let github_user_id = linked.account.github_user_id as i64;
     let changed = previous
         .as_ref()
@@ -719,8 +779,66 @@ pub(super) async fn finish_link(
             let id = i64::try_from(found.id).map_err(|_| AppError::Forbidden)?;
             record_installation(state, member, org, id, &found.account).await?;
         }
+        super::cache::invalidate_org(org);
     }
     Ok(account)
+}
+
+/// Re-sync a linked member's installations and reach from GitHub using their
+/// stored user token (for example on return from GitHub's installation settings
+/// page, where GitHub does not redirect back to Studio). Updates the member's
+/// stored `reach`, and for an organization admin records any newly reached
+/// installations into `github_installations`. Only the listings of installations
+/// whose reach changed are read again: an installation the member reaches as
+/// before keeps its cached listing, which for a large account is most of the wait.
+/// Answers whether the key holder synced.
+pub(super) async fn sync_member_installations(
+    state: &AppState,
+    app: &GitHubApp,
+    org: Uuid,
+    member: Uuid,
+    record_org_installations: bool,
+) -> AppResult<bool> {
+    let Some(linked) = app.authority.sync(member).await? else {
+        return Ok(false);
+    };
+    let before: Option<sqlx::types::Json<system_github_authority::Reach>> =
+        sqlx::query_scalar("SELECT reach FROM member_github_accounts WHERE user_id=$1")
+            .bind(member)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+    record_link(&state.pool, member, &linked).await?;
+    let changed = changed_reach(before.as_deref(), &linked.reach);
+    super::cache::invalidate_member_installations(member, &changed);
+    if record_org_installations {
+        // A newly recorded installation has no cached listing yet.
+        for found in &linked.installations {
+            if let Ok(id) = i64::try_from(found.id) {
+                record_installation(state, member, org, id, &found.account).await?;
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The installations whose reach differs between `before` and `after`. With no reach
+/// recorded before, every installation in `after` counts as changed.
+pub(crate) fn changed_reach(
+    before: Option<&system_github_authority::Reach>,
+    after: &system_github_authority::Reach,
+) -> Vec<u64> {
+    let Some(before) = before else {
+        return after.keys().copied().collect();
+    };
+    before
+        .keys()
+        .chain(after.keys())
+        .copied()
+        .collect::<std::collections::BTreeSet<u64>>()
+        .into_iter()
+        .filter(|id| before.get(id) != after.get(id))
+        .collect()
 }
 
 /// The member's account and what GitHub listed them reaching; a relink

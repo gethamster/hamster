@@ -32,7 +32,7 @@ SUPABUILD_DEV_SLOT=4 cargo dev login      # the founder's email and password
 ```
 
 Open the tunnel URL and sign in as the founder. Before you start any work, go to
-**Settings → Providers → Claude → Sign in** (on this Mac: the sign-in returns to a
+**Settings → Personal → Inference → Claude → Sign in** (on this Mac: the sign-in returns to a
 `localhost` port). A thread that starts before the subscription is connected cannot code
 until its workspace is suspended and woken.
 
@@ -113,6 +113,8 @@ Each connected client should then report, in this order:
 | `thread.updated completed` | The thread finished, and whether its change is ready to submit for review | Open `studioUrl` to review |
 | `thread.updated available` | The change became ready to submit for review after the thread finished | Open the change's link to review and submit it |
 | `thread.updated held` | The change conflicts with its base branch, or its approved revision no longer applies | Ask the thread to merge the base branch, or open the change's link |
+
+On project-wide `thread.updated` subscriptions, source-change steps (`submitted`, `approved`, `merged`, `held`) are scoped to members with a stake (thread followers, the change's requester, or its named reviewer), with one first `submitted` notice to project approvers for newly raised changes (excluding own raises). When the connection also subscribes to `thread.activity` and receives the matching change entry, duplicate `thread.updated` `merged` and non-reviewer `submitted` copies are dropped so each event wakes once. Single-thread subscriptions keep every step.
 
 Answer once from Grok and once from Dots (on a second thread) to check both clients.
 A question asked of a teammate names the thread and the question, and has no

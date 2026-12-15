@@ -27,6 +27,7 @@ python3 -W error distribution/runtime/test_runtime.py
 python3 scripts/portable-native-release-test.py
 python3 scripts/native_signals_test.py
 python3 scripts/native-local-darwin-build-test.py
+python3 scripts/managed-studio-test.py
 python3 scripts/native-local-darwin-release-test.py
 python3 scripts/track_catalog_test.py
 python3 scripts/package-kubernetes-track-test.py

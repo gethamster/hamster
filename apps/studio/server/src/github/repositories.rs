@@ -1,6 +1,12 @@
 //! Organization GitHub settings: connected installations, the repositories they
 //! grant, and each project's selected repositories.
-use super::{GitHubApp, app::Repository, authority, tokens};
+use super::{
+    GitHubApp,
+    app::Repository,
+    authority,
+    cache::{self, InstallationCacheKey, RepoCacheKey},
+    tokens,
+};
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -9,11 +15,26 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
+use futures::future::join_all;
+use serde::Deserialize;
 use serde_json::{Value, json};
+use system_github_authority::wire;
 use uuid::Uuid;
+
+#[derive(Default, Deserialize)]
+pub(super) struct OverviewQuery {
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+impl OverviewQuery {
+    fn force_refresh(&self) -> bool {
+        matches!(self.refresh.as_deref(), Some("1" | "true" | "yes"))
+    }
+}
 
 pub(crate) async fn installations(
     state: &AppState,
@@ -86,16 +107,12 @@ struct SelectedRow {
     binder_name: Option<String>,
 }
 
-/// Every selected GitHub repository of `org`, or of one project, with why it
-/// waits: from its binder, and from the installation as the key holder answers
-/// now. Never from who asks, whose reach says only what they may choose.
-pub(crate) async fn selected(
+async fn fetch_selected_rows(
     pool: &sqlx::PgPool,
-    app: Option<&GitHubApp>,
     org: Uuid,
     project: Option<Uuid>,
-) -> AppResult<SelectedRepositories> {
-    let rows: Vec<SelectedRow> = sqlx::query_as(concat!(
+) -> AppResult<Vec<SelectedRow>> {
+    Ok(sqlx::query_as(concat!(
         "SELECT p.project_id,",
         authority::binder_columns!(),
         ",p.default_branch,COALESCE(p.base_branch,p.default_branch) AS base_branch,u.name AS binder_name FROM project_repositories p ",
@@ -105,17 +122,54 @@ pub(crate) async fn selected(
     .bind(org)
     .bind(project)
     .fetch_all(pool)
-    .await?;
+    .await?)
+}
+
+/// Shared outcome of one `app.authority.links()` call so `selected` and `reachable`
+/// never perform redundant sandbox-access round trips during one overview read.
+enum LinksOutcome {
+    Ok(Option<wire::Links>),
+    Unavailable,
+}
+
+async fn fetch_links(app: &GitHubApp) -> LinksOutcome {
+    match app.authority.links().await {
+        Ok(links) => LinksOutcome::Ok(links),
+        Err(error) => {
+            tracing::warn!(%error, "sandbox access GitHub links unavailable");
+            LinksOutcome::Unavailable
+        }
+    }
+}
+
+async fn resolve_selected(
+    app: Option<&GitHubApp>,
+    rows: Vec<SelectedRow>,
+    shared_links: Option<&LinksOutcome>,
+    force_refresh: bool,
+) -> SelectedRepositories {
     let mut unavailable = false;
     // In access mode sandbox access must also have seen the binder link and a
     // member reach the installation.
     // Only selected repositories need them: none selected is no outage.
-    let links = match app {
-        Some(app) if !rows.is_empty() => app.authority.links().await.unwrap_or_else(|error| {
-            tracing::warn!(%error, "sandbox access GitHub links unavailable");
-            unavailable = true;
-            None
-        }),
+    let owned_links;
+    let links: Option<&wire::Links> = match app {
+        Some(app) if !rows.is_empty() => {
+            let outcome = match shared_links {
+                Some(outcome) => outcome,
+                None => {
+                    owned_links = fetch_links(app).await;
+                    &owned_links
+                }
+            };
+            match outcome {
+                LinksOutcome::Ok(links) => links.as_ref(),
+                LinksOutcome::Unavailable => {
+                    unavailable = true;
+                    None
+                }
+            }
+        }
         _ => None,
     };
     let mut gone = Vec::new();
@@ -124,15 +178,30 @@ pub(crate) async fn selected(
             rows.iter().map(|row| row.binder.installation_id).collect();
         installations.sort_unstable();
         installations.dedup();
-        for installation in installations {
-            if links
-                .as_ref()
-                .is_some_and(|links| !links.installations.contains(&(installation as u64)))
-            {
-                continue;
-            }
-            match app.authority.installation(installation as u64).await {
-                Ok(_) => {}
+        let (app_api, app_slug) = app.cache_scope();
+        let checks = installations
+            .into_iter()
+            .filter(|installation| {
+                !links
+                    .is_some_and(|links| !links.installations.contains(&(*installation as u64)))
+            })
+            .map(|installation| {
+                let key = InstallationCacheKey {
+                    app_api: app_api.clone(),
+                    app_slug: app_slug.clone(),
+                    installation: installation as u64,
+                };
+                async move {
+                    let result = cache::installation_exists(key, force_refresh, || async {
+                        app.authority.installation(installation as u64).await.map(|_| ())
+                    })
+                    .await;
+                    (installation, result)
+                }
+            });
+        for (installation, result) in join_all(checks).await {
+            match result {
+                Ok(()) => {}
                 Err(AppError::NotFound) => gone.push(installation),
                 Err(error) => {
                     tracing::warn!(%installation, %error, "GitHub installation unavailable");
@@ -157,12 +226,10 @@ pub(crate) async fn selected(
                     BinderWait::MustLink => Waiting::BinderNotLinked,
                 })
             } else if links
-                .as_ref()
                 .is_some_and(|links| !added_by.is_some_and(|member| links.linked(member)))
             {
                 Some(Waiting::BinderMustReconnect)
             } else if links
-                .as_ref()
                 .is_some_and(|links| !links.installations.contains(&(installation as u64)))
             {
                 Some(Waiting::InstallationNotConnected)
@@ -182,10 +249,23 @@ pub(crate) async fn selected(
             }
         })
         .collect();
-    Ok(SelectedRepositories {
+    SelectedRepositories {
         repositories,
         unavailable,
-    })
+    }
+}
+
+/// Every selected GitHub repository of `org`, or of one project, with why it
+/// waits: from its binder, and from the installation as the key holder answers
+/// now. Never from who asks, whose reach says only what they may choose.
+pub(crate) async fn selected(
+    pool: &sqlx::PgPool,
+    app: Option<&GitHubApp>,
+    org: Uuid,
+    project: Option<Uuid>,
+) -> AppResult<SelectedRepositories> {
+    let rows = fetch_selected_rows(pool, org, project).await?;
+    Ok(resolve_selected(app, rows, None, false).await)
 }
 
 /// What a member reaches across the organization's connected installations.
@@ -221,6 +301,104 @@ impl UnreachableAccount {
     }
 }
 
+/// What a member's own GitHub account holds on a repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Reach {
+    None,
+    Read,
+    Write,
+}
+
+/// Map a single-binder `Decided` response to `Reach`.
+///
+/// Uses the additive `levels` field when present (interface level 2), and falls back
+/// to `outcomes` when talking to an older `sandbox-access` that omits `levels`.
+pub(crate) fn reach_from_decided(decided: &system_github_authority::wire::Decided) -> Reach {
+    let Some(outcome) = decided.outcomes.first() else {
+        return Reach::None;
+    };
+    match outcome {
+        system_github_authority::Outcome::Write => Reach::Write,
+        system_github_authority::Outcome::Denied => {
+            match decided.levels.first().and_then(Option::as_deref) {
+                Some("read") => Reach::Read,
+                _ => Reach::None,
+            }
+        }
+        system_github_authority::Outcome::NotCovered
+        | system_github_authority::Outcome::NotLinked => Reach::None,
+    }
+}
+
+/// What `member`'s own linked GitHub account holds on this repository now, as GitHub answers
+/// the key holder for that account's id. Never the recorded snapshot, never the binder's standing.
+pub(crate) async fn member_reach(
+    pool: &sqlx::PgPool,
+    app: &GitHubApp,
+    member: Uuid,
+    repository: &authority::BinderRow,
+) -> AppResult<Reach> {
+    let Some((github_user_id, login)) = crate::github::linked_account(pool, member).await? else {
+        return Ok(Reach::None);
+    };
+    member_reach_for_account(app, member, github_user_id, login, repository).await
+}
+
+/// Live reach check when the caller's linked GitHub account has already been read.
+pub(crate) async fn member_reach_for_account(
+    app: &GitHubApp,
+    member: Uuid,
+    github_user_id: i64,
+    login: String,
+    repository: &authority::BinderRow,
+) -> AppResult<Reach> {
+    let (Ok(installation), Ok(repository_id), Ok(github_user_id)) = (
+        u64::try_from(repository.installation_id),
+        u64::try_from(repository.repository_id),
+        u64::try_from(github_user_id),
+    ) else {
+        return Ok(Reach::None);
+    };
+    let grant = authority::Grant {
+        installation,
+        binders: vec![authority::Binding {
+            repository_id,
+            member,
+            account: super::app::GitHubAccount {
+                github_user_id,
+                login,
+            },
+        }],
+    };
+    let decided = app.authority.check_decided(&grant).await?;
+    Ok(reach_from_decided(&decided))
+}
+
+async fn member_has_reach(pool: &sqlx::PgPool, member: Uuid) -> AppResult<Option<bool>> {
+    Ok(sqlx::query_scalar(
+        "SELECT reach IS NOT NULL FROM member_github_accounts WHERE user_id=$1",
+    )
+    .bind(member)
+    .fetch_optional(pool)
+    .await?)
+}
+
+fn member_authorized_from_links(
+    has_reach: Option<bool>,
+    app: Option<&GitHubApp>,
+    links: Option<&LinksOutcome>,
+    member: Uuid,
+) -> Option<bool> {
+    if has_reach != Some(true) {
+        return Some(false);
+    }
+    match (app, links) {
+        (Some(_), Some(LinksOutcome::Ok(Some(links)))) => Some(links.linked(member)),
+        (Some(_), Some(LinksOutcome::Ok(None))) => Some(true),
+        (Some(_), Some(LinksOutcome::Unavailable)) | (Some(_), None) | (None, _) => None,
+    }
+}
+
 /// Local consent and the key holder's record are separate. An unanswered holder is unknown,
 /// not evidence that the member needs to authorize again.
 pub(crate) async fn member_authorized(
@@ -228,57 +406,77 @@ pub(crate) async fn member_authorized(
     app: Option<&GitHubApp>,
     member: Uuid,
 ) -> AppResult<Option<bool>> {
-    let reached: Option<bool> =
-        sqlx::query_scalar("SELECT reach IS NOT NULL FROM member_github_accounts WHERE user_id=$1")
-            .bind(member)
-            .fetch_optional(pool)
-            .await?;
+    let reached = member_has_reach(pool, member).await?;
     if reached != Some(true) {
         return Ok(Some(false));
     }
     match app {
-        Some(app) => match app.authority.links().await {
-            Ok(Some(links)) => Ok(Some(links.linked(member))),
-            Ok(None) => Ok(Some(true)),
-            Err(error) => {
-                tracing::warn!(%error, "GitHub member authorization unavailable");
-                Ok(None)
-            }
-        },
+        Some(app) => {
+            let outcome = fetch_links(app).await;
+            Ok(member_authorized_from_links(
+                reached,
+                Some(app),
+                Some(&outcome),
+                member,
+            ))
+        }
         None => Ok(None),
     }
 }
 
-/// Every repository `member` reaches in `org`'s connected installations. One
-/// failing account does not hide the others. An installation that is no longer
-/// connected has its own recovery, not an apparently complete empty listing.
-pub(crate) async fn reachable(
+async fn resolve_reachable(
     pool: &sqlx::PgPool,
     app: &GitHubApp,
     org: Uuid,
     member: Uuid,
-) -> AppResult<Reachable> {
-    let installations: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT installation_id,account_login FROM github_installations WHERE org_id=$1 ORDER BY account_login",
-    )
-    .bind(org)
-    .fetch_all(pool)
-    .await?;
-    let member_authorized = member_authorized(pool, Some(app), member).await?;
+    installations: &[(i64, String)],
+    has_reach: Option<bool>,
+    shared_links: Option<&LinksOutcome>,
+    force_refresh: bool,
+) -> Reachable {
+    let owned_links;
+    let member_authorized = if has_reach != Some(true) {
+        Some(false)
+    } else {
+        let outcome = match shared_links {
+            Some(outcome) => outcome,
+            None => {
+                owned_links = fetch_links(app).await;
+                &owned_links
+            }
+        };
+        member_authorized_from_links(has_reach, Some(app), Some(outcome), member)
+    };
     let mut reached = Reachable {
         must_link: member_authorized == Some(false),
         member_authorized,
         ..Reachable::default()
     };
-    for (installation, account) in installations {
-        match app
-            .authority
-            .repositories(pool, installation as u64, member)
-            .await
-        {
+    let (app_api, app_slug) = app.cache_scope();
+    let lookups = installations.iter().map(|(installation, account)| {
+        let installation = *installation;
+        let account = account.clone();
+        let key = RepoCacheKey {
+            app_api: app_api.clone(),
+            app_slug: app_slug.clone(),
+            org,
+            installation: installation as u64,
+            member,
+        };
+        async move {
+            let result = cache::repositories(key, force_refresh, || {
+                app.authority.repositories(pool, installation as u64, member)
+            })
+            .await;
+            (installation, account, result)
+        }
+    });
+    for (installation, account, result) in join_all(lookups).await {
+        match result {
             Ok(repositories) => reached.all.extend(
                 repositories
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|repository| (installation, account.clone(), repository)),
             ),
             Err(AppError::MustLinkGitHub) => {
@@ -304,17 +502,52 @@ pub(crate) async fn reachable(
             }
         }
     }
-    Ok(reached)
+    reached
+}
+
+/// Every repository `member` reaches in `org`'s connected installations. One
+/// failing account does not hide the others. An installation that is no longer
+/// connected has its own recovery, not an apparently complete empty listing.
+pub(crate) async fn reachable(
+    pool: &sqlx::PgPool,
+    app: &GitHubApp,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Reachable> {
+    let (installations, has_reach) = tokio::try_join!(
+        async {
+            Ok::<Vec<(i64, String)>, AppError>(
+                sqlx::query_as(
+                    "SELECT installation_id,account_login FROM github_installations WHERE org_id=$1 ORDER BY account_login",
+                )
+                .bind(org)
+                .fetch_all(pool)
+                .await?,
+            )
+        },
+        member_has_reach(pool, member),
+    )?;
+    Ok(resolve_reachable(pool, app, org, member, &installations, has_reach, None, false).await)
 }
 
 pub(super) async fn overview(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(org): Path<Uuid>,
+    Query(query): Query<OverviewQuery>,
 ) -> AppResult<Json<Value>> {
     let configured = GitHubApp::current().await;
     let unusable = super::app::unusable(&configured);
-    overview_with(&state, &user, org, configured.as_deref().ok(), unusable).await
+    overview_scoped(
+        &state,
+        &user,
+        org,
+        None,
+        configured.as_deref().ok(),
+        unusable,
+        query.force_refresh(),
+    )
+    .await
 }
 
 /// `GET .../projects/{project}/github`: what a member who manages this project's
@@ -323,6 +556,7 @@ pub(super) async fn project_overview(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
+    Query(query): Query<OverviewQuery>,
 ) -> AppResult<Json<Value>> {
     let configured = GitHubApp::current().await;
     let unusable = super::app::unusable(&configured);
@@ -333,6 +567,7 @@ pub(super) async fn project_overview(
         Some(project),
         configured.as_deref().ok(),
         unusable,
+        query.force_refresh(),
     )
     .await
 }
@@ -344,7 +579,7 @@ pub(crate) async fn overview_with(
     app: Option<&GitHubApp>,
     unusable: Option<String>,
 ) -> AppResult<Json<Value>> {
-    overview_scoped(state, user, org, None, app, unusable).await
+    overview_scoped(state, user, org, None, app, unusable, false).await
 }
 
 /// The organization overview (`manage_org`), or with `project` that project's
@@ -356,33 +591,123 @@ async fn overview_scoped(
     project: Option<Uuid>,
     app: Option<&GitHubApp>,
     unusable: Option<String>,
+    force_refresh: bool,
 ) -> AppResult<Json<Value>> {
-    let admin = state
-        .authz
-        .permissions(user.user_id, org, org, &["manage_org"])
-        .await?
-        .allows("manage_org");
-    let allowed = match project {
-        None => admin,
-        Some(project) => state
-            .authz
-            .permissions(user.user_id, org, project, &["git_merge"])
-            .await?
-            .allows("git_merge"),
+    let (admin, allowed) = match project {
+        None => {
+            let admin = state
+                .authz
+                .permissions(user.user_id, org, org, &["manage_org"])
+                .await?
+                .allows("manage_org");
+            (admin, admin)
+        }
+        Some(project) => {
+            let (admin_perms, project_perms) = tokio::try_join!(
+                state
+                    .authz
+                    .permissions(user.user_id, org, org, &["manage_org"]),
+                state
+                    .authz
+                    .permissions(user.user_id, org, project, &["git_merge"]),
+            )?;
+            (admin_perms.allows("manage_org"), project_perms.allows("git_merge"))
+        }
     };
     if !allowed {
         return Err(AppError::Forbidden);
     }
-    let connected = installations(state, org).await?;
+    // A forced read syncs what the member reaches first. Once synced, only listings whose
+    // reach changed are read again (the sync drops those); without a sync every one is.
+    let mut force_listings = force_refresh;
+    if force_refresh
+        && let Some(app) = app
+        && member_has_reach(&state.pool, user.user_id).await? == Some(true)
+    {
+        match super::flows::sync_member_installations(state, app, org, user.user_id, admin).await {
+            Ok(synced) => force_listings = !synced,
+            Err(error) => {
+                tracing::warn!(%org, user = %user.user_id, %error, "GitHub installation sync on refresh failed");
+            }
+        }
+    }
+    let (connected, selected_rows, has_reach) = tokio::try_join!(
+        installations(state, org),
+        fetch_selected_rows(&state.pool, org, project),
+        member_has_reach(&state.pool, user.user_id),
+    )?;
+    let shared_links = match app {
+        Some(app) if !selected_rows.is_empty() || has_reach == Some(true) => {
+            Some(fetch_links(app).await)
+        }
+        _ => None,
+    };
+    let connected_accounts: Vec<(i64, String)> = connected
+        .iter()
+        .map(|(id, login, _)| (*id, login.clone()))
+        .collect();
+    let (selected_result, reached, progress, projects, waiting_authorizations) = tokio::join!(
+        resolve_selected(app, selected_rows, shared_links.as_ref(), force_refresh),
+        async {
+            match app {
+                Some(app) => {
+                    resolve_reachable(
+                        &state.pool,
+                        app,
+                        org,
+                        user.user_id,
+                        &connected_accounts,
+                        has_reach,
+                        shared_links.as_ref(),
+                        force_listings,
+                    )
+                    .await
+                }
+                None => Reachable::default(),
+            }
+        },
+        async {
+            let mut progress = json!({});
+            // An admin's steps offer the install while only a personal code waits, as `read source` does.
+            if admin {
+                crate::source::readiness::with_install_progress(
+                    &state.pool,
+                    org,
+                    user.user_id,
+                    &mut progress,
+                )
+                .await?;
+            } else {
+                crate::source::readiness::with_device_progress(
+                    &state.pool,
+                    org,
+                    user.user_id,
+                    &mut progress,
+                )
+                .await?;
+            }
+            Ok::<Value, AppError>(progress)
+        },
+        async {
+            Ok::<Vec<(Uuid, String)>, AppError>(
+                sqlx::query_as(
+                    "SELECT id,name FROM projects WHERE org_id=$1 AND ($2::uuid IS NULL OR id=$2) ORDER BY name",
+                )
+                .bind(org)
+                .bind(project)
+                .fetch_all(&state.pool)
+                .await?,
+            )
+        },
+        crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id, true),
+    );
+    let progress = progress?;
+    let projects = projects?;
+    let waiting_authorizations = waiting_authorizations?;
     let SelectedRepositories {
         repositories: selected,
         mut unavailable,
-    } = selected(&state.pool, app, org, project).await?;
-    // The manager lists only what their own linked account reaches.
-    let reached = match app {
-        Some(app) => reachable(&state.pool, app, org, user.user_id).await?,
-        None => Reachable::default(),
-    };
+    } = selected_result;
     unavailable |= reached.repositories_unavailable();
     let repositories: Vec<Value> = reached
         .all
@@ -392,25 +717,6 @@ async fn overview_scoped(
         })
         .collect();
     let link_to_list = reached.must_link;
-    let mut progress = json!({});
-    // An admin's steps offer the install while only a personal code waits, as `read source` does.
-    if admin {
-        crate::source::readiness::with_install_progress(
-            &state.pool,
-            org,
-            user.user_id,
-            &mut progress,
-        )
-        .await?;
-    } else {
-        crate::source::readiness::with_device_progress(
-            &state.pool,
-            org,
-            user.user_id,
-            &mut progress,
-        )
-        .await?;
-    }
     let selected: Vec<Value> = selected
         .iter()
         .map(|row| {
@@ -438,14 +744,6 @@ async fn overview_scoped(
             })
         })
         .collect();
-    let projects: Vec<(Uuid, String)> =
-        sqlx::query_as(
-            "SELECT id,name FROM projects WHERE org_id=$1 AND ($2::uuid IS NULL OR id=$2) ORDER BY name",
-        )
-        .bind(org)
-        .bind(project)
-            .fetch_all(&state.pool)
-            .await?;
     Ok(Json(json!({
         "configured": app.is_some() && unusable.is_none(),
         "unusable": unusable,
@@ -456,7 +754,7 @@ async fn overview_scoped(
         "repositories": repositories,
         "repositoriesUnavailable": unavailable,
         "linkToListRepositories": link_to_list,
-        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id, true).await?,
+        "githubWaitingAuthorizations": waiting_authorizations,
         "projectRepositories": selected,
     })))
 }
@@ -523,6 +821,7 @@ pub(super) async fn disconnect_in(
     )
     .await?;
     tx.commit().await?;
+    cache::invalidate_installation(installation as u64);
     if !connected {
         let disconnected = match GitHubApp::configured().await {
             Ok(app) => app.authority.disconnect(installation as u64).await,
@@ -532,6 +831,7 @@ pub(super) async fn disconnect_in(
         if let Err(error) = disconnected {
             tracing::warn!(%installation, %error, "sandbox access still has a disconnected installation connected");
         }
+        cache::invalidate_installation(installation as u64);
     }
     for project in projects {
         if let Err(error) = tokens::rotate_project(state, org, project).await {
@@ -600,5 +900,161 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_member_reach_checks_live_github_and_ignores_snapshot() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("github_member_reach", |pool| async move {
+            let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+            let app = GitHubApp::fixture(&api);
+            let repo = authority::BinderRow {
+                installation_id: 7,
+                repository_id: 2,
+                full_name: "acme/two".into(),
+                added_by: None,
+                github_user_id: None,
+                login: None,
+            };
+            let insert_member = |pool: sqlx::PgPool, gid: i64, login: &'static str, snapshot: Value| async move {
+                let id = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                    .bind(id)
+                    .bind(login)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,$3,$4)")
+                    .bind(id)
+                    .bind(gid)
+                    .bind(login)
+                    .bind(snapshot)
+                    .execute(&pool)
+                    .await?;
+                anyhow::Ok(id)
+            };
+            let writer = insert_member(
+                pool.clone(),
+                system_github_authority::fake::user_id("writer") as i64,
+                "writer",
+                json!({}),
+            )
+            .await?;
+            let admin = insert_member(
+                pool.clone(),
+                system_github_authority::fake::user_id("admin") as i64,
+                "admin",
+                json!({}),
+            )
+            .await?;
+            let reader = insert_member(
+                pool.clone(),
+                system_github_authority::fake::user_id("reader") as i64,
+                "reader",
+                json!({"7":[2]}),
+            )
+            .await?;
+            let revoked = insert_member(
+                pool.clone(),
+                system_github_authority::fake::user_id("stranger") as i64,
+                "stranger",
+                json!({"7":[2]}),
+            )
+            .await?;
+            let broken = insert_member(
+                pool.clone(),
+                system_github_authority::fake::user_id("flaky") as i64,
+                "flaky",
+                json!({}),
+            )
+            .await?;
+            let unlinked = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'unlinked')")
+                .bind(unlinked)
+                .execute(&pool)
+                .await?;
+
+            github.answer("writer", "write");
+            github.answer("admin", "admin");
+            github.answer("reader", "read");
+            github.answer("stranger", "none");
+            github.answer("flaky", "500");
+
+            assert_eq!(member_reach(&pool, &app, writer, &repo).await?, Reach::Write);
+            assert_eq!(member_reach(&pool, &app, admin, &repo).await?, Reach::Write);
+            assert_eq!(member_reach(&pool, &app, reader, &repo).await?, Reach::Read);
+            assert_eq!(
+                member_reach(&pool, &app, revoked, &repo).await?,
+                Reach::None,
+                "recorded snapshot must never grant reach when live GitHub answers none"
+            );
+            assert_eq!(
+                member_reach(&pool, &app, unlinked, &repo).await?,
+                Reach::None
+            );
+            assert!(
+                member_reach(&pool, &app, broken, &repo).await.is_err(),
+                "upstream failure must fail closed"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[test]
+    fn reach_from_decided_maps_levels_and_falls_back_for_legacy_wire() {
+        use system_github_authority::{Outcome, wire::Decided};
+
+        let decided = |outcome, level: Option<&str>| Decided {
+            outcomes: vec![outcome],
+            token: None,
+            levels: vec![level.map(ToOwned::to_owned)],
+        };
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Write, Some("admin"))),
+            Reach::Write
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Write, Some("write"))),
+            Reach::Write
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Denied, Some("read"))),
+            Reach::Read
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Denied, Some("none"))),
+            Reach::None
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Denied, None)),
+            Reach::None
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::NotLinked, None)),
+            Reach::None
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::NotCovered, None)),
+            Reach::None
+        );
+        // Defensive: a Denied outcome must never escalate to Write even if a bogus level arrived.
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Denied, Some("write"))),
+            Reach::None
+        );
+
+        // Legacy level-1 response (empty `levels`): falls back to Write vs None.
+        let legacy = |outcome| Decided {
+            outcomes: vec![outcome],
+            token: None,
+            levels: Vec::new(),
+        };
+        assert_eq!(reach_from_decided(&legacy(Outcome::Write)), Reach::Write);
+        assert_eq!(reach_from_decided(&legacy(Outcome::Denied)), Reach::None);
+        assert_eq!(reach_from_decided(&legacy(Outcome::NotLinked)), Reach::None);
+        assert_eq!(
+            reach_from_decided(&legacy(Outcome::NotCovered)),
+            Reach::None
+        );
     }
 }

@@ -16,6 +16,7 @@ pub const TRACE: &str = "signals.trace";
 pub const METRICS: &str = "signals.metrics";
 pub const SERIES: &str = "signals.series";
 pub const ERRORS: &str = "signals.errors";
+pub const ERROR: &str = "signals.error";
 pub const INFERENCE: &str = "signals.inference";
 pub const ISSUES: &str = "signals.issues";
 pub const ISSUE: &str = "signals.issue";
@@ -38,7 +39,7 @@ const CREDENTIAL_FIELDS: [&str; 6] = [
     "last_received_at",
 ];
 
-pub const OPERATIONS: [&str; 16] = [
+pub const OPERATIONS: [&str; 17] = [
     ISSUES,
     CREDENTIALS,
     REVOKE,
@@ -48,6 +49,7 @@ pub const OPERATIONS: [&str; 16] = [
     METRICS,
     SERIES,
     ERRORS,
+    ERROR,
     INFERENCE,
     ISSUE,
     SUGGESTIONS,
@@ -89,11 +91,15 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ("/traces/{trace}", Parity::Mcp(&[TRACE])),
     ("/metrics", Parity::Mcp(&[METRICS])),
     ("/metrics/series", Parity::Mcp(&[SERIES])),
-    ("/errors", Parity::Mcp(&[ERRORS])),
+    ("/errors", Parity::Mcp(&[ERRORS, ERROR])),
     ("/issues/{issue}", Parity::Mcp(&[ISSUE])),
     ("/incidents/{incident}", Parity::Mcp(&[INCIDENT])),
     ("/incidents/{incident}/work", Parity::Mcp(&[INCIDENT])),
     ("/incidents/{incident}/close", Parity::Mcp(&[CLOSE])),
+    (
+        "/github",
+        Parity::Excluded("a project manager enables GitHub intake in Settings under their own identity"),
+    ),
     ("/suggestions", Parity::Mcp(&[SUGGESTIONS])),
     ("/suggestions/{id}/start", Parity::Mcp(&[START])),
     (
@@ -149,8 +155,11 @@ pub(super) async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
+    // No chat-origin guard is needed here: `/mcp` authenticates a member's own OAuth Grant
+    // with no chat origin, whereas Chief and delivery agents call Studio via `ExecutionContext`
+    // (`/internal/agent/conversations/{id}/operations`), which enforces the chat-origin guard.
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
-    if ![SUGGESTIONS, START].contains(&operation) {
+    if ![SUGGESTIONS, START, ERROR, SOURCES].contains(&operation) {
         require_signals(state, grant).await?;
     }
     let id = |name: &str| {
@@ -172,7 +181,16 @@ pub(super) async fn execute(
         Ok::<_, AppError>(json!({ "items": items }))
     };
     match operation {
-        SOURCES => telemetry::sources_for(state, actor, org, project).await,
+        SOURCES => match require_signals(state, grant).await {
+            Ok(()) => {
+                let observed = telemetry::sources_for(state, actor, org, project).await?;
+                let credentials =
+                    telemetry::records(state, actor, org, project, Some("credentials")).await?;
+                Ok(setup_receipt(project, Some((observed, credentials))))
+            }
+            Err(AppError::NotConfigured(_)) => Ok(setup_receipt(project, None)),
+            Err(error) => Err(error),
+        },
         TRACES => browse(Browse::Traces).await,
         TRACE => {
             let trace = args["traceId"].as_str().unwrap_or_default();
@@ -181,6 +199,10 @@ pub(super) async fn execute(
         METRICS => browse(Browse::Metrics).await,
         SERIES => browse(Browse::MetricSeries).await,
         ERRORS => browse(Browse::Errors).await,
+        ERROR => {
+            let error_id = args["errorId"].as_str().unwrap_or_default();
+            crate::failure_records::lookup_for_mcp(state, grant, error_id).await
+        }
         INFERENCE => items("inference").await,
         ISSUES => items("issues").await,
         ISSUE => telemetry::issue(state, actor, org, project, id("issueId")?).await,
@@ -233,6 +255,49 @@ pub(super) async fn execute(
     }
 }
 
+/// The observed fields remain at the top level for existing clients. The configured
+/// sources come from the credential list, whose public projection never includes tokens.
+fn setup_receipt(project: Uuid, configured: Option<(Value, Vec<Value>)>) -> Value {
+    let is_configured = configured.is_some();
+    let (mut result, credentials) =
+        configured.unwrap_or_else(|| (json!({"items": [], "scopes": []}), vec![]));
+    let sources: Vec<Value> = credentials
+        .iter()
+        .map(|record| {
+            let mut source = credential(record);
+            source["state"] = json!(
+                if !record["revoked_at"].is_null() && record["revoked_at"] != "" {
+                    "revoked"
+                } else if !record["last_received_at"].is_null() && record["last_received_at"] != ""
+                {
+                    "sending"
+                } else {
+                    "waiting-first-batch"
+                }
+            );
+            source
+        })
+        .collect();
+    let active = sources.iter().any(|source| source["state"] != "revoked");
+    result["configured"] = json!(is_configured);
+    result["sources"] = json!(sources);
+    result["types"] = json!([
+        {"type":"product-telemetry", "description":"Finds application errors from telemetry.", "needs":"An application credential and telemetry from the application.", "owner":"project"},
+        {"type":"controller-events", "description":"Finds problems in controller events.", "needs":"An operator-configured detection rule and observation grant.", "owner":"operator"},
+        {"type":"clickstack", "description":"Finds problems from configured logs and metrics.", "needs":"An operator-configured source or metric rule.", "owner":"operator"},
+        {"type":"platform-fleet", "description":"Finds problems in platform telemetry.", "needs":"An operator-configured platform source.", "owner":"operator"},
+        {"type":"inference", "description":"Finds inference issues.", "needs":"Model broker telemetry.", "owner":"operator"}
+    ]);
+    result["nextStep"] = if !is_configured {
+        json!({"action":"Connect Signals or ask an installation administrator to connect it.","studioUrl":format!("/#settings/projects/{project}/telemetry")})
+    } else if !active {
+        json!({"action":"Add an application in Settings. Last received confirms its first batch.","studioUrl":format!("/#settings/projects/{project}/telemetry")})
+    } else {
+        json!({"action":"Check Last received to confirm telemetry is arriving.","studioUrl":format!("/#settings/projects/{project}/telemetry")})
+    };
+    result
+}
+
 /// A project with no Signals binding, or an installation with no Signals connection for it,
 /// is not set up: say so as `not_configured`, so the agent tells the person instead of
 /// retrying or following the binding's generic refusal.
@@ -257,7 +322,7 @@ async fn require_signals(state: &AppState, grant: &Grant) -> AppResult<()> {
 
 fn not_set_up() -> AppError {
     AppError::NotConfigured(
-        "Signals is not set up for this project, so it has no telemetry or incidents. An administrator must set up Signals for this project.".into(),
+        "Signals is not set up for this project, so it has no telemetry or incidents. Connect a repository in Settings > Project > Source, or ask an installation administrator to connect Signals.".into(),
     )
 }
 
@@ -272,6 +337,30 @@ fn credential(record: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{ENDPOINT_PARITY, OPERATIONS, Parity, VIEW_PARITY};
+
+    #[test]
+    fn setup_receipt_keeps_observed_sources_and_never_returns_tokens() {
+        let project = uuid::Uuid::nil();
+        let empty = super::setup_receipt(project, None);
+        assert_eq!(empty["configured"], false);
+        assert_eq!(empty["items"], serde_json::json!([]));
+        let receipt = super::setup_receipt(
+            project,
+            Some((
+                serde_json::json!({"items":[{"scope":"product","environment":"production"}],"scopes":["product"]}),
+                vec![
+                    serde_json::json!({"id":"one","name":"app","environment":"production","token":"secret"}),
+                    serde_json::json!({"id":"two","last_received_at":"2026-01-01T00:00:00Z"}),
+                    serde_json::json!({"id":"three","revoked_at":"2026-01-01T00:00:00Z"}),
+                ],
+            )),
+        );
+        assert_eq!(receipt["items"][0]["scope"], "product");
+        assert_eq!(receipt["sources"][0]["state"], "waiting-first-batch");
+        assert_eq!(receipt["sources"][1]["state"], "sending");
+        assert_eq!(receipt["sources"][2]["state"], "revoked");
+        assert!(!receipt.to_string().contains("secret"));
+    }
 
     async fn run_in_child(test: &str) -> anyhow::Result<bool> {
         const CHILD: &str = "STUDIO_SIGNALS_PERMISSION_TEST_CHILD";

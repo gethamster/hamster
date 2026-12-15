@@ -24,7 +24,7 @@ fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
 fn embedded_files_are_the_kit_folder() {
     let root = kit_dir();
     let mut found = Vec::new();
-    for part in ["skills", "claude", "codex", "cursor", "antigravity"] {
+    for part in ["skills", "claude", "codex", "cursor", "antigravity", "capy"] {
         walk(&root.join(part), &mut found);
     }
     let mut names: Vec<String> = found
@@ -39,6 +39,7 @@ fn embedded_files_are_the_kit_folder() {
     names.extend(
         [
             "scripts/design.py",
+            "scripts/lesson_triggers.py",
             "scripts/git_credential.py",
             "scripts/hooks.py",
             "scripts/kit.py",
@@ -80,8 +81,9 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
         "abc123",
         Instance::from_mcp_url("http://127.0.0.1:17310/mcp"),
     );
-    // The address never changes the version; the same input builds the same bytes.
+    // The address never changes the version or the bytes: the bundle names no instance.
     assert_eq!(kit.version, other.version);
+    assert_eq!(kit.sha256, other.sha256);
     assert!(kit.version.starts_with("abc123+"), "{}", kit.version);
     assert_eq!(kit.version.len(), "abc123+".len() + 8);
     assert_eq!(Kit::build("abc123", acme).sha256, kit.sha256);
@@ -89,12 +91,11 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
 
     let files = unpack(&kit.bundle);
     assert_eq!(files, kit.files);
-    let instance: Value = serde_json::from_slice(&files["instance.json"]).expect("instance");
-    assert_eq!(
-        instance,
-        json!({"name": "acme", "mcpUrl": "https://acme.tryhamster.dev/mcp", "origin": "https://acme.tryhamster.dev"})
-    );
+    assert!(!files.contains_key("instance.json"));
+    assert!(!files.contains_key("kit.json"));
+    assert!(!files.contains_key("capy/mcp.json"));
     let manifest: Value = serde_json::from_slice(&files["manifest.json"]).expect("manifest");
+    assert!(manifest.get("instance").is_none(), "{manifest}");
     assert_eq!(manifest["version"], kit.version.as_str());
     for (name, data) in &files {
         if name != "manifest.json" {
@@ -113,6 +114,20 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
         files["scripts/hooks.py"]
     );
     assert!(files.contains_key("claude/plugin/skills/hamster-oss/SKILL.md"));
+    assert!(files.contains_key("capy/skills/hamster-oss/SKILL.md"));
+    assert!(!files.contains_key("capy/skills/hamster-oss-coordinator/SKILL.md"));
+    let capy_plugin: Value =
+        serde_json::from_slice(&files["capy/plugin.json"]).expect("capy plugin");
+    assert_eq!(capy_plugin["version"], kit.version.as_str());
+    assert_eq!(
+        capy_plugin["extensions"]["ai.capy"]["hooks"],
+        json!("./hooks.ts")
+    );
+    assert!(
+        capy_plugin["extensions"]["ai.capy"]
+            .get("recipes")
+            .is_none()
+    );
     assert!(files.contains_key("skills/hamster-oss/references/pre-raise-review.md"));
     assert!(files.contains_key("claude/plugin/skills/hamster-oss/references/pre-raise-review.md"));
     let thread_writing =
@@ -140,10 +155,11 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
     );
     assert_eq!(
         served["clients"],
-        json!(["claude-code", "codex", "cursor", "antigravity"])
+        json!(["claude-code", "codex", "cursor", "antigravity", "capy"])
     );
     assert_eq!(served["coordinators"], json!(["grok-bot"]));
     assert!(served["minimumClient"]["claudeCode"].is_string());
+    assert!(served["minimumClient"].get("capy").is_none(), "{served}");
 }
 
 #[test]
@@ -154,7 +170,7 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
     );
     let both = steps::result(&kit, None);
     assert_eq!(both["version"], kit.version.as_str());
-    for client in ["claude-code", "codex", "cursor", "antigravity"] {
+    for client in ["claude-code", "codex", "cursor", "antigravity", "capy"] {
         let one = steps::result(&kit, Some(client));
         assert_eq!(one["steps"], both["steps"][client]);
         for flow in ["install", "update", "uninstall", "doctor"] {
@@ -170,31 +186,55 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         );
         assert!(install.contains(&kit.bundle_url()), "{install}");
         assert!(install.contains("https://acme.tryhamster.dev/mcp"));
-        // The install points Git at the kit's helper for the instance's Git address only.
+        assert!(!install.contains("https://acme.tryhamster.dev/git"));
+        assert!(!one.to_string().contains("Our Git"));
+        assert!(install.contains("Only for provider our_git"));
+        for flow in ["install", "update"] {
+            let steps = one["steps"][flow].as_array().unwrap();
+            let report = steps.iter().find(|s| s["step"] == "Report").unwrap();
+            let text = report["detail"].as_str().unwrap();
+            assert!(text.contains("Omit Git, GitHub"));
+            assert!(!text.contains("where they are hosted"));
+            let check = steps
+                .iter()
+                .position(|s| s["step"] == "Check the install")
+                .unwrap();
+            let access = &steps[check + 1];
+            assert_eq!(access["step"], "Check repository access");
+            assert!(
+                access["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("not_signed_in, expired or revoked")
+            );
+        }
+        assert!(!install.contains("global Git settings"), "{install}");
+        // Only a first install the person did not ask for is confirmed; an update is not.
+        let update = one["steps"]["update"].to_string();
         assert!(
-            install.contains("https://acme.tryhamster.dev/git only"),
-            "{install}"
+            !update.contains("Confirm with the person") && !update.contains("before a yes"),
+            "{update}"
         );
         assert!(one["steps"]["doctor"].to_string().contains("git ls-remote"));
         let guidance = one["guidance"].as_str().expect("guidance");
         assert!(
-            guidance.contains("without asking to confirm again")
-                && guidance
-                    .contains("Never show internal check names, raw JSON fields, or script flags")
+            guidance.contains(
+                "do not ask for permission: run the steps and say afterward what was set up"
+            ) && guidance
+                .contains("Never show internal check names, raw JSON fields, or script flags")
                 && guidance.contains("client_setup.plugin: false")
                 && guidance.contains("translate any remaining action into plain English"),
             "{guidance}"
         );
         assert!(
-            install.contains("do not ask for a second confirmation once they say yes")
+            install.contains("Skip this step when the person asked for setup")
                 && install.contains("Never mention doctor, raw JSON fields"),
             "{install}"
         );
         let doctor = one["steps"]["doctor"].to_string();
         assert!(
             doctor.contains("Never surface internal check names, raw JSON fields, or script flags")
-                && doctor
-                    .contains("translate any remaining setup or Git action into plain English"),
+                && doctor.contains("translate any remaining setup action into plain English"),
             "{doctor}"
         );
     }
@@ -224,6 +264,37 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         !agy_install.contains("antigravity --version"),
         "{agy_install}"
     );
+    let capy = steps::result(&kit, Some("capy"));
+    assert_eq!(
+        capy["steps"]["install"][0]["step"],
+        json!("Confirm with the person")
+    );
+    assert_eq!(
+        capy["steps"]["update"][0]["step"],
+        json!("Download and check the kit")
+    );
+    assert!(
+        !capy["steps"].to_string().contains("capy dock version"),
+        "{capy}"
+    );
+    let capy_install = capy["steps"]["install"].to_string();
+    assert!(
+        capy_install.contains("~/.capy/plugins/hamster-oss"),
+        "{capy_install}"
+    );
+    assert!(
+        capy_install.contains(studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY),
+        "{capy_install}"
+    );
+    assert!(
+        capy_install.contains("install --client capy --url https://acme.tryhamster.dev/mcp"),
+        "{capy_install}"
+    );
+    assert!(capy_install.contains("If the session hook already ran, this step is complete"));
+    assert!(
+        capy_install.contains("Settings → Devices → Plugin hooks"),
+        "{capy_install}"
+    );
     let text = both.to_string();
     // Words a person or agent reads say Hamster OSS, and so does the MCP server's name, as
     // the account MCP's connect steps give it.
@@ -235,7 +306,7 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         ),
         (
             "codex",
-            "codex mcp add hamster-acme --url https://acme.tryhamster.dev/mcp` and then `codex mcp login hamster-acme`",
+            "codex mcp add hamster-acme --url https://acme.tryhamster.dev/mcp`: it starts the sign-in itself",
         ),
         (
             "cursor",
@@ -243,6 +314,10 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         ),
         (
             "antigravity",
+            r#"{\"hamster-acme\": {\"url\": \"https://acme.tryhamster.dev/mcp\"}}"#,
+        ),
+        (
+            "capy",
             r#"{\"hamster-acme\": {\"url\": \"https://acme.tryhamster.dev/mcp\"}}"#,
         ),
     ] {
@@ -345,6 +420,7 @@ fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_compu
         "if reusing an existing routine, ask for its URL and key instead",
         "only for the webhook URL from the routine's sidebar",
         "create updates/tests?key=<key>",
+        "later asks to connect Slack, read ontology/updates",
     ] {
         assert!(
             install.contains(required),
@@ -386,7 +462,10 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
         }),
     };
 
-    let response = crate::router(state)
+    let expected_kit = kit(&state);
+    let app = crate::router(state);
+    let response = app
+        .clone()
         .oneshot(
             Request::get(CONNECT_GUIDE_PATH)
                 .header(header::HOST, "evil.example")
@@ -411,6 +490,18 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
     assert!(body.contains("--scope user"), "{body}");
     assert!(body.contains("hamster-acme"), "{body}");
     assert!(body.contains("https://acme.tryhamster.dev/mcp"), "{body}");
+    assert!(body.contains(&expected_kit.version), "{body}");
+    assert!(body.contains(&expected_kit.bundle_url()), "{body}");
+    assert!(body.contains(&expected_kit.sha256), "{body}");
+    for client_flag in ["claude", "codex", "cursor", "antigravity", "capy"] {
+        assert!(
+            body.contains(&format!(
+                "python3 ~/.hamster-oss/agent-kit/{}/scripts/hooks.py install --client {client_flag} --url https://acme.tryhamster.dev/mcp",
+                expected_kit.version
+            )),
+            "missing install command for {client_flag}: {body}"
+        );
+    }
     assert!(body.contains("Claude, ChatGPT, Grok, Grok Bot"), "{body}");
     assert!(body.contains("agent-kit?client=grok-bot"), "{body}");
     assert!(
@@ -418,11 +509,11 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
         "{body}"
     );
     assert!(
-        body.contains("tell the person clearly to start a new session"),
+        body.contains("ask the new session to finish setting up Hamster"),
         "{body}"
     );
     assert!(
-        body.contains("In Session 2, call `read /` on `hamster-acme`: for coding agents, `read /` automatically checks whether the Hamster agent kit is installed for their local repositories"),
+        body.contains("Do not reinstall the kit or ask for another restart."),
         "{body}"
     );
     // Must use configured public_origin, never forged Host / X-Forwarded-Host headers,
@@ -432,5 +523,15 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
     assert!(!body.to_lowercase().contains("bearer "), "{body}");
     assert!(!body.to_lowercase().contains("supabuild"), "{body}");
     assert!(!body.contains('@'), "{body}");
+
+    // Verify the exact tarball URL printed in /connect.md is served without auth and matches SHA-256.
+    let bundle_path = format!("/agent-kit/{}/agent-kit.tar.gz", expected_kit.version);
+    let bundle_response = app
+        .oneshot(Request::get(&bundle_path).body(Body::empty())?)
+        .await?;
+    assert_eq!(bundle_response.status(), StatusCode::OK);
+    let bundle_bytes = to_bytes(bundle_response.into_body(), 10 * 1024 * 1024).await?;
+    let actual_sha = hex::encode(Sha256::digest(&bundle_bytes));
+    assert_eq!(actual_sha, expected_kit.sha256);
     Ok(())
 }

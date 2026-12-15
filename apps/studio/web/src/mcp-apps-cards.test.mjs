@@ -1,13 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, cancelledCaptureContext, CAPTURE_WORDS, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
-  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
+  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
-  captureStudioUrl, settleChangeOutcome, commentPosted, changeEvidence, mediaFromMeta, memberVideoUrl,
+  changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
+  captureStudioUrl, settleChangeOutcome, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
+  connectCall, connectContext, connectOutcome,
+  messageReplyPath, questionCard, questionAnswerPath, questionAnswerOutcome, incidentCard,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -22,7 +24,43 @@ const KNOWLEDGE = `${ORIGIN}/#knowledge&project=${PROJECT}`;
 const ok = structuredContent => ({ structuredContent, isError: false });
 const summary = (id, title, standing, extra = {}) => ({ id, path: `decisions/${id}.md`, revision: "r1", type: "decision", title, status: standing, standing, appliesTo: [], studioUrl: docUrl(id), ...extra });
 
-test("decisions keep the server's order; a result without a query is open_decisions", () => {
+test("on the old tool list, show_message still draws the message card when its result declares no kind", () => {
+  // The current tool list binds show_message to no view, but ChatGPT and Claude keep a connector's cached list, which
+  // still does. Before its result arrives, or from a host that drops `_meta`, the tool that opened the view picks the card.
+  const result = ok({ messageId: "m1", from: { memberId: "a", name: "Ana" }, to: [{ memberId: "b", name: "Bo", state: "pending", respondedAt: null }], body: "Ship it?", replyTo: null, sentAt: "2026-11-04T00:00:00Z", yourState: "pending", replies: [], untrusted: ["from", "to", "body", "replies"] });
+  assert.equal(cardMeta(result).kind, "");
+  const card = cardModel(cardKind(result, "show_message"), result);
+  assert.equal(card.kind, "message", JSON.stringify(card));
+  assert.equal(card.body, "Ship it?");
+  assert.equal(card.yourState, "pending");
+});
+
+test("a cancelled capture stays cancelled in its card and model context", () => {
+  const result = ok({ invocationId: DOC, status: "cancelled", published: [{ documentId: OTHER, studioUrl: docUrl(OTHER) }] });
+  const card = cardModel("capture", result);
+  assert.equal(card.status, "cancelled");
+  assert.equal(pollStep(result), "settled");
+  assert.match(captureContext(card), /was cancelled/);
+  assert.doesNotMatch(captureContext(card), /waiting to start/);
+  assert.match(captureContext(card), /Those documents are kept/);
+  assert.equal(captureStudioUrl(card), docUrl(OTHER));
+});
+
+test("on the old tool list, capture still draws the capture card, polling and questions included, when its result declares no kind", () => {
+  // The current tool list binds capture to no view, but a host's cached list still does. Before its result arrives, or
+  // from a host that drops `_meta`, the tool that opened the view picks the card, and the card keeps polling and asking.
+  const working = ok({ invocationId: "conv-1", createdAt: "2026-11-04T00:00:00Z", status: "working" });
+  assert.equal(cardMeta(working).kind, "");
+  assert.equal(cardKind(working, "capture"), "capture");
+  assert.equal(cardModel(cardKind(working, "capture"), working).status, "working");
+  assert.equal(pollStep(working), "open");
+  const asking = ok({ invocationId: "conv-1", createdAt: "2026-11-04T00:00:00Z", status: "input_required", inputRequests: { "q-1": { requestId: "q-1", prompt: "Replace it?", options: [{ id: "replace", label: "Replace it" }, { id: "beside", label: "Keep both" }] } } });
+  const card = cardModel(cardKind(asking, "capture"), asking);
+  assert.equal(card.kind, "capture", JSON.stringify(card));
+  assert.deepEqual(card.requests[0].options.map(option => option.label), ["Replace it", "Keep both"]);
+});
+
+test("decisions keep the server's order", () => {
   const card = cardModel("decisions", ok({
     revision: "r1",
     decisions: [summary(DOC, "Ship CSV export", "accepted"), summary(OTHER, "Export uses UTF-8", "proposed"), summary(PROJECT, "Old rule", "historical")],
@@ -30,11 +68,24 @@ test("decisions keep the server's order; a result without a query is open_decisi
     studioUrl: KNOWLEDGE,
   }));
   assert.equal(card.kind, "decisions");
-  assert.equal(card.mode, "open");
   assert.equal(card.total, 42);
   assert.equal(cardModel("decisions", ok({ decisions: [summary(DOC, "A", "accepted")] })).total, 1);
   assert.deepEqual(card.decisions.map(item => item.standing), ["accepted", "proposed", "historical"]);
   assert.equal(card.studioUrl, KNOWLEDGE);
+});
+
+test("a host on the tool list from before find_decisions drew no card still draws its matches as a decisions list", () => {
+  const found = ok({ revision: "r1", query: "checkout", decisions: [summary(DOC, "Retry once", "accepted")], studioUrl: KNOWLEDGE, untrusted: ["decisions"] });
+  const card = cardModel(cardKind(found, "find_decisions"), found);
+  assert.equal(card.kind, "decisions", "not the error card");
+  assert.equal(card.mode, "find");
+  assert.equal(card.query, "checkout");
+  assert.deepEqual(card.decisions.map(item => item.title), ["Retry once"]);
+  const none = ok({ revision: "r1", query: "kubernetes autoscaling", decisions: [], studioUrl: KNOWLEDGE, untrusted: ["decisions"] });
+  const empty = cardModel(cardKind(none, "find_decisions"), none);
+  assert.equal(empty.kind, "decisions", "an empty search is a search, not an empty open");
+  assert.deepEqual([empty.mode, empty.query, empty.decisions.length], ["find", "kubernetes autoscaling", 0]);
+  assert.equal(cardModel("decisions", ok({ decisions: [] })).mode, "open");
 });
 
 test("without toolInfo, the card comes from the result's declared kind, and an empty open is the entrypoint", () => {
@@ -44,7 +95,6 @@ test("without toolInfo, the card comes from the result's declared kind, and an e
   assert.deepEqual(cardMeta(null), { kind: "", title: "" });
   assert.equal(cardModel(cardKind(declared("threads"), ""), declared("threads")).kind, "threads");
   assert.equal(cardKind(declared("threads"), "show_decision"), "threads");
-  assert.equal(cardKind(ok({}), "find_decisions"), "decisions");
   assert.equal(cardKind(ok({}), ""), "");
   assert.equal(cardKind(null, ""), "");
   assert.equal(cardModel("", null).kind, "loading");
@@ -74,14 +124,6 @@ test("a row that isn't a decision names its type", () => {
   assert.deepEqual(card.decisions.map(item => item.typeLabel), ["Intent", "", ""]);
   assert.equal(cardModel("decision", ok({ document: { ...summary(DOC, "Faster checkout", "proposed", { type: "intent" }), content: "" } })).document.typeLabel, "Intent");
   assert.equal(cardModel("decision", ok({ document: { ...summary(DOC, "Retry once", "accepted"), content: "" } })).document.typeLabel, "");
-});
-
-test("find_decisions keeps the server's order and the query", () => {
-  const card = cardModel("decisions", ok({ query: "checkout", decisions: [summary(DOC, "Retry once", "accepted", { snippet: "Retry failed checkouts once.", score: 4 })], studioUrl: KNOWLEDGE }));
-  assert.equal(card.mode, "find");
-  assert.equal(card.query, "checkout");
-  assert.equal(card.decisions[0].snippet, "Retry failed checkouts once.");
-  assert.equal(cardModel("decisions", ok({ query: "pricing tiers", decisions: [] })).query, "pricing tiers");
 });
 
 test("show_decision drops frontmatter and turns links into chips with Studio URLs", () => {
@@ -357,7 +399,6 @@ test("show_thread reads team status, and the threads list", () => {
   assert.equal(thread.actionRequired, true);
   assert.deepEqual(thread.openQuestions.map(item => item.id), ["q1"]);
   assert.equal(thread.latestDelivery?.id, "d2");
-  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention", "Replaced by a newer recovery notice", "Stopped by a member", "Its change was merged, so its work ended"]);
   const sparse = cardModel("thread", ok({ threadId: DOC, title: null, attention: null }));
   assert.equal(sparse.kind, "thread");
   assert.equal(sparse.title, "Untitled thread");
@@ -372,6 +413,8 @@ test("show_thread reads team status, and the threads list", () => {
   const card = cardModel("threads", ok({ threads: [item], studioUrl: KNOWLEDGE }));
   assert.equal(card.kind, "threads");
   assert.deepEqual(card.threads.map(row => [row.title, row.state, row.stage]), [["CSV export", "Working", ""]]);
+  assert.equal(card.total, 1, "an older server's list sends no total: it is every row");
+  assert.equal(cardModel("threads", ok({ threads: [item], total: 499, studioUrl: KNOWLEDGE })).total, 499);
 });
 
 test("a delivered thread links its pull request and open preview, and never draws the result's image blocks", () => {
@@ -446,11 +489,37 @@ test("a video plays from its member link on Studio's origin only, and evidence o
   // The thread's own count wins over what the card was sent.
   const listed = delivered(sub, { media: [{ kind: "image" }, { kind: "image" }, { kind: "video" }, { kind: "image" }] });
   assert.equal(threadMeta(listed), "Delivered · 3 images · 1 video · 1 file +3 \u22121");
-  assert.deepEqual(changeEvidence(media, card.change).map(row => row.map(image => [image.name, image.takenAt])),
-    [[["Sign-in flow", "c".repeat(40)]], [["Before", ""], ["After", ""]]]);
-  assert.deepEqual(changeEvidence(media, null), []);
   assert.equal(memberVideoUrl(link, ORIGIN), link);
   assert.equal(memberVideoUrl(link, ""), "");
+});
+
+test("a picture draws its inline data until its member preview loads, and keeps the data when the link fails", () => {
+  const preview = `${ORIGIN}/m/${DOC}/preview/1790000000/abc_DEF-123`;
+  const media = mediaFromMeta({ "supabuild/media": [
+    { id: "home", kind: "image", caption: "Home page", src: JPEG, preview },
+    { kind: "image", caption: "Elsewhere", src: JPEG, preview: `https://evil.example/m/${DOC}/preview/1790000000/abc` },
+    { kind: "image", caption: "The original", src: JPEG, preview: `${ORIGIN}/m/${DOC}/original/1790000000/abc` },
+    { kind: "video", caption: "Sign-in flow", video: `${ORIGIN}/m/${DOC}/original/1790000000/abc`, src: JPEG, preview },
+    { kind: "video", caption: "No poster", video: `${ORIGIN}/m/${DOC}/original/1790000000/abc`, preview },
+  ] }, ORIGIN);
+  assert.deepEqual(media.images.map(image => image.preview), [preview, "", "", preview, ""]);
+  const [image] = media.images;
+  // Before it loads, and when it never does (expired, access gone, or blocked by the host), the inline data shows.
+  assert.deepEqual(pictureSource(image, null), { src: JPEG });
+  // Loaded, the preview takes the inline image's size: four times as wide, so drawn at 4x.
+  assert.deepEqual(pictureSource(image, { id: "home", url: preview, preview: 1600, inline: 400 }), { srcSet: `${preview} 4x` });
+  // Another item's loaded preview never shows under this one's caption, as when a refreshed card reorders its media.
+  assert.deepEqual(pictureSource(image, { id: "other", url: preview, preview: 1600, inline: 400 }), { src: JPEG });
+  // A preview loads once per item: a polling card's next read hands out a new link, and the loaded preview stays.
+  const loaded = { id: "home", url: preview, preview: 1600, inline: 400 };
+  const relinked = { ...image, preview: `${ORIGIN}/m/${DOC}/preview/1790000060/xyz_789` };
+  assert.equal(previewToLoad(image, null), preview);
+  assert.equal(previewToLoad(relinked, loaded), "");
+  assert.deepEqual(pictureSource(relinked, loaded), { srcSet: `${preview} 4x` });
+  assert.equal(previewToLoad(relinked, { ...loaded, id: "other" }), relinked.preview);
+  // A host without links gets exactly the inline data.
+  assert.deepEqual(pictureSource(mediaFromMeta({ "supabuild/media": [{ kind: "image", caption: "Home page", src: JPEG }] }, ORIGIN).images[0], null),
+    { src: JPEG });
 });
 
 test("each change state offers its next step and the preview, never two primaries and never a button the person can't use", () => {
@@ -471,11 +540,6 @@ test("each change state offers its next step and the preview, never two primarie
   assert.deepEqual(changeStep(delivered(change("held")).change), { act: "", note: "This change needs attention in Hamster." });
   assert.equal(threadMeta(delivered(change("approved"))), "Delivered · 3 images · Merging into main");
   assert.equal(threadMeta(delivered(change("merged"))), "Delivered · 3 images · Merged into main");
-  // Progress written before the merge is the thread's last; a stop's already says why it ended, and unmerged work's is current.
-  const ended = (progressBeforeMerge, stage = "Merged") => delivered(change("merged"), { attention: { state: "Done", stage, progressBeforeMerge }, progress: "PR is open and unmerged." });
-  assert.equal(threadProgress(ended(true)), "Last progress: PR is open and unmerged.");
-  assert.equal(threadProgress(ended(false)), "PR is open and unmerged.");
-  assert.equal(threadProgress(ended(undefined, "Execution complete")), "PR is open and unmerged.");
   for (const state of ["available", "pending", "approved", "merged", "held"]) {
     const actions = threadActionPlan(delivered(change(state)));
     assert.ok(actions.length <= 2 && actions.filter(action => action.primary).length === 1, state);
@@ -512,9 +576,9 @@ test("without a change, a thread still at work offers Studio first, then its pul
 
 test("the change's one-time approval comes only from widget-only data, for the tool it names", () => {
   const withApproval = approval => cardModel("thread", { structuredContent: { threadId: DOC, sourceChange: change("pending"), approval: "model-visible" }, _meta: { "supabuild/approval": approval }, isError: false });
-  assert.deepEqual(withApproval({ approve_change: "card-only", ask_for_changes: "ask-only" }).approvals, { submit: "", approve: "card-only", ask: "ask-only" });
-  assert.deepEqual(withApproval(undefined).approvals, { submit: "", approve: "", ask: "" });
-  assert.deepEqual(delivered(change("available"), {}, {}).approvals, { submit: "", approve: "", ask: "" });
+  assert.deepEqual(withApproval({ approve_change: "card-only", ask_for_changes: "ask-only" }).approvals, { submit: "", approve: "card-only" });
+  assert.deepEqual(withApproval(undefined).approvals, { submit: "", approve: "" });
+  assert.deepEqual(delivered(change("available"), {}, {}).approvals, { submit: "", approve: "" });
 });
 
 test("no approval, no button: a step the card holds no approval for offers the change in Studio instead", () => {
@@ -525,30 +589,30 @@ test("no approval, no button: a step the card holds no approval for offers the c
   assert.equal(changeAct(delivered(change("available"))), "submit");
 });
 
-test("the card's composer: an open thread's agent takes a message, a finished one sends Chief the request, others point to Studio", () => {
-  const at = (state, extra = {}) => threadComposer(delivered(null, { state, ...extra }));
-  for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
-  assert.deepEqual(at("completed"), { mode: "ask", note: "" });
-  assert.deepEqual(at("blocked"), { mode: "closed", note: "This thread is blocked. Open it in Hamster to continue." });
-  assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. To retry it, ask in this chat." });
+test("the thread card holds no message box: it says only why a waiting, blocked, failed or stopped thread takes no message here", () => {
+  const at = (state, extra = {}) => threadNote(delivered(null, { state, ...extra }));
+  for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), "");
+  assert.deepEqual(at("completed"), "");
+  assert.deepEqual(at("blocked"), "This thread is blocked. Open it in Hamster to continue.");
+  assert.deepEqual(at("failed"), "This thread failed. To retry it, ask in this chat.");
   // A member stopped it for good: its delivery agent takes no messages, and it isn't a thread that hasn't started. Studio's
   // own composer still sends a message to Chief (`integrations/delivery.rs` `dispatch_as`), which the card can't.
-  assert.deepEqual(at("stopped"), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." });
-  assert.deepEqual(at("running", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "", note: "To answer a question, reply in this chat." });
+  assert.deepEqual(at("stopped"), "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief.");
+  assert.deepEqual(at("running", { questions: [{ id: "q1", question: "Which?", answer: null }] }), "To answer a question, reply in this chat.");
   // Stopping leaves the question open but Studio no longer asks for its answer (`team_work/attention.rs::derive`)
   // and refuses one (`team_work.rs` team.answer), so the card doesn't invite a reply.
-  assert.deepEqual(at("stopped", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." });
+  assert.deepEqual(at("stopped", { questions: [{ id: "q1", question: "Which?", answer: null }] }), "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief.");
   // Failed work refuses the answer too, until a retry requeues it, so the card points to the retry instead.
-  assert.deepEqual(at("failed", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread failed. To retry it, ask in this chat." });
+  assert.deepEqual(at("failed", { questions: [{ id: "q1", question: "Which?", answer: null }] }), "This thread failed. To retry it, ask in this chat.");
 
 test("a failed thread whose change is merged says so and asks for no retry", () => {
-  const at = (changes, extra = {}) => threadComposer(delivered(changes.length === 1 ? changes[0] : null, { state: "failed", sourceChanges: changes, ...extra }));
-  const merged = { mode: "closed", note: "This change is merged." };
-  const retry = { mode: "closed", note: "This thread failed. To retry it, ask in this chat." };
+  const at = (changes, extra = {}) => threadNote(delivered(changes.length === 1 ? changes[0] : null, { state: "failed", sourceChanges: changes, ...extra }));
+  const merged = "This change is merged.";
+  const retry = "This thread failed. To retry it, ask in this chat.";
   assert.deepEqual(at([change("merged", { mergeSha: "c".repeat(40) })]), merged);
   assert.deepEqual(at([change("merged", { provider: "github", id: "github:1:92" })]), merged);
   // A host that sends only the one change still reads it.
-  assert.deepEqual(threadComposer(delivered(change("merged"), { state: "failed" })), merged);
+  assert.deepEqual(threadNote(delivered(change("merged"), { state: "failed" })), merged);
   // Its open question waits for nobody, as on any failed thread.
   assert.deepEqual(at([change("merged")], { questions: [{ id: "q1", question: "Which?", answer: null }] }), merged);
   for (const state of ["available", "pending", "approved", "held"]) assert.deepEqual(at([change(state)]), retry, state);
@@ -556,16 +620,27 @@ test("a failed thread whose change is merged says so and asks for no retry", () 
   // Two repositories: both changes must be merged.
   assert.deepEqual(at([change("merged"), change("pending", { id: "submission:other" })]), retry);
   assert.deepEqual(at([change("merged"), change("merged", { id: "submission:other" })]), merged);
-  // Only a failed thread: a merged change on other work keeps that work's composer.
-  assert.deepEqual(threadComposer(delivered(change("merged"))), { mode: "ask", note: "" });
+  // Only a failed thread: a merged change on other work says nothing.
+  assert.deepEqual(threadNote(delivered(change("merged"))), "");
   assert.equal(changesMerged(delivered(null)), false);
 });
 });
 
+test("a thread whose changes all merged says Merged once: its rows carry no pill, and a mixed thread keeps every pill", () => {
+  const merged = { stage: "Merged", state: "Done" };
+  const at = (states, attention = merged) => changesSaidMerged(delivered(null, { attention, sourceChanges: states.map((state, index) => change(state, { id: `submission:${index}` })) }));
+  assert.equal(at(["merged", "merged", "merged"]), true);
+  assert.equal(at(["merged", "pending", "merged"]), false);
+  assert.equal(at(["merged", "merged"], { stage: "Execution complete", state: "Done" }), false);
+  // All merged while a question waits: nothing above the rows says Merged, so they keep their pills.
+  assert.equal(at(["merged", "merged"], { stage: "Question for you", state: "Needs you" }), false);
+  assert.equal(at([]), false);
+});
+
 test("a thread stopped by its change's merge says the change merged; one a member stopped keeps the stopped line", () => {
-  const stopped = { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." };
-  const merged = { mode: "closed", note: "This change is merged." };
-  const at = (changes, extra = {}) => threadComposer(delivered(changes.length === 1 ? changes[0] : null, { state: "stopped", sourceChanges: changes, ...extra }));
+  const stopped = "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief.";
+  const merged = "This change is merged.";
+  const at = (changes, extra = {}) => threadNote(delivered(changes.length === 1 ? changes[0] : null, { state: "stopped", sourceChanges: changes, ...extra }));
   assert.deepEqual(at([change("merged", { mergeSha: "c".repeat(40) })]), merged);
   assert.deepEqual(at([change("merged", { provider: "github", id: "github:1:92" })]), merged);
   assert.deepEqual(at([change("merged")], { questions: [{ id: "q1", question: "Which?", answer: null }] }), merged);
@@ -574,6 +649,22 @@ test("a thread stopped by its change's merge says the change merged; one a membe
   assert.deepEqual(at([change("pending")]), stopped);
   assert.deepEqual(at([change("merged"), change("pending", { id: "submission:other" })]), stopped);
   assert.deepEqual(at([]), stopped);
+});
+
+test("a thread's change rows name each change by its title, and its repository only when the changes span more than one", () => {
+  const rows = changes => changeRows(delivered(null, { sourceChanges: changes }).changes).map(row => [row.title, row.subtitle, row.label]);
+  const one = [
+    change("merged", { id: "submission:a", title: "Name each change" }),
+    change("merged", { id: "submission:b", title: "", branch: "fix/rows" }),
+    change("merged", { id: "submission:c", title: "", branch: "" }),
+  ];
+  assert.deepEqual(rows(one), [["Name each change", "", "Merged"], ["fix/rows", "", "Merged"], ["acme/app", "", "Merged"]]);
+  const two = [...one, change("pending", { id: "submission:d", title: "Bound the list", repository: `system-${"a".repeat(32)}/web` })];
+  assert.deepEqual(rows(two), [
+    ["Name each change", "acme/app", "Merged"], ["fix/rows", "acme/app", "Merged"],
+    // Named by its repository already: no second line repeats it.
+    ["acme/app", "", "Merged"], ["Bound the list", "web", "Awaiting approval"],
+  ]);
 });
 
 test("a change action's refusal reads in the thread card's words", () => {
@@ -616,25 +707,6 @@ test("a refused Submit or Approve is done only when the re-read shows the change
   // No usable re-read, or a success: nothing to settle.
   assert.equal(settleChangeOutcome(conflict, null, "approve"), conflict);
   assert.equal(settleChangeOutcome(done, read("merged"), "approve"), done);
-});
-
-test("a refused message that Studio says was posted as a comment is told apart from one that posted nothing", () => {
-  const ask = recovery => decideOutcome({ structuredContent: { error: { code: "forbidden", recovery } }, isError: false }, CHANGE_URL("x"), { chatCantRun: THREAD_WORDS.chatCantRun, refused: THREAD_WORDS.notSent });
-  const server = readFileSync(new URL("../../server/src/system_mcp/mcp_apps.rs", import.meta.url), "utf8");
-  for (const posted of [
-    "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.",
-    "Your message was posted on the thread as your comment. Access was refused after it was posted. Do not send it again.",
-  ]) {
-    assert.ok(server.includes(posted), "Studio still words the refusal this way");
-    assert.equal(commentPosted(ask(posted)), true);
-    assert.equal(ask(posted).message, posted, "the card shows Studio's own sentence");
-  }
-  for (const unposted of ["You need comment access on this thread.", "You need execute access on this thread.", "You do not have access to send this message."]) {
-    assert.ok(server.includes(unposted), "Studio still words the refusal this way");
-    assert.equal(commentPosted(ask(unposted)), false);
-  }
-  assert.equal(commentPosted(decideOutcome({ isError: false, structuredContent: {} }, "", THREAD_WORDS)), false);
-  assert.equal(commentPosted(decideOutcome(hostRefused(), "", THREAD_WORDS)), false);
 });
 
 test("get_guidance explains why each item applies and flags gaps", () => {
@@ -910,7 +982,6 @@ test("an entrypoint open with no toolInfo and no result loads the decisions card
   const loaded = { ...ok({ revision: "r1", total: 1, decisions: [summary(DOC, "Retry once", "accepted")], studioUrl: KNOWLEDGE, untrusted: ["decisions"] }), _meta: { "supabuild/card": { kind: "decisions", title: "Decisions" } } };
   const card = cardModel(cardKind(loaded, ""), loaded);
   assert.equal(card.kind, "decisions");
-  assert.equal(card.mode, "open");
   assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] }, true, false), true);
 });
 
@@ -942,6 +1013,28 @@ test("inline-only hosts keep the compact layout outside ChatGPT", () => {
   assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline"] }, false, true), true);
 });
 
+test("Grok Bot's window.openai shim is no ChatGPT, so its inline-only frames keep the inline layout and title", () => {
+  const shim = { callTool() {}, sendFollowUpMessage() {}, openExternal() {}, requestDisplayMode() {}, setWidgetState() {}, notifyIntrinsicHeight() {}, requestClose() {} };
+  const grokBot = { displayMode: "inline", availableDisplayModes: ["inline"], userAgent: "grok-bot", toolInfo: { id: "call_1", tool: { name: "open_decisions" } } };
+  assert.equal(isChatGPTHost(shim), false);
+  assert.equal(isChatGPTHost(undefined), false);
+  assert.equal(isChatGPTHost({ ...shim, setOpenInAppUrl() {} }), true);
+  assert.equal(isFullLayout(grokBot, false, isChatGPTHost(shim)), false);
+  assert.equal(hostShowsTitle(grokBot, false, isChatGPTHost(shim)), false);
+});
+
+test("ChatGPT's real card frame counts as ChatGPT without setOpenInAppUrl; the Grok Bot shim, nothing and undefined do not", () => {
+  const fn = () => {};
+  const chatgpt = Object.fromEntries(["requestClose", "requestModal", "callTool", "notifyIntrinsicWidth", "openExternal", "requestDisplayMode", "sendFollowUpMessage", "setWidgetState"].map(key => [key, fn]));
+  Object.assign(chatgpt, { displayMode: "inline", maxHeight: 0, maxWidth: 0, theme: "dark", locale: "en-US", userAgent: {}, appPackageName: "", supportsOAuthCompletion: true, supportsSourceCitationLinks: true, hostInfo: {}, isSidebarOpen: false, widget: {}, toolInput: {}, toolOutput: {}, toolResponseMetadata: {}, widgetState: null, subjectId: "", view: {}, safeArea: {}, surfaceBackgroundColor: "" });
+  const grokBot = Object.fromEntries(["callTool", "sendFollowUpMessage", "openExternal", "requestDisplayMode", "setWidgetState", "notifyIntrinsicHeight", "requestClose"].map(key => [key, fn]));
+  Object.assign(grokBot, { toolInput: {}, toolOutput: null, toolResponseMetadata: null, toolCancelled: null, widgetState: null, displayMode: "inline", userAgent: {}, safeArea: {}, theme: "dark", locale: "en-US" });
+  assert.equal(isChatGPTHost(chatgpt), true);
+  assert.equal(isChatGPTHost(grokBot), false);
+  assert.equal(isChatGPTHost({}), false);
+  assert.equal(isChatGPTHost(undefined), false);
+});
+
 test("the view titles itself unless ChatGPT's side panel already does", () => {
   const modes = ["inline", "fullscreen"];
   assert.equal(hostShowsTitle({ displayMode: "fullscreen", availableDisplayModes: modes }, false, true), true);
@@ -956,4 +1049,168 @@ test("elapsed time reads as seconds, then minutes", () => {
   assert.equal(elapsed(start, Date.parse(start) + 45_000), "45s");
   assert.equal(elapsed(start, Date.parse(start) + 185_000), "3m 05s");
   assert.equal(elapsed("", 0), "");
+});
+
+test("only a host that lists its display modes without fullscreen grows a list in place", () => {
+  // What each host sent in ui/initialize (styles and tool info left out).
+  const grokBot = { theme: "dark", displayMode: "inline", availableDisplayModes: ["inline"], locale: "en-US", timeZone: "America/New_York", platform: "desktop", userAgent: "grok-bot" };
+  const chatgpt = { displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"], containerDimensions: { maxWidth: 767 }, locale: "en-US", platform: "web", safeAreaInsets: { bottom: 0, left: 0, right: 0, top: 0 }, theme: "dark", userAgent: "chatgpt" };
+  assert.equal(expandsInPlace(grokBot), true);
+  // Any host that lists fullscreen, as ChatGPT and Claude do, lists no display modes, or sent no context yet keeps the earlier behaviour.
+  for (const host of [chatgpt, { ...chatgpt, displayMode: "fullscreen" }, { availableDisplayModes: ["fullscreen"] }, { ...grokBot, availableDisplayModes: ["inline", "fullscreen"] }, {}, null, { displayMode: "inline" }, { availableDisplayModes: [] }]) {
+    assert.equal(expandsInPlace(host), false, JSON.stringify(host));
+  }
+});
+
+test("source card draws the one connect row show_source was asked about, connected or with Connect", () => {
+  const source = { provider: "github", connected: false, repositories: [], studioUrl: "https://studio.test/#settings/projects/p/source" };
+  const github = cardModel("source", { structuredContent: { ...source, connect: { service: "github", connected: false } } });
+  assert.deepEqual(github.connect, { service: "github", connected: false, title: "Connect GitHub", description: CARD_WORDS.githubLine });
+  const account = cardModel("source", { structuredContent: { ...source, connect: { service: "github-account", connected: true } } });
+  assert.deepEqual(account.connect, { service: "github-account", connected: true, title: "Your GitHub account", description: "" });
+  const claude = cardModel("source", { structuredContent: { ...source, connect: { service: "claude", connected: false } } });
+  assert.equal(claude.connect.title, "Connect Claude");
+  assert.equal(cardModel("source", { structuredContent: { ...source, connect: { service: "gitlab", connected: false } } }).connect, undefined);
+  assert.equal(cardModel("source", { structuredContent: source }).connect, undefined);
+  assert.deepEqual(connectCall("github"), { path: "github/installations?via=card" });
+  assert.deepEqual(connectCall("codex"), { path: "providers/subscription?via=card", body: "codex" });
+});
+
+test("Connect opens the sign-in from the result's widget-only meta and tells the model a subscription's attempt", () => {
+  const started = connectOutcome({
+    structuredContent: { attemptId: "a-1", codeEntry: true, signInGuidance: "Show it with show_source" },
+    _meta: { "supabuild/signIn": { authorizationUrl: "https://claude.ai/oauth/authorize?code=true" } },
+  });
+  assert.equal(started.done, true);
+  assert.equal(started.url, "https://claude.ai/oauth/authorize?code=true");
+  assert.equal(started.next, CARD_WORDS.pasteCode);
+  assert.match(connectContext({ service: "claude", connected: false, title: "Connect Claude", description: "" }, started), /update providers\/subscription\/code\?attempt=a-1/);
+  const github = connectOutcome({ structuredContent: { expiresInMinutes: 15 }, _meta: { "supabuild/signIn": { redirectUrl: "https://studio.test/github/authorize?state=s", installUrl: "https://github.com/apps/x/installations/new" } } });
+  assert.equal(github.url, "https://studio.test/github/authorize?state=s", "with no installation yet, the browser link's callback continues to the install page");
+  assert.equal(github.next, "");
+  assert.doesNotMatch(connectContext({ service: "github", connected: false, title: "Connect GitHub", description: "" }, github), /attempt/);
+  const device = connectOutcome({ structuredContent: {}, _meta: { "supabuild/signIn": { redirectUrl: "https://studio.test/github/authorize?state=s", userCode: "ABCD-1234", verificationUri: "https://github.com/login/device" } } });
+  assert.equal(device.url, "https://github.com/login/device", "a device code needs no Studio session");
+  assert.equal(device.next, CARD_WORDS.enterCode("ABCD-1234"));
+  assert.equal(connectOutcome({ structuredContent: {}, _meta: { "supabuild/signIn": { redirectUrl: "javascript:alert(1)" } } }).done, false);
+  assert.equal(connectOutcome({ structuredContent: { redirectUrl: "https://studio.test/github/link?state=u" } }).url, "https://studio.test/github/link?state=u", "an unpinned host's result keeps its link");
+  const refused = connectOutcome({ isError: true, structuredContent: { error: { code: "forbidden", message: "Only an admin can connect GitHub." } } });
+  assert.equal(refused.done, false);
+  assert.match(refused.message, /^The sign-in didn’t start: /);
+});
+
+test("source card shapes connected repositories, disconnected fallback, safe URL, and drops secrets", () => {
+  const connected = cardModel("source", {
+    structuredContent: {
+      provider: "github",
+      connected: true,
+      ready: true,
+      repositories: [
+        { fullName: "acme/api", baseBranch: "main", private: true, token: "ghs_secret", oauthUrl: "https://github.com/login/oauth?state=1" },
+        { fullName: "acme/web", defaultBranch: "trunk", private: false },
+      ],
+      studioUrl: "https://foundry.tryhamster.dev/#settings/projects/p-1/source",
+      accessToken: "secret-should-not-leak",
+    },
+  });
+  assert.deepEqual(connected, {
+    kind: "source",
+    provider: "github",
+    connected: true,
+    ready: true,
+    statusLabel: "Connected",
+    summary: "",
+    repositories: [
+      { fullName: "acme/api", baseBranch: "main", private: true },
+      { fullName: "acme/web", baseBranch: "trunk", private: false },
+    ],
+    actionLabel: "Open in Hamster",
+    studioUrl: "https://foundry.tryhamster.dev/#settings/projects/p-1/source",
+  });
+  assert.equal(JSON.stringify(connected).includes("secret"), false);
+  assert.equal(JSON.stringify(connected).includes("oauth"), false);
+
+  const disconnected = cardModel("github", {
+    structuredContent: {
+      provider: "github",
+      connected: false,
+      repositories: [],
+      studioUrl: "javascript:alert(1)",
+    },
+  });
+  assert.equal(disconnected.kind, "source");
+  assert.equal(disconnected.statusLabel, "Not connected");
+  assert.equal(disconnected.actionLabel, "Connect GitHub");
+  assert.equal(disconnected.studioUrl, "");
+});
+
+test("non-reply cards hold no text field: only Question and Message offer inline direct reply", () => {
+  const folder = new URL("./mcp-apps/", import.meta.url);
+  const chief = new URL("./chief/cards/", import.meta.url);
+  const ALLOW_INLINE_REPLY = new Set(["cards/Question.tsx", "cards/Message.tsx"]);
+  const sources = ["View.tsx", ...readdirSync(new URL("cards/", folder)).map(name => `cards/${name}`)].filter(name => /\.tsx$/.test(name) && !ALLOW_INLINE_REPLY.has(name));
+  assert.ok(sources.length > 5);
+  const files = [...sources.map(name => new URL(name, folder)), ...readdirSync(chief).filter(name => /\.tsx$/.test(name)).map(name => new URL(name, chief))];
+  for (const file of files) {
+    const source = readFileSync(file, "utf8");
+    assert.doesNotMatch(source, /<(input|textarea|select|Input|Textarea|Select)\b|contentEditable|SubmitField|role="(textbox|searchbox|combobox)"/, file.pathname);
+  }
+  // The full page's timeline draws Studio's own lines, which answer a question in a field only when given `answering`.
+  const timeline = readFileSync(new URL("cards/ThreadTimeline.tsx", folder), "utf8");
+  assert.match(timeline, /<TimelineEventLine /);
+  assert.doesNotMatch(timeline, /answering/);
+});
+
+test("Question card shapes thread prompt, options, and direct MCP answer path", () => {
+  const card = cardModel("question", ok({
+    threadId: DOC,
+    threadTitle: "Frankfurt cutover dry run",
+    threadState: "waiting",
+    project: { name: "System", slug: "system" },
+    questionId: "q-1",
+    question: "Which abort threshold?",
+    answer: null,
+    options: [{ id: "same", label: "Keep 25%" }, { id: "tighter", label: "Tighten to 1%" }],
+    openCount: 1,
+    studioUrl: `${ORIGIN}/threads/${DOC}`,
+  }));
+  assert.equal(card.kind, "question");
+  assert.equal(card.projectName, "System");
+  assert.equal(card.threadTitle, "Frankfurt cutover dry run");
+  assert.equal(card.options.length, 2);
+  assert.equal(
+    questionAnswerPath(card, "op-123"),
+    `threads/${DOC}/questions/q-1?key=mcp-app:answer-op-123`,
+  );
+  assert.deepEqual(questionAnswerOutcome(ok({ ok: true })), { done: true, message: "", retry: false, refresh: false });
+  const refused = questionAnswerOutcome({ isError: true, structuredContent: { error: { code: "conflict", message: "Already answered" } } });
+  assert.equal(refused.done, false);
+  assert.equal(refused.refresh, true);
+  assert.equal(cardKind(null, "show_question"), "question");
+});
+
+test("Incident card shapes severity, status, summary, impact, and linked thread", () => {
+  const card = cardModel("incident", ok({
+    incidentId: OTHER,
+    title: "Checkout 5xx spike",
+    severity: "critical",
+    status: "open",
+    summary: "Error rate exceeded 5%.",
+    impact: "12% of EU checkouts failing.",
+    service: "checkout-api",
+    environment: "production",
+    threadId: DOC,
+    threadUrl: `${ORIGIN}/threads/${DOC}`,
+    studioUrl: `${ORIGIN}/projects/${PROJECT}/incidents/${OTHER}`,
+  }));
+  assert.equal(card.kind, "incident");
+  assert.equal(card.severityLabel, "Critical");
+  assert.equal(card.statusLabel, "Open");
+  assert.equal(card.impact, "12% of EU checkouts failing.");
+  assert.equal(card.threadUrl, `${ORIGIN}/threads/${DOC}`);
+  assert.equal(cardKind(null, "show_incident"), "incident");
+  assert.equal(
+    messageReplyPath({ messageId: "m-1" }, "op-9"),
+    "messages/m-1?key=mcp-app:reply-op-9",
+  );
 });

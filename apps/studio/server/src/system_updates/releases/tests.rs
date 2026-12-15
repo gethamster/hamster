@@ -224,6 +224,99 @@ fn local_snapshot_reports_installed_not_requested_track() {
 }
 
 #[tokio::test]
+async fn upstream_cache_hits_expires_skips_errors_and_coalesces_concurrent_refreshes() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let fail = Arc::new(AtomicBool::new(true));
+    let slow = Arc::new(AtomicBool::new(false));
+    let app = Router::new().route(
+        "/v1/system/releases",
+        get({
+            let hits = Arc::clone(&hits);
+            let fail = Arc::clone(&fail);
+            let slow = Arc::clone(&slow);
+            move || {
+                let hits = Arc::clone(&hits);
+                let fail = Arc::clone(&fail);
+                let slow = Arc::clone(&slow);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    if slow.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                    if fail.load(Ordering::SeqCst) {
+                        return (
+                            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": "upstream down"})),
+                        );
+                    }
+                    (reqwest::StatusCode::OK, Json(overview()))
+                }
+            }
+        }),
+    );
+    let (endpoint, task) = fixture(app).await;
+    let client = Arc::new(
+        Client::from_parts(Some(&endpoint), Some(&token()))
+            .unwrap()
+            .unwrap(),
+    );
+    let cache = Arc::new(UpstreamCache::new(Duration::from_millis(80), 2));
+
+    // 1. Errors are never cached: failing upstream returns Unavailable and does not populate cache.
+    assert!(matches!(
+        cache.read(&client, None).await,
+        Err(AppError::Unavailable(_))
+    ));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // 2. Next call succeeds once upstream recovers, and populates the cache.
+    fail.store(false, Ordering::SeqCst);
+    let first = cache.read(&client, None).await.unwrap();
+    assert!(first.available);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    // 3. Subsequent call within TTL hits the cache without calling upstream.
+    let second = cache.read(&client, None).await.unwrap();
+    assert_eq!(second.observed_at, first.observed_at);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    // 4. After TTL expires, concurrent refreshes coalesce into a single upstream request.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    slow.store(true, Ordering::SeqCst);
+    let mut handles = Vec::new();
+    for _ in 0..5 {
+        let cache = Arc::clone(&cache);
+        let client = Arc::clone(&client);
+        handles.push(tokio::spawn(async move { cache.read(&client, None).await }));
+    }
+    for handle in handles {
+        assert!(handle.await.unwrap().is_ok());
+    }
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        3,
+        "concurrent misses after expiry should coalesce into one upstream fetch"
+    );
+
+    // 5. Bounded capacity evicts oldest entries.
+    let now = Instant::now();
+    let sample = first;
+    cache.insert(("k1".into(), None), sample.clone(), now);
+    cache.insert(("k2".into(), None), sample.clone(), now);
+    cache.insert(("k3".into(), None), sample, now);
+    assert!(cache.get(&("k1".into(), None), now).is_none());
+    assert!(cache.get(&("k2".into(), None), now).is_some());
+    assert!(cache.get(&("k3".into(), None), now).is_some());
+
+    task.abort();
+}
+
+#[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; run alone"]
 async fn postgres_project_admin_cannot_read_system_release_tracks() -> anyhow::Result<()> {
     use std::sync::Arc;

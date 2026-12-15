@@ -100,10 +100,13 @@ pub fn classify_error(error: &crate::error::AppError) -> (&'static str, &'static
         AppError::AgentSessionEnded | AppError::AnswerSessionEnded => ("rejected", "session_ended"),
         AppError::TooMany(_) => ("rejected", "rate_limited"),
         AppError::NotConfigured(_) => ("error", "not_configured"),
+        AppError::KnowledgeReviewUnsupported => ("error", "workspace_agent_outdated"),
         AppError::AgentSessionStarting => ("error", "agent_session_starting"),
         AppError::AgentUnreachable => ("error", "agent_unreachable"),
         AppError::IdentityUnanswered => ("error", "identity_unavailable"),
-        AppError::Unavailable(_) | AppError::WorkspaceStartFailed(_) => ("error", "unavailable"),
+        AppError::Unavailable(_)
+        | AppError::SlackRateLimited { .. }
+        | AppError::WorkspaceStartFailed(_) => ("error", "unavailable"),
         AppError::Database(_) | AppError::Internal(_) => ("error", "internal_error"),
     }
 }

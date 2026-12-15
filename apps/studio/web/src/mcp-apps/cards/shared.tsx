@@ -77,9 +77,12 @@ export function useCardAction(progress: string | ((key: string) => string), done
   return { run, busy, locked, exit, notice };
 }
 
-/** A list's overflow as a text action: every row, fullscreen, when the host offers it. */
-export function showAllAction(): Action | false {
-  return bridge.canExpand() && { label: "Show all", onClick: () => void bridge.expand() };
+/** A list's overflow as a text action: every row in place (`inPlace`), with Show less to fold it back, on a host that
+ * grows lists in place (`expandsInPlace`); elsewhere every row fullscreen when the host can expand, or no action. */
+export function useShowAll(): { inPlace: boolean; action: Action | false } {
+  const [inPlace, setInPlace] = useState(false);
+  if (!bridge.expandsInPlace()) return { inPlace: false, action: bridge.canExpand() && { label: "Show all", onClick: () => void bridge.expand() } };
+  return { inPlace, action: { label: inPlace ? "Show less" : "Show all", onClick: () => setInPlace(!inPlace) } };
 }
 
 /** The host's fullscreen as a compact icon button at the heading's end; nothing when the host has none. */
@@ -159,29 +162,43 @@ export function ErrorState({ card }: { card: ErrorCard }) {
   return <EmptyList role="alert" message={card.hint ? `${card.message} ${card.hint}` : card.message} />;
 }
 
-/** Every card's frame. Inline: a padded card, `ref` its root. Fullscreen: the title and the Studio link on top, one
- * scroll column under it. A host request that failed shows on top of either. */
-export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", ref, children }: { full: boolean; studioUrl?: string; studioLabel?: string; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
+/** The one link from a card to its page in Studio. */
+export function StudioButton({ url, label = "Open in Hamster" }: { url: string; label?: string }) {
+  return <Button variant="outline" className="mcp-apps-secondary" onClick={() => void bridge.open(url)}>{label}</Button>;
+}
+
+/** Every card's frame. Inline: a padded card, `ref` its root. Fullscreen: the title and the Studio link on top, the
+ * page scrolling under it; without `topbar`, a page that heads itself. A host request that failed shows on top of
+ * either. */
+export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", topbar = true, ref, children }: { full: boolean; studioUrl?: string; studioLabel?: string; topbar?: boolean; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
   const { failure } = useSyncExternalStore(bridge.subscribe, bridge.getState);
   const title = bridge.title();
   const notice = failure && <ErrorState card={{ kind: "error", code: "host", message: failure, hint: "" }} />;
   if (!full) return <div ref={ref} className="mcp-apps-card">{notice}{children}</div>;
   return <div className="mcp-apps-full">
-    <header className="mcp-apps-topbar">
+    {topbar && <header className="mcp-apps-topbar">
       {title && <h1 className="mcp-apps-topbar-title" dir="auto">{title}</h1>}
-      {studioUrl && <Button variant="outline" className="mcp-apps-secondary" onClick={() => void bridge.open(studioUrl)}>{studioLabel}</Button>}
-    </header>
+      {studioUrl && <StudioButton url={studioUrl} label={studioLabel} />}
+    </header>}
     {notice}
     {children}
   </div>;
 }
 
-/** Inline lists show three rows, then eight with Show more. `showAll` offers fullscreen instead, when the host has it. */
+/** Under a list the server cut short: how many of its `total` rows the list shows. */
+export function Remainder({ shown, total }: { shown: number; total: number }) {
+  if (total <= shown) return null;
+  return <p className="mcp-apps-muted">Showing {shown} of {total}.</p>;
+}
+
+/** Inline lists show three rows, then eight with Show more. With `showAll` they show three, then every row (`useShowAll`);
+ * where that offers no action, the Studio link carries the rest. */
 export function useRowLimit(count: number, showAll = false) {
   const [more, setMore] = useState(false);
+  const all = useShowAll();
+  if (showAll) return { limit: all.inPlace ? count : INLINE_ROWS, inPlace: all.inPlace, action: count > INLINE_ROWS && all.action };
   const limit = more ? MORE_ROWS : INLINE_ROWS;
-  const action = count > limit && ((showAll && showAllAction()) || (!more && { label: "Show more", onClick: () => setMore(true) }));
-  return { limit, action };
+  return { limit, inPlace: false, action: count > limit && !more && { label: "Show more", onClick: () => setMore(true) } };
 }
 
 /** A loading card's placeholder, shaped like what loads: `lines` bars, or a decision card's title bar, pill, two

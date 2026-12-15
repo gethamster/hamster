@@ -19,7 +19,7 @@ import { SignalMetrics, SignalMetricDetail } from "./SignalMetrics";
 import { SignalTraceDetail, SignalTraces } from "./SignalTraces";
 import { SignalSuggestions, signalMutation } from "./SignalSuggestions";
 import { SignalMore, SignalResults } from "./SignalResults";
-import { SignalActivity, useSignalPages, useSignalRead, useSignalSearch } from "./signals-requests";
+import { SignalActivity, SignalScope, useSignalPages, useSignalRead, useSignalSearch } from "./signals-requests";
 import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, isSignalsHash, signalsRoute, signalWindow, sourceChoices, traceSpanKey, traceWindow } from "./signals.mjs";
 import { effectiveHash, hashUrl, navigate as navigateUrl, signalsUrl, subscribeNavigation } from "./navigation.mjs";
 import type { LegacySignalView, MetricDescriptor, SignalInvestigation, SignalIssue, SignalRecord, SignalSources, SignalSuggestion, SignalTab, SignalView, SignalWindow, TraceSummary } from "./signals-types";
@@ -72,9 +72,13 @@ export function SignalsPage({ orgId, active = true }: { orgId: string; active?: 
     if (project !== route.project) navigateUrl(signalsUrl(tabOf(route.view), "", { project }));
   }, [active, project, route.project, route.view]);
 
-  return <SignalActivity.Provider value={active}><ProjectSignals active={active} key={activeProject} orgId={orgId}
+  const signalScope = useMemo(
+    () => ({ orgId, projectId: activeProject, userId: session.user.id }),
+    [orgId, activeProject, session.user.id],
+  );
+  return <SignalScope.Provider value={signalScope}><SignalActivity.Provider value={active}><ProjectSignals active={active} key={activeProject} orgId={orgId}
     project={activeProject} route={route} configured={!!config?.telemetryConfigured}
-    maintenance={!!config?.maintenanceFeedback} accessible={!!config} /></SignalActivity.Provider>;
+    maintenance={!!config?.maintenanceFeedback} accessible={!!config} /></SignalActivity.Provider></SignalScope.Provider>;
 }
 
 function ProjectSignals({ orgId, project, route, configured, maintenance, accessible, active }: {

@@ -30,7 +30,7 @@ async fn postgres_tonights_two_threads_overlap_on_join_and_both_owners_hear() ->
     result
 }
 
-async fn thread(
+pub(super) async fn thread(
     state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     (org, project, owner): (Uuid, Uuid, Uuid),
@@ -55,7 +55,7 @@ async fn thread(
     Ok(id)
 }
 
-async fn overlap_entries(
+pub(super) async fn overlap_entries(
     pool: &sqlx::PgPool,
     thread: Uuid,
 ) -> anyhow::Result<Vec<(Value, Vec<Uuid>)>> {
@@ -400,9 +400,10 @@ async fn follow_ups(pool: sqlx::PgPool) -> anyhow::Result<()> {
             on_follow_up.is_empty(),
             "nothing on the follow-up: {on_follow_up:?} {joined}"
         );
+        let on_finished = overlap_entries(&pool, finished).await?;
         assert!(
-            overlap_entries(&pool, finished).await?.is_empty(),
-            "nothing on Max's thread"
+            on_finished.is_empty(),
+            "nothing on Max's thread: {on_finished:?} {joined}"
         );
     }
     // On demand, before any thread: the same follow-up reads as related work too.

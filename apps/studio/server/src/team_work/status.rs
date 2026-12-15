@@ -94,7 +94,7 @@ fn detail(wf: &Value) -> Option<String> {
         "coding_subscription" => text("A coding subscription must be connected"),
         "message" => text("Waiting for a message"),
         "failed" => text("The agent session failed; retry it"),
-        "blocked" | "retry" => text("Delivery needs attention"),
+        "blocked" | "retry" | "environment_stopped" => text("Delivery needs attention"),
         "environment" => text("Preparing the delivery environment"),
         _ => None,
     }
@@ -214,6 +214,9 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
     if matches!(key, "done" | "done_no_change")
         && let Some(reason) = facts.more_coming
     {
+        // A list reads on one line here; the thread shows its items and who claimed them.
+        let reason = crate::thread_conversation::remaining::detail(reason)
+            .unwrap_or_else(|| reason.to_owned());
         return status(
             "in_progress",
             Some(format!("More coming: {reason}")),
@@ -304,6 +307,10 @@ struct Stored {
 }
 
 async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
+    load_from_pool(&state.pool, ids).await
+}
+
+async fn load_from_pool(pool: &sqlx::PgPool, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
     let rows = sqlx::query(&format!(
         "SELECT r.id,COALESCE(w.actor_id,r.creator_id) AS starter,GREATEST(r.updated_at,COALESCE(w.updated_at,r.updated_at),COALESCE((SELECT max(e.created_at) FROM thread_activity e WHERE e.thread_id=r.id AND e.kind IN ({})),r.updated_at)) AS last_activity, \
          (w.thread_id IS NOT NULL OR EXISTS(SELECT 1 FROM workspace_messages m WHERE m.thread_id=r.id) OR EXISTS(SELECT 1 FROM workspace_artifacts a WHERE a.thread_id=r.id) OR EXISTS(SELECT 1 FROM workspace_discussions d WHERE d.thread_id=r.id)) AS has_activity, \
@@ -311,7 +318,7 @@ async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
          k.state AS closure_state,k.reason AS closure_reason,k.replaced_by,k.note AS closure_note,k.set_by AS closure_by,k.set_at AS closure_at,\
          CASE WHEN w.state='stopped' THEN w.updated_at END AS stopped_at,\
          CASE WHEN w.state='stopped' THEN (SELECT e.actor_id FROM thread_activity e WHERE e.thread_id=r.id AND e.kind='outcome' AND e.data->>'state'='stopped' ORDER BY e.created_at DESC LIMIT 1) END AS stopped_by,\
-         (EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=r.id AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state'='reopened')) AND j.created_at>GREATEST(w.updated_at,CASE WHEN c.kind='done' THEN c.set_at END,(SELECT max(GREATEST(s.created_at,s.updated_at,s.approved_at,s.rejected_at)) FROM source_submissions s WHERE s.thread_id=r.id AND s.source_branch IS NOT NULL AND s.state IN ('merged','rejected')))) OR {open_work}) AS rejoined,\
+         (EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=r.id AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state'='reopened')) AND j.created_at>GREATEST(w.updated_at,CASE WHEN c.kind='done' THEN c.set_at END,(SELECT max(GREATEST(s.created_at,s.updated_at,s.approved_at,s.rejected_at)) FROM source_submissions s WHERE s.thread_id=r.id AND s.source_branch IS NOT NULL AND s.state IN ('merged','rejected')),(SELECT max(x.merged_at) FROM thread_external_changes x WHERE x.thread_id=r.id))) OR {open_work}) AS rejoined,\
          (SELECT n.sender_id FROM thread_nudges n WHERE n.thread_id=r.id ORDER BY n.created_at DESC LIMIT 1) AS nudge_by,(SELECT max(n.created_at) FROM thread_nudges n WHERE n.thread_id=r.id) AS nudge_at,\
          i.notified_at AS idle_notified_at \
          FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id LEFT JOIN thread_closeouts c ON c.thread_id=r.id LEFT JOIN thread_closures k ON k.thread_id=r.id LEFT JOIN thread_idle_notices i ON i.thread_id=r.id WHERE r.id=ANY($1)",
@@ -320,7 +327,7 @@ async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
         open_work = super::attention::open_work("r.id"),
     ))
     .bind(ids)
-    .fetch_all(&state.pool)
+    .fetch_all(pool)
     .await
     .inspect_err(|error| tracing::warn!(%error, "Thread status facts could not be read"))
     .unwrap_or_default();
@@ -440,6 +447,50 @@ async fn unraised_for(
         return HashMap::new();
     }
     crate::source::changes::unraised(&state.pool, &threads).await
+}
+
+/// Whether a thread's settled status is `done`, derived through the same attention and `derive`
+/// rules as the Threads list and thread detail (without viewer-specific names, titles, or Git
+/// checks, which never change whether `status.key == "done"`).
+pub(crate) async fn is_thread_done(
+    pool: &sqlx::PgPool,
+    thread_id: Uuid,
+    phase: &str,
+    execution: Option<&str>,
+) -> crate::error::AppResult<bool> {
+    let (mut attentions, _) = {
+        let mut conn = pool.acquire().await?;
+        super::attention::projections_in_tx(&mut conn, &[thread_id], Uuid::nil()).await?
+    };
+    let attention = crate::workspace::thread_attention(
+        attentions.remove(&thread_id),
+        phase,
+        execution,
+        true,
+        false,
+    );
+    let Some(stored) = load_from_pool(pool, &[thread_id]).await.remove(&thread_id) else {
+        return Ok(false);
+    };
+    let names = HashMap::new();
+    let titles = HashMap::new();
+    let facts = Facts {
+        viewer: Uuid::nil(),
+        starter: stored.starter,
+        last_activity: stored.last_activity,
+        now: Utc::now(),
+        has_activity: stored.has_activity,
+        names: &names,
+        unraised: None,
+        more_coming: stored.more_coming.as_deref(),
+        nudged: stored.nudged,
+        idle_notified: stored.idle_notified,
+        closure: stored.closure.as_ref(),
+        stopped: stored.stopped,
+        rejoined: stored.rejoined,
+        titles: &titles,
+    };
+    Ok(derive(&attention, &facts)["key"] == "done")
 }
 
 /// One thread's attention, from the detail: adds its `status`.
@@ -764,6 +815,18 @@ mod tests {
         );
         assert_eq!(more["key"], "in_progress");
         assert_eq!(more["detail"], "More coming: the migration lands next");
+        // A list of what is left reads on one line.
+        let list = read_with(
+            done.clone(),
+            Case {
+                more_coming: Some("- Rotate the old keys\n- Remove the fallback"),
+                ..BASE
+            },
+        );
+        assert_eq!(
+            list["detail"],
+            "More coming: Rotate the old keys; Remove the fallback"
+        );
         // Done never holds while something is open: attention decides, a "done" close-out forces nothing.
         let open =
             json!({"key":"needs_you","state":"Needs you","waitingFor":{"kind":"change_review"}});

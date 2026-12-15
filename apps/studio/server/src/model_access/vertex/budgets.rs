@@ -30,35 +30,16 @@ pub(super) async fn policy(
         )
         .await?;
     let connection = selected(&scoped, &mut tx, cfg, context.organization_id).await?;
-    let (budget, input, output, calls, deadline) = {
-        let row = permits::interactive_window(
-            &mut tx,
-            &cfg.admission,
-            context.organization_id,
-            conversation,
-            "FOR SHARE",
-        )
-        .await?;
-        (
-            row.get::<Uuid, _>("id"),
-            row.get::<i64, _>("max_input_bytes"),
-            row.get::<i64, _>("max_output_bytes"),
-            row.get::<i32, _>("max_calls"),
-            row.get::<DateTime<Utc>, _>("deadline"),
-        )
-    };
-    // Admission is charged to the current aggregate window; its end does not bound the
-    // call (see `permits::call_deadline`).
-    permits::aggregate(&mut tx, &cfg.admission, context.organization_id).await?;
-    if deadline <= Utc::now() {
-        return Err(AppError::Forbidden);
-    }
+    let policy = permits::platform_policy(
+        &mut tx,
+        &cfg.admission,
+        context.organization_id,
+        conversation,
+        &connection,
+    )
+    .await?;
     tx.commit().await?;
-    Ok(json!({"kind":"bounded_calls","budgetId":budget,
-        "connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),
-        "maxModelCalls":calls,"maxInputBytes":input.min(cfg.admission.policy.max_input_bytes).min(permits::MAX_CALL_INPUT_BYTES),
-        "maxOutputBytes":output.min(cfg.admission.policy.max_output_bytes),"maxTokens":cfg.admission.policy.max_output_tokens,
-        "deadlineUnixMs":deadline.timestamp_millis()}))
+    Ok(policy)
 }
 
 pub(super) async fn reserve(
@@ -93,7 +74,7 @@ pub(super) async fn reserve(
     if cfg.brokered {
         // Preserve the selected native binding and finite policy, but let the
         // credential-owning broker claim and account for the actual wire request.
-        return permits::reserve_vertex_scoped(state, &cfg.admission, args, Some(resolved)).await;
+        return permits::reserve_platform_scoped(state, &cfg.admission, args, Some(resolved)).await;
     }
     let permit =
         permits::reserve_native_scoped(state, &cfg.admission, args, deadline, Some(resolved))

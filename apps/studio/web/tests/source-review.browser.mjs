@@ -15,7 +15,7 @@ const reply = (route, value, status = 200) => route.fulfill({ status, contentTyp
 const painted = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 const submitted = [], approvals = [], imports = [], rejections = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
-const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
+const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[{name:'Verdict',state:'failed',reportOnly:true,output:'unique failing log tail',verdictId:7,evidenceLinks:['/api/raw#/checks/0/evidence/0'],evidence:[{id:12,observation:{result:'failed',output_tail:'unique failing log tail'}}]}],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
 let change = {...available, id:'submission:stale', state:'pending', headSha:'c'.repeat(40), canReview:false,
   latestChangeId:available.id, blockers:['Source changed since this review was submitted. Review the new revision.']};
 const heldPatch = '@@ -1 +1 @@\n-Native default pronoun\n+Native default pronoun: they';
@@ -65,8 +65,7 @@ await page.route('**/source/our-git/imports', route => {
 try {
   const base=server.resolvedUrls.local[0];
   await page.goto(`${base}tests/source-branches.html#settings/projects/project-1/source`);
-  await page.getByRole('combobox',{name:'Source provider settings',exact:true}).click();
-  await page.getByRole('option',{name:'Built-in Git',exact:true}).click();
+  await page.getByRole('tab',{name:/^Built-in Git/}).click();
   await page.getByText('fixture/repo: main',{exact:true}).waitFor();
   assert.equal(await page.getByRole('heading',{name:'Review and merge',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Submit for review',exact:true}).count(),0);
@@ -79,8 +78,13 @@ try {
   assert.equal(await page.getByRole('button',{name:'Approve and merge',exact:true}).count(),0,'a stale submission cannot be approved');
   await page.getByRole('button',{name:'Review latest revision',exact:true}).click();
   await page.getByRole('button',{name:'Accept',exact:true}).waitFor();
-  assert.equal(await page.getByRole('link',{name:'View thread',exact:true}).getAttribute('href'),'#thread=thread-1','The source thread remains reachable when its title is omitted');
+  assert.match(await page.getByRole('link',{name:'View thread',exact:true}).getAttribute('href'),/#thread=thread-1$/,'The source thread remains reachable when its title is omitted');
   assert.match(page.url(),/change=thread%3Athread-1/);
+  await page.getByRole('button',{name:'Overview',exact:true}).click();
+  assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),1);
+  await page.getByRole('link',{name:'Evidence #12'}).click();
+  assert.equal(await page.locator('#verdict-evidence-7-12').count(),1);
+  if (process.env.VERDICT_SCREENSHOT) await page.screenshot({path:process.env.VERDICT_SCREENSHOT,fullPage:true,animations:'disabled'});
   assert.equal(submitted.length,0,'opening the current diff does not submit a moving branch');
   assert.equal(await page.getByLabel('Commit to review',{exact:true}).count(),0,'normal review requires no copied SHA');
   await page.getByRole('button',{name:'Accept',exact:true}).click();
@@ -115,7 +119,7 @@ try {
   assert.equal(await page.getByRole('button',{name:'Accept',exact:true}).count(),0,'a held change is not accepted until it is current');
   await page.getByRole('button',{name:'Reject',exact:true}).click();
   const confirmation=page.getByRole('region',{name:'Reject Clarify the README',exact:true});
-  await confirmation.getByText('Reject Clarify the README? Hamster records the rejection and deletes threads/thread-2. Its unmerged commits are discarded.',{exact:true}).waitFor();
+  await confirmation.getByText('Reject Clarify the README? Hamster closes this change without merging.',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Cancel','Cancel takes focus');
   await page.keyboard.press('Escape');
   assert.equal(await confirmation.count(),0);
@@ -133,11 +137,11 @@ try {
   await page.getByRole('region',{name:'Change review',exact:true}).getByText('Rejected',{exact:true}).waitFor();
   assert.equal(await uncertainReject.count(),0,'the retried rejection clears the uncertain outcome');
   assert.equal(await page.getByRole('button',{name:'Reject',exact:true}).count(),0);
-  assert.match(page.url(),/change=submission%3Arejected-1/);
+  await page.waitForURL(/change=submission%3Arejected-1/);
   assert.equal(rejections.length,2);
   assert.deepEqual(rejections[0],rejections[1],'an uncertain rejection retries the same operation');
   assert.equal(rejections[0].headSha,'f'.repeat(40));
-  await page.getByText('Rejected. Hamster retired threads/thread-2.',{exact:true}).waitFor();
+  await page.getByText('Rejected.',{exact:true}).waitFor();
   await page.screenshot({path:'/tmp/source-review-rejected.png',fullPage:true,animations:'disabled'});
   await page.getByRole('button',{name:'Close review',exact:true}).click();
   await page.getByRole('button',{name:'Review imported source',exact:true}).click();

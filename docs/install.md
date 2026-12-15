@@ -69,6 +69,9 @@ own HTTPS domain behind a reverse proxy (such as Caddy or nginx):
 
 3. Run `system install --config /private/path/system.json` on a fresh
    installation so identity and Hamster both initialize with your HTTPS origin.
+   On an existing installation `system install` keeps the installed
+   configuration, so when you start from the one-line installer, run it with
+   `SYSTEM_SKIP_INSTALL=1` so that this command is the first install.
    Note that `system install` does not run Studio's built-in nginx proxy, so
    handle per-client rate limiting at your reverse proxy (see
    [Request limits behind a proxy](#request-limits-behind-a-proxy)).

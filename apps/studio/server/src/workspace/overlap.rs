@@ -24,13 +24,15 @@ use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 /// How long a thread stays a candidate after its last activity.
-const ACTIVE_DAYS: i32 = 30;
+pub(crate) const ACTIVE_DAYS: i32 = 30;
 /// How far back a proposed or accepted decision counts.
 const DECISION_DAYS: i32 = 14;
 /// The most candidates the word search hands to the model.
 pub(crate) const CANDIDATES: usize = 8;
 /// The most threads read for one check.
 const THREADS: i64 = 300;
+/// The number of quiet matches to describe. Actual conflicts are always included.
+pub(crate) const SCOPE_LINKS: usize = 5;
 /// A candidate the word search keeps scores at least this much.
 const RECALL_MIN: f64 = 2.0;
 /// Without a model, a candidate overlaps when the words they share are a large enough part of
@@ -373,11 +375,13 @@ fn finished_sql() -> String {
 
 /// The project's open threads active in the last [`ACTIVE_DAYS`] days, other than `exclude` and the
 /// threads it follows from or that follow from it (one hop): a declared follow-up is not an overlap.
+/// `only` keeps the read to those threads, for a caller that already knows which it needs.
 pub(crate) async fn candidates(
     pool: &sqlx::PgPool,
     org: Uuid,
     project: Uuid,
     exclude: Option<Uuid>,
+    only: Option<&[Uuid]>,
 ) -> AppResult<Vec<Candidate>> {
     let rows = sqlx::query(&format!(
         "SELECT t.id,t.title,t.brief,r.private,delivery.state AS work,delivery.reopened,c.kind AS closeout, \
@@ -398,8 +402,8 @@ pub(crate) async fn candidates(
          LEFT JOIN users u ON u.id=o.user_id \
          WHERE r.org_id=$1 AND r.project_id=$2 AND r.kind='thread' AND ($3::uuid IS NULL OR (t.id<>$3 AND t.follows_from IS DISTINCT FROM $3 \
               AND NOT EXISTS(SELECT 1 FROM workspace_threads x WHERE x.id=$3 AND x.follows_from=t.id))) \
-         AND ({closed_as}) IS NULL \
-         AND greatest(r.updated_at,(SELECT max(a.created_at) FROM thread_activity a WHERE a.thread_id=t.id))>now()-make_interval(days=>$4) \
+         AND ({closed_as}) IS NULL AND ($6::uuid[] IS NULL OR t.id=ANY($6)) \
+         AND ($6::uuid[] IS NOT NULL OR greatest(r.updated_at,(SELECT max(a.created_at) FROM thread_activity a WHERE a.thread_id=t.id))>now()-make_interval(days=>$4)) \
          ORDER BY r.updated_at DESC,t.id LIMIT $5",
         finished = finished_sql(),
         live = crate::team_work::attention::LIVE_JOIN,
@@ -410,7 +414,8 @@ pub(crate) async fn candidates(
     .bind(project)
     .bind(exclude)
     .bind(ACTIVE_DAYS)
-    .bind(THREADS)
+    .bind(only.map_or(THREADS, |ids| ids.len() as i64))
+    .bind(only)
     .fetch_all(pool)
     .await?;
     let ids: Vec<Uuid> = rows.iter().map(|r| r.get("id")).collect();
@@ -631,24 +636,32 @@ pub(crate) async fn check(
     idea: &str,
     exclude: Option<Uuid>,
 ) -> Found {
-    let all = match candidates(&state.pool, org, project, exclude).await {
+    let all = match candidates(&state.pool, org, project, exclude, None).await {
         Ok(all) => all,
         Err(error) => {
             tracing::warn!(%org, %project, %error, "overlap check could not read threads");
             return Found::default();
         }
     };
-    let mut readable = Vec::with_capacity(all.len());
-    for candidate in all {
-        if state
+    let mut visible = std::collections::HashSet::with_capacity(all.len());
+    let thread_ids: Vec<Uuid> = all.iter().map(|c| c.thread).collect();
+    for chunk in thread_ids.chunks(500) {
+        match state
             .authz
-            .check(actor, org, candidate.thread, "read")
+            .filter_visible(actor, org, chunk.to_vec(), "read")
             .await
-            .is_ok()
         {
-            readable.push(candidate);
+            Ok(allowed) => visible.extend(allowed),
+            Err(error) => {
+                tracing::warn!(%org, %project, %error, "overlap check could not authorize threads");
+                return Found::default();
+            }
         }
     }
+    let readable: Vec<_> = all
+        .into_iter()
+        .filter(|candidate| visible.contains(&candidate.thread))
+        .collect();
     judge(state, org, project, idea, readable).await
 }
 
@@ -697,19 +710,21 @@ pub(crate) async fn check_thread(state: &AppState, actor: Uuid, org: Uuid, threa
 }
 
 /// The members who hear of an overlap on either thread: owners and members whose sessions joined.
-async fn told(pool: &sqlx::PgPool, org: Uuid, threads: [Uuid; 2]) -> AppResult<Vec<Uuid>> {
+async fn told(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    threads: [Uuid; 2],
+) -> AppResult<Vec<Uuid>> {
     Ok(sqlx::query_scalar("SELECT user_id FROM workspace_thread_members WHERE thread_id=ANY($1) AND role='owner' UNION SELECT actor_id FROM audit_events WHERE org_id=$2 AND resource_id=ANY($1) AND action='local_session' AND actor_id IS NOT NULL")
-        .bind(&threads[..]).bind(org).fetch_all(pool).await?)
+        .bind(&threads[..]).bind(org).fetch_all(conn).await?)
 }
 
 /// The pair's key, the same whichever thread found it.
-fn pair(a: Uuid, b: Uuid) -> (Uuid, Uuid) {
+pub(super) fn pair(a: Uuid, b: Uuid) -> (Uuid, Uuid) {
     if a < b { (a, b) } else { (b, a) }
 }
 
-/// Records each overlap (active match) once per pair, and nothing for related work: one `overlap` entry on each thread, addressed to both
-/// owners and the members whose sessions joined either thread. A private thread is not named on
-/// the other thread.
+/// Records each overlap (active match) once per pair, and nothing for related work.
 pub(crate) async fn record_pairs(
     state: &AppState,
     org: Uuid,
@@ -717,49 +732,80 @@ pub(crate) async fn record_pairs(
     thread: Uuid,
     found: &Found,
 ) -> AppResult<()> {
-    if found.overlaps.is_empty() {
-        return Ok(());
+    for (other, value) in &found.overlaps {
+        let (a, b) = pair(thread, other.thread);
+        let key = format!("overlap:{a}:{b}");
+        let mut tx = state.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(&key)
+            .execute(&mut *tx)
+            .await?;
+        let linked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM thread_activity WHERE org_id=$1 AND operation_id=$2)",
+        )
+        .bind(org)
+        .bind(format!("{key}:on:{thread}"))
+        .fetch_one(&mut *tx)
+        .await?;
+        if !linked {
+            let data =
+                json!({"why": value["why"], "matchedBy": value["matchedBy"], "p": value["p"]});
+            record_link(&mut tx, org, project, thread, other, &key, &data).await?;
+        }
+        tx.commit().await?;
     }
+    Ok(())
+}
+
+/// Write both notices in the same transaction as the caller's deduplication check.
+/// Never name a private thread or expose its files on the other thread.
+pub(super) async fn record_link(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    other: &Candidate,
+    key: &str,
+    data: &Value,
+) -> AppResult<()> {
     let this: Option<(String, bool)> = sqlx::query_as(
         "SELECT t.title,r.private FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1",
     )
     .bind(thread)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *conn)
     .await?;
     let Some((title, private)) = this else {
         return Ok(());
     };
-    for (other, value) in &found.overlaps {
-        let (a, b) = pair(thread, other.thread);
-        let addressed = told(&state.pool, org, [thread, other.thread]).await?;
-        let mut tx = state.pool.begin().await?;
-        for (on, about, about_title, about_private) in [
-            (thread, other.thread, other.title.as_str(), other.private),
-            (other.thread, thread, title.as_str(), private),
-        ] {
-            let data = if about_private {
-                json!({"private": true, "matchedBy": value["matchedBy"]})
-            } else {
-                json!({"threadId": about, "title": about_title, "why": value["why"], "matchedBy": value["matchedBy"], "p": value["p"]})
-            };
-            crate::thread_conversation::record(
-                &mut tx,
-                crate::thread_conversation::Entry {
-                    org,
-                    project: Some(project),
-                    thread: Some(on),
-                    actor: None,
-                    kind: "overlap",
-                    subject: None,
-                    addressed: addressed.clone(),
-                    body: None,
-                    data,
-                    operation: format!("overlap:{a}:{b}:on:{on}"),
-                },
-            )
-            .await?;
-        }
-        tx.commit().await?;
+    let addressed = told(conn, org, [thread, other.thread]).await?;
+    for (on, about, about_title, about_private) in [
+        (thread, other.thread, other.title.as_str(), other.private),
+        (other.thread, thread, title.as_str(), private),
+    ] {
+        let data = if about_private {
+            json!({"private": true, "matchedBy": data["matchedBy"]})
+        } else {
+            let mut named = data.clone();
+            named["threadId"] = json!(about);
+            named["title"] = json!(about_title);
+            named
+        };
+        crate::thread_conversation::record(
+            conn,
+            crate::thread_conversation::Entry {
+                org,
+                project: Some(project),
+                thread: Some(on),
+                actor: None,
+                kind: "overlap",
+                subject: None,
+                addressed: addressed.clone(),
+                body: None,
+                data,
+                operation: format!("{key}:on:{on}"),
+            },
+        )
+        .await?;
     }
     Ok(())
 }

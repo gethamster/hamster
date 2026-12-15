@@ -6,6 +6,7 @@ mod completions;
 mod config;
 mod contract;
 mod decisions;
+mod endpoints;
 mod google;
 mod identity;
 mod outbox;

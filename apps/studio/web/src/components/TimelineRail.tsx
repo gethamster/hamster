@@ -33,19 +33,25 @@ export function TimelineRun({ children, top = false, bottom = false, dates = fal
  * decisions in full ink, so what is collapsed reads quieter than what people did. `continues` keeps the rail
  * running below the node even at a run's end (an opened fold). The `timeline-event` class is a test hook.
  */
-export function TimelineRow({ icon, date, system = false, continues = false, children, className, ...props }: {
-  icon: ReactNode; system?: boolean; continues?: boolean; children: ReactNode;
+export function TimelineRow({ icon, date, system = false, milestone = false, continues = false, children, className, ...props }: {
+  icon: ReactNode; system?: boolean; milestone?: boolean; continues?: boolean; children: ReactNode;
   /** A date in a TimelineRun with `dates`; empty on an undated row. */
   date?: ReactNode;
 } & HTMLAttributes<HTMLDivElement>) {
   const rail = useRail();
-  return <div {...props} className={cn("timeline-event relative gap-3 text-sm", rail.dates ? "col-span-3 grid grid-cols-subgrid" : "flex", system ? "text-muted-foreground" : "text-foreground", className)}>
+  return <div {...props} data-milestone={milestone ? "true" : undefined} className={cn("timeline-event relative gap-3 text-sm", rail.dates ? "col-span-3 grid grid-cols-subgrid" : "flex", system && !milestone ? "text-muted-foreground" : "text-foreground", className)}>
     {rail.dates && <div className="pt-1.5 text-xs whitespace-nowrap text-muted-foreground tabular-nums">{date}</div>}
     <div className="relative flex w-6 shrink-0 justify-center" aria-hidden="true">
       {rail.top && <span className="absolute top-0 h-1 w-px bg-border" />}
       {(rail.bottom || continues) && <span className="absolute top-7 bottom-0 w-px bg-border" />}
-      <span className={cn("timeline-event-icon relative mt-1 grid size-6 place-items-center rounded-full border bg-background [&_svg]:size-3.5",
-        system ? "text-muted-foreground" : "text-foreground")}>{icon}</span>
+      <span className={cn(
+        "timeline-event-icon relative mt-1 grid size-6 place-items-center rounded-full border bg-background [&_svg]:size-3.5",
+        milestone
+          ? "border-stroke-strong bg-surface-panel text-foreground ring-2 ring-border"
+          : system
+            ? "border-border text-muted-foreground"
+            : "border-border text-foreground",
+      )}>{icon}</span>
     </div>
     <div className={cn("grid min-w-0 flex-1 grid-cols-1 content-start gap-1.5 pt-1.5", (rail.bottom || continues) && "pb-3")}>{children}</div>
   </div>;

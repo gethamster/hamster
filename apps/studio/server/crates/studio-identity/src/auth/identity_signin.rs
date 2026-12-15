@@ -80,7 +80,7 @@ pub(super) fn destination(path: Option<&str>, key: &str, value: &str) -> AppResu
         .map_err(|_| AppError::Unauthorized)?;
     let query: Vec<(String, String)> = target
         .query_pairs()
-        .filter(|(name, _)| !matches!(name.as_ref(), "identityError" | "mfa" | "enroll"))
+        .filter(|(name, _)| !matches!(name.as_ref(), "identityError" | "mfa" | "enroll" | "sso"))
         .map(|(name, value)| (name.into_owned(), value.into_owned()))
         .collect();
     target.set_query(None);
@@ -187,6 +187,23 @@ mod tests {
             )
             .unwrap(),
             "/projects/team?view=active&identityError=accessDenied#settings/projects/example/source"
+        );
+    }
+
+    #[test]
+    fn destination_strips_auto_sso_query_param() {
+        assert_eq!(
+            destination(Some("/?sso=1"), "identityError", "accessDenied").unwrap(),
+            "/?identityError=accessDenied"
+        );
+        assert_eq!(
+            destination(
+                Some("/?sso=1&next=/threads/1"),
+                "identityError",
+                "cancelled"
+            )
+            .unwrap(),
+            "/?next=%2Fthreads%2F1&identityError=cancelled"
         );
     }
 

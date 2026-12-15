@@ -50,8 +50,15 @@ export type ChatThreadList = {
   /** Optional per-project overrides (specific private channel or Off). */
   projectChannels?: ProjectThreadListChannel[];
 };
-export const loadChatThreadList = (org: string, signal?: AbortSignal) =>
-  request<ChatThreadList>(`/api/v1/admin/organizations/${org}/chat/slack/thread-list`, { signal });
+export const loadChatThreadList = (
+  org: string,
+  signal?: AbortSignal,
+  options?: { refresh?: boolean },
+) =>
+  request<ChatThreadList>(
+    `/api/v1/admin/organizations/${org}/chat/slack/thread-list${options?.refresh ? '?refresh=true' : ''}`,
+    { signal },
+  );
 export const saveChatThreadList = (
   org: string,
   channel: string | null,
@@ -67,14 +74,30 @@ export const saveChatThreadList = (
     },
   );
 
-/** Whether threads started from a Slack conversation post back there and take replies from it. */
-export const loadOriginFeedback = (org: string, signal?: AbortSignal) =>
-  request<{ enabled: boolean }>(`/api/v1/admin/organizations/${org}/chat/slack/origin-feedback`, { signal });
-export const saveOriginFeedback = (org: string, enabled: boolean) =>
-  request<{ enabled: boolean }>(`/api/v1/admin/organizations/${org}/chat/slack/origin-feedback`, {
-    method: 'PUT',
-    body: JSON.stringify({ enabled }),
-  });
+/** The private channel used for team-wide decision proposals, and the private channels the app is in. */
+export const loadChatAlignmentChannel = (
+  org: string,
+  signal?: AbortSignal,
+  options?: { refresh?: boolean },
+) =>
+  request<ChatThreadList>(
+    `/api/v1/admin/organizations/${org}/chat/slack/alignment-channel${options?.refresh ? '?refresh=true' : ''}`,
+    { signal },
+  );
+export const saveChatAlignmentChannel = (
+  org: string,
+  channel: string | null,
+  projectChannels?: { projectId: string; mode: ProjectThreadListMode; channel: string | null }[],
+) =>
+  request<{ channel: string | null; projectChannels?: ProjectThreadListChannel[] }>(
+    `/api/v1/admin/organizations/${org}/chat/slack/alignment-channel`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(
+        projectChannels !== undefined ? { channel, projectChannels } : { channel },
+      ),
+    },
+  );
 
 /** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
 export const startChatApp = (org: string, provider: ChatProvider, providerToken: string, projectId?: string) =>
@@ -88,7 +111,7 @@ export const cancelChatApp = <Setup,>(org: string, provider: ChatProvider) =>
   request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/app`, { method: 'DELETE' });
 
 /** A one-time link offer a chat app sent a person, as the signed-in member sees it. */
-export type ChatLinkOffer = { provider: string; externalUserId: string; userName: string | null; workspaceId: string; workspaceName: string | null; projectName: string };
+export type ChatLinkOffer = { provider: string; externalUserId: string; userName: string | null; workspaceId: string; workspaceName: string | null; projectName?: string | null };
 // The token goes in the body, so request logs never hold it.
 export const loadChatLink = (token: string, signal?: AbortSignal) =>
   request<ChatLinkOffer>('/api/v1/chat/links/lookup', { method: 'POST', body: JSON.stringify({ token }), signal });

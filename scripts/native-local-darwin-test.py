@@ -22,6 +22,7 @@ def module(name, filename):
 
 
 recipe = module("mac_recipe", "native-local-darwin.py")
+sandbox_recipe = module("mac_sandbox_recipe", "native-local-darwin-sandbox.py")
 portable = module("portable_fixtures", "portable-native-release-test.py")
 MACHO = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + b"\x00" * 24
 # Retained v0.1.14-tracks.1 catalog's measured delivery-image inventory.
@@ -51,6 +52,52 @@ def bundle(path, name="bin/service", payload=MACHO):
         header = tarfile.TarInfo(name)
         header.size, header.mode = len(payload), 0o755
         archive.addfile(header, io.BytesIO(payload))
+
+
+class SandboxDockerEndpointTests(unittest.TestCase):
+    def catalog(self, platform):
+        return {"profile": {"artifacts": {"system-helper": {"platform": sandbox_recipe.PLATFORMS[platform]}},
+                            "services": {"identity": {"arguments": ["--issuer", "http://localhost:17401"], "ports": {}},
+                                         "studio": {"environment": {}, "ports": {}}}},
+                "order": ["identity", "studio"], "readiness": {}}
+
+    def test_new_sandbox_keeps_docker_overrides_out_of_native_inputs(self):
+        for platform in sandbox_recipe.PLATFORMS:
+            original = self.catalog(platform)
+            result = sandbox_recipe.compose(original, platform, chief=False)
+            self.assertEqual(result["profile"]["services"]["openshell-gateway"]["inheritEnvironment"],
+                             ["HOME"])
+            self.assertEqual(result["profile"]["services"]["sandbox-access"]["inheritEnvironment"], [])
+            self.assertNotIn("openshell-gateway", original["profile"]["services"])
+
+    def test_retained_sandbox_refreshes_old_key_migration_initializers(self):
+        for platform in sandbox_recipe.PLATFORMS:
+            original = sandbox_recipe.compose(self.catalog(platform), platform, chief=False)
+            original["profile"]["services"]["sandbox-owner"] = {"ports": {"http": 17424}}
+            original["initialise"] = [item for item in original["initialise"]
+                                      if item.get("arguments", [])[:2] != ["sandbox", "migrate-keys"]]
+            prepare = next(item for item in original["initialise"] if item["service"] == "openshell-gateway")
+            prepare["unlessExists"] = "config/sandbox/prepared.json"
+            before = json.dumps(original, sort_keys=True)
+            result = sandbox_recipe.compose(original, platform, chief=False)
+            prepare = next(item for item in result["initialise"] if item["service"] == "openshell-gateway")
+            self.assertEqual(prepare["unlessExists"], "config/sandbox/refresh-on-start")
+            self.assertIn("--access", prepare["arguments"])
+            migration = [item for item in result["initialise"]
+                         if item.get("arguments", [])[:2] == ["sandbox", "migrate-keys"]]
+            self.assertEqual(len(migration), 1)
+            self.assertEqual(migration[0]["service"], "sandbox-owner")
+            self.assertEqual(sandbox_recipe.compose(result, platform, chief=False), result)
+            self.assertEqual(json.dumps(original, sort_keys=True), before)
+
+    def test_retained_gateway_drops_the_docker_override_without_losing_other_choices(self):
+        original = sandbox_recipe.compose(self.catalog("darwin-arm64"), chief=False)
+        original["profile"]["services"]["openshell-gateway"]["inheritEnvironment"] = ["HOME", "DOCKER_HOST", "CUSTOM"]
+        result = sandbox_recipe.compose(original, chief=False)
+        self.assertEqual(result["profile"]["services"]["openshell-gateway"]["inheritEnvironment"],
+                         ["HOME", "CUSTOM"])
+        self.assertEqual(original["profile"]["services"]["openshell-gateway"]["inheritEnvironment"], ["HOME", "DOCKER_HOST", "CUSTOM"])
+        self.assertEqual(sandbox_recipe.compose(result, chief=False), result)
 
 
 class PackagingTests(unittest.TestCase):

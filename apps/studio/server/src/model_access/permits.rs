@@ -25,9 +25,39 @@ pub(super) async fn reserve_scoped(
     reserve_owned(state, cfg, args, None, None, false, pre_scoped).await
 }
 
-/// A brokered Vertex reservation: the one path where `hostedCoding` is true, so the only
-/// one that admits the coding class, while the off-switch is not set.
-pub(super) async fn reserve_vertex_scoped(
+/// Keep the installation model inside both the active window and the current policy.
+pub(super) async fn platform_policy(
+    conn: &mut PgConnection,
+    cfg: &config::Config,
+    org: Uuid,
+    conversation: Uuid,
+    connection: &PgRow,
+) -> AppResult<Value> {
+    let (budget, input, output, calls, deadline) = {
+        let row = interactive_window(&mut *conn, cfg, org, conversation, "FOR SHARE").await?;
+        (
+            row.get::<Uuid, _>("id"),
+            row.get::<i64, _>("max_input_bytes"),
+            row.get::<i64, _>("max_output_bytes"),
+            row.get::<i32, _>("max_calls"),
+            row.get::<DateTime<Utc>, _>("deadline"),
+        )
+    };
+    // Admission is charged to the current aggregate window; its end does not bound the
+    // call (see `call_deadline`).
+    aggregate(&mut *conn, cfg, org).await?;
+    if deadline <= Utc::now() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(json!({"kind":"bounded_calls","budgetId":budget,
+        "connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),
+        "maxModelCalls":calls,"maxInputBytes":input.min(cfg.policy.max_input_bytes).min(MAX_CALL_INPUT_BYTES),
+        "maxOutputBytes":output.min(cfg.policy.max_output_bytes),"maxTokens":cfg.policy.max_output_tokens,
+        "deadlineUnixMs":deadline.timestamp_millis()}))
+}
+
+/// Only the installation's brokered Vertex and Bedrock paths admit hosted coding.
+pub(super) async fn reserve_platform_scoped(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
@@ -998,6 +1028,25 @@ async fn take(
     let lease = Uuid::new_v4();
     let row = sqlx::query("UPDATE model_call_permits SET lease_id=$2,wire_sha256=$3,wire_input_bytes=$4,input_reserved=GREATEST(input_reserved,$4),claimed_at=now() WHERE call_id=$1 RETURNING *").bind(row.get::<Uuid,_>("call_id")).bind(lease).bind(wire).bind(bytes).fetch_one(&mut *tx).await?;
     let mut projection = projection(&row, lease);
+    // Only a broker that advertises this expansion receives the optional field.
+    // Older brokers reject unknown lease fields.
+    if args["web_search_capable"] == true {
+        projection["web_search"] = json!(crate::web_research::builtin_enabled_on(&mut *tx).await?);
+    }
+    if let Some(id) = row.get::<Option<Uuid>, _>("provider_connection_id") {
+        let connection =
+            sqlx::query("SELECT library_id,public_config FROM provider_connections WHERE id=$1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if connection.get::<String, _>("library_id") == "openai-compatible" {
+            if args["endpoint_capable"] != true {
+                return Err(step.refused("broker does not support the selected endpoint"));
+            }
+            let config: Value = connection.get("public_config");
+            projection["provider_endpoint"] = config["endpoint"].clone();
+        }
+    }
     if let Some(credential) = credential {
         projection["provider_credential"] = json!(credential.as_str());
     }

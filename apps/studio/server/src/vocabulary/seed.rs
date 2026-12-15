@@ -17,6 +17,7 @@ use crate::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use system_product_inventory::Inventory;
 use uuid::Uuid;
 
@@ -47,7 +48,7 @@ pub const SEED: [(&str, &str); 5] = [
 /// Projects without seed terms get them; a few per call, so the loop stays short.
 pub async fn seed_pending(state: &AppState) -> AppResult<()> {
     let projects: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT p.org_id,p.id FROM projects p LEFT JOIN vocabulary_settings s ON s.project_id=p.id WHERE s.project_id IS NULL OR NOT (s.bootstrap ? 'seeded') ORDER BY p.id LIMIT 5",
+        "SELECT p.org_id,p.id FROM projects p LEFT JOIN vocabulary_settings s ON s.project_id=p.id WHERE p.archived_at IS NULL AND (s.project_id IS NULL OR NOT (s.bootstrap ? 'seeded')) ORDER BY p.id LIMIT 5",
     )
     .fetch_all(&state.pool)
     .await?;
@@ -114,7 +115,12 @@ pub async fn seed(state: &AppState, org: Uuid, project: Uuid) -> AppResult<()> {
         });
     }
     if !files.is_empty() {
-        let head = knowledge_files::head(state, project).await?;
+        let head: Option<Uuid> =
+            sqlx::query_scalar("SELECT revision FROM knowledge_file_heads WHERE project_id=$1")
+                .bind(project)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
         terms::apply(
             state,
             &mut tx,
@@ -154,6 +160,45 @@ pub async fn bootstrap(
     project: Uuid,
     inventory: &Inventory,
 ) -> AppResult<usize> {
+    bootstrap_arc(state, org, project, Arc::new(inventory.clone())).await
+}
+
+/// Same as [`bootstrap`], reusing an existing `Arc<Inventory>` without cloning.
+pub async fn bootstrap_arc(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    inventory: Arc<Inventory>,
+) -> AppResult<usize> {
+    let repo = inventory.repo.clone();
+    let commit = inventory.commit.clone();
+    let ordered = tokio::task::spawn_blocking(move || bootstrap_areas(&inventory))
+        .await
+        .map_err(anyhow::Error::from)?;
+    let total = ordered.len();
+    for (area, (identifiers, anchors)) in ordered {
+        if identifiers.is_empty() {
+            continue;
+        }
+        evidence::record(
+            state,
+            org,
+            project,
+            evidence::Source::Inventory,
+            &format!("inventory:{repo}@{commit}#{area}"),
+            None,
+            &format!(
+                "Bootstrap area {area} of {repo} at {commit}.\nIdentifiers: {}\nAnchors: {}",
+                identifiers.join(", "),
+                anchors.join(", ")
+            ),
+        )
+        .await?;
+    }
+    Ok(total)
+}
+
+fn bootstrap_areas(inventory: &Inventory) -> Vec<(String, (Vec<String>, Vec<String>))> {
     let mut areas: BTreeMap<String, (Vec<String>, Vec<String>)> = BTreeMap::new();
     for anchor in &inventory.anchors {
         let path = match anchor {
@@ -183,29 +228,7 @@ pub async fn bootstrap(
     }
     let mut ordered: Vec<_> = areas.into_iter().collect();
     ordered.sort_by(|a, b| b.1.0.len().cmp(&a.1.0.len()).then_with(|| a.0.cmp(&b.0)));
-    let total = ordered.len();
-    for (area, (identifiers, anchors)) in ordered {
-        if identifiers.is_empty() {
-            continue;
-        }
-        evidence::record(
-            state,
-            org,
-            project,
-            evidence::Source::Inventory,
-            &format!("inventory:{}@{}#{area}", inventory.repo, inventory.commit),
-            None,
-            &format!(
-                "Bootstrap area {area} of {} at {}.\nIdentifiers: {}\nAnchors: {}",
-                inventory.repo,
-                inventory.commit,
-                identifiers.join(", "),
-                anchors.join(", ")
-            ),
-        )
-        .await?;
-    }
-    Ok(total)
+    ordered
 }
 
 /// Glossaries kept as code (approved research repository sources of this project)

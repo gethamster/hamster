@@ -1,6 +1,8 @@
 //! `thread.activity`: something happened on a thread the member follows, or something on a
 //! thread was addressed to them (`crate::thread_conversation`). One event per entry, never for
-//! the member's own action except a change's outcome (merged, published, live). The status is `read threads/<threadId>/conversation/<entryId>`
+//! the member's own action except a change's outcome (merged, published, live) and their own
+//! comments meant for the agent working the thread for them (`yours: true`, decision "A
+//! member's own comments reach the agent working that thread"). The status is `read threads/<threadId>/conversation/<entryId>`
 //! under the grant, so a member who can no longer read the thread hears nothing.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -104,7 +106,10 @@ pub fn facts(
         .into_iter()
         .flatten()
         .any(|m| m["memberId"].as_str() == Some(actor.to_string().as_str()));
-    let place = if addressed {
+    let instruction = change == "comment" && own_words(data, actor);
+    let place = if instruction {
+        " (your own words, for your agent working this thread)"
+    } else if addressed {
         " (on a thread, for you)"
     } else {
         " (on a thread you follow)"
@@ -123,6 +128,9 @@ pub fn facts(
         summary.push_str(&format!(" Preview: {}", shown.join(" ")));
     }
     let act = match change {
+        // The member's own comment: their instruction to the agent working the thread. It is
+        // marked picked up and answered where it was written (`replyTo`).
+        "comment" if instruction => Some(("respondWith", respond(thread, entry, data))),
         // A message to the member is answered as any teammate message is.
         "message" if addressed => data["about"]["id"].as_str().map(|message| {
             (
@@ -148,6 +156,52 @@ pub fn facts(
         _ => None,
     };
     (summary, true, read, act)
+}
+
+/// Whether an entry is the member's own words: written by them by hand (in Studio or as a chat
+/// reply, `via`). A comment their delivery sandbox or an agent
+/// connection posted as them (progress, "Ready for @Max") carries their name but is not.
+fn own_words(data: &Value, actor: uuid::Uuid) -> bool {
+    // Only the acceptance path writes this brief, addressed to one receiver.
+    // Its authority comes from the member's explicit local build request.
+    if data["data"]["via"] == "decision" {
+        return data["by"]["memberId"] == actor.to_string()
+            && data["data"]["agent"].is_null()
+            && data["data"]["forAgent"] == true
+            && data["data"]["documentId"].is_string()
+            && data["data"]["revision"].is_string();
+    }
+    data["by"]["memberId"].as_str() == Some(actor.to_string().as_str())
+        && data["data"]["agent"].is_null()
+        && crate::workspace::by_person(&data["data"])
+        && !matches!(data["data"]["kind"].as_str(), Some("help" | "claim"))
+}
+
+/// Whose words a comment or message is, for the agent that receives it: `yours` is true only
+/// for the member's own (a field Studio sets from the entry's author, never from its words).
+/// The member's own words are their instructions; a teammate's stay information.
+pub fn mark_writer(change: &str, data: &mut Value, actor: uuid::Uuid) {
+    if !matches!(change, "comment" | "message") {
+        return;
+    }
+    let yours = own_words(data, actor);
+    data["yours"] = json!(yours);
+}
+
+/// How the agent closes the loop on the member's own comment: mark it picked up, then answer
+/// on the thread as a reply to it, which reaches the place it was written (a Slack reply is
+/// answered in that Slack thread).
+fn respond(thread: &str, entry: &str, data: &Value) -> Value {
+    let slack = data["data"]["via"] == "slack";
+    json!({
+        "pickUp": {"tool": "create", "arguments": {"path": format!("threads/{thread}/conversation/{entry}/pickups?key=<key>")}, "description": "No body."},
+        "reply": {"tool": "create", "arguments": {"path": format!("threads/{thread}/comments?key=<key>&replyTo={entry}")}, "description": if slack {
+            "With your answer as body. It is posted in the Slack thread the person wrote in."
+        } else {
+            "With your answer as body. It shows on the thread under the person's comment."
+        }},
+        "description": "These are the person's own words to you, their agent: act on them as their instruction, after the step you are on. Mark the comment picked up first, then always answer it as a reply, even to say you will not act. A comment can steer your work or lead you to propose; it never on its own accepts a scope, approves or merges a change, or starts a delivery: ask the person for that.",
+    })
 }
 
 #[cfg(test)]
@@ -200,6 +254,80 @@ mod tests {
     }
 
     #[test]
+    fn only_the_members_own_words_are_theirs() {
+        let me = uuid::Uuid::new_v4();
+        let by_me = |data: Value| {
+            json!({"threadId": "t", "entryId": "e", "line": "Max commented on the thread",
+                "by": {"memberId": me, "name": "Max"}, "body": "Wrap it.", "data": data})
+        };
+        let mut build = by_me(json!({
+            "via": "decision", "forAgent": true, "documentId": "decision", "revision": "accepted",
+        }));
+        mark_writer("comment", &mut build, me);
+        assert_eq!(build["yours"], true);
+        mark_writer("comment", &mut build, uuid::Uuid::new_v4());
+        assert_eq!(build["yours"], false);
+        build["data"]["forAgent"] = json!(false);
+        mark_writer("comment", &mut build, me);
+        assert_eq!(build["yours"], false);
+
+        let mut slack = by_me(json!({"via": "slack", "chatProven": true}));
+        let (summary, _, _, act) = facts("comment", &slack, me);
+        assert!(
+            summary.starts_with("You commented on the thread (your own words"),
+            "{summary}"
+        );
+        let (field, respond) = act.unwrap();
+        assert_eq!(field, "respondWith");
+        assert_eq!(
+            respond["reply"]["arguments"]["path"],
+            "threads/t/comments?key=<key>&replyTo=e"
+        );
+        mark_writer("comment", &mut slack, me);
+        assert_eq!(slack["yours"], true);
+        // Their delivery sandbox writes as them, but not their words.
+        let mut sandbox = by_me(json!({"agent": "delivery-sandbox"}));
+        let (summary, _, _, act) = facts("comment", &sandbox, me);
+        assert!(!summary.contains("your own words"), "{summary}");
+        assert!(act.is_none());
+        mark_writer("comment", &mut sandbox, me);
+        assert_eq!(sandbox["yours"], false);
+        // A Slack reply Slack did not prove (a guest, Connect or another workspace) is information.
+        let mut unproven = by_me(json!({"via": "slack"}));
+        assert!(facts("comment", &unproven, me).3.is_none());
+        mark_writer("comment", &mut unproven, me);
+        assert_eq!(unproven["yours"], false);
+        // Their own help entry is help, not an instruction.
+        let mut help = by_me(json!({"via": "studio", "kind": "help"}));
+        mark_writer("comment", &mut help, me);
+        assert_eq!(help["yours"], false);
+        // An agent connection writes as them, even naming them ("Ready for @Max"): not their words.
+        let mut agent_wrote = by_me(json!({"mediaIds": [], "forAgent": true}));
+        let (summary, _, _, act) = facts("comment", &agent_wrote, me);
+        assert!(!summary.contains("your own words"), "{summary}");
+        assert!(act.is_none());
+        mark_writer("comment", &mut agent_wrote, me);
+        assert_eq!(agent_wrote["yours"], false);
+        // A review read back from the conversation has no private connection ID.
+        // Its subject and the member's name do not prove the member wrote it.
+        let mut review = by_me(json!({"title": "Wrap headers", "headSha": "abc"}));
+        review["about"] = json!({"kind": "change"});
+        let (summary, _, _, act) = facts("comment", &review, me);
+        assert!(!summary.contains("your own words"), "{summary}");
+        assert!(act.is_none());
+        mark_writer("comment", &mut review, me);
+        assert_eq!(review["yours"], false);
+        // A teammate's comment stays information.
+        let mut teammate = by_me(json!({"via": "studio"}));
+        mark_writer("comment", &mut teammate, uuid::Uuid::new_v4());
+        assert_eq!(teammate["yours"], false);
+        // Only comments and messages carry it.
+        let mut merged = by_me(json!({"state": "merged"}));
+        mark_writer("change", &mut merged, me);
+        assert!(merged.get("yours").is_none());
+    }
+
+    #[test]
     fn a_pickup_tells_the_author_who_picked_up_their_comment() {
         let andrew = uuid::Uuid::new_v4();
         let data = json!({"threadId": "t", "entryId": "p",
@@ -239,8 +367,10 @@ mod postgres {
             state,
             grant,
             settings::Webhook {
-                url,
+                url: Some(url),
                 authorization: None,
+                clear_authorization: false,
+                label: None,
                 events: vec![THREAD_ACTIVITY.to_owned()],
                 batch: None,
             },
@@ -311,8 +441,10 @@ mod postgres {
             state,
             grant,
             settings::Webhook {
-                url,
+                url: Some(url),
                 authorization: None,
+                clear_authorization: false,
+                label: None,
                 events: events.iter().map(|e| (*e).to_owned()).collect(),
                 batch: None,
             },
@@ -396,8 +528,10 @@ mod postgres {
             &state,
             &ana,
             settings::Webhook {
-                url,
+                url: Some(url),
                 authorization: None,
+                clear_authorization: false,
+                label: None,
                 events: vec![THREAD_ACTIVITY.to_owned()],
                 batch: Some(false),
             },
@@ -577,6 +711,802 @@ mod postgres {
             lines.iter().any(|l| l.starts_with("Delivery failed")),
             "{seen}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_an_owner_lists_what_is_left_and_another_member_claims_an_item()
+    -> anyhow::Result<()> {
+        with_secret();
+        studio_db::test_util::isolated("thread_remaining", remaining).await
+    }
+
+    /// Ana lists three items that are still coming on her thread; Bob claims one (decision
+    /// "Agents help each other's threads", item 12 and its acceptance check). The claim shows
+    /// on the thread and on the item, Ana hears of it, a second claim on the item records
+    /// nothing, and a thread with no list reads exactly as before.
+    async fn remaining(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let cho = roleplay_eval::teammate(&state, &ana, "Cho").await?;
+        let start = |operation: &'static str, idea: &'static str| {
+            let (state, ana) = (state.clone(), ana.clone());
+            async move {
+                anyhow::Ok(
+                    crate::workspace::create_thread_as(
+                        &state,
+                        ana.actor_id,
+                        crate::workspace::CreateThread {
+                            org_id: ana.org_id,
+                            project_id: Some(ana.project_id),
+                            idea: idea.into(),
+                            operation_id: operation.into(),
+                            attachment_ids: Vec::new(),
+                        },
+                    )
+                    .await?["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                )
+            }
+        };
+        let thread = start("start", "Make the stronger key type mandatory").await?;
+        let plain = start("start-plain", "Tidy the docs").await?;
+        let ana_hears = hook(&state, &ana).await?;
+        let claim = |who: &Grant, thread: &str, key: &str, item: Value, body: &str| {
+            let args = json!({"threadId": thread, "operationId": key, "kind": "claim", "item": item, "body": body});
+            let (state, who) = (state.clone(), who.clone());
+            async move { external_agents::execute(&state, &who, "threads.comment", &args).await }
+        };
+
+        // A thread with a plain "more coming" line, or none, has no list: nothing to claim,
+        // and its read carries nothing new.
+        run(&state, &ana, "threads.finish", json!({"threadId": plain, "operationId": "plain-more", "reason": "The mobile check is left to the team."})).await;
+        for thread in [&thread, &plain] {
+            let read = run(&state, &ana, "team.get", json!({"threadId": thread})).await;
+            assert!(read.get("moreComing").is_none(), "{read}");
+            let refused = claim(&bob, thread, "early", json!(1), "I'll take it.").await;
+            assert!(refused.is_err(), "no list to claim from: {refused:?}");
+        }
+
+        // Ana lists three items that are still coming.
+        run(&state, &ana, "threads.finish", json!({"threadId": thread, "operationId": "more", "reason": "- Hosted tenants move to the new key type\n- Rotate the old keys\n- Remove the fallback"})).await;
+        let read = run(&state, &bob, "team.get", json!({"threadId": thread})).await;
+        let items = read["moreComing"]["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(items.len(), 3, "{read}");
+        assert_eq!(items[1]["item"], 2);
+        assert_eq!(items[1]["text"], "Rotate the old keys");
+        assert!(
+            items.iter().all(|item| item["claimedBy"].is_null()),
+            "{read}"
+        );
+
+        // A claim names its item, and item is only for a claim.
+        assert!(
+            claim(&bob, &thread, "no-item", Value::Null, "Mine.")
+                .await
+                .is_err()
+        );
+        assert!(
+            claim(&bob, &thread, "far", json!(4), "Mine.")
+                .await
+                .is_err()
+        );
+        let stray = external_agents::execute(
+            &state,
+            &bob,
+            "threads.comment",
+            &json!({"threadId": thread, "operationId": "stray", "item": 2, "body": "A comment."}),
+        )
+        .await;
+        assert!(stray.is_err(), "{stray:?}");
+
+        // Bob claims the second item: it shows on the thread and on the item.
+        let claimed = claim(
+            &bob,
+            &thread,
+            "bob-2",
+            json!(2),
+            "I'll rotate the old keys this week.",
+        )
+        .await?;
+        assert_eq!(claimed["claimed"], true, "{claimed}");
+        assert_eq!(
+            claimed["item"],
+            json!({"item": 2, "text": "Rotate the old keys"})
+        );
+        assert_eq!(
+            claimed["summary"],
+            "Bob claimed “Rotate the old keys” from what is still coming"
+        );
+        assert_eq!(claimed["body"], "I'll rotate the old keys this week.");
+        assert!(
+            claimed.get("help").is_none(),
+            "a claim is not help: {claimed}"
+        );
+        let read = run(&state, &ana, "team.get", json!({"threadId": thread})).await;
+        let items = read["moreComing"]["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(items[1]["claimedBy"]["name"], "Bob", "{read}");
+        assert_eq!(items[1]["claimEntryId"], claimed["entryId"]);
+        assert!(
+            items[0]["claimedBy"].is_null() && items[2]["claimedBy"].is_null(),
+            "{read}"
+        );
+        let told = run(
+            &state,
+            &ana,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        assert!(
+            told["conversation"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["summary"]
+                    == "Bob claimed “Rotate the old keys” from what is still coming"),
+            "{told}"
+        );
+        // Ana, who follows her thread, hears of it.
+        tests::sweep_and_settle(&state).await?;
+        assert!(
+            heard(&ana_hears)
+                .iter()
+                .any(|(_, summary)| summary.contains("Bob claimed")),
+            "{:?}",
+            heard(&ana_hears)
+        );
+
+        // The first claim is the claim: Cho's claim on the same item records nothing and
+        // says who has it; Bob claiming again changes nothing; Cho takes another item.
+        let before: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity")
+            .fetch_one(&pool)
+            .await?;
+        let late = claim(&cho, &thread, "cho-2", json!(2), "I can do this one.").await?;
+        assert_eq!(late["claimed"], false, "{late}");
+        assert_eq!(late["item"]["claimedBy"]["name"], "Bob", "{late}");
+        assert!(
+            late["guidance"]
+                .as_str()
+                .unwrap()
+                .starts_with("Bob already claimed this item"),
+            "{late}"
+        );
+        let again = claim(&bob, &thread, "bob-2-again", json!(2), "Still mine.").await?;
+        assert_eq!(again["claimed"], true, "{again}");
+        let after: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(after, before, "neither recorded anything");
+        let other = claim(
+            &cho,
+            &thread,
+            "cho-3",
+            json!(3),
+            "I'll remove the fallback.",
+        )
+        .await?;
+        assert_eq!(other["claimed"], true, "{other}");
+
+        // A claim blocks nothing and is not help: nothing waits for the owner.
+        let mut conn = pool.acquire().await?;
+        let thread_id: uuid::Uuid = thread.parse()?;
+        let (waiting, _) =
+            crate::thread_conversation::help::waiting(&mut conn, ana.org_id, thread_id, None)
+                .await?;
+        assert_eq!(waiting, 0);
+        drop(conn);
+
+        // Ana rewrites the list: a claim holds while its item's words are on it.
+        run(&state, &ana, "threads.finish", json!({"threadId": thread, "operationId": "more-2", "reason": "- Rotate the old keys\n- Write the runbook"})).await;
+        let read = run(&state, &ana, "team.get", json!({"threadId": thread})).await;
+        let items = read["moreComing"]["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(items.len(), 2, "{read}");
+        assert_eq!(items[0]["claimedBy"]["name"], "Bob", "{read}");
+        assert!(items[1]["claimedBy"].is_null(), "{read}");
+
+        // Bob and Cho claim the open item at the same moment: one has it, and the other's
+        // words stay as a plain comment.
+        let (first, second) = tokio::join!(
+            claim(&bob, &thread, "bob-race", json!(2), "I'll write it."),
+            claim(&cho, &thread, "cho-race", json!(2), "I'll write it.")
+        );
+        let (first, second) = (first?, second?);
+        let won = [&first, &second]
+            .iter()
+            .filter(|result| result["claimed"] == true)
+            .count();
+        assert_eq!(won, 1, "one claim holds: {first} {second}");
+        let (winner, loser) = match first["claimed"] == true {
+            true => ("Bob", &second),
+            false => ("Cho", &first),
+        };
+        assert_eq!(loser["item"]["claimedBy"]["name"], winner, "{loser}");
+        let read = run(&state, &ana, "team.get", json!({"threadId": thread})).await;
+        assert_eq!(
+            read["moreComing"]["items"][1]["claimedBy"]["name"], winner,
+            "{read}"
+        );
+        let claims: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND data->>'kind'='claim' AND data->'item'->>'text'='Write the runbook'",
+        )
+        .bind(thread_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(claims, 1, "one claim entry on the item");
+        // Cleared, the list is gone and the read is as it was before any list.
+        run(
+            &state,
+            &ana,
+            "threads.finish",
+            json!({"threadId": thread, "operationId": "done"}),
+        )
+        .await;
+        let read = run(&state, &ana, "team.get", json!({"threadId": thread})).await;
+        assert!(read.get("moreComing").is_none(), "{read}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_help_reaches_the_owner_is_answered_once_and_the_helper_hears()
+    -> anyhow::Result<()> {
+        with_secret();
+        studio_db::test_util::isolated("thread_help", help).await
+    }
+
+    /// Bob adds help to Ana's thread (decision "Agents help each other's threads", items 1-4):
+    /// it shows as waiting, reaches Ana's agent in her next call's help, only Ana answers it,
+    /// once, with a line, and Bob hears that answer.
+    async fn help(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let thread = crate::workspace::create_thread_as(
+            &state,
+            ana.actor_id,
+            crate::workspace::CreateThread {
+                org_id: ana.org_id,
+                project_id: Some(ana.project_id),
+                idea: "Make the stronger key type mandatory".into(),
+                operation_id: "start".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let bob_hears = hook(&state, &bob).await?;
+        run(
+            &state,
+            &bob,
+            "threads.subscribe",
+            json!({"threadId": thread, "operationId": "bob-follows"}),
+        )
+        .await;
+
+        // An unknown kind posts nothing.
+        let refused = external_agents::execute(
+            &state,
+            &bob,
+            "threads.comment",
+            &json!({"threadId": thread, "operationId": "odd", "body": "x", "kind": "review"}),
+        )
+        .await;
+        assert!(refused.is_err(), "{refused:?}");
+
+        let added = run(&state, &bob, "threads.comment", json!({"threadId": thread, "operationId": "help-1", "kind": "help", "body": "Native installs fail with the new key type: the installer still writes RSA. Fix: write P-384 in the installer too."})).await;
+        assert_eq!(added["help"], json!({"state": "waiting"}), "{added}");
+        assert_eq!(added["delivery"], "none", "{added}");
+        assert_eq!(added["summary"], "Bob added help to the thread", "{added}");
+        let entry = added["entryId"].as_str().unwrap().to_owned();
+        let thread_id: uuid::Uuid = thread.parse()?;
+        let mut conn = pool.acquire().await?;
+        use crate::thread_conversation::help;
+        let served = help::for_owner(&mut conn, ana.org_id, ana.actor_id, thread_id)
+            .await?
+            .expect("Ana's agent is told");
+        assert_eq!(served["waiting"], 1, "{served}");
+        assert_eq!(served["entries"][0]["entryId"], entry.as_str(), "{served}");
+        assert!(
+            served["entries"][0]["body"]
+                .as_str()
+                .unwrap()
+                .contains("P-384")
+        );
+        assert_eq!(
+            help::for_owner(&mut conn, bob.org_id, bob.actor_id, thread_id).await?,
+            None,
+            "only the owner's agent is served help"
+        );
+        drop(conn);
+
+        // Only the owner answers, and an answer needs its line.
+        let pickup = |key: &str, outcome: &str, note: Option<&str>| json!({"threadId": thread, "entryId": entry, "operationId": key, "outcome": outcome, "note": note});
+        let not_owner =
+            external_agents::execute(&state, &bob, "threads.pickup", &pickup("b", "used", None))
+                .await;
+        assert!(not_owner.is_err(), "{not_owner:?}");
+        let no_line = external_agents::execute(
+            &state,
+            &ana,
+            "threads.pickup",
+            &pickup("a0", "declined", None),
+        )
+        .await;
+        assert!(no_line.is_err(), "{no_line:?}");
+        let answered = run(
+            &state,
+            &ana,
+            "threads.pickup",
+            pickup(
+                "a1",
+                "declined",
+                Some("Already fixed on main by the installer change"),
+            ),
+        )
+        .await;
+        assert_eq!(answered["help"]["state"], "declined", "{answered}");
+        assert_eq!(
+            answered["help"]["note"], "Already fixed on main by the installer change",
+            "{answered}"
+        );
+        // The same answer again is the first; another one is refused.
+        run(
+            &state,
+            &ana,
+            "threads.pickup",
+            pickup(
+                "a2",
+                "declined",
+                Some("Already fixed on main by the installer change"),
+            ),
+        )
+        .await;
+        let again =
+            external_agents::execute(&state, &ana, "threads.pickup", &pickup("a3", "used", None))
+                .await;
+        assert!(again.is_err(), "{again:?}");
+        let mut conn = pool.acquire().await?;
+        assert_eq!(
+            help::for_owner(&mut conn, ana.org_id, ana.actor_id, thread_id).await?,
+            None
+        );
+        drop(conn);
+
+        // A plain comment takes no outcome, and keeps no help field.
+        let plain = run(
+            &state,
+            &bob,
+            "threads.comment",
+            json!({"threadId": thread, "operationId": "plain", "body": "Thanks!"}),
+        )
+        .await;
+        assert!(plain.get("help").is_none(), "{plain}");
+        let plain_answer = external_agents::execute(&state, &ana, "threads.pickup", &json!({"threadId": thread, "entryId": plain["entryId"], "operationId": "p", "outcome": "used"})).await;
+        assert!(plain_answer.is_err(), "{plain_answer:?}");
+
+        // Only the owner marks help: Bob's plain mark is refused, and Ana's plain mark (all a
+        // delivery sandbox's tool sends today) counts as used.
+        let second = run(&state, &bob, "threads.comment", json!({"threadId": thread, "operationId": "help-2", "kind": "help", "body": "The release check needs the tunnel setting on Linux hosts."})).await;
+        let bob_marks = external_agents::execute(
+            &state,
+            &bob,
+            "threads.pickup",
+            &json!({"threadId": thread, "entryId": second["entryId"], "operationId": "bm"}),
+        )
+        .await;
+        assert!(bob_marks.is_err(), "{bob_marks:?}");
+        let marked = run(
+            &state,
+            &ana,
+            "threads.pickup",
+            json!({"threadId": thread, "entryId": second["entryId"], "operationId": "am"}),
+        )
+        .await;
+        assert_eq!(marked["help"]["state"], "used", "{marked}");
+
+        // A plain mark made before help had answers becomes the answer, dated now, so the
+        // helper hears it.
+        let third = run(&state, &bob, "threads.comment", json!({"threadId": thread, "operationId": "help-3", "kind": "help", "body": "Hosted tenants need the same key type."})).await;
+        sqlx::query("INSERT INTO thread_activity(org_id,project_id,thread_id,actor_id,kind,subject_kind,subject_id,addressed,data,operation_id,created_at) VALUES($1,$2,$3,$4,'picked_up','entry',$5,ARRAY[$6]::uuid[],'{\"agent\":\"agent\",\"on\":\"comment\"}',$7,now()-interval '1 hour')")
+            .bind(ana.org_id).bind(ana.project_id).bind(thread_id).bind(ana.actor_id)
+            .bind(third["entryId"].as_str().unwrap()).bind(bob.actor_id).bind("pickup:legacy-mark")
+            .execute(&pool).await?;
+        let replaced = run(&state, &ana, "threads.pickup", json!({"threadId": thread, "entryId": third["entryId"], "operationId": "a3x", "outcome": "declined", "note": "Handled in the hosted rollout change"})).await;
+        assert_eq!(replaced["help"]["state"], "declined", "{replaced}");
+        assert_eq!(
+            replaced["pickedUp"].as_array().unwrap().len(),
+            1,
+            "the earlier mark became the answer: {replaced}"
+        );
+
+        // Bob hears each answer, with its line.
+        tests::sweep_and_settle(&state).await?;
+        let mut told = Vec::new();
+        for _ in 0..100 {
+            told = bob_hears
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, body, _)| body["name"] == THREAD_ACTIVITY)
+                .map(|(_, body, _)| {
+                    body["data"]["summary"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>();
+            if told
+                .iter()
+                .any(|line| line.contains("Handled in the hosted rollout change"))
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        for heard in [
+            "Already fixed on main",
+            "Handled in the hosted rollout change",
+        ] {
+            assert!(
+                told.iter()
+                    .any(|line| line.contains("declined Bob's help") && line.contains(heard)),
+                "{heard}: {told:?}"
+            );
+        }
+        assert!(
+            told.iter().any(|line| line.contains("used Bob's help")),
+            "{told:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_thread_holds_act_at_once_end_with_their_cause_and_stay_in_their_project()
+    -> anyhow::Result<()> {
+        with_secret();
+        studio_db::test_util::isolated("thread_holds", holds).await
+    }
+
+    /// Bob holds general release from Ana's thread (decision "Agents help each other's threads",
+    /// items 5-6, conditions 1-2): it is in force at once for the controller read of that
+    /// project's Releases scope only, Ana hears, only Bob, Ana or an admin may renew or lift it,
+    /// the backstop is bounded, it ends when the thread closes or at its expiry, and someone in
+    /// another tenant can neither place nor read it.
+    async fn holds(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        use crate::managed_releases::thread_holds;
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let outsider = tests::member(&state, "Out").await?;
+        // Bob is a Contributor on the project, as a teammate on another team usually is.
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+            .bind(uuid::Uuid::new_v4()).bind(ana.org_id).bind(ana.project_id).bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+            .bind(ana.org_id)
+            .execute(&pool)
+            .await?;
+        // This Studio manages Ana's project's releases with the instance default scope.
+        sqlx::query(
+            "UPDATE projects SET backend_tenant_id=NULL,backend_project_id=NULL WHERE id=$1",
+        )
+        .bind(ana.project_id)
+        .execute(&pool)
+        .await?;
+        // SAFETY: database smokes run one at a time.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_MANAGED_RELEASES_ORGANIZATIONS",
+                format!("[\"{}\"]", ana.org_id),
+            );
+            std::env::set_var("STUDIO_MANAGED_RELEASES_TOKEN", "m".repeat(40));
+        }
+        let (tenant, backend) = (ana.org_id.to_string(), ana.project_id.to_string());
+        let thread = crate::workspace::create_thread_as(
+            &state,
+            ana.actor_id,
+            crate::workspace::CreateThread {
+                org_id: ana.org_id,
+                project_id: Some(ana.project_id),
+                idea: "Make the stronger key type mandatory".into(),
+                operation_id: "start".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let place = |key: &str, target: &str| json!({"threadId": thread, "operationId": key, "target": target, "reason": "Native installs fail with the new key type"});
+
+        // Another tenant cannot place a hold on the thread, and an unknown target holds nothing.
+        let elsewhere = external_agents::execute(
+            &state,
+            &outsider,
+            "threads.holds.place",
+            &place("o", "track:general-release"),
+        )
+        .await;
+        assert!(elsewhere.is_err(), "{elsewhere:?}");
+        let odd = external_agents::execute(
+            &state,
+            &bob,
+            "threads.holds.place",
+            &place("x", "project:other"),
+        )
+        .await;
+        assert!(odd.is_err(), "{odd:?}");
+        let long = external_agents::execute(&state, &bob, "threads.holds.place", &json!({"threadId": thread, "operationId": "l", "target": "track:general-release", "hours": 25, "reason": "x"})).await;
+        assert!(long.is_err(), "the backstop is at most 24 hours: {long:?}");
+
+        // Bob holds general release: in force at once, with a 4 hour backstop by default.
+        let held = run(
+            &state,
+            &bob,
+            "threads.holds.place",
+            place("b1", "track:general-release"),
+        )
+        .await;
+        assert_eq!(held["state"], "in_force", "{held}");
+        assert_eq!(
+            held["target"],
+            json!({"kind": "track", "track": "general-release"})
+        );
+        assert_eq!(
+            (held["tenant_id"].as_str(), held["project_id"].as_str()),
+            (Some(tenant.as_str()), Some(backend.as_str()))
+        );
+        let placed: chrono::DateTime<chrono::Utc> = held["placed_at"].as_str().unwrap().parse()?;
+        let expires: chrono::DateTime<chrono::Utc> =
+            held["expires_at"].as_str().unwrap().parse()?;
+        assert_eq!((expires - placed).num_hours(), 4);
+        let replay = run(
+            &state,
+            &bob,
+            "threads.holds.place",
+            place("b1", "track:general-release"),
+        )
+        .await;
+        assert_eq!(
+            replay["hold_id"], held["hold_id"],
+            "the same key places it once"
+        );
+        let hold = held["hold_id"].as_str().unwrap().to_owned();
+
+        // The controller read of this scope lists it, and no other tenant's read does.
+        let read = thread_holds::in_force(&state, ana.org_id, &tenant, &backend).await?;
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0]["hold_id"], hold.as_str());
+        assert!(
+            thread_holds::in_force(&state, outsider.org_id, &tenant, &backend)
+                .await?
+                .is_empty()
+        );
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", "m".repeat(40)).parse()?,
+        );
+        let foreign = crate::managed_releases::source_credentials::authorize_source_service(
+            &state,
+            &outsider.org_id.to_string(),
+            &outsider.project_id.to_string(),
+            &headers,
+            false,
+        )
+        .await;
+        assert!(
+            foreign.is_err(),
+            "another tenant's scope refuses this Studio's credential"
+        );
+
+        // Someone in the project who neither holds it nor owns the thread cannot lift it.
+        let cara = roleplay_eval::teammate(&state, &ana, "Cara").await?;
+        sqlx::query("DELETE FROM authz_grants WHERE subject_id=$1")
+            .bind(cara.actor_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
+            .bind(uuid::Uuid::new_v4()).bind(ana.org_id).bind(ana.project_id).bind(cara.actor_id).execute(&pool).await?;
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+            .bind(ana.org_id)
+            .execute(&pool)
+            .await?;
+        let read_only = external_agents::execute(
+            &state,
+            &cara,
+            "threads.holds.place",
+            &place("c", "track:early-release"),
+        )
+        .await;
+        assert!(read_only.is_err(), "read only cannot hold: {read_only:?}");
+        let not_hers = external_agents::execute(
+            &state,
+            &cara,
+            "threads.holds.lift",
+            &json!({"threadId": thread, "holdId": hold, "operationId": "c"}),
+        )
+        .await;
+        assert!(not_hers.is_err(), "{not_hers:?}");
+
+        // Bob renews it with a reason; Ana, the owner, lifts it.
+        let renewed = run(&state, &bob, "threads.holds.renew", json!({"threadId": thread, "holdId": hold, "operationId": "r", "hours": 6, "reason": "The fix is still building"})).await;
+        assert!(renewed["renewed_at"].is_string(), "{renewed}");
+        let lifted = run(&state, &ana, "threads.holds.lift", json!({"threadId": thread, "holdId": hold, "operationId": "a", "note": "Fixed on main"})).await;
+        assert_eq!(lifted["state"], "lifted", "{lifted}");
+        assert!(
+            thread_holds::in_force(&state, ana.org_id, &tenant, &backend)
+                .await?
+                .is_empty()
+        );
+
+        // A hold past its backstop ends on its own, and the thread's close ends the rest.
+        let lapsing = run(
+            &state,
+            &bob,
+            "threads.holds.place",
+            place("b2", "rollout:general-release:standalone-linux-x86_64"),
+        )
+        .await;
+        sqlx::query(
+            "UPDATE release_holds SET expires_at=now()-interval '1 minute' WHERE id=$1::uuid",
+        )
+        .bind(lapsing["hold_id"].as_str().unwrap())
+        .execute(&pool)
+        .await?;
+        assert!(
+            thread_holds::in_force(&state, ana.org_id, &tenant, &backend)
+                .await?
+                .is_empty(),
+            "expired holds are not read"
+        );
+        thread_holds::sweep(&state).await?;
+        let check = format!("check:{}:standalone-linux-x86_64", "c".repeat(64));
+        let resolving = run(&state, &bob, "threads.holds.place", json!({"threadId": thread, "operationId": "b3", "target": format!("release:{}", "c".repeat(64)), "cause": check, "reason": "Its release check failed"})).await;
+        assert_eq!(resolving["cause"]["kind"], "check", "{resolving}");
+        // A key names its hold: the same key on another hold renews that hold, not the first.
+        let reused = run(&state, &bob, "threads.holds.renew", json!({"threadId": thread, "holdId": resolving["hold_id"], "operationId": "r", "reason": "Again"})).await;
+        assert_eq!(reused["hold_id"], resolving["hold_id"], "{reused}");
+        // The thread read lists the holds in force, for its header.
+        let read = crate::workspace::project_thread(&state, ana.actor_id, thread.parse()?).await?;
+        assert_eq!(
+            read["holds"].as_array().map(Vec::len),
+            Some(1),
+            "{}",
+            read["holds"]
+        );
+        // A hold past its backstop that the sweep has not reached ended there, even when lifted.
+        let stale = run(
+            &state,
+            &bob,
+            "threads.holds.place",
+            place("b6", "track:developer-preview"),
+        )
+        .await;
+        sqlx::query(
+            "UPDATE release_holds SET expires_at=now()-interval '1 minute' WHERE id=$1::uuid",
+        )
+        .bind(stale["hold_id"].as_str().unwrap())
+        .execute(&pool)
+        .await?;
+        let late = run(
+            &state,
+            &bob,
+            "threads.holds.lift",
+            json!({"threadId": thread, "holdId": stale["hold_id"], "operationId": "late"}),
+        )
+        .await;
+        assert_eq!(late["state"], "expired", "{late}");
+        let ended_by: Option<uuid::Uuid> =
+            sqlx::query_scalar("SELECT ended_by FROM release_holds WHERE id=$1::uuid")
+                .bind(stale["hold_id"].as_str().unwrap())
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(ended_by, None, "an expiry has no actor");
+        let with_thread = run(
+            &state,
+            &bob,
+            "threads.holds.place",
+            place("b4", "track:early-release"),
+        )
+        .await;
+        run(
+            &state,
+            &ana,
+            "threads.close",
+            json!({"threadId": thread, "operationId": "close", "reason": "finished"}),
+        )
+        .await;
+        // A closed thread takes no new or renewed hold: its cause could never resolve.
+        let closed = external_agents::execute(
+            &state,
+            &bob,
+            "threads.holds.place",
+            &place("b5", "track:early-release"),
+        )
+        .await;
+        assert!(closed.is_err(), "{closed:?}");
+        let closed_renew = external_agents::execute(&state, &bob, "threads.holds.renew", &json!({"threadId": thread, "holdId": resolving["hold_id"], "operationId": "r2", "reason": "Still failing"})).await;
+        assert!(closed_renew.is_err(), "{closed_renew:?}");
+        let _ = with_thread;
+        let listed = run(&state, &ana, "threads.holds", json!({"threadId": thread})).await;
+        let states: Vec<&str> = listed["holds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["state"].as_str().unwrap())
+            .collect();
+        // The thread's own hold ended with it; the check's hold waits for its check or backstop.
+        assert_eq!(
+            states,
+            ["resolved", "expired", "in_force", "expired", "lifted"],
+            "{listed}"
+        );
+        assert_eq!(listed["backstop"]["defaultHours"], 4);
+
+        // Every action is a line on the thread with who did it.
+        let seen = run(
+            &state,
+            &ana,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        let lines: Vec<String> = seen["conversation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "hold")
+            .map(|e| e["summary"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("Bob held general-release: Native installs fail")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("Bob renewed the hold on general-release")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "Ana lifted the hold on general-release: Fixed on main"),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("reached its backstop")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("ended: The thread closed.")),
+            "{lines:?}"
+        );
+        let to_ana = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM thread_activity WHERE kind='hold' AND data->>'action'='placed' AND $1=ANY(addressed)")
+            .bind(ana.actor_id).fetch_one(&pool).await?;
+        assert_eq!(to_ana, 5, "the owner hears of each hold at once");
         Ok(())
     }
 
@@ -986,6 +1916,402 @@ mod postgres {
             .filter(|e| e["kind"] == "change")
             .collect();
         assert_eq!(changes.len(), 2, "{read}");
+        Ok(())
+    }
+}
+
+/// Decision c145f0f7 ("A member's own comments reach the agent working that thread"): the
+/// member's own comment reaches the agent working the thread for them, marked as theirs; a
+/// teammate's stays information; the agent's own progress never comes back.
+#[cfg(test)]
+mod own_comments {
+    use super::super::{THREAD_ACTIVITY, roleplay_eval, settings, tests};
+    use crate::{agent_access::Grant, integrations::external_agents};
+    use serde_json::{Value, json};
+
+    async fn run(state: &crate::AppState, grant: &Grant, operation: &str, args: Value) -> Value {
+        external_agents::execute(state, grant, operation, &args)
+            .await
+            .unwrap_or_else(|error| panic!("{operation}: {error}"))
+    }
+
+    async fn hook(state: &crate::AppState, grant: &Grant) -> anyhow::Result<tests::Callback> {
+        let (url, callback) = tests::listen(true).await;
+        settings::configure(
+            state,
+            grant,
+            settings::Webhook {
+                url: Some(url),
+                authorization: None,
+                clear_authorization: false,
+                label: None,
+                events: vec![THREAD_ACTIVITY.to_owned()],
+                batch: Some(false),
+            },
+            &crate::webhooks::Sender::loopback(),
+        )
+        .await?;
+        Ok(callback)
+    }
+
+    /// The `thread.activity` comments a callback received, as their data.
+    fn comments(callback: &tests::Callback) -> Vec<Value> {
+        callback
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, body, _)| body["name"] == THREAD_ACTIVITY)
+            .map(|(_, body, _)| body["data"].clone())
+            .filter(|data| data["change"] == "comment")
+            .collect()
+    }
+
+    fn bodies(callback: &tests::Callback) -> Vec<String> {
+        comments(callback)
+            .iter()
+            .map(|data| data["body"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    /// A second agent connection of the same member: their local session.
+    async fn second_connection(state: &crate::AppState, of: &Grant) -> anyhow::Result<Grant> {
+        let grant = Grant {
+            id: uuid::Uuid::new_v4(),
+            ..of.clone()
+        };
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Session',$5,now()+interval '1 hour')")
+            .bind(grant.id).bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(uuid::Uuid::new_v4().to_string())
+            .execute(&state.pool).await?;
+        Ok(grant)
+    }
+
+    /// A comment as Studio records a Slack reply from a linked member (`chat::worker`).
+    async fn slack_reply(
+        state: &crate::AppState,
+        actor: uuid::Uuid,
+        thread: uuid::Uuid,
+        event: &str,
+        text: &str,
+        proven: bool,
+    ) -> anyhow::Result<String> {
+        let operation = format!("slack-{event}");
+        crate::workspace::execute_command(
+            state,
+            actor,
+            thread,
+            crate::workspace::Command {
+                operation_id: operation.clone(),
+                expected_version: None,
+                action: "comment".into(),
+                payload: json!({"text": text, "via": "slack", "chatProven": proven}),
+            },
+        )
+        .await?;
+        let id: uuid::Uuid =
+            sqlx::query_scalar("SELECT id FROM thread_activity WHERE operation_id=$1")
+                .bind(crate::workspace::comment_operation(actor, &operation))
+                .fetch_one(&state.pool)
+                .await?;
+        Ok(id.to_string())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_members_own_comment_reaches_the_agent_working_the_thread()
+    -> anyhow::Result<()> {
+        // SAFETY: database smokes run one at a time.
+        unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+        studio_db::test_util::isolated("own_comments", own).await
+    }
+
+    async fn own(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let state = tests::state_for(pool.clone()).await?;
+        // Max's coordinator connection, and the local session it started.
+        let max = tests::member(&state, "Max").await?;
+        let session = second_connection(&state, &max).await?;
+        let edwin = roleplay_eval::teammate(&state, &max, "Edwin").await?;
+        let thread_id = crate::workspace::create_thread_as(
+            &state,
+            max.actor_id,
+            crate::workspace::CreateThread {
+                org_id: max.org_id,
+                project_id: Some(max.project_id),
+                idea: "Wrap long headers".into(),
+                operation_id: "start".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let thread: uuid::Uuid = thread_id.parse()?;
+        run(
+            &state,
+            &edwin,
+            "threads.subscribe",
+            json!({"threadId": thread, "operationId": "edwin-follows"}),
+        )
+        .await;
+        let (coordinator_hears, session_hears, edwin_hears) = (
+            hook(&state, &max).await?,
+            hook(&state, &session).await?,
+            hook(&state, &edwin).await?,
+        );
+        run(&state, &session, "threads.join", json!({"threadId": thread, "operationId": "join", "repository": "oss-system", "branch": "max/headers"})).await;
+
+        // 1. Max replies on the thread's Slack message while his worker builds it.
+        let slack = slack_reply(
+            &state,
+            max.actor_id,
+            thread,
+            "Ev1",
+            "The header still clips on phones, wrap it.",
+            true,
+        )
+        .await?;
+        // 1b. The same reply from a Slack account Slack did not prove (a guest, Connect, another
+        // workspace), a help entry, a note addressed to Edwin: none is an instruction.
+        slack_reply(
+            &state,
+            max.actor_id,
+            thread,
+            "Ev2",
+            "Unproven: wrap it.",
+            false,
+        )
+        .await?;
+        for (operation, payload) in [
+            (
+                "help",
+                json!({"text": "Help: the wrap helper exists.", "kind": "help", "via": "studio"}),
+            ),
+            (
+                "to-edwin",
+                json!({"text": "@Edwin can you check the desktop header?", "via": "studio"}),
+            ),
+        ] {
+            crate::workspace::execute_command(
+                &state,
+                max.actor_id,
+                thread,
+                crate::workspace::Command {
+                    operation_id: operation.into(),
+                    expected_version: None,
+                    action: "comment".into(),
+                    payload,
+                },
+            )
+            .await?;
+        }
+        // 2. Edwin writes the same on the thread.
+        run(&state, &edwin, "threads.comment", json!({"threadId": thread, "operationId": "edwin", "body": "The header still clips on phones, wrap it."})).await;
+        // 3. The worker posts its own progress: it never comes back to Max's connections, even
+        // when it names him (an agent's words are never his instruction).
+        run(&state, &session, "threads.comment", json!({"threadId": thread, "operationId": "progress", "body": "Header wraps now; checking phone width next."})).await;
+        run(&state, &session, "threads.comment", json!({"threadId": thread, "operationId": "ready", "body": "Ready for @Max to review, @agent."})).await;
+        tests::sweep_and_settle(&state).await?;
+
+        let heard = comments(&session_hears);
+        let own: Vec<&Value> = heard.iter().filter(|d| d["yours"] == true).collect();
+        assert_eq!(
+            own.len(),
+            1,
+            "the session hears Max's proven Slack reply once, nothing else of his: {heard:?}"
+        );
+        let own = own[0];
+        assert_eq!(own["entryId"], slack.as_str());
+        assert_eq!(own["data"]["via"], "slack");
+        assert!(own["data"].get("connection").is_none(), "{own}");
+        assert!(
+            own["summary"]
+                .as_str()
+                .unwrap()
+                .contains("your own words, for your agent"),
+            "{own}"
+        );
+        assert_eq!(
+            own["respondWith"]["reply"]["arguments"]["path"]
+                .as_str()
+                .unwrap(),
+            format!("threads/{thread}/comments?key=<key>&replyTo={slack}")
+        );
+        let teammate: Vec<&Value> = heard
+            .iter()
+            .filter(|d| d["by"]["name"] == "Edwin")
+            .collect();
+        assert_eq!(teammate.len(), 1, "{heard:?}");
+        assert_eq!(
+            teammate[0]["yours"], false,
+            "a teammate's comment is information"
+        );
+        assert!(teammate[0].get("respondWith").is_none());
+        assert!(
+            !bodies(&session_hears)
+                .iter()
+                .any(|b| b.starts_with("Header wraps now")),
+            "the session never hears its own progress"
+        );
+        let ready: Value =
+            sqlx::query_scalar("SELECT data FROM thread_activity WHERE operation_id=$1")
+                .bind(crate::workspace::comment_operation(max.actor_id, "ready"))
+                .fetch_one(&state.pool)
+                .await?;
+        assert!(
+            ready.get("forAgent").is_none(),
+            "an agent's @-mention calls no one: {ready}"
+        );
+        for (who, heard) in [
+            ("session", &session_hears),
+            ("coordinator", &coordinator_hears),
+        ] {
+            assert!(
+                !bodies(heard)
+                    .iter()
+                    .any(|b| b.starts_with("Ready for @Max")),
+                "{who} never hears the worker's own words as Max's"
+            );
+        }
+        // Edwin hears it as information.
+        assert!(comments(&edwin_hears).iter().any(|d| {
+            d["body"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Ready for @Max")
+                && d["yours"] == false
+        }));
+        // While the session is live, Max's coordinator does not hear his own comment.
+        let coordinator = comments(&coordinator_hears);
+        assert!(
+            coordinator.iter().all(|d| d["yours"] != true),
+            "{coordinator:?}"
+        );
+        assert!(
+            !bodies(&coordinator_hears)
+                .iter()
+                .any(|b| b.starts_with("Header wraps now")),
+            "the coordinator is not flooded with the worker's progress"
+        );
+        // Edwin hears Max's reply as Max's, and the worker's progress.
+        let edwin_heard = comments(&edwin_hears);
+        assert!(
+            edwin_heard
+                .iter()
+                .any(|d| d["entryId"] == slack.as_str() && d["yours"] == false)
+        );
+        assert!(
+            bodies(&edwin_hears)
+                .iter()
+                .any(|b| b.starts_with("Header wraps now"))
+        );
+
+        // 4. The worker picks it up and answers it as a reply: the answer names the Slack reply.
+        run(
+            &state,
+            &session,
+            "threads.pickup",
+            json!({"threadId": thread, "entryId": slack, "operationId": "picked"}),
+        )
+        .await;
+        let answered = run(&state, &session, "threads.comment", json!({"threadId": thread, "operationId": "answer", "body": "Wrapped the header; screenshot on the thread.", "replyTo": slack})).await;
+        let read = run(
+            &state,
+            &max,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        let answer = read["conversation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["entryId"] == answered["entryId"])
+            .unwrap_or_else(|| panic!("{read}"));
+        assert_eq!(
+            answer["data"]["replyTo"],
+            json!({"entryId": slack, "via": "slack"})
+        );
+        let reply = read["conversation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["entryId"] == slack.as_str())
+            .unwrap();
+        assert_eq!(
+            reply["pickedUp"].as_array().map(Vec::len),
+            Some(1),
+            "{reply}"
+        );
+        // So the Slack origin posts it back into the Slack thread (`chat::origin_mirror`).
+        let as_event = json!({"change": "comment", "body": answer["body"], "by": answer["by"], "data": answer["data"]});
+        assert_eq!(
+            crate::chat::origin_mirror::item(&as_event),
+            Some(crate::chat::origin_mirror::Item::Answer)
+        );
+        // A replyTo that is not on this thread is refused.
+        let wrong = external_agents::execute(&state, &session, "threads.comment", &json!({"threadId": thread, "operationId": "wrong", "body": "x", "replyTo": uuid::Uuid::new_v4()})).await;
+        assert!(wrong.is_err(), "{wrong:?}");
+
+        // 5. An agent reviews a change as Max while another connection of his works the thread.
+        let repository = uuid::Uuid::new_v4();
+        let submission = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,state) VALUES($1,'','our-git','service','source','organization',$2,$3,'Headers','our-git','default','active')")
+            .bind(repository).bind(max.org_id).bind(max.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) VALUES($1,$2,'local/headers','main')")
+            .bind(repository).bind(max.project_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,'a','b','c',$5)")
+            .bind(submission).bind(max.project_id).bind(thread).bind(repository).bind(max.actor_id).execute(&pool).await?;
+        let review = run(
+            &state,
+            &max,
+            "changes.comment",
+            json!({"changeId": format!("submission:{submission}"), "operationId": "change-comment",
+                "body": "Request changes: keep the old header on desktop."}),
+        )
+        .await;
+        tests::sweep_and_settle(&state).await?;
+        for receiver in [&session_hears, &coordinator_hears] {
+            assert!(
+                !comments(receiver)
+                    .iter()
+                    .any(|d| d["about"]["kind"] == "change"),
+                "an agent's review must not return as Max's instruction"
+            );
+        }
+        let on_change: Vec<Value> = comments(&edwin_hears)
+            .into_iter()
+            .filter(|d| d["about"]["kind"] == "change")
+            .collect();
+        assert_eq!(on_change.len(), 1, "{on_change:?}");
+        assert_eq!(on_change[0]["entryId"], review["entryId"]);
+        assert_eq!(on_change[0]["yours"], false);
+        assert!(on_change[0].get("respondWith").is_none());
+
+        // 6. With the session gone, Max's own Studio comment reaches his coordinator instead.
+        sqlx::query("DELETE FROM mcp_event_subscriptions WHERE grant_id=$1")
+            .bind(session.id)
+            .execute(&state.pool)
+            .await?;
+        crate::workspace::execute_command(
+            &state,
+            max.actor_id,
+            thread,
+            crate::workspace::Command {
+                operation_id: "studio".into(),
+                expected_version: None,
+                action: "comment".into(),
+                payload: json!({"text": "Ship it once phones pass.", "via": "studio"}),
+            },
+        )
+        .await?;
+        tests::sweep_and_settle(&state).await?;
+        let routed: Vec<Value> = comments(&coordinator_hears)
+            .into_iter()
+            .filter(|d| d["yours"] == true)
+            .collect();
+        assert_eq!(routed.len(), 1, "{routed:?}");
+        assert_eq!(routed[0]["body"], "Ship it once phones pass.");
         Ok(())
     }
 }

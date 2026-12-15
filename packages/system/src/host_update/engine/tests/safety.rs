@@ -3,7 +3,7 @@ fn rewrite(
     fixture: &Fixture,
     edit: impl FnOnce(&mut Value, &mut Value, &mut BTreeMap<String, Vec<u8>>),
 ) {
-    let key = SigningKey::from_bytes((&[11u8; 32]).into()).expect("key");
+    let key = SigningKey::from_bytes((&[11u8; 48]).into()).expect("key");
     let mut objects = fixture.source.objects.borrow_mut();
     let envelope: Value =
         serde_json::from_slice(&objects["channels/stable.json"]).expect("envelope");
@@ -673,7 +673,7 @@ fn candidate_collection_preserves_composed_catalogs_and_pinned_signed_roots() ->
         &initial.artifacts,
         &fixture.config.release_dir,
     )?;
-    let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[11u8; 48]).into())?;
     let (_, _, objects) = release(&key, "r3", 3, b"requested-pin-candidate");
     fixture.source.objects.borrow_mut().extend(objects);
     let pins = BTreeMap::from([("studio".into(), "r3".into())]);
@@ -780,7 +780,7 @@ fn direct_apply_preserves_requested_pin_before_its_selection_is_committed() -> R
     let fixture = Fixture::new();
     let engine = fixture.engine();
     engine.initialise()?;
-    let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[11u8; 48]).into())?;
     let (_, _, objects) = release(&key, "r3", 3, b"requested-pin-candidate");
     fixture.source.objects.borrow_mut().extend(objects);
     let pins = BTreeMap::from([("studio".into(), "r3".into())]);
@@ -937,4 +937,152 @@ fn aws_host_observation_requires_an_ec2_identity() {
     assert_eq!(report["instance_id"], "i-0123456789abcdef0");
     assert!(engine.observed("ready", "1234", "image").is_err());
     assert!(engine.observed("ready", "i-arbitrary", "image").is_err());
+}
+
+fn resign_with_legacy_key(bytes: &[u8], key: &p256::ecdsa::SigningKey) -> Vec<u8> {
+    use p256::ecdsa::signature::Signer as _;
+    let mut envelope: Value = serde_json::from_slice(bytes).expect("fixture envelope");
+    let payload = STANDARD
+        .decode(envelope["payload"].as_str().expect("payload"))
+        .expect("fixture payload");
+    let signature: p256::ecdsa::Signature = key.sign(&payload);
+    envelope["signature"] = STANDARD.encode(signature.to_der().as_bytes()).into();
+    serde_json::to_vec(&envelope).expect("signed fixture")
+}
+
+fn legacy_retained_install() -> Result<Fixture> {
+    let fixture = Fixture::new();
+    let key = p256::ecdsa::SigningKey::from_bytes((&[29u8; 32]).into())?;
+    use p256::pkcs8::EncodePublicKey as _;
+    let old_pem = key
+        .verifying_key()
+        .to_public_key_pem(p256::pkcs8::LineEnding::LF)?;
+    let current_pem = fs::read_to_string(&fixture.config.trusted_public_key)?;
+    fs::write(
+        &fixture.config.trusted_public_key,
+        format!("{old_pem}{current_pem}"),
+    )?;
+    let baked = fixture.config.release_dir.join("manifest.json");
+    fs::write(&baked, resign_with_legacy_key(&fs::read(&baked)?, &key))?;
+    Ok(fixture)
+}
+
+#[test]
+fn legacy_retained_install_upgrades_but_old_signer_cannot_be_selected_again() -> Result<()> {
+    let fixture = legacy_retained_install()?;
+    let engine = fixture.engine();
+    assert_eq!(engine.initialise()?.current.unwrap().release_id, "r1");
+    assert!(
+        engine.resolve_release("r1").is_err(),
+        "archived key authorized a new selection"
+    );
+    engine.apply(
+        &fixture.config.update_manifest_uri,
+        &Request::default(),
+        &BTreeMap::new(),
+    )?;
+    assert_eq!(engine.initialise()?.current.unwrap().release_id, "r2");
+    let running = fixture.host.installed()?;
+    assert!(
+        engine.rollback().is_err(),
+        "archived key authorized rollback"
+    );
+    assert_eq!(fixture.host.installed()?, running);
+    assert_eq!(engine.initialise()?.current.unwrap().release_id, "r2");
+    Ok(())
+}
+
+#[test]
+fn legacy_retained_install_restores_itself_after_a_failed_first_p384_update() -> Result<()> {
+    let fixture = legacy_retained_install()?;
+    let engine = fixture.engine();
+    assert_eq!(engine.initialise()?.current.unwrap().release_id, "r1");
+    fixture.host.fail.set(true);
+    let error = engine
+        .apply(
+            &fixture.config.update_manifest_uri,
+            &Request::default(),
+            &BTreeMap::new(),
+        )
+        .expect_err("unhealthy first P-384 release");
+    assert!(
+        error
+            .to_string()
+            .contains("prior compatible release restored"),
+        "{error:#}"
+    );
+    assert!(!engine.state.path("journal.json")?.exists());
+    assert_eq!(engine.initialise()?.current.unwrap().release_id, "r1");
+    Ok(())
+}
+
+#[test]
+fn resumed_rollback_still_refuses_a_legacy_signed_release() -> Result<()> {
+    let fixture = legacy_retained_install()?;
+    let engine = fixture.engine();
+    engine.apply(
+        &fixture.config.update_manifest_uri,
+        &Request::default(),
+        &BTreeMap::new(),
+    )?;
+    let selected = engine.state.selection()?;
+    let current = selected.current.clone().context("current")?;
+    let journal = Journal {
+        schema_version: 1,
+        operation_id: "resumed-rollback".into(),
+        phase: "rolling_back".into(),
+        services: vec!["studio".into()],
+        before: Selection {
+            current: selected.previous.clone(),
+            previous: Some(current.clone()),
+            ..selected
+        },
+        proposed: current,
+        migration: None,
+        track_observation: None,
+    };
+    engine.state.write("journal.json", &journal)?;
+    let running = fixture.host.installed()?;
+    assert!(
+        engine.rollback().is_err(),
+        "archived key authorized rollback"
+    );
+    assert_eq!(fixture.host.installed()?, running);
+    assert!(engine.state.path("journal.json")?.exists());
+    Ok(())
+}
+
+#[test]
+fn legacy_signer_cannot_authenticate_a_new_network_candidate() -> Result<()> {
+    let fixture = Fixture::new();
+    let key = p256::ecdsa::SigningKey::from_bytes((&[30u8; 32]).into())?;
+    use p256::pkcs8::EncodePublicKey as _;
+    let old_pem = key
+        .verifying_key()
+        .to_public_key_pem(p256::pkcs8::LineEnding::LF)?;
+    let current_pem = fs::read_to_string(&fixture.config.trusted_public_key)?;
+    fs::write(
+        &fixture.config.trusted_public_key,
+        format!("{old_pem}{current_pem}"),
+    )?;
+    {
+        let mut objects = fixture.source.objects.borrow_mut();
+        let signed = resign_with_legacy_key(&objects["channels/stable.json"], &key);
+        objects.insert("channels/stable.json".into(), signed.clone());
+        objects.insert("releases/r2/manifest.json".into(), signed);
+    }
+    let engine = fixture.engine();
+    let before = fixture.host.installed()?;
+    assert!(
+        engine
+            .apply(
+                &fixture.config.update_manifest_uri,
+                &Request::default(),
+                &BTreeMap::new()
+            )
+            .is_err()
+    );
+    assert_eq!(fixture.host.installed()?, before);
+    assert_eq!(engine.initialise()?.current.unwrap().release_id, "r1");
+    Ok(())
 }

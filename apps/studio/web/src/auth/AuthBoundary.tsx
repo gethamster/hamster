@@ -1,7 +1,9 @@
 import { CircleAlert } from 'lucide-react'
 import { EXPIRED_DRAFT_KEPT, SESSION_ENDED_MESSAGE, SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, Fragment, type ReactNode } from 'react'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { ApiError, setApiSession, type Session } from '../api'
+import { createWorkspaceQueryClient } from '../workspace-query-client'
 import { Login } from './Login'
 import { AuthMessage } from './AuthField'
 import { failureMessage } from './identity-client'
@@ -20,6 +22,23 @@ const REFRESH_INTERVAL = 5 * 60_000
 const MAX_RETRY_DELAY = 30_000
 const LINK_STEP = /(?:^#|&)(?:invite|reset|join)=/
 const DESKTOP_SIGN_IN = 'studio:desktop-sign-in'
+const SIGNED_OUT_KEY = 'studio:signed-out'
+const SSO_ACCESS_DENIED_KEY = 'studio:sso-access-denied'
+
+function readSignedOut(): boolean {
+  try { return sessionStorage.getItem(SIGNED_OUT_KEY) === '1' } catch { return false }
+}
+
+function markSignedOut() {
+  try { sessionStorage.setItem(SIGNED_OUT_KEY, '1') } catch {}
+}
+
+function clearSignedOut() {
+  try {
+    sessionStorage.removeItem(SIGNED_OUT_KEY)
+    sessionStorage.removeItem(SSO_ACCESS_DENIED_KEY)
+  } catch {}
+}
 
 function desktopSignInBinding(): string | null {
   const binding = new URLSearchParams(window.location.search).get('desktopSignIn')
@@ -42,6 +61,7 @@ export function useAuth(): AuthContextValue {
 }
 
 export function AuthBoundary({ children }: { children: ReactNode }) {
+  const [queryClient] = useState(createWorkspaceQueryClient)
   const [session, setSession] = useState<Session | null>(null)
   const [loading, setLoading] = useState(true)
   const [checked, setChecked] = useState(false)
@@ -50,6 +70,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   // ended under the tab; a sign-out this tab asked for does not. A composer that kept its unsent
   // message says so instead.
   const [expiredNotice, setExpiredNotice] = useState('')
+  const [signedOut, setSignedOut] = useState(readSignedOut)
   const [desktopBinding] = useState(desktopSignInBinding)
   const signedIn = useRef(false)
   // Login removes an opened link and a provider sign-in failure from the address; the step they
@@ -98,7 +119,9 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         if (response.status === 401) {
           if (signedIn.current) setExpiredNotice(notice => notice || SESSION_ENDED_MESSAGE)
           signedIn.current = false
+          queryClient.clear()
           setSession(null); setApiSession(null); setError(''); setChecked(true); setLoading(false)
+          window.dispatchEvent(new Event('studio-session-ended'))
           return
         }
         if (!response.ok) throw new ApiError(await failureMessage(response, 'Could not load your account. Refresh the page.'), response.status)
@@ -114,6 +137,8 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         }
         setApiSession(next)
         signedIn.current = true
+        clearSignedOut()
+        setSignedOut(false)
         setSession(previous => reconcileSession(previous, next))
         setChecked(true)
         setLoading(false)
@@ -173,8 +198,12 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       })
       if (!response.ok && response.status !== 401) throw new Error('Could not sign out. Try again.')
       signedIn.current = false
+      markSignedOut()
+      setSignedOut(true)
+      queryClient.clear()
       setApiSession(null)
       setSession(null)
+      window.dispatchEvent(new Event('studio-session-ended'))
       setChecked(true)
       setLoading(false)
       setError('')
@@ -188,14 +217,36 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     () => (session ? { session, refresh, logout } : null),
     [session, refresh, logout],
   )
+  const clearSignedOutState = useCallback(() => {
+    clearSignedOut()
+    setSignedOut(false)
+  }, [])
   const authenticated = () => {
     heldSignIn.current = false
     setHeldStep(false)
+    clearSignedOut()
+    setSignedOut(false)
     ++generation.current
     pending.current?.controller.abort()
     pending.current = null
     return refresh()
   }
+  const activeUserId = useRef<string | null>(null)
+  useEffect(() => {
+    const nextUserId = session?.user.id ?? null
+    if (activeUserId.current !== null && activeUserId.current !== nextUserId) {
+      queryClient.clear()
+    }
+    activeUserId.current = nextUserId
+  }, [session?.user.id, queryClient])
+  useEffect(() => {
+    const clear = () => queryClient.clear()
+    window.addEventListener('studio-session-expired', clear)
+    return () => {
+      window.removeEventListener('studio-session-expired', clear)
+      queryClient.clear()
+    }
+  }, [queryClient])
   if (loading) {
     const label = error || 'Loading…'
     return usesWorkspaceLoadingShell(window.location)
@@ -206,7 +257,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   const search = new URLSearchParams(window.location.search)
   const loginRequested = heldStep || ['authRequest', 'mfa'].some(key => search.has(key))
   if (!session || !authContextValue || loginRequested) {
-    return <Login onAuthenticated={authenticated} sessionError={error} expiredNotice={expiredNotice} />
+    return <Login onAuthenticated={authenticated} sessionError={error} expiredNotice={expiredNotice} signedOut={signedOut} onClearSignedOut={clearSignedOutState} />
   }
-  return <AuthContext.Provider value={authContextValue}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
+  return <QueryClientProvider client={queryClient}><AuthContext.Provider value={authContextValue}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider></QueryClientProvider>
 }

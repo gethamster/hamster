@@ -16,4 +16,8 @@ export function rememberSettings<T>(key: readonly unknown[], value: T | null) {
   else settingsCache.setQueryData(key, value);
 }
 
-if (typeof window !== 'undefined') window.addEventListener('studio-session-expired', () => settingsCache.clear());
+if (typeof window !== 'undefined') {
+  const clearSettingsCache = () => settingsCache.clear();
+  window.addEventListener('studio-session-expired', clearSettingsCache);
+  window.addEventListener('studio-session-ended', clearSettingsCache);
+}

@@ -13,9 +13,10 @@ Usage: install.sh [--track TRACK] [--prefix PREFIX]
        curl -fsSL https://dl.tryhamster.dev/install.sh | sh -s -- [--track TRACK] [--prefix PREFIX]
 
 Installs the signed Hamster OSS `system` CLI, makes sure Docker is running, then
-installs and starts Hamster OSS and opens it in your browser. TRACK defaults to
-general-release; SYSTEM_TRACK supplies the same default, and SYSTEM_PREFIX
-supplies the PREFIX default.
+installs and starts Hamster OSS. On a Mac it then opens Hamster OSS in your
+browser; on Linux it prints its address. TRACK defaults to general-release;
+SYSTEM_TRACK supplies the same default, and SYSTEM_PREFIX supplies the PREFIX
+default.
 
 Set SYSTEM_SKIP_INSTALL=1 to install only the CLI, SYSTEM_SKIP_DOCKER_CHECK=1 to
 skip the Docker check, and SYSTEM_NO_OPEN=1 to keep the browser from opening.
@@ -37,7 +38,7 @@ case "$(uname -s):$(uname -m)" in
   Linux:aarch64|Linux:arm64) PLATFORM=linux-arm64; TARGET=local-linux-arm64 ;;
   *)
     if [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
-      echo "install: this terminal runs under Rosetta on an Apple silicon Mac; run the installer from a native arm64 terminal: curl -fsSL https://tryhamster.dev/install.sh | arch -arm64 sh" >&2
+      echo "install: this terminal runs under Rosetta on an Apple silicon Mac; run the installer from a native arm64 terminal: curl -fsSL https://tryhamster.dev/install.sh | arch -arm64 sh (if you passed options, add -s -- and the same options after sh)" >&2
       exit 1
     fi
     echo "install: unsupported platform $(uname -s)/$(uname -m); supported platforms are darwin-arm64 and linux-amd64" >&2
@@ -114,13 +115,12 @@ STEPS=3
 say "[1/$STEPS] Installing the system CLI…"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/system-install.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT HUP INT TERM
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cat >"$WORK/release-public-key.pem" <<'EOF'
------BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERsYMj6/Bh1zCVPhU84Lb9dW35Ebx
-ty1GYO6VQtI3cIWmtyZl60uJg4+CjS9GfbIr/eoXty/u07H6Sz4rHM/NOQ==
------END PUBLIC KEY-----
 -----BEGIN PUBLIC KEY-----
 MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEl/murSjWmc69D0gjbLdQ1xdZXcwREIQo
 30RYHSWujxyMDrc3Ya4YnysWqqb3iS9Ceah9GlFDuilwj6pPiwTffQEBf13ayJDL
@@ -177,9 +177,7 @@ for index, block in enumerate(blocks):
                             capture_output=True)
     if result.returncode:
         raise SystemExit('install: invalid release trust key')
-    if b'ASN1 OID: prime256v1' in result.stdout:
-        keys.append((path, 'sha256', 72))
-    elif b'ASN1 OID: secp384r1' in result.stdout:
+    if b'ASN1 OID: secp384r1' in result.stdout:
         keys.append((path, 'sha384', 104))
     else:
         raise SystemExit('install: unsupported release trust key')
@@ -219,6 +217,24 @@ except (KeyError, TypeError) as error:
         f"install: track {track!r} has no build for {platform}; no other platform will be substituted."
         + (f" This track has builds for {builds}." if builds else "")
     ) from error
+# Bootstrap the exact historical and pre-retirement readers with the authenticated
+# P384-only reader release, including byte-identical retained trust during updates.
+# The Mac reader also supports automatic updates in a headless login session.
+# This changes only the CLI; system install still uses TRACK.
+# Exact old digests keep future track helpers and other platforms untouched.
+reader_bridge = {'local-linux-x86_64': {'supersedes': ('35d73d808a2d5b8a7927b9b539d6bfd9550746ee814bce074dab8f3a2f88aaa8',
+                                          'ecd1c1875b4f2599670f6c6b0fc8cfcd84433bd0cc13ac6bbad5d5a49729007f'),
+                        'artifact': {'bytes': 6198077,
+                                     'sha256': '63dd8942c066040eae1b5654250feb46df12d4330318c442b3b447f4c36c338b',
+                                     'uri': 'https://dl.tryhamster.dev/releases/components/system-helper/local-linux-x86_64/1e0a64300ebf58c6b24639cf1bb5c0889fc1c05f/63dd8942c066040eae1b5654250feb46df12d4330318c442b3b447f4c36c338b/system-native-local-linux-x86_64-system-helper-63dd8942c066040e.tar.gz'}},
+ 'local-darwin-arm64': {'supersedes': ('f3528b425cde5d3e15346842aa8f76a6687a007b5f06b68d033567ebb3facdd8',
+                                          '22720b8e0bb7d72c34085b54f359a0e337d8510b3f4ac498904535dc783237c2'),
+                        'artifact': {'bytes': 5470789,
+                                     'sha256': 'fc5fc4c56878978a953467983c447ca549a075c437538a99e5b0f255328e18d5',
+                                     'uri': 'https://dl.tryhamster.dev/releases/components/system-helper/local-darwin-arm64/1e0a64300ebf58c6b24639cf1bb5c0889fc1c05f/fc5fc4c56878978a953467983c447ca549a075c437538a99e5b0f255328e18d5/system-native-local-darwin-arm64-system-helper-fc5fc4c56878978a.tar.gz'}}}
+bridge = reader_bridge.get(target)
+if bridge is not None and artifact.get("sha256") in bridge["supersedes"]:
+    artifact = bridge["artifact"]
 uri, checksum, size = artifact.get("uri"), artifact.get("sha256"), artifact.get("bytes")
 name = uri.rsplit("/", 1)[-1] if isinstance(uri, str) else ""
 if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}", name)
@@ -290,7 +306,11 @@ case ":$PATH:" in
       if ! grep -qsF "$PATH_LINE" "$PROFILE"; then
         printf '\n# Added by the System installer\n%s\n' "$PATH_LINE" >>"$PROFILE"
       fi
-      say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`, or run $PREFIX/bin/system now)."
+      if [ "$PROFILE" = "$HOME/.profile" ]; then
+        say "      Added $PREFIX/bin to your PATH in $PROFILE; new terminals get it after you sign in again. Until then, run \`. $PROFILE\` in the terminal you are using, or run $PREFIX/bin/system now."
+      else
+        say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`, or run $PREFIX/bin/system now)."
+      fi
     else
       say "      Add $PREFIX/bin to your PATH to use \`system\` from a new terminal, or run $PREFIX/bin/system now."
     fi
@@ -416,7 +436,15 @@ fi
 
 # The one-command install needs a CLI (0.1.12 or later) that downloads from the
 # public release origin and sets up local sandboxes. Older releases stop here.
-CLI_VERSION=$("$PREFIX/bin/system" --version 2>/dev/null | sed -n 's/^system \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+CLI_STATUS=0
+CLI_OUTPUT=$("$PREFIX/bin/system" --version 2>&1) || CLI_STATUS=$?
+if [ "$CLI_STATUS" -ne 0 ]; then
+  [ -z "$CLI_OUTPUT" ] || printf '%s\n' "$CLI_OUTPUT" >&2
+  if [ "$PLATFORM" = darwin-arm64 ]; then SUPPORTED=; else SUPPORTED=" Ubuntu 24.04 and Debian 13 are supported."; fi
+  echo "install: the installed CLI at $PREFIX/bin/system does not run on this machine (exit status $CLI_STATUS).$SUPPORTED" >&2
+  exit 1
+fi
+CLI_VERSION=$(printf '%s\n' "$CLI_OUTPUT" | sed -n 's/^system \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
 if ! printf '%s\n' "$CLI_VERSION" | awk -F. 'NF == 3 && ($1 > 0 || $2 > 1 || ($2 == 1 && $3 >= 12)) { ok = 1 } END { exit !ok }'; then
   say "This release installs the system CLI only. The one-command install arrives with the next release."
   exit 0

@@ -656,7 +656,7 @@ try {
     await page.goto(`${server.resolvedUrls.local[0]}#system`);
     await input.waitFor();
     await conversationAlert(failure).waitFor();
-    assert.equal(await page.getByText('What should Chief work on?', { exact: true }).count(), 0, 'The empty state does not hide the failure');
+    assert.equal(await page.getByText('Start a thread', { exact: true }).count(), 0, 'The empty state does not hide the failure');
     await sendEnabled('A failed list read leaves Send available');
     await page.unrouteAll();
   }

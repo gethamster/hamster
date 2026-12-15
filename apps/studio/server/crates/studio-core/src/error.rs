@@ -120,6 +120,10 @@ pub enum AppError {
     /// The agent has not yet made a new session ready; the message was not delivered.
     #[error("The agent session is starting. Retry with the same operation ID.")]
     AgentSessionStarting,
+    #[error(
+        "Chief's workspace agent is older than this Studio; reviews resume after the agent updates"
+    )]
+    KnowledgeReviewUnsupported,
     /// No connection to the agent was made, or the relay in front of it had no agent to
     /// give the message to (a restart or a release); the message was not delivered.
     #[error("The agent did not receive the message. Retry with the same operation ID.")]
@@ -131,6 +135,9 @@ pub enum AppError {
     IdentityUnanswered,
     #[error("{0}")]
     Unavailable(String),
+    /// Slack answered 429 and asked for `seconds` before the same call is tried again.
+    #[error("{message}")]
+    SlackRateLimited { message: String, seconds: u32 },
     #[error("{0}")]
     WorkspaceStartFailed(String),
     /// Something only an operator can install or configure is missing; retrying won't help.
@@ -294,6 +301,7 @@ impl ModelRefusal {
 impl AppError {
     /// The status and JSON body this error answers with.
     pub fn answer(&self) -> (StatusCode, serde_json::Value) {
+        let mut internal_error_id: Option<String> = None;
         let (status, message) = match self {
             Self::LoginExpired => (StatusCode::CONFLICT, self.to_string()),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
@@ -323,10 +331,12 @@ impl AppError {
             Self::AgentSessionEnded | Self::AnswerSessionEnded => {
                 (StatusCode::GONE, self.to_string())
             }
-            Self::AgentSessionStarting | Self::AgentUnreachable | Self::IdentityUnanswered => {
-                (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-            }
+            Self::KnowledgeReviewUnsupported
+            | Self::AgentSessionStarting
+            | Self::AgentUnreachable
+            | Self::IdentityUnanswered => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
+            Self::SlackRateLimited { .. } => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::WorkspaceStartFailed(message) => (StatusCode::FAILED_DEPENDENCY, message.clone()),
             Self::NotConfigured(message) => (StatusCode::NOT_IMPLEMENTED, message.clone()),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.clone()),
@@ -334,15 +344,19 @@ impl AppError {
                 if self.pool_timed_out() {
                     crate::db_pool::log_timed_out();
                 }
-                tracing::error!(error = %self, "request failed");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Something went wrong on our end. Refresh the page or try again in a moment."
-                        .into(),
-                )
+                let error_id = uuid::Uuid::new_v4().to_string();
+                tracing::error!(error_id = %error_id, error = %self, "request failed");
+                let message = format!(
+                    "Something went wrong on our end. Refresh the page or try again in a moment. (Error {error_id})"
+                );
+                internal_error_id = Some(error_id);
+                (StatusCode::INTERNAL_SERVER_ERROR, message)
             }
         };
         let mut body = json!({"error":message});
+        if let Some(error_id) = internal_error_id {
+            body["errorId"] = json!(error_id);
+        }
         if let Self::ModelRefusal(refusal) = self {
             body["code"] = json!(refusal.code());
             body["retryable"] = json!(refusal.retryable());
@@ -397,7 +411,32 @@ impl AppError {
     }
 }
 
+/// Metadata attached to a 500 HTTP response so Studio middleware can persist a compact,
+/// redacted failure record keyed by `error_id` without exposing raw internals to callers.
+#[derive(Clone, Debug)]
+pub struct FailedResponse {
+    pub error_id: String,
+    pub error_code: &'static str,
+    pub raw_reason: String,
+}
+
 impl AppError {
+    /// Classification and raw reason for internal/database 500 errors, used for server-side
+    /// redacted failure persistence. Returns `None` for non-500 errors.
+    pub fn internal_failure_details(&self) -> Option<(&'static str, String)> {
+        match self {
+            Self::Database(_) if self.pool_timed_out() => {
+                Some(("database_pool_timeout", self.to_string()))
+            }
+            Self::Database(_) => Some(("database_error", self.to_string())),
+            Self::Internal(_) if self.pool_timed_out() => {
+                Some(("database_pool_timeout", self.to_string()))
+            }
+            Self::Internal(_) => Some(("internal_error", self.to_string())),
+            _ => None,
+        }
+    }
+
     /// No pool connection was free in time, directly or under an `anyhow` context.
     fn pool_timed_out(&self) -> bool {
         let timed_out = |error: &sqlx::Error| matches!(error, sqlx::Error::PoolTimedOut);
@@ -413,7 +452,25 @@ impl AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let (status, body) = self.answer();
-        (status, Json(body)).into_response()
+        let details = self.internal_failure_details();
+        let (status, mut body) = self.answer();
+        let mut response = if let Some((error_code, raw_reason)) = details {
+            let error_id = body["errorId"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let mut resp = (status, Json(body)).into_response();
+            resp.extensions_mut().insert(FailedResponse {
+                error_id,
+                error_code,
+                raw_reason,
+            });
+            resp
+        } else {
+            let _ = &mut body;
+            (status, Json(body)).into_response()
+        };
+        let _ = &mut response;
+        response
     }
 }

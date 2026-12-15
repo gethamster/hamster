@@ -184,6 +184,28 @@ pub(super) fn cached_manifest(state: &State, id: &str, pem: &str) -> Result<Opti
     verified.bytes = None;
     Ok(Some(verified))
 }
+pub(super) fn active_cached_manifest(
+    state: &State,
+    id: &str,
+    pem: &str,
+) -> Result<Option<Verified>> {
+    ensure!(
+        super::model::identifier(id),
+        "invalid cached release identity"
+    );
+    let Some(envelope) = state.read::<Value>(&format!("release-{id}.json"))? else {
+        return Ok(None);
+    };
+    let bytes = serde_json::to_vec(&envelope)?;
+    super::verify::verify_active_envelope(&bytes, pem)?;
+    let mut manifest = verify_bytes("", bytes, pem)?;
+    ensure!(
+        manifest.release.release_id == id,
+        "cached release identity mismatch"
+    );
+    manifest.bytes = None;
+    Ok(Some(manifest))
+}
 pub fn cached(
     source: &dyn Storage,
     state: &State,
@@ -201,6 +223,7 @@ pub(super) fn load(source: &dyn Storage, uri: &str, pem: &str) -> Result<Verifie
         source.fetch_uri(uri, MAX_MANIFEST_BYTES as u64, &mut bytes)?,
         "signed release manifest is not available"
     );
+    super::verify::verify_active_envelope(&bytes, pem)?;
     verify_bytes(uri, bytes, pem)
 }
 pub(super) fn verify_bytes(uri: &str, bytes: Vec<u8>, pem: &str) -> Result<Verified> {

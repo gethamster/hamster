@@ -9,6 +9,18 @@
     "studio"
   ],
   "interfaces": {
+    "studio-knowledge-maintenance": {
+      "summary": "Studio can reconcile supabuild.replaces_passages in accepted knowledge and returns an optional visible successor on historical document reads. Existing knowledge writers and readers retain their ordinary revision and acceptance operations.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-own-comments-reach-own-agent": {
+      "summary": "Studio sends a member's own comment meant for their agent as thread.activity to the live connection that joined the thread, else their other connections, with yours and respondWith; threads/<id>/comments takes optional replyTo, and an answer to a Slack reply posts in that Slack thread. Additive.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "studio-system-mcp-feedback": {
       "summary": "Studio serves additive project feedback reads and entries through System MCP path tools.",
       "provider": "studio",
@@ -16,7 +28,19 @@
       "consumers": {}
     },
     "studio-agent-kit": {
-      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, GET /agent-kit/<version>/agent-kit.tar.gz) and System MCP read agent-kit[?client=claude-code|codex] with install, update, uninstall and doctor steps. The account MCP's onboarding guide relies on read agent-kit; an instance without it answers not_found.",
+      "summary": "Studio serves the agent kit without sign-in (GET /agent-kit/manifest.json, /agent-kit/<version>/agent-kit.tar.gz, /connect.md[?client=]) and System MCP read agent-kit[?client=] with install, update, uninstall and doctor steps, plus read setup. The bundle names no instance. The account MCP's onboarding relies on read agent-kit; an instance without it or read setup answers not_found.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-open-changes": {
+      "summary": "Studio serves GET /agent-kit/open-changes?repository=<owner/name> with Git and thread read checks. For GitHub the signed-in MCP client can request changes?openFiles=<owner/name> and pass the compact response to its local hook. The kit can use regular change reads on older instances. Delivery knowledge bundles include an optional open-changes.json snapshot using the existing files layout.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-agent-kit-lesson-index": {
+      "summary": "Studio serves GET /agent-kit/lesson-index?repository=<owner/name>[&revision=] to a member's hog_ Git token: the lesson index of each project connecting that Our Git repository where the member has Read Git and knowledge read, or {revision, unchanged} when current. The kit's session-start hook caches it; without the route it answers 404 and the kit stays quiet.",
       "provider": "studio",
       "serves": {"min": 1, "max": 1},
       "consumers": {}
@@ -45,20 +69,38 @@
       "serves": {"min": 1, "max": 2},
       "consumers": {}
     },
-    "agent-harness": {
-      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts legacy EdDSA or ES384 session proofs bound to an explicitly tagged P384 verification key; versioned P384 roots select ES384 writers.",
-      "provider": "agent",
-      "serves": {"min": 1, "max": 4},
+    "studio-release-holds": {
+      "summary": "Trusted release controllers read a project's active thread holds from the Studio that owns it at GET /internal/managed-releases/{tenant}/{project}/holds with the managed Releases credential, never from a request body. Level 1 is contracts/v1/release-holds-read.schema.json: a track, build or rollout the project owns, holder, reason, thread, cause and backstop expiry.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "releases-release-holds": {
+      "summary": "Releases relays the owning Studio's hold read to controllers and followers at GET /v1/managed/{tenant}/{project}/holds, beside the settings they already read; a failed read keeps the last read's holds until their own expiry. Level 1 is contracts/v1/release-holds-read.schema.json unchanged.",
+      "provider": "releases",
+      "consumers": {}
+    },
+    "releases-check-results": {
+      "summary": "A release check sends one result per build and deployment target to Releases (PUT /v1/managed/{tenant}/{project}/builds/{build_id}/check-results/{deployment_target}, release-check-report.schema.json); the build read returns them as check_results (release-check-result.schema.json). A second run updates the record as a rerun. Studio ends a hold caused by a passed check and tells the build's threads.",
+      "provider": "releases",
       "consumers": {
-        "studio": {"speaks": 4}
+        "studio": {"speaks": 1}
+      }
+    },
+    "agent-harness": {
+      "summary": "Studio calls /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers; all levels accept session cancellation. L3: turn.failed data.failure. L4: ES384 session proofs bound to tagged P384 keys. L5: compatible endpoint chat/responses selections, brokered when hosted. L6: signed knowledge review with a confined Chief tool catalog.",
+      "provider": "agent",
+      "serves": {"min": 4, "max": 6},
+      "consumers": {
+        "studio": {"speaks": 6}
       }
     },
     "model-broker-api": {
-      "summary": "The agent and thread owner relay provider calls through the model broker. Level 2 represents provider rate limits as HTTP 429 with retryAfterMs; level 1 preserves the established gateway error response.",
+      "summary": "Agent and thread owner relay provider calls. L2: rate limits with retryAfterMs. L3: native web search. L4: compatible chat/responses endpoints, authenticated model reads, address pinning and usage settlement. L5: OpenRouter web search max_uses 1–20; other limits stay fixed.",
       "provider": "model-broker",
-      "serves": {"min": 1, "max": 2},
+      "serves": {"min": 1, "max": 5},
       "consumers": {
-        "agent": {"speaks": 1}
+        "agent": {"speaks": 3}
       }
     },
     "model-session-credentials": {
@@ -90,6 +132,12 @@
         "studio": {"speaks": 1}
       }
     },
+    "sandbox-access-provider-credentials": {
+      "summary": "POST /v1/provider-credentials exports one named model provider key only to the enrolled Studio of its workspace. Studio opts in with STUDIO_PROVIDER_CREDENTIALS_SOURCE=sandbox-access after provider publication; default installations retain the existing relay.",
+      "provider": "sandbox-access",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "sandbox-access-studio-trust": {
       "summary": "The authenticated provisioner replaces only enrolled Studio TLS trust using a certificate bundle and the current trust SHA256 at PUT /v1/tenants/{tenant}/workspace/studio-trust. Identical retries preserve the result.",
       "provider": "sandbox-access",
@@ -97,11 +145,11 @@
       "consumers": {}
     },
     "sandbox-access-github": {
-      "summary": "Studio asks sandbox access, the GitHub authority, for App details, account links, device sign-in, tokens and checks (/v1/github/...).",
+      "summary": "Studio asks sandbox access for App details, links, device sign-in, tokens, checks and PRs (/v1/github/...). L2: optional levels on /checks?levels=1. L3: POST /v1/github/pulls. L4: POST /v1/github/links/{member}/sync refreshes a member's installations and reach from their stored user token.",
       "provider": "sandbox-access",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 4},
       "consumers": {
-        "studio": {"speaks": 1}
+        "studio": {"speaks": 3}
       }
     },
     "sandbox-access-owner": {
@@ -121,18 +169,18 @@
       }
     },
     "signals-api": {
-      "summary": "Studio reads findings, resolutions and events from Signals (/v1/findings, /v1/events) and forwards telemetry to it (OTLP). Signals declares what it serves in its own repository.",
+      "summary": "Studio reads findings, resolutions and events from Signals (/v1/findings, /v1/events) and forwards telemetry to it (OTLP, POST /v1/metrics). Level 2 sends optional error_id on platform error records (requires Signals level 2). Signals declares what it serves in its own repository.",
       "provider": "signals",
       "consumers": {
-        "studio": {"speaks": 1}
+        "studio": {"speaks": 2}
       }
     },
     "studio-agent-api": {
-      "summary": "Studio serves /internal/agent/ tools, docs, broker, admission, OAuth and model auth. Levels 1-28 retain the established operations; level 29 allows member-selected openai-compatible model connections. Level 30 accepts legacy EdDSA or ES384 callback proofs bound to an explicitly tagged P384 verification key; versioned P384 roots select ES384 writers.",
+      "summary": "Studio native ops & model auth. L30: ES384 proofs; L31: team.pickup; L32: web.search/fetch; L33: endpointCapable transport; L34: web.search.report; L35: projects.search/read, projectId on research.list/team.delegate; L36: triggers on team.knowledge.used; L37: isolated Chief knowledge review; L38: knowledge.read page.ifNoneMatch; L39: team.comment milestone; L40: projects.search since, mergedAt.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 30},
+      "serves": {"min": 30, "max": 40},
       "consumers": {
-        "agent": {"speaks": 30}
+        "agent": {"speaks": 40}
       }
     },
     "studio-git": {
@@ -144,11 +192,11 @@
       }
     },
     "studio-model-access": {
-      "summary": "The model broker claims, authorizes, completes and reports each model call to Studio (/internal/models/claim, authorize, complete, telemetry).",
+      "summary": "The model broker claims, authorizes, completes and reports each model call to Studio (/internal/models/claim, authorize, complete, telemetry). Level 2 accepts web_search_capable on a claim and returns web_search only to that broker, authorized by the instance Web search setting. Level 3 accepts endpoint_capable and returns provider_endpoint only for the currently authorized compatible connection.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 3},
       "consumers": {
-        "model-broker": {"speaks": 1}
+        "model-broker": {"speaks": 2}
       }
     },
     "studio-model-session": {

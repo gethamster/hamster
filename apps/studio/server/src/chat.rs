@@ -49,11 +49,16 @@
 //! `on` channel the bot posts or reacts, in a `shadow` channel it does not. `channels` holds the
 //! per-channel mode and mutes, and `command` the `/hamster` commands that set them.
 pub mod addressee;
+pub mod alignment;
 pub mod ambient;
 pub mod app;
 pub mod audience;
+pub mod card_render;
+pub mod channel_context;
 pub mod channels;
 pub mod command;
+pub mod decision_view;
+pub mod feedback;
 pub mod ingress;
 pub mod link;
 pub mod media;
@@ -66,6 +71,8 @@ pub mod project_routing;
 pub mod prompts;
 pub mod setup;
 pub mod slack;
+#[cfg(test)]
+mod slack_qa_tier1;
 pub mod surface;
 pub mod thread_card;
 pub mod thread_list;
@@ -586,6 +593,91 @@ impl Provider {
         }
     }
 
+    /// Prompt set: posts a multi-question `radio_buttons` card to `channel_or_user` (either a DM
+    /// user id or a channel id with `thread`). Returns `(conversation, card_ts)`.
+    async fn post_prompt_set(
+        self,
+        install: &Install,
+        channel_or_user: &str,
+        thread: Option<&str>,
+        questions: &[slack::SetQuestion<'_>],
+        link: &str,
+    ) -> AppResult<(String, String)> {
+        match self {
+            Provider::Slack => {
+                let fallback = slack::prompt_set_fallback_text(questions);
+                let blocks = slack::prompt_set_blocks(questions, link);
+                slack::api::post_blocks(&install.token, channel_or_user, thread, &fallback, blocks)
+                    .await
+            }
+        }
+    }
+
+    /// Prompt set: restores a multi-question card's radios and buttons after a failed submit or
+    /// partial external settlement, preserving any `selected` option ids.
+    async fn restore_prompt_set(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        questions: &[slack::SetQuestion<'_>],
+        link: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let fallback = slack::prompt_set_fallback_text(questions);
+                let blocks = slack::prompt_set_blocks(questions, link);
+                slack::api::update_blocks(&install.token, conversation, ts, &fallback, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
+    /// Prompt set: replaces a multi-question card with a transient progress state while recording
+    /// answers or waking Chief's workspace.
+    async fn show_set_progress(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        questions: &[&str],
+        link: &str,
+        status_line: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let (text, blocks) =
+                    slack::prompt_set_progress_blocks(questions, link, status_line);
+                slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
+    /// Prompt set: replaces a multi-question card with the settled answers summary.
+    #[allow(clippy::too_many_arguments)]
+    async fn show_set_outcome(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        questions: &[slack::SetQuestionOutcome<'_>],
+        by_user: Option<&str>,
+        at: Option<i64>,
+        link: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let (text, blocks) = slack::prompt_set_outcome_blocks(questions, by_user, at, link);
+                slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
     /// Command: the command in a verified request, or `None` when it is not one.
     fn command(self, body: &[u8]) -> Option<CommandCall> {
         match self {
@@ -609,7 +701,7 @@ impl Provider {
     /// Markdown as the provider's own markup, for a reply that is sent as plain text.
     fn markup(self, text: &str) -> String {
         match self {
-            Provider::Slack => adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text),
+            Provider::Slack => slack::markdown::gfm_to_slack_mrkdwn(text),
         }
     }
 
@@ -625,6 +717,14 @@ impl Provider {
     async fn late_reply(self, later: &str, text: &str) -> AppResult<()> {
         match self {
             Provider::Slack => slack::api::respond(later, &self.private_reply(text)).await,
+        }
+    }
+
+    /// Fallback for [`Provider::late_reply`]: opens a 1:1 direct message with `user` and posts
+    /// `text` when the command's `response_url` permanently fails.
+    async fn late_reply_dm(self, install: &Install, user: &str, text: &str) -> AppResult<()> {
+        match self {
+            Provider::Slack => slack::api::send_dm_mrkdwn(&install.token, user, text).await,
         }
     }
 
@@ -679,6 +779,33 @@ impl Provider {
         }
     }
 
+    /// Live sharing and closed-audience flags for `conversation` from one `conversations.info`
+    /// call. Never cached across turns.
+    async fn channel_info(
+        self,
+        install: &Install,
+        conversation: &str,
+    ) -> AppResult<slack::ChannelInfo> {
+        match self {
+            Provider::Slack => slack::channel_info(&install.token, conversation).await,
+        }
+    }
+
+    /// The members of a conversation already verified in this turn to have a closed private
+    /// audience, at most `max` of them, or `None` when it has more than `max` members.
+    async fn closed_private_members(
+        self,
+        install: &Install,
+        conversation: &str,
+        max: usize,
+    ) -> AppResult<Option<Vec<String>>> {
+        match self {
+            Provider::Slack => {
+                slack::conversation_members_only(&install.token, conversation, max).await
+            }
+        }
+    }
+
     /// The members of `conversation` when only they can read it, at most `max` of them, or
     /// `None` when others can read it too or it is larger.
     async fn private_members(
@@ -695,7 +822,7 @@ impl Provider {
     /// Whether `user` is an app or bot rather than a person.
     async fn is_bot(self, install: &Install, user: &str) -> AppResult<bool> {
         match self {
-            Provider::Slack => slack::is_bot(&install.token, user).await,
+            Provider::Slack => slack::is_bot_cached(install.id, &install.token, user).await,
         }
     }
 
@@ -904,10 +1031,12 @@ pub(crate) struct Install {
     pub project_id: Option<Uuid>,
     /// The manifest version of an app Studio made; 0 for one made by hand.
     pub app_version: i64,
+    /// Whether Hamster created and manages this app (`app_id IS NOT NULL`).
+    pub managed: bool,
 }
 
 pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Install>> {
-    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id,coalesce(app_version,0)::bigint AS app_version FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id,coalesce(app_version,0)::bigint AS app_version,app_id IS NOT NULL AS managed FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
@@ -927,6 +1056,7 @@ pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Inst
         token: crate::variables::secret_store::read(id, &reference).await?,
         project_id: row.get("project_id"),
         app_version: row.get("app_version"),
+        managed: row.get("managed"),
     }))
 }
 
@@ -1005,6 +1135,7 @@ pub fn router() -> axum::Router<AppState> {
         .merge(channels::router())
         .merge(thread_card::router())
         .merge(thread_list::router())
+        .merge(alignment::router())
         .merge(origin_switch::router())
         .merge(ambient::router())
         .merge(app::router())

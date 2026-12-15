@@ -7,9 +7,10 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     routing::get,
 };
+use futures::stream::{self, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
@@ -555,6 +556,7 @@ pub(crate) async fn cleanup_mirrored_media(state: &AppState, thread_id: Uuid, me
         }
     };
     if rows.is_empty() {
+        let _ = forget_list_media_event_keys(&state.pool, thread_id, media_id).await;
         return;
     }
 
@@ -657,6 +659,7 @@ pub(crate) async fn cleanup_mirrored_media(state: &AppState, thread_id: Uuid, me
         }
         release_message_lock(&lock_key, msg_lock);
     }
+    let _ = forget_list_media_event_keys(&state.pool, thread_id, media_id).await;
 }
 
 async fn cleanup_mirrored_message_entry(
@@ -963,6 +966,223 @@ pub(crate) async fn remember_event(
     Ok(inserted.is_some())
 }
 
+/// Post-once key in `slack_thread_list_events` recording that `media_id` was mirrored into
+/// `channel_id` for a thread (covering inline images, native uploads, videos, and link-only
+/// HTML pages/videos alike).
+pub(crate) fn list_media_event_key(channel_id: &str, media_id: Uuid) -> String {
+    format!("media:{channel_id}:{media_id}")
+        .chars()
+        .take(256)
+        .collect()
+}
+
+/// Post-once key recording that `media_id` was mirrored into `channel_id` by a standalone
+/// `change == "media"` event, so a later `comment` referencing the same item omits the
+/// duplicate preview without affecting unrelated multi-comment references.
+pub(crate) fn standalone_list_media_event_key(channel_id: &str, media_id: Uuid) -> String {
+    format!("standalone_media:{channel_id}:{media_id}")
+        .chars()
+        .take(256)
+        .collect()
+}
+
+async fn forget_list_media_event_keys(
+    pool: &PgPool,
+    resource: Uuid,
+    media_id: Uuid,
+) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM slack_thread_list_events \
+         WHERE resource_id=$1 AND (event_key LIKE $2 OR event_key LIKE $3)",
+    )
+    .bind(resource)
+    .bind(format!("media:%:{media_id}"))
+    .bind(format!("standalone_media:%:{media_id}"))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Unique media UUIDs referenced by a `thread.activity` payload (`media`, `mediaIds`,
+/// `data.mediaIds`, and `[media:<uuid>]` markers in `body`), excluding any item marked
+/// `access: false`.
+pub(crate) fn event_media_ids(data: &Value) -> Vec<Uuid> {
+    let mut ids = Vec::new();
+    let mut denied = std::collections::HashSet::new();
+    if let Some(items) = data["media"].as_array() {
+        for item in items {
+            let Some(id) = item["id"]
+                .as_str()
+                .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+            else {
+                continue;
+            };
+            if item["access"] == json!(false) {
+                denied.insert(id);
+                continue;
+            }
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    let mut push = |id: Uuid| {
+        if !denied.contains(&id) && !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    for list in [&data["mediaIds"], &data["data"]["mediaIds"]] {
+        let Some(items) = list.as_array() else {
+            continue;
+        };
+        for item in items {
+            if let Some(id) = item
+                .as_str()
+                .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+            {
+                push(id);
+            }
+        }
+    }
+    for id in crate::thread_conversation::marked_media(data["body"].as_str().unwrap_or("")) {
+        push(id);
+    }
+    ids
+}
+
+/// Subset of `media_ids` already mirrored into `list_channel` for `(install, thread_id)`,
+/// checking both `slack_thread_list_media` (for previously mirrored images/files) and
+/// `slack_thread_list_events` (`media:<channel>:<id>`, covering link-only HTML pages/videos).
+async fn already_mirrored_list_media(
+    pool: &PgPool,
+    install: Uuid,
+    thread_id: Uuid,
+    list_channel: &str,
+    media_ids: &[Uuid],
+) -> AppResult<std::collections::HashSet<Uuid>> {
+    if media_ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let from_media_table: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT media_id FROM slack_thread_list_media \
+         WHERE install_id=$1 AND resource_id=$2 AND channel_id=$3 AND media_id=ANY($4)",
+    )
+    .bind(install)
+    .bind(thread_id)
+    .bind(list_channel)
+    .bind(media_ids)
+    .fetch_all(pool)
+    .await?;
+    let mut mirrored: std::collections::HashSet<Uuid> = from_media_table.into_iter().collect();
+
+    let key_pairs: Vec<(String, Uuid)> = media_ids
+        .iter()
+        .copied()
+        .filter(|id| !mirrored.contains(id))
+        .map(|id| (list_media_event_key(list_channel, id), id))
+        .collect();
+    if !key_pairs.is_empty() {
+        let keys: Vec<String> = key_pairs.iter().map(|(k, _)| k.clone()).collect();
+        let existing_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT event_key FROM slack_thread_list_events \
+             WHERE install_id=$1 AND resource_id=$2 AND event_key=ANY($3)",
+        )
+        .bind(install)
+        .bind(thread_id)
+        .bind(&keys)
+        .fetch_all(pool)
+        .await?;
+        for existing in existing_keys {
+            if let Some((_, id)) = key_pairs.iter().find(|(k, _)| k == &existing) {
+                mirrored.insert(*id);
+            }
+        }
+    }
+    Ok(mirrored)
+}
+
+/// Subset of `media_ids` already mirrored into `list_channel` by a standalone `media` event.
+async fn already_mirrored_standalone_list_media(
+    pool: &PgPool,
+    install: Uuid,
+    thread_id: Uuid,
+    list_channel: &str,
+    media_ids: &[Uuid],
+) -> AppResult<std::collections::HashSet<Uuid>> {
+    if media_ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let key_pairs: Vec<(String, Uuid)> = media_ids
+        .iter()
+        .copied()
+        .map(|id| (standalone_list_media_event_key(list_channel, id), id))
+        .collect();
+    let keys: Vec<String> = key_pairs.iter().map(|(k, _)| k.clone()).collect();
+    let existing_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT event_key FROM slack_thread_list_events \
+         WHERE install_id=$1 AND resource_id=$2 AND event_key=ANY($3)",
+    )
+    .bind(install)
+    .bind(thread_id)
+    .bind(&keys)
+    .fetch_all(pool)
+    .await?;
+    let mut mirrored = std::collections::HashSet::new();
+    for existing in existing_keys {
+        if let Some((_, id)) = key_pairs.iter().find(|(k, _)| k == &existing) {
+            mirrored.insert(*id);
+        }
+    }
+    Ok(mirrored)
+}
+
+/// Subset of `media_ids` already referenced by a `comment` entry on `thread_id` that either
+/// originated in Slack (`via = 'slack'`) or has not yet been mirrored under `event_key_prefix`
+/// (so that comment will carry the media preview without needing a separate standalone `media`
+/// post).
+pub(crate) async fn media_covered_by_comment(
+    pool: &PgPool,
+    install: Uuid,
+    thread_id: Uuid,
+    media_ids: &[Uuid],
+    event_key_prefix: &str,
+) -> AppResult<std::collections::HashSet<Uuid>> {
+    if media_ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let covered: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT m.id \
+         FROM unnest($4::uuid[]) AS m(id) \
+         WHERE EXISTS ( \
+             SELECT 1 \
+             FROM thread_activity o \
+             WHERE o.thread_id = $1 \
+               AND o.kind = 'comment' \
+               AND ( \
+                   (jsonb_typeof(o.data->'mediaIds') = 'array' AND (o.data->'mediaIds') ? m.id::text) \
+                   OR (o.body IS NOT NULL AND position('[media:' || m.id::text || ']' IN o.body) > 0) \
+               ) \
+               AND ( \
+                   o.data->>'via' = 'slack' \
+                   OR NOT EXISTS ( \
+                       SELECT 1 \
+                       FROM slack_thread_list_events e \
+                       WHERE e.install_id = $2 \
+                         AND e.resource_id = $1 \
+                         AND e.event_key = left($3 || o.id::text, 256) \
+                   ) \
+               ) \
+         )",
+    )
+    .bind(thread_id)
+    .bind(install)
+    .bind(event_key_prefix)
+    .bind(media_ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(covered.into_iter().collect())
+}
+
 pub(crate) fn body_hash(text: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in text.as_bytes() {
@@ -991,6 +1211,7 @@ pub(crate) struct ParentMeta {
     pub state: Option<String>,
     pub waiting_on: Option<String>,
     pub closed: bool,
+    pub done: bool,
     pub change: Option<String>,
 }
 
@@ -1008,7 +1229,8 @@ pub(crate) fn thread_url_for_origin(origin: &str, thread_id: Uuid) -> String {
 
 pub(crate) fn agents_settings_url_for_origin(origin: &str) -> Option<String> {
     let trimmed = origin.trim().trim_end_matches('/');
-    is_valid_studio_url(trimmed).then(|| format!("{trimmed}/#settings/organization-agents"))
+    is_valid_studio_url(trimmed)
+        .then(|| crate::system_mcp::links::SettingsPage::OrganizationAgents.url(trimmed))
 }
 
 /// Escapes text for Slack mrkdwn without breaking intentional `<url|label>` links added by callers.
@@ -1076,9 +1298,18 @@ pub(crate) fn channel_parent(
 }
 
 fn is_valid_studio_url(url: &str) -> bool {
-    let http = url.starts_with("https://") || url.starts_with("http://");
-    http && !url
-        .contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>'))
+    let Some(after_scheme) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    !after_scheme.is_empty()
+        && !url.contains(|c: char| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '|')
+        })
 }
 
 pub(crate) fn extract_studio_url(input: &str) -> Option<String> {
@@ -1357,11 +1588,13 @@ pub(crate) fn format_question_reply(
         for line in context_lines {
             let trimmed = line.trim();
             if trimmed.is_empty() {
-                out.push(">".to_owned());
+                out.push(String::new());
             } else {
-                let formatted = format_mrkdwn_with_links(trimmed, self_thread_url, thread_id);
+                let formatted = super::slack::markdown::strip_quote_indents(
+                    &format_mrkdwn_with_links(trimmed, self_thread_url, thread_id),
+                );
                 if !formatted.trim().is_empty() {
-                    out.push(format!("> {formatted}"));
+                    out.push(formatted);
                 }
             }
         }
@@ -1656,18 +1889,14 @@ pub(crate) async fn origin_in_list_channel(
     Ok(Some(origin_ts))
 }
 
-/// Slack blockquote for a body line: `> quoted words`.
-fn blockquote_body(body: &str) -> String {
-    body.lines()
-        .map(|line| format!("> {line}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Plain body text with any leading quote markers stripped (Slack never shows quote indents).
+fn plain_body(body: &str) -> String {
+    super::slack::markdown::strip_quote_indents(body)
 }
 
 /// The copy under the parent, said to the whole channel: who did what and their words. The
 /// event's `summary` is written to one follower ("on a thread you follow"), so it is not used.
-/// When both are set, attribution is one italic line and the body is blockquoted so the list
-/// reads as a transcript snippet, not a log label with a colon.
+/// When both are set, attribution is one italic line followed by the plain body text.
 pub(crate) fn transcript_line(data: &Value) -> Option<String> {
     let text = |key: &str| {
         data[key]
@@ -1676,9 +1905,9 @@ pub(crate) fn transcript_line(data: &Value) -> Option<String> {
             .filter(|text| !text.is_empty())
     };
     match (text("line"), text("body")) {
-        (Some(line), Some(body)) => Some(format!("_{line}_\n{}", blockquote_body(body))),
+        (Some(line), Some(body)) => Some(format!("_{line}_\n{}", plain_body(body))),
         (Some(line), None) => Some(line.to_owned()),
-        (None, Some(body)) => Some(blockquote_body(body)),
+        (None, Some(body)) => Some(plain_body(body)),
         (None, None) => None,
     }
 }
@@ -1724,9 +1953,9 @@ pub(crate) fn inline_transcript_line(
     };
     let line = text("line").map(|line| strip_inline_image_caption(line, images));
     match (line, text("body")) {
-        (Some(line), Some(body)) => Some(format!("_{line}_\n{}", blockquote_body(body))),
+        (Some(line), Some(body)) => Some(format!("_{line}_\n{}", plain_body(body))),
         (Some(line), None) => Some(line),
-        (None, Some(body)) => Some(blockquote_body(body)),
+        (None, Some(body)) => Some(plain_body(body)),
         (None, None) => None,
     }
 }
@@ -1784,13 +2013,13 @@ fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
 
     match body {
         Some(body) => {
-            let quoted = blockquote_body(&mrkdwn_escape_text(body));
+            let plain = plain_body(&mrkdwn_escape_text(body));
             let header = format!("_{linked}_");
             let remaining = SLACK_FIT.saturating_sub(header.chars().count() + 1);
             if remaining == 0 {
                 Some(header)
             } else {
-                Some(format!("{header}\n{}", fit_slack(&quoted, remaining)))
+                Some(format!("{header}\n{}", fit_slack(&plain, remaining)))
             }
         }
         None => Some(linked),
@@ -2035,20 +2264,42 @@ pub(crate) fn for_slack(public_origin: &str, url: &str) -> String {
     link.to_string()
 }
 
-/// Rewrites member-link targets in markdown so a person in Slack can open them.
+/// Rewrites member-link targets in Slack mrkdwn (`<url|label>`) and Markdown (`[label](url)`)
+/// so a person in Slack can open them.
 pub(crate) fn slack_member_urls(public_origin: &str, text: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find("](") {
-        out.push_str(&rest[..start + 2]);
-        rest = &rest[start + 2..];
-        if let Some(end) = rest.find(')') {
-            out.push_str(&for_slack(public_origin, &rest[..end]));
-            out.push(')');
-            rest = &rest[end + 1..];
+    while !rest.is_empty() {
+        let md_pos = rest.find("](");
+        let slack_pos = rest
+            .find("<https://")
+            .into_iter()
+            .chain(rest.find("<http://"))
+            .min();
+        if let Some(start) = md_pos
+            && slack_pos.is_none_or(|s| start < s)
+        {
+            out.push_str(&rest[..start + 2]);
+            rest = &rest[start + 2..];
+            if let Some(end) = rest.find(')') {
+                out.push_str(&for_slack(public_origin, &rest[..end]));
+                out.push(')');
+                rest = &rest[end + 1..];
+            }
+        } else if let Some(start) = slack_pos {
+            out.push_str(&rest[..start + 1]);
+            rest = &rest[start + 1..];
+            if let Some(end) = rest.find(['|', '>']) {
+                out.push_str(&for_slack(public_origin, &rest[..end]));
+                let delim = &rest[end..end + 1];
+                out.push_str(delim);
+                rest = &rest[end + 1..];
+            }
+        } else {
+            out.push_str(rest);
+            break;
         }
     }
-    out.push_str(rest);
     out
 }
 
@@ -2064,28 +2315,41 @@ fn is_broadcast_mention(rest: &str) -> bool {
     })
 }
 
-/// Neutralizes Slack mention, broadcast, autolink, and inline formatting tokens without
-/// HTML-entity-encoding `&`, `<`, or `>`. Used for Markdown link labels (`[label](url)`) that
-/// flow through `adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn()`, whose `format_slack_link()`
-/// already escapes `&`, `<`, and `>` once.
-fn slack_safe_link_label(label: &str, fallback: &str) -> String {
-    let mut out = String::with_capacity(label.len());
+/// Escapes a link label for Slack mrkdwn `<url|label>` syntax while preserving valid punctuation
+/// such as parentheses `(14/14)` and brackets `[...]`:
+/// - Pre-pass strips backticks and non-whitespace control characters while collapsing whitespace
+///   runs to single spaces, so tokens like `` @`channel `` or `` https:`//... `` cannot evade
+///   lookahead checks.
+/// - Escapes `&`, `<`, and `>` once (neutralizing `<@U...>`, `<!channel>`, `<#C...>`).
+/// - Replaces `|` with `¦` so user text cannot terminate the `<url|label>` token.
+/// - Neutralizes broadcast mentions (`@channel`, `@here`, `@everyone`), autolinks (`://`),
+///   and Slack inline formatting delimiters (`*`, `_`, `~`, `\`).
+pub(super) fn slack_safe_link_label(label: &str, fallback: &str) -> String {
+    let mut cleaned = String::with_capacity(label.len());
     let mut pending_space = false;
-    for (idx, c) in label.char_indices() {
-        if matches!(c, '[' | ']' | '(' | ')' | '`') {
+    for c in label.chars() {
+        if c == '`' || (c.is_control() && !c.is_whitespace()) {
             continue;
         }
         if c.is_whitespace() {
-            if !out.is_empty() {
+            if !cleaned.is_empty() {
                 pending_space = true;
             }
             continue;
         }
         if pending_space {
-            out.push(' ');
+            cleaned.push(' ');
             pending_space = false;
         }
-        let rest = &label[idx + c.len_utf8()..];
+        cleaned.push(c);
+    }
+    if cleaned.is_empty() {
+        return fallback.to_owned();
+    }
+
+    let mut out = String::with_capacity(cleaned.len());
+    for (idx, c) in cleaned.char_indices() {
+        let rest = &cleaned[idx + c.len_utf8()..];
         match c {
             '@' if is_broadcast_mention(rest) => {
                 out.push('@');
@@ -2095,7 +2359,10 @@ fn slack_safe_link_label(label: &str, fallback: &str) -> String {
                 out.push(':');
                 out.push('\u{200b}');
             }
-            '<' | '\\' | '*' | '_' | '~' => {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;\u{200b}"),
+            '>' => out.push_str("&gt;"),
+            '\\' | '*' | '_' | '~' => {
                 out.push(c);
                 out.push('\u{200b}');
             }
@@ -2103,18 +2370,27 @@ fn slack_safe_link_label(label: &str, fallback: &str) -> String {
             _ => out.push(c),
         }
     }
-    if out.is_empty() {
-        fallback.to_owned()
+    out
+}
+
+/// Formats a Slack mrkdwn `<url|label>` link after validating that `url` is an `http://` or
+/// `https://` URL without Slack control characters. Falls back to the escaped label text if
+/// `url` is invalid so untrusted schemes or malformed URLs cannot inject Slack mrkdwn.
+pub(crate) fn slack_media_link(url: &str, label: &str, fallback: &str) -> String {
+    let safe_label = slack_safe_link_label(label, fallback);
+    let url = url.trim();
+    if is_valid_studio_url(url) {
+        format!("<{url}|{safe_label}>")
     } else {
-        out
+        safe_label
     }
 }
 
-/// A Studio link that still opens after a member link expires.
+/// A Studio link that still opens after a member link expires, formatted as Slack mrkdwn.
 pub(crate) fn studio_media_line(origin: &str, id: &str, label: &str) -> String {
     let origin = origin.trim_end_matches('/');
-    let label = slack_safe_link_label(label, "File");
-    format!("\n[{label}]({origin}/api/v1/media/{id})")
+    let url = format!("{origin}/api/v1/media/{id}");
+    format!("\n{}", slack_media_link(&url, label, "File"))
 }
 
 const STOP_NOT_IN: &str = "The app is not in this channel, so sync cannot post. In Slack, invite it with /invite, then save the channel again.";
@@ -2130,7 +2406,7 @@ pub(crate) fn posting_problem(error: &str) -> Option<&'static str> {
     posting_stop_reason(error).map(StopReason::settings_problem)
 }
 
-fn posting_stop_reason(error: &str) -> Option<StopReason> {
+pub(super) fn posting_stop_reason(error: &str) -> Option<StopReason> {
     if error.contains("not_in_channel") || error.contains("channel_not_found") {
         Some(StopReason::NotInChannel)
     } else if error.contains("is_archived") {
@@ -2227,6 +2503,7 @@ pub(crate) async fn load_thread_snapshot(
 ) -> AppResult<Option<ThreadSnapshot>> {
     let Some(record) = sqlx::query(
         "SELECT r.org_id, r.project_id, t.title, t.phase, \
+                r.data->'backend'->'summary'->>'status' AS execution_status, \
                 p.name AS project_name, \
                 (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
@@ -2250,11 +2527,19 @@ pub(crate) async fn load_thread_snapshot(
     let project_id: Uuid = record.get("project_id");
     let title: String = record.get("title");
     let phase: String = record.get("phase");
+    let execution_status: Option<String> = record.get("execution_status");
     let project_name: Option<String> = record.get("project_name");
     let multi_project: bool = record.get("multi_project");
     let creator_name: Option<String> = record.get("creator_name");
     let work_state: Option<String> = record.get("work_state");
     let is_closed: bool = record.get("is_closed");
+    let done = crate::team_work::status::is_thread_done(
+        pool,
+        thread_id,
+        &phase,
+        execution_status.as_deref(),
+    )
+    .await?;
     let waiting_on = load_waiting_on(
         pool,
         thread_id,
@@ -2270,6 +2555,7 @@ pub(crate) async fn load_thread_snapshot(
         state: work_state,
         waiting_on,
         closed,
+        done,
         change: None,
     };
     let effective_phase = if closed { "closed".to_owned() } else { phase };
@@ -2344,17 +2630,24 @@ pub(crate) async fn project_with_cache(
     if name != "thread.updated" && name != "thread.activity" {
         return Ok(());
     }
-    // The Slack conversation a thread started from gets its review-worthy activity first.
-    super::origin_mirror::project(state, &event).await?;
+    // The Slack conversation a thread started from gets its review-worthy activity first. Its
+    // failure still waits for the next sweep, but it never keeps this thread out of the sync
+    // channel.
+    let mut transient_error: Option<AppError> = None;
+    if let Err(error) = super::origin_mirror::project(state, &event).await {
+        tracing::warn!(%error, "origin conversation post failed; will retry next sweep");
+        transient_error = Some(error);
+    }
     let data = &event["data"];
     let Some(thread_id) = data["threadId"]
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok())
     else {
-        return Ok(());
+        return transient_error.map_or(Ok(()), Err);
     };
     let Some(record) = sqlx::query(&format!(
         "SELECT t.title, t.phase, r.org_id, r.project_id, \
+                r.data->'backend'->'summary'->>'status' AS execution_status, \
                 p.name AS project_name, \
                 (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
@@ -2380,10 +2673,11 @@ pub(crate) async fn project_with_cache(
     .fetch_optional(&state.pool)
     .await?
     else {
-        return Ok(());
+        return transient_error.map_or(Ok(()), Err);
     };
     let title: String = record.get("title");
     let phase: String = record.get("phase");
+    let execution_status: Option<String> = record.get("execution_status");
     let org: Uuid = record.get("org_id");
     let project_id: Option<Uuid> = record.get("project_id");
     let project_name: Option<String> = record.get("project_name");
@@ -2392,6 +2686,13 @@ pub(crate) async fn project_with_cache(
     let work_state: Option<String> = record.get("work_state");
     let is_closed: bool = record.get("is_closed");
     let rejoined: bool = record.get("rejoined");
+    let done = crate::team_work::status::is_thread_done(
+        &state.pool,
+        thread_id,
+        &phase,
+        execution_status.as_deref(),
+    )
+    .await?;
     let event_change = (name == "thread.updated")
         .then(|| data["change"].as_str().map(str::to_owned))
         .flatten();
@@ -2399,9 +2700,10 @@ pub(crate) async fn project_with_cache(
         .then(|| data["state"].as_str().map(str::to_owned))
         .flatten()
         .or(work_state.clone());
-    // A live local-session join newer than completed team_work reopens the thread to Working
-    // across subsequent comments, media, and renames until its raised change settles.
-    let event_state = if rejoined
+    // A live local-session join newer than completed team_work (or a more_coming / open-change
+    // hold that keeps status::derive out of Done) reopens the thread to Working across subsequent
+    // comments, media, and renames until its raised change settles.
+    let event_state = if (rejoined || (work_state.as_deref() == Some("completed") && !done))
         && raw_event_state.as_deref() == Some("completed")
         && !matches!(event_change.as_deref(), Some("completed" | "merged"))
     {
@@ -2423,6 +2725,7 @@ pub(crate) async fn project_with_cache(
         state: event_state,
         waiting_on,
         closed: is_closed || phase == "closed",
+        done,
         change: event_change,
     };
     let public_origin = super::public_origin(state);
@@ -2444,7 +2747,6 @@ pub(crate) async fn project_with_cache(
     .bind(org)
     .fetch_all(&state.pool)
     .await?;
-    let mut transient_error: Option<AppError> = None;
     for row in installs {
         let install_id: Uuid = row.get("id");
         let default_channel: Option<String> = row.get("thread_list_channel");
@@ -2505,13 +2807,36 @@ pub(crate) fn is_permanent_list_error(error: &AppError) -> bool {
         || text.contains("account_inactive")
         || text.contains("token_revoked")
         || text.contains("missing_scope")
+        || FINAL_POST_REFUSALS.iter().any(|code| text.contains(code))
 }
 
+/// `chat.postMessage` refusals that an install cannot expect to clear by retrying: the workspace
+/// revoked what the app may do, or its token, so every sweep would fail the same way. `restricted_action`
+/// covers its channel and thread variants. `ratelimited`, `service_unavailable`, `internal_error` and
+/// `org_login_required` are absent on purpose: those clear, so they keep the sweep's retry.
+/// https://docs.slack.dev/reference/methods/chat.postMessage/
+const FINAL_POST_REFUSALS: [&str; 9] = [
+    "no_permission",
+    "restricted_action",
+    "posting_to_channel_denied",
+    "ekm_access_denied",
+    "messages_tab_disabled",
+    "token_expired",
+    "not_authed",
+    "not_allowed_token_type",
+    "team_access_not_granted",
+];
+
 #[allow(clippy::too_many_arguments)]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum ReplyKind {
     RawMrkdwn,
     Standard,
+    /// Pre-formatted Slack comment reply with optional Block Kit blocks (e.g. native `table`
+    /// block + sections + images) and a pre-formatted Slack `mrkdwn` fallback.
+    Formatted {
+        blocks: Vec<Value>,
+    },
     GroupedImages {
         actor_key: String,
         actor_name: String,
@@ -2531,8 +2856,10 @@ struct Reply {
     fallback_text: String,
     images: Vec<super::media::Image>,
     videos: Vec<VideoRef>,
+    mirrored_media_ids: Vec<Uuid>,
     actor_name: String,
     video_only: bool,
+    native_images: bool,
     key: String,
     kind: ReplyKind,
 }
@@ -2562,8 +2889,10 @@ fn build_activity_reply_with_videos(
             fallback_text: String::new(),
             images,
             videos: Vec::new(),
+            mirrored_media_ids: Vec::new(),
             actor_name: actor_name.clone(),
             video_only: false,
+            native_images: false,
             key: activity_key(event),
             kind: ReplyKind::GroupedImages {
                 actor_key,
@@ -2583,13 +2912,53 @@ fn build_activity_reply_with_videos(
             text: formatted,
             images: Vec::new(),
             videos: Vec::new(),
+            mirrored_media_ids: Vec::new(),
             actor_name,
             video_only: false,
+            native_images: false,
             key: activity_key(event),
             kind: ReplyKind::RawMrkdwn,
         });
     }
     let video_only = is_video_only_upload(&event["data"], &images, &videos, other);
+    if let Some(body) = event["data"]["body"]
+        .as_str()
+        .map(str::trim)
+        .filter(|body| !body.is_empty())
+    {
+        let attribution = event["data"]["line"]
+            .as_str()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| strip_inline_image_caption(line, &images));
+        let rendered = super::slack::markdown::format_comment_for_slack(
+            attribution.as_deref(),
+            body,
+            &images,
+            other,
+        );
+        let fallback_media_links = fallback_reply_text(public, "", &images, "");
+        let mut fallback_text = rendered.fallback_mrkdwn.clone();
+        if !fallback_media_links.is_empty() {
+            fallback_text.push_str(&super::slack::markdown::gfm_to_slack_mrkdwn(
+                &fallback_media_links,
+            ));
+        }
+        return Some(Reply {
+            text: rendered.fallback_mrkdwn,
+            fallback_text,
+            images,
+            videos,
+            mirrored_media_ids: Vec::new(),
+            actor_name,
+            video_only,
+            native_images: false,
+            key: activity_key(event),
+            kind: ReplyKind::Formatted {
+                blocks: rendered.blocks.unwrap_or_default(),
+            },
+        });
+    }
     let raw_fallback_line = transcript_line(&event["data"])?;
     let raw_inline_line = inline_transcript_line(&event["data"], &images)
         .unwrap_or_else(|| raw_fallback_line.clone());
@@ -2605,8 +2974,10 @@ fn build_activity_reply_with_videos(
         fallback_text,
         images,
         videos,
+        mirrored_media_ids: Vec::new(),
         actor_name,
         video_only,
+        native_images: false,
         key: activity_key(event),
         kind: ReplyKind::Standard,
     })
@@ -2691,6 +3062,60 @@ async fn show_in_list_with_cache(
     {
         return Ok(());
     }
+    let origin = sqlx::query(
+        "SELECT origin_channel, origin_thread FROM intelligence_channel_threads \
+         WHERE connection_id=$1 AND resource_id=$2 AND origin_channel IS NOT NULL \
+         LIMIT 1",
+    )
+    .bind(install.id)
+    .bind(thread_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let origin_channel = origin
+        .as_ref()
+        .map(|row| row.get::<String, _>("origin_channel"));
+    let origin_thread = origin
+        .as_ref()
+        .and_then(|row| row.get::<Option<String>, _>("origin_thread"));
+    if is_activity
+        && copies_activity(origin_channel.as_deref(), list_channel)
+        && event["data"]["change"].as_str() == Some("media")
+    {
+        let key = activity_key(event);
+        let already: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM slack_thread_list_events \
+             WHERE install_id=$1 AND resource_id=$2 AND event_key=$3",
+        )
+        .bind(install.id)
+        .bind(thread_id)
+        .bind(&key)
+        .fetch_optional(&state.pool)
+        .await?;
+        if already.is_some() {
+            return Ok(());
+        }
+        let event_media = event_media_ids(&event["data"]);
+        if !event_media.is_empty() {
+            let already_mirrored = already_mirrored_list_media(
+                &state.pool,
+                install.id,
+                thread_id,
+                list_channel,
+                &event_media,
+            )
+            .await?;
+            let covered_by_comment =
+                media_covered_by_comment(&state.pool, install.id, thread_id, &event_media, "")
+                    .await?;
+            if event_media
+                .iter()
+                .all(|id| already_mirrored.contains(id) || covered_by_comment.contains(id))
+            {
+                remember_event(&state.pool, install.id, thread_id, &key).await?;
+                return Ok(());
+            }
+        }
+    }
     let hash = card.render_hash();
     let mut parent_ts = match parent_write(
         existing.as_ref().map(|stored| stored.channel_id.as_str()),
@@ -2716,6 +3141,17 @@ async fn show_in_list_with_cache(
         }
     };
 
+    if !copies_activity(origin_channel.as_deref(), list_channel)
+        || already_in_parent(
+            origin_channel.as_deref(),
+            origin_thread.as_deref(),
+            list_channel,
+            &parent_ts,
+        )
+    {
+        return Ok(());
+    }
+
     let mut active_media_group = existing.and_then(|stored| {
         (stored.channel_id == list_channel && stored.parent_ts == parent_ts)
             .then_some(stored.last_media_group)
@@ -2725,11 +3161,64 @@ async fn show_in_list_with_cache(
     let public = super::public_origin(state);
     let mut replies: Vec<Reply> = Vec::new();
     if is_activity {
+        let key = activity_key(event);
+        let already: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM slack_thread_list_events \
+             WHERE install_id=$1 AND resource_id=$2 AND event_key=$3",
+        )
+        .bind(install.id)
+        .bind(thread_id)
+        .bind(&key)
+        .fetch_optional(&state.pool)
+        .await?;
+        if already.is_some() {
+            return Ok(());
+        }
+        let event_media = event_media_ids(&event["data"]);
+        let change = event["data"]["change"].as_str().unwrap_or("");
+        let already_mirrored = if change == "media" {
+            already_mirrored_list_media(
+                &state.pool,
+                install.id,
+                thread_id,
+                list_channel,
+                &event_media,
+            )
+            .await?
+        } else {
+            already_mirrored_standalone_list_media(
+                &state.pool,
+                install.id,
+                thread_id,
+                list_channel,
+                &event_media,
+            )
+            .await?
+        };
         let (mut images, mut videos, mut other) =
             activity_images(state, install, &event["data"]).await;
-        if !videos.is_empty()
-            && !may_upload_videos_to_channel(state, install, list_channel, thread_id).await
-        {
+        let had_media = !images.is_empty() || !videos.is_empty() || !event_media.is_empty();
+        if !already_mirrored.is_empty() {
+            images.retain(|img| img.media_id.is_none_or(|id| !already_mirrored.contains(&id)));
+            videos.retain(|video| !already_mirrored.contains(&video.id));
+            let has_body = event["data"]["body"]
+                .as_str()
+                .is_some_and(|body| !body.trim().is_empty());
+            if !has_body
+                && had_media
+                && images.is_empty()
+                && videos.is_empty()
+                && !event_media.is_empty()
+                && event_media.iter().all(|id| already_mirrored.contains(id))
+            {
+                remember_event(&state.pool, install.id, thread_id, &key).await?;
+                return Ok(());
+            }
+        }
+        let can_upload_files = super::slack::writes_files(install.app_version)
+            && (!images.is_empty() || !videos.is_empty())
+            && may_upload_videos_to_channel(state, install, list_channel, thread_id).await;
+        if !videos.is_empty() && !can_upload_files {
             other.push_str(&video_fallback_links(&public, &videos));
             videos.clear();
         }
@@ -2738,11 +3227,16 @@ async fn show_in_list_with_cache(
             image.url = for_slack(&public, &image.url);
         }
         let other = slack_member_urls(&public, &other);
-        let Some(reply) =
+        let Some(mut reply) =
             build_activity_reply_with_videos(event, &public, project_id, images, videos, &other)
         else {
             return Ok(());
         };
+        reply.native_images = can_upload_files && !reply.images.is_empty();
+        reply.mirrored_media_ids = event_media
+            .into_iter()
+            .filter(|id| !already_mirrored.contains(id))
+            .collect();
         replies.push(reply);
     } else if event["data"]["change"].as_str() == Some("question") {
         let Some(questions) = event["data"]["questions"].as_array() else {
@@ -2791,8 +3285,10 @@ async fn show_in_list_with_cache(
                 text: formatted,
                 images: Vec::new(),
                 videos: Vec::new(),
+                mirrored_media_ids: Vec::new(),
                 actor_name: String::new(),
                 video_only: false,
+                native_images: false,
                 key,
                 kind: ReplyKind::RawMrkdwn,
             });
@@ -2808,40 +3304,16 @@ async fn show_in_list_with_cache(
             text: line,
             images: Vec::new(),
             videos: Vec::new(),
+            mirrored_media_ids: Vec::new(),
             actor_name: String::new(),
             video_only: false,
+            native_images: false,
             key,
             kind: ReplyKind::RawMrkdwn,
         });
     }
 
     if replies.is_empty() {
-        return Ok(());
-    }
-
-    let origin = sqlx::query(
-        "SELECT origin_channel, origin_thread FROM intelligence_channel_threads \
-         WHERE connection_id=$1 AND resource_id=$2 AND origin_channel IS NOT NULL \
-         LIMIT 1",
-    )
-    .bind(install.id)
-    .bind(thread_id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let origin_channel = origin
-        .as_ref()
-        .map(|row| row.get::<String, _>("origin_channel"));
-    let origin_thread = origin
-        .as_ref()
-        .and_then(|row| row.get::<Option<String>, _>("origin_thread"));
-    if !copies_activity(origin_channel.as_deref(), list_channel)
-        || already_in_parent(
-            origin_channel.as_deref(),
-            origin_thread.as_deref(),
-            list_channel,
-            &parent_ts,
-        )
-    {
         return Ok(());
     }
     for reply in replies {
@@ -2862,28 +3334,166 @@ async fn show_in_list_with_cache(
                 actor_key,
                 actor_name,
             } => {
-                let stopped = send_grouped_images(
-                    state,
-                    install,
-                    list_channel,
-                    thread_id,
-                    card,
-                    &hash,
-                    &public,
-                    &mut parent_ts,
-                    &mut active_media_group,
-                    &actor_key,
-                    &actor_name,
-                    &reply.images,
-                )
-                .await?;
-                if stopped {
-                    return Ok(());
+                if reply.native_images {
+                    let header = grouped_image_header(&actor_name, reply.images.len());
+                    match upload_images_to_thread(
+                        state,
+                        install,
+                        list_channel,
+                        thread_id,
+                        card,
+                        &hash,
+                        &mut parent_ts,
+                        &header,
+                        &reply.images,
+                    )
+                    .await?
+                    {
+                        ImageUploadOutcome::Stopped => return Ok(()),
+                        ImageUploadOutcome::Done {
+                            uploaded_count,
+                            fallback_images,
+                        } => {
+                            if uploaded_count > 0 {
+                                clear_last_media_group(&state.pool, install.id, thread_id).await?;
+                                active_media_group = None;
+                            }
+                            if !fallback_images.is_empty() {
+                                let stopped = send_grouped_images(
+                                    state,
+                                    install,
+                                    list_channel,
+                                    thread_id,
+                                    card,
+                                    &hash,
+                                    &public,
+                                    &mut parent_ts,
+                                    &mut active_media_group,
+                                    &actor_key,
+                                    &actor_name,
+                                    &fallback_images,
+                                )
+                                .await?;
+                                if stopped {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let stopped = send_grouped_images(
+                        state,
+                        install,
+                        list_channel,
+                        thread_id,
+                        card,
+                        &hash,
+                        &public,
+                        &mut parent_ts,
+                        &mut active_media_group,
+                        &actor_key,
+                        &actor_name,
+                        &reply.images,
+                    )
+                    .await?;
+                    if stopped {
+                        return Ok(());
+                    }
                 }
             }
-            ReplyKind::RawMrkdwn | ReplyKind::Standard => {
+            ReplyKind::RawMrkdwn | ReplyKind::Standard | ReplyKind::Formatted { .. } => {
                 let raw_mrkdwn = matches!(reply.kind, ReplyKind::RawMrkdwn);
-                if !(reply.video_only && !reply.videos.is_empty()) {
+                let formatted_blocks = match &reply.kind {
+                    ReplyKind::Formatted { blocks } => Some(blocks.as_slice()),
+                    _ => None,
+                };
+                let mut post_images = reply.images;
+                let mut delivered_comment = false;
+                if !raw_mrkdwn && reply.native_images && !post_images.is_empty() {
+                    let initial_comment = native_image_initial_comment(&reply.kind, &reply.text);
+                    match upload_images_to_thread(
+                        state,
+                        install,
+                        list_channel,
+                        thread_id,
+                        card,
+                        &hash,
+                        &mut parent_ts,
+                        &initial_comment,
+                        &post_images,
+                    )
+                    .await?
+                    {
+                        ImageUploadOutcome::Stopped => return Ok(()),
+                        ImageUploadOutcome::Done {
+                            uploaded_count,
+                            fallback_images,
+                        } => {
+                            post_images = fallback_images;
+                            if uploaded_count > 0 {
+                                delivered_comment = true;
+                                if !post_images.is_empty() {
+                                    let header =
+                                        grouped_image_header(&reply.actor_name, post_images.len());
+                                    let fallback =
+                                        fallback_reply_text(&public, &header, &post_images, "");
+                                    let fallback_ts = match post_reply(
+                                        install,
+                                        list_channel,
+                                        &parent_ts,
+                                        &header,
+                                        &fallback,
+                                        &post_images,
+                                    )
+                                    .await
+                                    {
+                                        Ok(ts) => ts,
+                                        Err(error) if super::slack::api::lost_thread(&error) => {
+                                            parent_ts = fresh_parent(
+                                                state,
+                                                install,
+                                                list_channel,
+                                                thread_id,
+                                                card,
+                                                &hash,
+                                            )
+                                            .await?;
+                                            post_reply(
+                                                install,
+                                                list_channel,
+                                                &parent_ts,
+                                                &header,
+                                                &fallback,
+                                                &post_images,
+                                            )
+                                            .await?
+                                        }
+                                        Err(error)
+                                            if posting_problem(&error.to_string()).is_some() =>
+                                        {
+                                            tracing::warn!(%error, "thread list stopped posting");
+                                            return Ok(());
+                                        }
+                                        Err(error) => return Err(error),
+                                    };
+                                    record_mirrored_images(
+                                        &state.pool,
+                                        install.id,
+                                        thread_id,
+                                        list_channel,
+                                        &fallback_ts,
+                                        true,
+                                        None,
+                                        Some(&reply.actor_name),
+                                        &post_images,
+                                    )
+                                    .await?;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !delivered_comment && !(reply.video_only && !reply.videos.is_empty()) {
                     let send: AppResult<Option<String>> = if raw_mrkdwn {
                         super::slack::api::post_in_thread_raw_mrkdwn(
                             &install.token,
@@ -2893,6 +3503,17 @@ async fn show_in_list_with_cache(
                         )
                         .await
                         .map(|()| None)
+                    } else if let Some(blocks) = formatted_blocks {
+                        post_formatted_reply(
+                            install,
+                            list_channel,
+                            &parent_ts,
+                            &reply.text,
+                            &reply.fallback_text,
+                            blocks,
+                        )
+                        .await
+                        .map(Some)
                     } else {
                         post_reply(
                             install,
@@ -2900,7 +3521,7 @@ async fn show_in_list_with_cache(
                             &parent_ts,
                             &reply.text,
                             &reply.fallback_text,
-                            &reply.images,
+                            &post_images,
                         )
                         .await
                         .map(Some)
@@ -2928,6 +3549,18 @@ async fn show_in_list_with_cache(
                                     )
                                     .await?;
                                     None
+                                } else if let Some(blocks) = formatted_blocks {
+                                    Some(
+                                        post_formatted_reply(
+                                            install,
+                                            list_channel,
+                                            &parent_ts,
+                                            &reply.text,
+                                            &reply.fallback_text,
+                                            blocks,
+                                        )
+                                        .await?,
+                                    )
                                 } else {
                                     Some(
                                         post_reply(
@@ -2936,7 +3569,7 @@ async fn show_in_list_with_cache(
                                             &parent_ts,
                                             &reply.text,
                                             &reply.fallback_text,
-                                            &reply.images,
+                                            &post_images,
                                         )
                                         .await?,
                                     )
@@ -2950,7 +3583,7 @@ async fn show_in_list_with_cache(
                         }
                     };
                     if let Some(ts) = posted_ts
-                        && !reply.images.is_empty()
+                        && !post_images.is_empty()
                     {
                         record_mirrored_images(
                             &state.pool,
@@ -2961,7 +3594,7 @@ async fn show_in_list_with_cache(
                             false,
                             Some(&reply.text),
                             None,
-                            &reply.images,
+                            &post_images,
                         )
                         .await?;
                     }
@@ -3084,6 +3717,26 @@ async fn show_in_list_with_cache(
             }
         }
         remember_event(&state.pool, install.id, thread_id, &reply.key).await?;
+        let is_standalone_media =
+            is_activity && event["data"]["change"].as_str() == Some("media");
+        for media_id in &reply.mirrored_media_ids {
+            remember_event(
+                &state.pool,
+                install.id,
+                thread_id,
+                &list_media_event_key(list_channel, *media_id),
+            )
+            .await?;
+            if is_standalone_media {
+                remember_event(
+                    &state.pool,
+                    install.id,
+                    thread_id,
+                    &standalone_list_media_event_key(list_channel, *media_id),
+                )
+                .await?;
+            }
+        }
     }
     Ok(())
 }
@@ -3375,6 +4028,295 @@ async fn upload_video_to_thread(
     super::slack::api::upload_external_file(&install.token, &upload, streamed.stream).await
 }
 
+/// Safe per-message file batch size for `files.completeUploadExternal`.
+const MAX_EXTERNAL_FILES_PER_MESSAGE: usize = 10;
+
+/// Maximum image size uploaded natively to Slack (larger images fall back to signed `image_url`).
+const MAX_SLACK_IMAGE_UPLOAD_BYTES: u64 = 20 << 20;
+
+/// Builds a Slack-safe filename for a natively uploaded image with its extension.
+fn image_filename(caption: &str, id: Uuid, extension: &str) -> String {
+    let first_line = caption.lines().next().unwrap_or("").trim();
+    let stem = first_line
+        .strip_suffix(&format!(".{extension}"))
+        .or_else(|| first_line.strip_suffix(&format!(".{}", extension.to_ascii_uppercase())))
+        .unwrap_or(first_line);
+    let mut slug = String::with_capacity(48);
+    let mut last_dash = false;
+    for ch in stem.chars() {
+        if slug.len() >= 48 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        let short = &id.simple().to_string()[..8];
+        format!("image-{short}.{extension}")
+    } else {
+        format!("{slug}.{extension}")
+    }
+}
+
+/// Single-line title for a natively uploaded image in `files.completeUploadExternal`.
+fn image_title(caption: &str) -> String {
+    let line: String = caption
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let line = line.trim();
+    if line.is_empty() {
+        "Image".to_owned()
+    } else {
+        line.to_owned()
+    }
+}
+
+struct StagedImage {
+    media_id: Uuid,
+    file_id: String,
+    title: String,
+    original: super::media::Image,
+}
+
+enum ImageUploadOutcome {
+    Stopped,
+    Done {
+        uploaded_count: usize,
+        fallback_images: Vec<super::media::Image>,
+    },
+}
+
+async fn cleanup_staged_files(token: &str, staged: &[StagedImage]) {
+    for item in staged {
+        if let Err(error) = super::slack::api::delete_file(token, &item.file_id).await {
+            tracing::warn!(
+                %error,
+                file_id = %item.file_id,
+                media = %item.media_id,
+                "failed to clean up staged Slack image file"
+            );
+        }
+    }
+}
+
+async fn stage_image_for_slack(
+    state: &AppState,
+    install: &super::Install,
+    image: &super::media::Image,
+) -> AppResult<StagedImage> {
+    let media_id = image.media_id.ok_or_else(|| {
+        AppError::Unavailable("Image is missing a Hamster media id for native upload.".into())
+    })?;
+    let item = crate::media::item(state, media_id).await?;
+    if item.state != crate::media::State::Ready
+        || !matches!(
+            item.kind,
+            crate::media::Kind::Image | crate::media::Kind::Html
+        )
+    {
+        return Err(AppError::NotFound);
+    }
+    let streamed = crate::media::stream_slack_image(state, &item).await?;
+    if streamed.size == 0 {
+        return Err(AppError::Unavailable("Image file is empty.".into()));
+    }
+    if streamed.size > MAX_SLACK_IMAGE_UPLOAD_BYTES {
+        return Err(AppError::Unavailable(format!(
+            "Image exceeds Slack native upload limit ({} bytes).",
+            streamed.size
+        )));
+    }
+    let caption = if image.caption.trim().is_empty() {
+        item.caption.as_str()
+    } else {
+        image.caption.as_str()
+    };
+    let filename = image_filename(caption, media_id, streamed.media_type.extension());
+    let title = image_title(caption);
+    let alt_txt = (!caption.trim().is_empty()).then_some(caption.trim());
+    let file_id = super::slack::api::stage_external_file(
+        &install.token,
+        &super::slack::api::StagedUpload {
+            filename: &filename,
+            content_type: streamed.media_type.as_str(),
+            length: streamed.size,
+            alt_txt,
+        },
+        streamed.stream,
+    )
+    .await?;
+    Ok(StagedImage {
+        media_id,
+        file_id,
+        title,
+        original: image.clone(),
+    })
+}
+
+/// Uploads one or more thread images natively into a Slack 2-way sync thread via
+/// `files.getUploadURLExternal` + streamed binary `POST` + batched `files.completeUploadExternal`
+/// (up to [`MAX_EXTERNAL_FILES_PER_MESSAGE`] files per call). Preserves ordering, captions, and
+/// `initial_comment`; skips already-detached images and cleans up orphans on DB or Slack errors.
+/// Any images that cannot be uploaded natively are returned in `fallback_images` so callers can
+/// fall back to signed `image_url` blocks without silently dropping media.
+#[allow(clippy::too_many_arguments)]
+async fn upload_images_to_thread(
+    state: &AppState,
+    install: &super::Install,
+    list_channel: &str,
+    thread_id: Uuid,
+    parent_card: &super::thread_card::ThreadCard,
+    parent_hash: &str,
+    parent_ts: &mut String,
+    initial_comment: &str,
+    images: &[super::media::Image],
+) -> AppResult<ImageUploadOutcome> {
+    let mut staged: Vec<StagedImage> = Vec::with_capacity(images.len());
+    let mut fallback_images: Vec<super::media::Image> = Vec::new();
+
+    for (idx, image) in images.iter().enumerate() {
+        if let Some(media_id) = image.media_id
+            && !is_media_active_on_thread(&state.pool, thread_id, media_id).await?
+        {
+            continue;
+        }
+        match stage_image_for_slack(state, install, image).await {
+            Ok(item) => staged.push(item),
+            Err(error) if posting_problem(&error.to_string()).is_some() => {
+                tracing::warn!(%error, "thread list stopped posting");
+                cleanup_staged_files(&install.token, &staged).await;
+                return Ok(ImageUploadOutcome::Stopped);
+            }
+            Err(error) if error.to_string().contains("missing_scope") => {
+                tracing::warn!(
+                    %error,
+                    install = %install.id,
+                    "Slack install lacks files:write for native image upload; falling back to image_url"
+                );
+                cleanup_staged_files(&install.token, &staged).await;
+                for prev in staged.drain(..) {
+                    fallback_images.push(prev.original);
+                }
+                fallback_images.extend(images[idx..].iter().cloned());
+                break;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    media = ?image.media_id,
+                    "thread list native image upload failed; falling back to image_url"
+                );
+                fallback_images.push(image.clone());
+            }
+        }
+    }
+
+    if staged.is_empty() {
+        return Ok(ImageUploadOutcome::Done {
+            uploaded_count: 0,
+            fallback_images,
+        });
+    }
+
+    let mut uploaded_count = 0usize;
+    let total_chunks = staged.len().div_ceil(MAX_EXTERNAL_FILES_PER_MESSAGE);
+    for chunk_idx in 0..total_chunks {
+        let start = chunk_idx * MAX_EXTERNAL_FILES_PER_MESSAGE;
+        let end = (start + MAX_EXTERNAL_FILES_PER_MESSAGE).min(staged.len());
+        let chunk = &staged[start..end];
+        let completed_files: Vec<super::slack::api::CompletedExternalFile> = chunk
+            .iter()
+            .map(|item| super::slack::api::CompletedExternalFile {
+                id: item.file_id.clone(),
+                title: item.title.clone(),
+            })
+            .collect();
+        let comment = if chunk_idx == 0 { initial_comment } else { "" };
+
+        let complete_res = super::slack::api::complete_external_uploads(
+            &install.token,
+            list_channel,
+            parent_ts,
+            &completed_files,
+            comment,
+        )
+        .await;
+        let final_res = match complete_res {
+            Ok(()) => Ok(()),
+            Err(error) if super::slack::api::lost_thread(&error) => {
+                *parent_ts = fresh_parent(
+                    state,
+                    install,
+                    list_channel,
+                    thread_id,
+                    parent_card,
+                    parent_hash,
+                )
+                .await?;
+                super::slack::api::complete_external_uploads(
+                    &install.token,
+                    list_channel,
+                    parent_ts,
+                    &completed_files,
+                    comment,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+
+        match final_res {
+            Ok(()) => {
+                for item in chunk {
+                    persist_or_cleanup_uploaded_video(
+                        state,
+                        install,
+                        thread_id,
+                        item.media_id,
+                        list_channel,
+                        &item.file_id,
+                    )
+                    .await?;
+                }
+                uploaded_count += chunk.len();
+            }
+            Err(error) if posting_problem(&error.to_string()).is_some() => {
+                tracing::warn!(%error, "thread list stopped posting");
+                cleanup_staged_files(&install.token, &staged[start..]).await;
+                return Ok(ImageUploadOutcome::Stopped);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    count = chunk.len(),
+                    "thread list files.completeUploadExternal failed for images; falling back to image_url"
+                );
+                cleanup_staged_files(&install.token, &staged[start..]).await;
+                for item in &staged[start..] {
+                    fallback_images.push(item.original.clone());
+                }
+                break;
+            }
+        }
+    }
+
+    Ok(ImageUploadOutcome::Done {
+        uploaded_count,
+        fallback_images,
+    })
+}
+
 /// Extracts `(actor_key, actor_display_name)` from a `thread.activity` payload for grouping
 /// consecutive image-only uploads from the same person.
 pub(crate) fn activity_actor(data: &Value) -> (String, String) {
@@ -3664,6 +4606,42 @@ async fn post_grouped_image_reply(
     Ok((ts, false))
 }
 
+/// Posts a pre-formatted Slack comment reply (optional Block Kit `blocks` including native
+/// `table` and/or `image` blocks, with a pre-formatted Slack `mrkdwn` fallback).
+pub(crate) async fn post_formatted_reply(
+    install: &super::Install,
+    channel: &str,
+    parent_ts: &str,
+    text: &str,
+    fallback_text: &str,
+    blocks: &[Value],
+) -> AppResult<String> {
+    if !blocks.is_empty() {
+        match super::slack::api::post_in_thread_mrkdwn(
+            &install.token,
+            channel,
+            parent_ts,
+            text,
+            blocks.to_vec(),
+        )
+        .await
+        {
+            Ok(ts) => return Ok(ts),
+            Err(error) if super::slack::refused_blocks(&error) => {
+                tracing::warn!(%error, "thread list formatted blocks refused; falling back to mrkdwn");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    super::slack::api::post_in_thread_raw_mrkdwn_ts(
+        &install.token,
+        channel,
+        parent_ts,
+        fallback_text,
+    )
+    .await
+}
+
 pub(crate) async fn post_reply(
     install: &super::Install,
     channel: &str,
@@ -3735,7 +4713,7 @@ pub(crate) struct ChannelStop {
 }
 
 /// The reason a channel can no longer receive list updates, plus its name when Slack returned it.
-async fn channel_stopped(token: &str, channel: &str) -> AppResult<Option<ChannelStop>> {
+pub(super) async fn channel_stopped(token: &str, channel: &str) -> AppResult<Option<ChannelStop>> {
     match super::slack::api::call(token, "conversations.info", json!({ "channel": channel })).await
     {
         Err(error) => match posting_stop_reason(&error.to_string()) {
@@ -3920,7 +4898,7 @@ async fn linked_org_admin_slack_ids(state: &AppState, install_id: Uuid) -> AppRe
 
 /// DMs each linked Hamster org admin at most once for this `(install, channel, reason)` stop
 /// incident. Never posts into the stopped channel and never fails the caller if a DM fails.
-async fn notify_admins_channel_stopped(
+pub(super) async fn notify_admins_channel_stopped(
     state: &AppState,
     install: &super::Install,
     channel_id: &str,
@@ -4017,8 +4995,20 @@ fn media_id_from_member_url(url: &str) -> Option<&str> {
     Uuid::parse_str(id).is_ok().then_some(id)
 }
 
+/// Converts a reply's text into Slack `mrkdwn` suitable for `files.completeUploadExternal`'s
+/// `initial_comment` field (which does not parse GFM Markdown).
+fn native_image_initial_comment(kind: &ReplyKind, text: &str) -> String {
+    match kind {
+        ReplyKind::Standard => super::slack::markdown::gfm_to_slack_mrkdwn(text),
+        ReplyKind::RawMrkdwn | ReplyKind::Formatted { .. } | ReplyKind::GroupedImages { .. } => {
+            text.to_owned()
+        }
+    }
+}
+
 fn has_studio_media_link(other: &str, id: &str) -> bool {
-    other.contains(&format!("/api/v1/media/{id})"))
+    other.contains(&format!("/api/v1/media/{id}|"))
+        || other.contains(&format!("/api/v1/media/{id})"))
 }
 
 fn media_fallback_label(kind: &str) -> &'static str {
@@ -4031,9 +5021,29 @@ fn media_fallback_label(kind: &str) -> &'static str {
 }
 
 /// The reply under the parent for normal inline-image posts: the words plus links for
-/// non-inline attachments (videos, files). Inline images are shown in Slack `image` blocks,
+/// non-inline attachments (videos, pages, files). Inline images are shown in Slack `image` blocks,
 /// so they do not repeat as hyperlinks in the text.
+///
+/// When `line` is a single lead-in line without trailing punctuation/quote and `other` is a single
+/// Slack mrkdwn link line (`\n<url|label>`), joins them with `: ` (e.g.
+/// `Edwin Chow added a page to the thread: <url|caption>`) so the link reads naturally in both
+/// Slack messages and single-line thread previews.
 pub(crate) fn reply_text(line: &str, other: &str) -> String {
+    if other.is_empty() {
+        return line.to_owned();
+    }
+    if line.is_empty() {
+        return other.to_owned();
+    }
+    if !line.contains('\n')
+        && !line.ends_with([':', '”', '"', '.'])
+        && let Some(single_link) = other.strip_prefix('\n')
+        && !single_link.contains('\n')
+        && single_link.starts_with('<')
+        && single_link.ends_with('>')
+    {
+        return format!("{line}: {single_link}");
+    }
     format!("{line}{other}")
 }
 
@@ -4058,8 +5068,10 @@ pub(crate) fn fallback_reply_text(
                 text.push_str(&studio_media_line(origin, id, label));
             }
         } else {
-            let safe_label = slack_safe_link_label(label, "Image");
-            text.push_str(&format!("\n[{safe_label}]({})", image.url));
+            text.push_str(&format!(
+                "\n{}",
+                slack_media_link(&image.url, label, "Image")
+            ));
         }
     }
     text.push_str(other);
@@ -4140,9 +5152,17 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
         let url = item["url"].as_str().filter(|url| !url.is_empty());
         let video = item["kind"] == "video";
         // An HTML page shows only its picture inline, never the page itself, and keeps its
-        // link below so the page opens in full.
+        // link below so the page opens in full. An animated GIF uses its original URL so Slack
+        // preserves animation rather than rendering the static first-frame JPEG preview.
         let page = item["kind"] == "html";
-        let inline = if page { preview } else { preview.or(url) };
+        let gif = item["mediaType"].as_str() == Some("image/gif");
+        let inline = if page {
+            preview
+        } else if gif {
+            url.or(preview)
+        } else {
+            preview.or(url)
+        };
         if !video && let Some(shown) = inline {
             let media_id = item["id"]
                 .as_str()
@@ -4165,8 +5185,7 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
             continue;
         };
         let fallback = media_fallback_label(item["kind"].as_str().unwrap_or(""));
-        let label = slack_safe_link_label(caption, fallback);
-        other.push_str(&format!("\n[{label}]({url})"));
+        other.push_str(&format!("\n{}", slack_media_link(url, caption, fallback)));
     }
     (images, other)
 }
@@ -4308,13 +5327,18 @@ pub(crate) async fn activity_images(
                 caption: caption.to_owned(),
             });
         }
-        if kind != "video"
-            && !page
-            && let Some(url) = link.preview_url.clone().or_else(|| {
+        let inline_url = if media_type == "image/gif" {
+            Some(link.url.clone())
+        } else {
+            link.preview_url.clone().or_else(|| {
                 inline_types
                     .contains(&media_type.as_str())
                     .then(|| link.url.clone())
             })
+        };
+        if kind != "video"
+            && !page
+            && let Some(url) = inline_url
         {
             images.push(super::media::Image {
                 media_id: Some(id),
@@ -4429,7 +5453,9 @@ pub(crate) async fn ensure_origin_feed(
     project: Uuid,
 ) -> AppResult<()> {
     if let Some(connection) = list_connection(&state.pool, install_id).await?
-        && crate::agent_access::home_grant(state, connection).await.is_ok()
+        && crate::agent_access::home_grant(state, connection)
+            .await
+            .is_ok()
     {
         crate::system_mcp::events::thread_list_feed::sync_connection_projects(
             &state.pool,
@@ -4583,7 +5609,7 @@ struct ProjectChannelInput {
     channel: Option<String>,
 }
 
-fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>> {
+pub(super) fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>> {
     match raw.map(str::trim) {
         None | Some("") => Ok(None),
         Some(id)
@@ -4597,7 +5623,7 @@ fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>> {
     }
 }
 
-async fn validate_slack_list_channel(install: &super::Install, channel_id: &str) -> AppResult<()> {
+pub(super) async fn validate_slack_list_channel(install: &super::Install, channel_id: &str) -> AppResult<()> {
     let info = match super::slack::api::call(
         &install.token,
         "conversations.info",
@@ -4617,59 +5643,88 @@ async fn validate_slack_list_channel(install: &super::Install, channel_id: &str)
     Ok(())
 }
 
+const CHANNEL_NOTICE_CONCURRENCY: usize = 5;
+const BOT_LOOKUP_CONCURRENCY: usize = 8;
+
+#[derive(Default, Deserialize)]
+struct ShowQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
 async fn show(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, provider)): Path<(Uuid, String)>,
+    Query(query): Query<ShowQuery>,
 ) -> AppResult<Json<Value>> {
     let provider = setup::admin(&state, &user, org, &provider).await?;
     let install_id = active_install(&state.pool, org, provider).await?;
+    if query.refresh {
+        super::slack::invalidate_private_channels(install_id);
+    }
     let stored = channel(&state.pool, install_id).await?;
     let overrides = project_channel_overrides(&state.pool, install_id).await?;
-    let loaded = match super::install(&state, install_id).await? {
+    let mut unique_channels = Vec::new();
+    let mut seen_channels = HashSet::new();
+    if let Some(id) = stored.as_ref()
+        && seen_channels.insert(id.clone())
+    {
+        unique_channels.push(id.clone());
+    }
+    for (_, ch) in &overrides {
+        if let Some(id) = ch
+            && seen_channels.insert(id.clone())
+        {
+            unique_channels.push(id.clone());
+        }
+    }
+    let (options, options_error, notices) = match super::install(&state, install_id).await? {
         Some(install) => {
-            let channels = super::slack::private_channels(&install.token).await;
-            Some((install, channels))
+            let channels_fut = super::slack::private_channels_cached(install.id, &install.token);
+            let notices_fut = async {
+                let pairs: Vec<(String, (Option<String>, i64))> = stream::iter(unique_channels)
+                    .map(|channel_id| {
+                        let state = &state;
+                        let install = &install;
+                        async move {
+                            let notice = channel_notice(state, install, Some(&channel_id)).await?;
+                            AppResult::Ok((channel_id, notice))
+                        }
+                    })
+                    .buffer_unordered(CHANNEL_NOTICE_CONCURRENCY)
+                    .try_collect()
+                    .await?;
+                AppResult::Ok(pairs.into_iter().collect::<HashMap<_, _>>())
+            };
+            let (channels_res, notices_res) = tokio::join!(channels_fut, notices_fut);
+            let notices = notices_res?;
+            let (options, options_error) = match channels_res {
+                Ok(channels) => (
+                    json!(
+                        channels
+                            .iter()
+                            .map(|(id, name)| json!({"id": id, "name": name}))
+                            .collect::<Vec<_>>()
+                    ),
+                    None,
+                ),
+                Err(error) => (json!([]), Some(error.to_string())),
+            };
+            (options, options_error, notices)
         }
-        None => None,
+        None => (json!([]), None, HashMap::new()),
     };
-    let mut notices: HashMap<String, (Option<String>, i64)> = HashMap::new();
-    let (options, options_error, problem, unlinked) = match &loaded {
-        Some((install, Ok(channels))) => {
-            let options = json!(
-                channels
-                    .iter()
-                    .map(|(id, name)| json!({"id": id, "name": name}))
-                    .collect::<Vec<_>>()
-            );
-            let (problem, unlinked) = channel_notice(&state, install, stored.as_deref()).await?;
-            if let Some(id) = stored.as_deref() {
-                notices.insert(id.to_owned(), (problem.clone(), unlinked));
-            }
-            (options, None, problem, unlinked)
-        }
-        Some((install, Err(error))) => {
-            let (problem, unlinked) = channel_notice(&state, install, stored.as_deref()).await?;
-            if let Some(id) = stored.as_deref() {
-                notices.insert(id.to_owned(), (problem.clone(), unlinked));
-            }
-            (json!([]), Some(error.to_string()), problem, unlinked)
-        }
-        None => (json!([]), None, None, 0),
-    };
+    let (problem, unlinked) = stored
+        .as_deref()
+        .and_then(|id| notices.get(id).cloned())
+        .unwrap_or((None, 0));
     let mut project_channels = Vec::with_capacity(overrides.len());
     for (project_id, ch) in overrides {
         match ch {
             Some(channel_id) => {
-                let (p_problem, p_unlinked) = if let Some(cached) = notices.get(&channel_id) {
-                    cached.clone()
-                } else if let Some((install, _)) = &loaded {
-                    let result = channel_notice(&state, install, Some(&channel_id)).await?;
-                    notices.insert(channel_id.clone(), result.clone());
-                    result
-                } else {
-                    (None, 0)
-                };
+                let (p_problem, p_unlinked) =
+                    notices.get(&channel_id).cloned().unwrap_or((None, 0));
                 let mut entry = json!({
                     "projectId": project_id,
                     "mode": ProjectChannelMode::Channel,
@@ -4708,7 +5763,7 @@ async fn show(
 
 /// The settings sentence for the selected channel, and how many people there are not linked.
 /// Bots and the app are not counted. `None` for the sentence when the channel can post.
-async fn channel_notice(
+pub(super) async fn channel_notice(
     state: &AppState,
     install: &super::Install,
     channel_id: Option<&str>,
@@ -4734,26 +5789,35 @@ async fn unlinked_humans(
     else {
         return Ok(0);
     };
+    let candidates: Vec<String> = members
+        .into_iter()
+        .filter(|member| member != &install.app_user_id)
+        .collect();
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+    let linked: HashSet<String> = sqlx::query_scalar(
+        "SELECT external_user_id FROM chat_links WHERE install_id=$1 \
+         AND external_user_id = ANY($2) AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .bind(&candidates)
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .collect();
+    let unlinked_candidates: Vec<String> = candidates
+        .into_iter()
+        .filter(|member| !linked.contains(member))
+        .collect();
     let mut count = 0i64;
-    for member in members {
-        if member == install.app_user_id {
-            continue;
+    let mut checks = stream::iter(unlinked_candidates)
+        .map(|member| async move { install.provider.is_bot(install, &member).await })
+        .buffer_unordered(BOT_LOOKUP_CONCURRENCY);
+    while let Some(is_bot) = checks.try_next().await? {
+        if !is_bot {
+            count += 1;
         }
-        let linked: Option<Uuid> = sqlx::query_scalar(
-            "SELECT actor_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 \
-             AND revoked_at IS NULL LIMIT 1",
-        )
-        .bind(install.id)
-        .bind(&member)
-        .fetch_optional(&state.pool)
-        .await?;
-        if linked.is_some() {
-            continue;
-        }
-        if install.provider.is_bot(install, &member).await? {
-            continue;
-        }
-        count += 1;
     }
     Ok(count)
 }
@@ -4991,7 +6055,11 @@ fn welcomes_list(previous: Option<&str>, chosen: &str) -> bool {
     previous != Some(chosen)
 }
 
-pub(crate) async fn active_install(pool: &PgPool, org: Uuid, provider: super::Provider) -> AppResult<Uuid> {
+pub(crate) async fn active_install(
+    pool: &PgPool,
+    org: Uuid,
+    provider: super::Provider,
+) -> AppResult<Uuid> {
     sqlx::query_scalar(
         "SELECT id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
@@ -5003,7 +6071,7 @@ pub(crate) async fn active_install(pool: &PgPool, org: Uuid, provider: super::Pr
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::chat::{Install, Provider};
     use std::sync::Arc;
@@ -5366,7 +6434,7 @@ pub(super) mod tests {
         });
         assert_eq!(
             transcript_line(&comment).as_deref(),
-            Some("_Demo teammate commented_\n> Looks good")
+            Some("_Demo teammate commented_\nLooks good")
         );
         assert_eq!(
             transcript_line(&json!({
@@ -5374,7 +6442,7 @@ pub(super) mod tests {
                 "body": "line one\nline two"
             }))
             .as_deref(),
-            Some("_Edwin commented on the thread_\n> line one\n> line two")
+            Some("_Edwin commented on the thread_\nline one\nline two")
         );
         assert_eq!(
             transcript_line(&json!({"line": "Ann joined"})).as_deref(),
@@ -5394,7 +6462,7 @@ pub(super) mod tests {
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].url, "https://studio.example/m/preview");
         assert_eq!(images[0].caption, "The minutes field");
-        assert_eq!(other, "\n[Saving it](https://studio.example/m/video)");
+        assert_eq!(other, "\n<https://studio.example/m/video|Saving it>");
         assert!(
             timeline_media(&json!({"data": {"mediaIds": ["x"]}}))
                 .0
@@ -5424,14 +6492,14 @@ pub(super) mod tests {
                 &[image],
                 ""
             ),
-            "Edwin commented on the thread with an image\n[Image](https://studio.example/m/preview)"
+            "Edwin commented on the thread with an image\n<https://studio.example/m/preview|Image>"
         );
         assert_eq!(
             reply_text(
                 "Edwin commented",
-                "\n[Saving it](https://studio.example/m/video)"
+                "\n<https://studio.example/m/video|Saving it>"
             ),
-            "Edwin commented\n[Saving it](https://studio.example/m/video)"
+            "Edwin commented: <https://studio.example/m/video|Saving it>"
         );
     }
 
@@ -5537,13 +6605,16 @@ pub(super) mod tests {
         );
         assert_eq!(
             studio_media_line("https://studio.example/", "abc", "The minutes"),
-            "\n[The minutes](https://studio.example/api/v1/media/abc)"
+            "\n<https://studio.example/api/v1/media/abc|The minutes>"
         );
         let channel_line = studio_media_line("https://studio.example", "abc", "<!channel>");
         assert!(!channel_line.contains("<!channel>"));
-        assert!(!channel_line.contains("&lt;"));
         assert_eq!(
-            adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&channel_line),
+            channel_line,
+            "\n<https://studio.example/api/v1/media/abc|&lt;\u{200b}!channel&gt;>"
+        );
+        assert_eq!(
+            super::super::slack::markdown::gfm_to_slack_mrkdwn(&channel_line),
             "\n<https://studio.example/api/v1/media/abc|&lt;\u{200b}!channel&gt;>"
         );
         let public = "https://chat.example";
@@ -5561,6 +6632,13 @@ pub(super) mod tests {
                 "\n[Image](http://127.0.0.1:31800/m/abc/original/1/sig)"
             ),
             "\n[Image](https://chat.example/m/abc/original/1/sig)"
+        );
+        assert_eq!(
+            slack_member_urls(
+                public,
+                "\n<http://127.0.0.1:31800/m/abc/original/1/sig|Image>"
+            ),
+            "\n<https://chat.example/m/abc/original/1/sig|Image>"
         );
     }
 
@@ -5700,6 +6778,7 @@ pub(super) mod tests {
                 token: "xoxb-test".into(),
                 project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+                managed: true,
             };
             let thread_link = "https://foundry.tryhamster.dev/#thread=1";
             let starter_meta = ParentMeta {
@@ -6124,7 +7203,7 @@ pub(super) mod tests {
                 "*Question for Max Tuzzolino*\n",
                 "Should the measurement note say 'wake' or 'resume'?\n",
                 "Options: wake · resume\n",
-                "> Asked before any coding: this delivery measures how long a stopped delivery sandbox takes to wake, ",
+                "Asked before any coding: this delivery measures how long a stopped delivery sandbox takes to wake, ",
                 "and the only intended change is one line at the end of docs/authorization.md. ",
                 "Only your own answer counts; it is written into that line as your word, exactly as answered."
             )
@@ -6154,9 +7233,9 @@ pub(super) mod tests {
                 "*Question*\n",
                 "Which Slack endpoint should we use?\n",
                 "Options: chat.update · chat.postMessage\n",
-                "> See <https://docs.slack.dev/reference/methods/chat.update|docs.slack.dev/reference/methods/chat.update> for details.\n",
-                ">\n",
-                "> Second paragraph."
+                "See <https://docs.slack.dev/reference/methods/chat.update|docs.slack.dev/reference/methods/chat.update> for details.\n",
+                "\n",
+                "Second paragraph."
             )
         );
 
@@ -6239,7 +7318,7 @@ pub(super) mod tests {
             fallback_reply_text(origin, &single_fallback_line, &single_images, &single_other);
         assert_eq!(
             single_fallback,
-            format!("{single_fallback_line}\n[{caption}]({image_perm})")
+            format!("{single_fallback_line}\n<{image_perm}|{caption}>")
         );
 
         // 2. Reply with actual message text + attached image: keep real message text in section
@@ -6311,7 +7390,7 @@ pub(super) mod tests {
         assert_eq!(mixed_text.matches(&video_perm).count(), 1);
         assert_eq!(
             mixed_text,
-            format!("Max added an image and a video to the thread\n[Walkthrough]({video_perm})")
+            format!("Max added an image and a video to the thread: <{video_perm}|Walkthrough>")
         );
         let mixed_blocks = super::super::slack::transcript_image_blocks(&mixed_text, &mixed_images)
             .expect("inline image blocks");
@@ -6333,7 +7412,7 @@ pub(super) mod tests {
         assert_eq!(
             mixed_fallback,
             format!(
-                "Max added an image and a video to the thread\n[Before: held change stays held]({image_perm})\n[Walkthrough]({video_perm})"
+                "Max added an image and a video to the thread\n<{image_perm}|Before: held change stays held>\n<{video_perm}|Walkthrough>"
             )
         );
 
@@ -6407,7 +7486,7 @@ pub(super) mod tests {
         assert!(empty_blocks[1].get("title").is_none());
         assert_eq!(
             fallback_reply_text(origin, "Max added an image to the thread", &empty_img, ""),
-            format!("Max added an image to the thread\n[Image]({image_perm})")
+            format!("Max added an image to the thread\n<{image_perm}|Image>")
         );
 
         // 7. Video-only upload (no inline images): caption stays in lead-in text untouched.
@@ -6452,7 +7531,7 @@ pub(super) mod tests {
         assert!(page_images[0].url.contains("/preview/"));
         assert_eq!(
             page_other,
-            format!("\n[Callback timings]({origin}/api/v1/media/{page_id})")
+            format!("\n<{origin}/api/v1/media/{page_id}|Callback timings>")
         );
         let (bare_images, bare_other, _) = activity_media_from_payload(origin, &page(None));
         assert!(bare_images.is_empty());
@@ -6466,7 +7545,7 @@ pub(super) mod tests {
         };
         assert_eq!(
             fallback_reply_text(origin, "Posted", &[legacy_img.clone()], ""),
-            format!("Posted\n[Legacy shot]({})", legacy_img.url)
+            format!("Posted\n<{}|Legacy shot>", legacy_img.url)
         );
     }
 
@@ -6669,7 +7748,7 @@ pub(super) mod tests {
             change_activity_mrkdwn(&with_body, origin, Some(project)).as_deref(),
             Some(
                 format!(
-                    "_Edwin Chow raised the change <{expected_url}|{title}>_\n> Ready for review"
+                    "_Edwin Chow raised the change <{expected_url}|{title}>_\nReady for review"
                 )
                 .as_str()
             )
@@ -6853,7 +7932,7 @@ pub(super) mod tests {
                 "decision",
                 format!("Max Tuzzolino rejected the proposal “{title}”"),
                 format!(
-                    "_Max Tuzzolino rejected the proposal <{expected_url}|{title}>_\n> Keep one card per sender only for open prompts."
+                    "_Max Tuzzolino rejected the proposal <{expected_url}|{title}>_\nKeep one card per sender only for open prompts."
                 ),
                 Some("Keep one card per sender only for open prompts."),
             ),
@@ -6946,7 +8025,7 @@ pub(super) mod tests {
         assert_eq!(
             rendered,
             format!(
-                "_A &amp; B &lt;\u{200b}dev&gt; @\u{200b}here accepted the proposal <{expected_url}|Use &lt;\u{200b}foo&gt; &amp; bar ¦ baz @\u{200b}channel>_\n> Reason: &lt;\u{200b}ok&gt; &amp; @\u{200b}everyone"
+                "_A &amp; B &lt;\u{200b}dev&gt; @\u{200b}here accepted the proposal <{expected_url}|Use &lt;\u{200b}foo&gt; &amp; bar ¦ baz @\u{200b}channel>_\nReason: &lt;\u{200b}ok&gt; &amp; @\u{200b}everyone"
             )
         );
 
@@ -7579,6 +8658,7 @@ pub(super) mod tests {
                 token: "xoxb-test".into(),
                 project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_FILES,
+                managed: true,
             };
             let thread_id = Uuid::new_v4();
             let thread_link = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
@@ -8023,6 +9103,7 @@ pub(super) mod tests {
                 token: "xoxb-test".into(),
                 project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+                managed: true,
             };
 
             // Create 2 linked org admins, 1 unlinked org admin, and 1 linked non-admin member.
@@ -8314,23 +9395,25 @@ pub(super) mod tests {
         let id = "media-123";
         let url = format!("{origin}/api/v1/media/{id}");
 
-        // `<id>` renders once-escaped (`&lt;\u{200b}id&gt;`), never `&amp;lt;...&amp;gt;`.
+        // `<id>` renders once-escaped (`&lt;\u{200b}id&gt;`), never `&amp;lt;...&amp;gt;`, both
+        // directly (for `files.completeUploadExternal` `initial_comment`) and through
+        // `gfm_to_slack_mrkdwn`.
         let id_line = studio_media_line(origin, id, "Fix <id> rendering");
-        let id_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&id_line);
-        assert_eq!(
-            id_mrkdwn,
-            format!("\n<{url}|Fix &lt;\u{200b}id&gt; rendering>")
-        );
+        let expected_id = format!("\n<{url}|Fix &lt;\u{200b}id&gt; rendering>");
+        assert_eq!(id_line, expected_id);
+        let id_mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&id_line);
+        assert_eq!(id_mrkdwn, expected_id);
         assert!(!id_mrkdwn.contains("&amp;lt;"));
         assert!(!id_mrkdwn.contains("&amp;gt;"));
 
-        // `&`, `>`, `]`, `[`, `|`, and backticks stay single-escaped and keep link syntax intact.
-        let special_line = studio_media_line(origin, id, "A & B > C ] [x](y) | `<id>`");
-        let special_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&special_line);
-        assert_eq!(
-            special_mrkdwn,
-            format!("\n<{url}|A &amp; B &gt; C xy ¦ &lt;\u{200b}id&gt;>")
-        );
+        // `&`, `>`, `]`, `[`, `(`, `)`, `|`, and backticks stay single-escaped, preserve valid
+        // punctuation (parentheses and brackets), and keep `<url|label>` link syntax intact.
+        let special_line = studio_media_line(origin, id, "A & B > C ] [x](y) (14/14) | `<id>`");
+        let expected_special =
+            format!("\n<{url}|A &amp; B &gt; C ] [x](y) (14/14) ¦ &lt;\u{200b}id&gt;>");
+        assert_eq!(special_line, expected_special);
+        let special_mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&special_line);
+        assert_eq!(special_mrkdwn, expected_special);
         assert!(!special_mrkdwn.contains("&amp;amp;"));
         assert!(!special_mrkdwn.contains("&amp;gt;"));
         assert_eq!(special_mrkdwn.matches('|').count(), 1);
@@ -8341,13 +9424,12 @@ pub(super) mod tests {
             id,
             "Ping <@U123> <!here> <!channel> <#C123> @here @channel https://evil.test",
         );
-        let mention_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&mention_line);
-        assert_eq!(
-            mention_mrkdwn,
-            format!(
-                "\n<{url}|Ping &lt;\u{200b}@U123&gt; &lt;\u{200b}!here&gt; &lt;\u{200b}!channel&gt; &lt;\u{200b}#C123&gt; @\u{200b}here @\u{200b}channel https:\u{200b}//evil.test>"
-            )
+        let expected_mention = format!(
+            "\n<{url}|Ping &lt;\u{200b}@U123&gt; &lt;\u{200b}!here&gt; &lt;\u{200b}!channel&gt; &lt;\u{200b}#C123&gt; @\u{200b}here @\u{200b}channel https:\u{200b}//evil.test>"
         );
+        assert_eq!(mention_line, expected_mention);
+        let mention_mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&mention_line);
+        assert_eq!(mention_mrkdwn, expected_mention);
         let mention_plain = crate::chat::slack::api::plain(&mention_line);
         assert!(!mention_plain.contains("<@U123>"));
         assert!(!mention_plain.contains("<!here>"));
@@ -8357,7 +9439,7 @@ pub(super) mod tests {
         assert!(!mention_plain.contains("@channel"));
         assert!(!mention_plain.contains("https://"));
 
-        // Adjacent `slack_safe()` callers outside Markdown links do not double-escape either.
+        // Adjacent `slack_safe()` callers outside links do not double-escape either.
         let plain_reply = reply_text(
             &fit_slack(
                 &slack_safe("Show <id> & > [x](https://evil.test)"),
@@ -8369,7 +9451,7 @@ pub(super) mod tests {
         assert_eq!(
             rendered,
             format!(
-                "Show &lt;\u{200b}id&gt; &amp; &gt; [x]\u{200b}(https:\u{200b}//evil.test)\n<{url}|Fix &lt;\u{200b}id&gt; rendering>"
+                "Show &lt;\u{200b}id&gt; &amp; &gt; [x]\u{200b}(https:\u{200b}//evil.test): <{url}|Fix &lt;\u{200b}id&gt; rendering>"
             )
         );
         assert!(!rendered.contains("&amp;lt;"));
@@ -8383,10 +9465,11 @@ pub(super) mod tests {
         let id = "media-456";
         let url = format!("{origin}/api/v1/media/{id}");
 
-        // Trailing and mid-string backslashes cannot escape `]` in `[label](url)`.
+        // Trailing and mid-string backslashes remain neutralized in both mrkdwn and plain fallback.
         let trailing_bs = studio_media_line(origin, id, r"foo\");
+        assert_eq!(trailing_bs, format!("\n<{url}|foo\\\u{200b}>"));
         assert_eq!(
-            adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&trailing_bs),
+            super::super::slack::markdown::gfm_to_slack_mrkdwn(&trailing_bs),
             format!("\n<{url}|foo\\\u{200b}>")
         );
         assert_eq!(
@@ -8396,7 +9479,11 @@ pub(super) mod tests {
 
         let mid_bs = studio_media_line(origin, id, r"C:\Users\edwin");
         assert_eq!(
-            adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&mid_bs),
+            mid_bs,
+            format!("\n<{url}|C:\\\u{200b}Users\\\u{200b}edwin>")
+        );
+        assert_eq!(
+            super::super::slack::markdown::gfm_to_slack_mrkdwn(&mid_bs),
             format!("\n<{url}|C:\\\u{200b}Users\\\u{200b}edwin>")
         );
         assert_eq!(
@@ -8410,7 +9497,7 @@ pub(super) mod tests {
             id,
             "*bold* **dbl** _italic_ studio_media_line ~strike~ ~~dbl~~",
         );
-        let fmt_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&fmt_line);
+        let fmt_mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&fmt_line);
         assert_eq!(
             fmt_mrkdwn,
             format!(
@@ -8424,7 +9511,7 @@ pub(super) mod tests {
         // Mixed-case broadcast mentions are neutralized; word-boundary non-mentions stay intact.
         let mention_line =
             studio_media_line(origin, id, "Alert @HeRe @CHANNEL @EveryOne! @hereford");
-        let mention_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&mention_line);
+        let mention_mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&mention_line);
         assert_eq!(
             mention_mrkdwn,
             format!("\n<{url}|Alert @\u{200b}HeRe @\u{200b}CHANNEL @\u{200b}EveryOne! @hereford>")
@@ -8434,6 +9521,156 @@ pub(super) mod tests {
         assert!(!mention_plain.contains("@CHANNEL"));
         assert!(!mention_plain.contains("@EveryOne"));
         assert!(mention_plain.contains("@hereford"));
+    }
+
+    #[test]
+    fn html_page_verification_evidence_renders_slack_mrkdwn_link_with_punctuation_and_separator() {
+        let origin = "https://foundry.tryhamster.dev";
+        let page_id = "9c15c433-22f4-8e5e-8d56-26dcd47d24f5";
+        let caption = "Verification evidence at 1ebba05f: Studio provider_models (14/14), Agent model_selection (8/8), contracts/check_interfaces.py, clippy, and independent review (PASS).";
+        let event = json!({
+            "eventId": "evt-page-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-page-1",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "media",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": format!("Edwin Chow added a page to the thread: “{caption}”"),
+                "media": [{
+                    "id": page_id,
+                    "kind": "html",
+                    "caption": caption,
+                    "access": true,
+                    "url": format!("http://localhost:31765/m/{page_id}/original/999/sig"),
+                    "previewUrl": format!("http://localhost:31765/m/{page_id}/preview/999/sig"),
+                }]
+            }
+        });
+
+        let (mut images, videos, other, _) =
+            activity_media_from_payload_with_videos(origin, &event["data"], true);
+        assert_eq!(images.len(), 1);
+        assert!(videos.is_empty());
+        for image in &mut images {
+            image.url = for_slack(origin, &image.url);
+        }
+        let other = slack_member_urls(origin, &other);
+        let reply = build_activity_reply_with_videos(&event, origin, None, images, videos, &other)
+            .expect("html page reply");
+
+        let expected_url = format!("{origin}/api/v1/media/{page_id}");
+        // Native upload `initial_comment` path (when `files:write` is enabled).
+        let initial_comment = native_image_initial_comment(&reply.kind, &reply.text);
+        assert!(
+            initial_comment.starts_with(&format!(
+                "Edwin Chow added a page to the thread: <{expected_url}|"
+            )),
+            "expected clean `: <url|caption>` format: {initial_comment}"
+        );
+        assert!(
+            !initial_comment.contains("]("),
+            "must never emit raw Markdown link syntax to Slack: {initial_comment}"
+        );
+        assert!(
+            initial_comment.contains("(14/14)")
+                && initial_comment.contains("(8/8)")
+                && initial_comment.contains("(PASS)"),
+            "must preserve parenthesized counts and status in caption: {initial_comment}"
+        );
+        assert!(initial_comment.ends_with('>'), "{initial_comment}");
+
+        // Block Kit `transcript_image_blocks` path (when `files:write` is absent).
+        let blocks = super::super::slack::transcript_image_blocks(&reply.text, &reply.images)
+            .expect("html page blocks");
+        let section_text = blocks[0]["text"]["text"].as_str().unwrap();
+        assert_eq!(section_text, initial_comment);
+        assert!(!section_text.contains("]("));
+
+        // Fallback text path (when Slack refuses blocks).
+        let fallback_mrkdwn =
+            super::super::slack::markdown::gfm_to_slack_mrkdwn(&reply.fallback_text);
+        assert!(fallback_mrkdwn.contains(&format!("<{expected_url}|")));
+        assert!(!fallback_mrkdwn.contains("]("));
+        assert!(fallback_mrkdwn.contains("(14/14)"));
+    }
+
+    #[test]
+    fn slack_media_link_escapes_special_chars_preserves_brackets_and_rejects_unsafe_urls() {
+        let url =
+            "https://foundry.tryhamster.dev/api/v1/media/11111111-1111-1111-1111-111111111111";
+        let caption = "[PASS] Suite (14/14) | A & B <tag> > 0";
+        let link = slack_media_link(url, caption, "File");
+        assert_eq!(
+            link,
+            format!("<{url}|[PASS] Suite (14/14) ¦ A &amp; B &lt;\u{200b}tag&gt; &gt; 0>")
+        );
+        assert_eq!(link.matches('|').count(), 1);
+        assert_eq!(
+            super::super::slack::markdown::gfm_to_slack_mrkdwn(&link),
+            link
+        );
+
+        // Non-http(s) schemes, bare schemes, control chars, and Slack control chars are never linked.
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,<h1>hi</h1>",
+            "ftp://example.com/file",
+            "http://",
+            "https://",
+            "https://example.com/a\x00b",
+            "https://example.com/a\x1bb",
+            "https://example.com/a|b",
+            "https://example.com/a>b",
+            "https://example.com/a b",
+        ] {
+            assert!(!is_valid_studio_url(bad), "must reject unsafe URL: {bad:?}");
+            let safe = slack_media_link(bad, "Evidence (1/1)", "File");
+            assert_eq!(safe, "Evidence (1/1)", "unsafe URL must not link: {bad:?}");
+            assert!(!safe.contains('<') && !safe.contains('>'));
+        }
+
+        // Backtick-split and control-char-split broadcast mentions and autolinks are neutralized.
+        let split_evasion = slack_safe_link_label(
+            "Ping @`channel @\x00here https:`//evil.test https:\x1b//bad.test hi\x00there",
+            "File",
+        );
+        assert_eq!(
+            split_evasion,
+            "Ping @\u{200b}channel @\u{200b}here https:\u{200b}//evil.test https:\u{200b}//bad.test hithere"
+        );
+        assert!(!split_evasion.contains("@channel"));
+        assert!(!split_evasion.contains("@here"));
+        assert!(!split_evasion.contains("https://"));
+        assert!(!split_evasion.chars().any(char::is_control));
+
+        // `api::plain` strips valid `<http(s)://url|label>` links but leaves malformed ones with
+        // whitespace before `|` intact.
+        assert_eq!(
+            crate::chat::slack::api::plain("See <https://example.com/a|Evidence> now"),
+            "See Evidence now"
+        );
+        assert_eq!(
+            crate::chat::slack::api::plain("Keep <https://example.com foo | bar> intact"),
+            "Keep <https://example.com foo | bar> intact"
+        );
+
+        // `timeline_media` for items without an `id` also emits Slack mrkdwn `<url|label>`.
+        let no_id_payload = json!({
+            "media": [{
+                "kind": "video",
+                "caption": "Clip [v2] (720p)",
+                "access": true,
+                "url": "http://127.0.0.1:31800/m/abc/original/1/sig",
+            }]
+        });
+        let (images, other) = timeline_media(&no_id_payload);
+        assert!(images.is_empty());
+        let rewritten = slack_member_urls("https://foundry.tryhamster.dev", &other);
+        assert_eq!(
+            rewritten,
+            "\n<https://foundry.tryhamster.dev/m/abc/original/1/sig|Clip [v2] (720p)>"
+        );
     }
 
     #[test]
@@ -8565,6 +9802,61 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn thread_comment_with_gfm_table_backtick_links_and_bold_code_builds_native_table_reply() {
+        let origin = "https://foundry.tryhamster.dev";
+        let comment_body = "\
+Phase 4 Wave 2 landed in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) — cold-start latency dropped **`48.2`** / `37.5` ms (**`-86%` / `-89%`**).
+
+| Metric | Before | After | Delta | Target | Status |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| P50 cold start | `340ms` | **`48.2`** | **`-86%`** | `<100ms` | Pass |
+| P99 cold start | `350ms` | `37.5` | **`-89%`** | `<100ms` | Pass |
+
+See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for details.";
+        let event = json!({
+            "eventId": "evt-md-table-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-md-table-1",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "comment",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": "Edwin Chow commented on the thread",
+                "body": comment_body,
+                "media": []
+            }
+        });
+        let reply = build_activity_reply(&event, origin, None, Vec::new(), "")
+            .expect("comment reply with GFM table");
+        let ReplyKind::Formatted { blocks } = &reply.kind else {
+            panic!("expected ReplyKind::Formatted, got {:?}", reply.kind);
+        };
+        assert_eq!(blocks.len(), 3, "section + native table + trailing section");
+        assert_eq!(blocks[0]["type"], "section");
+        assert_eq!(blocks[1]["type"], "table");
+        assert_eq!(blocks[2]["type"], "section");
+        assert!(
+            blocks[0]["text"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("<https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>")
+        );
+        assert!(
+            !blocks[0]["text"]["text"].as_str().unwrap().contains("**"),
+            "no stray ** around inline code"
+        );
+        assert!(
+            !reply.fallback_text.contains("| Metric |"),
+            "fallback uses bulleted rows, never raw pipe table"
+        );
+        assert!(
+            reply
+                .fallback_text
+                .contains("• *P50 cold start* — Before: `340ms` · After: `48.2` · Delta: `-86%`")
+        );
+    }
+
+    #[test]
     fn permanent_list_error_distinguishes_dead_channel_from_transient_slack_failure() {
         for permanent in [
             "Slack refused chat.postMessage (not_in_channel).",
@@ -8575,6 +9867,19 @@ pub(super) mod tests {
             "Slack refused chat.postMessage (token_revoked).",
             "Slack refused chat.postMessage (missing_scope).",
             "Slack posted outside the thread.",
+            "Slack refused chat.postMessage (no_permission).",
+            "Slack refused chat.postMessage (restricted_action).",
+            "Slack refused chat.postMessage (restricted_action_read_only_channel).",
+            "Slack refused chat.postMessage (restricted_action_thread_only_channel).",
+            "Slack refused chat.postMessage (restricted_action_non_threadable_channel).",
+            "Slack refused chat.postMessage (restricted_action_thread_locked).",
+            "Slack refused chat.postMessage (posting_to_channel_denied).",
+            "Slack refused chat.postMessage (ekm_access_denied).",
+            "Slack refused chat.postMessage (messages_tab_disabled).",
+            "Slack refused chat.postMessage (token_expired).",
+            "Slack refused chat.postMessage (not_authed).",
+            "Slack refused chat.postMessage (not_allowed_token_type).",
+            "Slack refused chat.postMessage (team_access_not_granted).",
         ] {
             let err = AppError::Unavailable(permanent.into());
             assert!(
@@ -8584,7 +9889,9 @@ pub(super) mod tests {
         }
         for transient in [
             "Slack refused chat.postMessage (ratelimited).",
+            "Slack refused chat.postMessage (service_unavailable).",
             "Slack refused chat.postMessage (internal_error).",
+            "Slack refused chat.postMessage (org_login_required).",
             "Slack returned HTTP 502 Bad Gateway",
             "connection reset by peer",
         ] {
@@ -8594,6 +9901,248 @@ pub(super) mod tests {
                 "expected transient Slack error to retry: {transient}"
             );
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_origin_refusal_never_holds_the_sync_channel()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path, http::StatusCode, routing::post};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        // What the origin conversation answers, and every post that reached the sync channel.
+        let refusal = Arc::new(Mutex::new("service_unavailable".to_owned()));
+        let sync_posts: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(1));
+        let app = Router::new().route(
+            "/{method}",
+            post({
+                let refusal = refusal.clone();
+                let sync_posts = sync_posts.clone();
+                let ts_seq = ts_seq.clone();
+                move |Path(method): Path<String>, body: String| {
+                    let refusal = refusal.clone();
+                    let sync_posts = sync_posts.clone();
+                    let ts_seq = ts_seq.clone();
+                    async move {
+                        let fields: HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        let channel = fields.get("channel").cloned().unwrap_or_default();
+                        match method.as_str() {
+                            "conversations.info" => (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "ok": true,
+                                    "channel": {
+                                        "id": channel,
+                                        "is_private": true,
+                                        "is_archived": false,
+                                        "is_mpim": false,
+                                        "is_member": true
+                                    }
+                                })),
+                            ),
+                            "chat.postMessage" => {
+                                if channel == "CORIGIN" {
+                                    let code = refusal.lock().unwrap().clone();
+                                    return (
+                                        StatusCode::OK,
+                                        Json(json!({"ok": false, "error": code})),
+                                    );
+                                }
+                                sync_posts
+                                    .lock()
+                                    .unwrap()
+                                    .push((channel.clone(), fields.clone()));
+                                let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({"ok": true, "channel": channel, "ts": format!("1700.{n}")})),
+                                )
+                            }
+                            "chat.update" => (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "ok": true,
+                                    "channel": channel,
+                                    "ts": fields.get("ts").cloned().unwrap_or_default()
+                                })),
+                            ),
+                            _ => (StatusCode::OK, Json(json!({"ok": true}))),
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let cli = fake_secret_cli();
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "test-harness-secret");
+        }
+
+        let calls = sync_posts.clone();
+        let answer = refusal.clone();
+        let result = studio_db::test_util::isolated("slack_origin_final_refusal", |pool| async move {
+            let state = test_state(pool.clone()).await;
+            let owner = Uuid::new_v4();
+            let project_id = Uuid::new_v4();
+            let install_id = Uuid::new_v4();
+
+            sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'owner@final.test','Edwin Chow')")
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                .bind(project_id)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$2,'project','{}',$4)")
+                .bind(project_id)
+                .bind(org)
+                .bind(project_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            sqlx::query(
+                "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel,origin_feedback) \
+                 VALUES($1,$2,'slack','TFINAL','UBOT',$3,9,$4,'CSYNC',true)",
+            )
+            .bind(install_id)
+            .bind(org)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+
+            let thread = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+            )
+            .bind(thread)
+            .bind(org)
+            .bind(project_id)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Fix Slack app icon','Fix it','discovery')",
+            )
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+            // The thread started in a conversation that is not the sync channel, so the sync
+            // channel posts its own card for the activity.
+            sqlx::query(
+                "INSERT INTO intelligence_channel_threads \
+                 (org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,origin_channel,origin_thread) \
+                 VALUES($1,$2,'TFINAL','CORIGIN:1700.0001',$3,$4,ARRAY[$4],'CORIGIN','1700.0001')",
+            )
+            .bind(org)
+            .bind(install_id)
+            .bind(thread)
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+
+            let activity = |entry: Uuid| {
+                json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": thread.to_string(),
+                        "entryId": entry.to_string(),
+                        "change": "change",
+                        "by": { "id": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow raised a change",
+                        "about": { "id": Uuid::new_v4().to_string(), "title": "Update Hamster Slack icon" }
+                    }
+                })
+                .to_string()
+            };
+
+            // A refusal that clears on its own still waits for the next sweep, and the sync
+            // channel gets its post now.
+            let refused = project(&state, &activity(Uuid::new_v4())).await;
+            let error = refused.expect_err("a transient origin refusal stays queued for a retry");
+            assert!(error.to_string().contains("service_unavailable"), "{error}");
+            assert!(
+                calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(channel, _)| channel == "CSYNC"),
+                "the sync channel post must still happen: {:?}",
+                calls.lock().unwrap()
+            );
+
+            // A refusal that cannot clear is not retried at all, and the feed stays unblocked.
+            calls.lock().unwrap().clear();
+            *answer.lock().unwrap() = "no_permission".to_owned();
+            sqlx::query("DELETE FROM slack_thread_list_rows WHERE install_id=$1 AND resource_id=$2")
+                .bind(install_id)
+                .bind(thread)
+                .execute(&pool)
+                .await?;
+            project(&state, &activity(Uuid::new_v4()))
+                .await
+                .expect("a final origin refusal must not hold the feed");
+            assert!(
+                calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(channel, _)| channel == "CSYNC"),
+                "the sync channel post must still happen: {:?}",
+                calls.lock().unwrap()
+            );
+            Ok(())
+        })
+        .await;
+
+        // SAFETY: restore process environment after the stub calls complete.
+        unsafe {
+            match prev_slack {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(value) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", value),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(value) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", value),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+            match prev_secret {
+                Some(value) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", value),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+        }
+        if let Some(dir) = cli.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        server.abort();
+        result
     }
 
     fn fake_secret_cli() -> std::path::PathBuf {
@@ -9831,6 +11380,7 @@ pub(super) mod tests {
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES,
+                    managed: true,
                 };
 
                 // --- Part A: 4-part channel check for native video uploads ---
@@ -9868,6 +11418,7 @@ pub(super) mod tests {
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES,
+                    managed: true,
                 };
                 let vid_fk = Uuid::new_v4();
                 let err = persist_or_cleanup_uploaded_video(
@@ -11003,6 +12554,9 @@ pub(super) mod tests {
 
         let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
         let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let shared = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let posting = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
         let ts_seq = Arc::new(AtomicUsize::new(100));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -11031,7 +12585,7 @@ pub(super) mod tests {
                             match s3.lock().unwrap().get(&key).cloned() {
                                 Some(bytes) => Ok((
                                     StatusCode::OK,
-                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1"), ("last-modified", "Fri, 01 Jan 2021 00:00:00 GMT")],
                                     bytes,
                                 )),
                                 None => Err(StatusCode::NOT_FOUND),
@@ -11063,10 +12617,16 @@ pub(super) mod tests {
                 "/{method}",
                 post({
                     let calls = calls.clone();
+                    let shared = shared.clone();
+                    let posting = posting.clone();
+                    let resume = resume.clone();
                     let ts_seq = ts_seq.clone();
                     let sample_png = sample_png.clone();
                     move |Path(method): Path<String>, body: String| {
                         let calls = calls.clone();
+                        let shared = shared.clone();
+                        let posting = posting.clone();
+                        let resume = resume.clone();
                         let ts_seq = ts_seq.clone();
                         let sample_png = sample_png.clone();
                         async move {
@@ -11106,7 +12666,7 @@ pub(super) mod tests {
                                                 "is_archived": false,
                                                 "is_mpim": false,
                                                 "is_member": true,
-                                                "is_ext_shared": false
+                                                "is_ext_shared": shared.load(Ordering::SeqCst) || ch == "CCONNECT" || ch == "CEXTERNAL"
                                             }
                                         })),
                                     )
@@ -11115,11 +12675,19 @@ pub(super) mod tests {
                                     StatusCode::OK,
                                     Json(json!({
                                         "ok": true,
-                                        "members": ["UOWNER"],
+                                        "members": if fields.get("channel").map(String::as_str) == Some("CEXTERNAL") {
+                                            json!(["UOWNER", "UEXTERNAL"])
+                                        } else {
+                                            json!(["UOWNER"])
+                                        },
                                         "response_metadata": { "next_cursor": "" }
                                     })),
                                 ),
                                 "chat.postMessage" => {
+                                    if fields.get("text").is_some_and(|s| s.starts_with("*Retry failed imports*")) {
+                                        posting.notify_one();
+                                        resume.notified().await;
+                                    }
                                     let n = ts_seq.fetch_add(1, Ordering::SeqCst);
                                     let ch = fields.get("channel").cloned().unwrap_or_default();
                                     (
@@ -11322,6 +12890,127 @@ pub(super) mod tests {
                 }
                 assert!(row(&pool, install_id, t_origin).await?.is_none());
 
+                // Publish a proposal and two revisions through the agents' real grants.
+                calls.lock().unwrap().clear();
+                sqlx::query("UPDATE users SET name='Priya' WHERE id=$1").bind(owner).execute(&pool).await?;
+                crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, org).await?;
+                let mut agents = Vec::new();
+                for (name, label) in [("Cleo", "Grok Bot"), ("Ben", "Claude Code"), ("Marco", "Review")] {
+                    let actor = Uuid::new_v4();
+                    let id = Uuid::new_v4();
+                    sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,$3)")
+                        .bind(actor).bind(format!("{name}@rollup.test")).bind(name).execute(&pool).await?;
+                    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+                        .bind(org).bind(actor).execute(&pool).await?;
+                    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+                        .bind(Uuid::new_v4()).bind(org).bind(project_id).bind(actor).execute(&pool).await?;
+                    sqlx::query("INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'test',$5,md5(random()::text),now()+interval '1 day')")
+                        .bind(id).bind(org).bind(project_id).bind(actor).bind(label).execute(&pool).await?;
+                    agents.push(crate::agent_access::Grant {
+                        id, actor_id: actor, org_id: org, project_id, client_id: "test".into(),
+                    });
+                }
+                let reviewer = &agents[2];
+                let content = format!("---\ntype: decision\ntitle: Retry failed imports\nsupabuild:\n  status: proposed\n  deciders: ['{owner}']\n---\nRetry once.\n");
+                let mut receipt = crate::knowledge_files::execute(&state, &agents[0], "knowledge.create", &json!({
+                    "operationId":"rollup-create","threadId":t_origin,"path":"decisions/retry.md","content":content
+                })).await?;
+                let doc = receipt["documentId"].clone();
+                let mut last_event = String::new();
+                for (kind, edit) in [
+                    ("proposal", None),
+                    ("revision", Some((&agents[0], "edit-retries", "Retry twice."))),
+                    ("comment", None),
+                    ("revision", Some((&agents[1], "edit-delay", "Wait five seconds between retries."))),
+                ] {
+                    if let Some((agent, operation, note)) = edit {
+                        receipt = crate::knowledge_files::execute(&state, agent, "knowledge.revise", &json!({
+                            "operationId":operation,"id":doc,"revision":receipt["revision"],
+                            "reason":"Clarify retry policy.","content":content.replace("Retry once.",note)
+                        })).await?;
+                    } else if kind == "comment" {
+                        crate::thread_conversation::operations::execute(&state, reviewer, "knowledge.comment", &json!({
+                            "operationId":"rollup-review","id":doc,"body":"Why: Please add a delay."
+                        })).await?;
+                    }
+                    let mut conn = pool.acquire().await?;
+                    let entry = sqlx::query_scalar("SELECT id FROM thread_activity WHERE thread_id=$1 AND kind=$2 AND subject_id=$3 ORDER BY created_at DESC LIMIT 1")
+                        .bind(t_origin).bind(kind).bind(doc.as_str()).fetch_one(&mut *conn).await?;
+                    let (mut data, _, _) = crate::thread_conversation::entry(&mut conn, org, entry).await?.unwrap();
+                    drop(conn);
+                    assert!(data["data"].get("connection").is_none());
+                    data["change"] = json!(kind);
+                    data["line"] = data["summary"].clone();
+                    last_event = json!({"name":"thread.activity","data":data}).to_string();
+                    if kind == "proposal" {
+                        // Two syncs race the first send. While Slack holds the response,
+                        // the claim must be committed, unlocked and unavailable to a rival.
+                        let concurrent = async {
+                            posting.notified().await;
+                            let key = format!("origin_proposal:CSYNC:1700.0001:{}", doc.as_str().unwrap());
+                            let claimed: bool = sqlx::query_scalar(
+                                "SELECT reply_claim_until > now() AND reply_ts IS NULL
+                                 FROM slack_thread_list_events WHERE install_id=$1 AND resource_id=$2
+                                 AND event_key=$3 FOR UPDATE NOWAIT")
+                                .bind(install_id).bind(t_origin).bind(key).fetch_one(&pool).await?;
+                            assert!(claimed);
+                            let busy = Box::pin(project(&state, &last_event)).await.unwrap_err();
+                            assert!(matches!(busy, AppError::Unavailable(_)) && !is_permanent_list_error(&busy));
+                            resume.notify_one();
+                            AppResult::Ok(())
+                        };
+                        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                            tokio::try_join!(Box::pin(project(&state, &last_event)), concurrent)
+                        }).await??;
+                        // The losing sweep retries against the committed receipt.
+                    }
+                    project(&state, &last_event).await?;
+                }
+                // An abandoned claim expires without losing the existing Slack receipt.
+                let expired = sqlx::query("UPDATE slack_thread_list_events SET reply_claim_until=now()-interval '1 second'
+                    WHERE install_id=$1 AND resource_id=$2 AND reply_ts IS NOT NULL AND reply_claim_until IS NULL")
+                    .bind(install_id).bind(t_origin).execute(&pool).await?;
+                assert_eq!(expired.rows_affected(), 1);
+                project(&state, &last_event).await?;
+                let log = std::mem::take(&mut *calls.lock().unwrap());
+                assert_eq!(log.len(), 4, "{log:?}");
+                assert_eq!(log[0].0, "chat.postMessage");
+                assert_eq!(log[0].1["thread_ts"], "1700.0001");
+                for (method, fields) in &log[1..] {
+                    assert_eq!(method, "chat.update");
+                    assert_eq!(fields["ts"], log[1].1["ts"]);
+                }
+                assert!(log[0].1["text"].contains("Retry once.\nCleo's Grok Bot, 1 version\n"));
+                assert!(log[1].1["text"].contains("Retry twice.\nCleo's Grok Bot, 2 versions\n"));
+                let final_text = &log[3].1["text"];
+                assert!(final_text.starts_with(concat!(
+                    "*Retry failed imports*\nWait five seconds between retries.\n",
+                    "Ben's Claude Code, 3 versions\nMarco wrote “Please add a delay.”\n",
+                    "Waiting for Priya. <",
+                )), "{final_text}");
+                assert!(final_text.contains(doc.as_str().unwrap()) && final_text.ends_with("|Decide in Hamster>"));
+                sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1").bind(link_id).execute(&pool).await?;
+                project(&state, &last_event).await?;
+                let redacted = std::mem::take(&mut *calls.lock().unwrap());
+                assert_eq!(redacted.len(), 1);
+                assert_eq!(redacted[0].0, "chat.update");
+                assert_eq!(redacted[0].1["ts"], log[1].1["ts"]);
+                let public = super::super::public_origin(&state);
+                assert_eq!(redacted[0].1["text"], format!("A proposal changed. <{public}/threads/{t_origin}|Sign in to view the thread>"));
+                sqlx::query("UPDATE chat_links SET revoked_at=NULL WHERE id=$1").bind(link_id).execute(&pool).await?;
+                shared.store(true, Ordering::SeqCst);
+                project(&state, &last_event).await?;
+                // This also happens to be the sync channel. Its admin hears of the
+                // pause privately. The channel itself gets no proposal, even on edit.
+                let stopped = std::mem::take(&mut *calls.lock().unwrap());
+                assert_eq!(stopped.len(), 1, "{stopped:?}");
+                assert_eq!(stopped[0].0, "chat.postMessage");
+                assert_eq!(stopped[0].1["channel"], "UOWNER");
+                assert!(stopped[0].1["text"].contains("Two-way sync paused"));
+                assert!(!stopped[0].1["text"].contains("Retry failed imports"));
+                shared.store(false, Ordering::SeqCst);
+                sqlx::query("UPDATE users SET name='Edwin Chow' WHERE id=$1").bind(owner).execute(&pool).await?;
+
                 // Echo guard: comment with via="slack" must not post back.
                 calls.lock().unwrap().clear();
                 let slack_echo = json!({
@@ -11337,6 +13026,129 @@ pub(super) mod tests {
                 .to_string();
                 project(&state, &slack_echo).await?;
                 assert!(calls.lock().unwrap().is_empty(), "via=slack comment must not echo");
+
+                // Only a ready working image and an explicitly chosen milestone reach the
+                // origin. Replaying either entry or re-attaching the same media is quiet.
+                let mut note = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_origin, "entryId": Uuid::new_v4(),
+                        "change": "comment", "body": "The importer catches duplicate customers.",
+                        "by": {"memberId": owner, "name": "Edwin Chow"},
+                        "data": {"agent": crate::team_work::SANDBOX_AGENT, "mediaIds": []}
+                    }
+                });
+                project(&state, &note.to_string()).await?;
+                assert!(calls.lock().unwrap().is_empty());
+                let png = crate::media::tests::png(16, 16);
+                let caption = "Work in progress · 2 of 3 steps work.";
+                let pending = crate::media::create(&state, crate::media::NewMedia {
+                    org, project: project_id, uploader: owner, media_type: "image/png".into(),
+                    size: png.len() as u64, sha256: crate::knowledge_files::digest(&png),
+                    caption: caption.into(), poster: None,
+                    targets: vec![crate::media::Target::new(crate::media::TargetRef::Thread(t_origin), crate::media::Source::Upload)],
+                }).await?;
+                let activity = "SELECT id FROM thread_activity WHERE thread_id=$1 AND kind='media' AND data->'mediaIds'->>0=$2";
+                assert!(sqlx::query_scalar::<_, Uuid>(activity).bind(t_origin).bind(pending.id.to_string()).fetch_optional(&pool).await?.is_none());
+                let image = crate::media::finish(&state, pending.id, owner, png).await?;
+                let entry: Uuid = sqlx::query_scalar(activity).bind(t_origin).bind(image.id.to_string()).fetch_one(&pool).await?;
+                let mut working = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_origin, "entryId": entry, "change": "media",
+                        "by": {"memberId": owner, "name": "Edwin Chow"},
+                        "data": {"mediaIds": [image.id], "kind":"image", "caption": caption},
+                        "media": [{"id":image.id, "kind":"image", "caption":caption,
+                            "previewUrl":format!("https://studio.example/m/{}/preview",image.id)}]
+                    }
+                });
+                project(&state, &working.to_string()).await?;
+                project(&state, &working.to_string()).await?;
+                working["data"]["entryId"] = json!(Uuid::new_v4());
+                project(&state, &working.to_string()).await?;
+                note["data"]["data"]["milestone"] = json!(true);
+                note["data"]["entryId"] = json!(Uuid::new_v4());
+                project(&state, &note.to_string()).await?;
+                project(&state, &note.to_string()).await?;
+                {
+                    let mut log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 2, "{log:?}");
+                    for (method, post) in log.iter() {
+                        assert_eq!(method, "chat.postMessage");
+                        assert_eq!(post["channel"], "CSYNC");
+                        assert_eq!(post["thread_ts"], "1700.0001");
+                    }
+                    let blocks = &log[0].1["blocks"];
+                    assert!(blocks.contains(caption), "{blocks}");
+                    assert!(blocks.contains(&format!("/threads/{t_origin}")), "{blocks}");
+                    assert!(blocks.contains(&format!("/api/v1/media/{}|See the evidence>", image.id)), "{blocks}");
+                    assert_eq!(blocks.matches("See the evidence").count(), 1);
+                    let milestone = &log[1].1["text"];
+                    assert!(milestone.starts_with("Delivery update\nThe importer catches duplicate customers.\n<"), "{milestone}");
+                    assert!(milestone.ends_with(&format!("/threads/{t_origin}|Open in Hamster>")), "{milestone}");
+                    assert!(!log[1].1.contains_key("blocks"));
+                    log.clear();
+                }
+
+                // 1b. The origin conversation sees the content whoever is in it: one of our own
+                //     private channels, a channel shared with another organization (Slack
+                //     Connect), and a shared channel with an unlinked outside member all get the
+                //     same full post for the same activity.
+                let mut posted = Vec::new();
+                for (channel, ts) in [
+                    ("CPRIVATE", "1800.0001"),
+                    ("CCONNECT", "1800.0002"),
+                    ("CEXTERNAL", "1800.0003"),
+                ] {
+                    let thread = insert_thread(pool.clone(), "Shared channel thread").await?;
+                    sqlx::query(
+                        "INSERT INTO intelligence_channel_threads \
+                         (org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,origin_channel,origin_thread) \
+                         VALUES($1,$2,'TDEDUP',$5,$3,$4,ARRAY[$4],$6,$7)",
+                    )
+                    .bind(org)
+                    .bind(install_id)
+                    .bind(thread)
+                    .bind(owner)
+                    .bind(format!("{channel}:{ts}"))
+                    .bind(channel)
+                    .bind(ts)
+                    .execute(&pool)
+                    .await?;
+                    let change = json!({
+                        "name": "thread.activity",
+                        "data": {
+                            "threadId": thread.to_string(),
+                            "entryId": Uuid::new_v4().to_string(),
+                            "change": "change",
+                            "by": { "id": owner.to_string(), "name": "Edwin Chow" },
+                            "line": "Edwin Chow raised the change Update the empty state",
+                            "about": { "id": Uuid::new_v4().to_string(), "title": "Update the empty state" }
+                        }
+                    })
+                    .to_string();
+                    project(&state, &change).await?;
+                    let log = calls.lock().unwrap();
+                    let in_origin: Vec<_> = log
+                        .iter()
+                        .filter(|(_, f)| f.get("channel").map(String::as_str) == Some(channel))
+                        .collect();
+                    assert_eq!(in_origin.len(), 1, "expected 1 reply in {channel}: {log:?}");
+                    let post = &in_origin[0].1;
+                    assert_eq!(post.get("thread_ts").map(String::as_str), Some(ts));
+                    posted.push((
+                        post.get("text").map(|t| t.replace(&thread.to_string(), "<thread>")),
+                        post.get("blocks").map(|b| b.replace(&thread.to_string(), "<thread>")),
+                    ));
+                }
+                assert_eq!(posted[0], posted[1], "a shared channel gets what our own channel gets");
+                assert_eq!(posted[0], posted[2], "an unlinked outside member changes nothing");
+                assert!(
+                    format!("{:?}", posted[2]).contains("Update the empty state"),
+                    "the origin conversation sees the change's content, not the one-line form: {:?}",
+                    posted[2]
+                );
+                calls.lock().unwrap().clear();
 
                 // 2. In-flight delegation from CSYNC before remember_deliveries commits.
                 let t_inflight = insert_thread(pool.clone(), "In-flight CSYNC thread").await?;
@@ -11658,6 +13470,2681 @@ pub(super) mod tests {
             match prev_s3_sec {
                 Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
                 None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn image_filename_and_title_sanitize_and_bound() {
+        let id = Uuid::parse_str("12345678-90ab-cdef-1234-567890abcdef").unwrap();
+        assert_eq!(
+            image_filename("Before: broken image.png", id, "png"),
+            "before-broken-image.png"
+        );
+        assert_eq!(image_filename("   \n  ", id, "jpg"), "image-12345678.jpg");
+        assert_eq!(
+            image_filename("After\tfix!\nsecond line", id, "png"),
+            "after-fix.png"
+        );
+        assert_eq!(
+            image_title("Before: broken image\nsecond line"),
+            "Before: broken image"
+        );
+        assert_eq!(image_title("   "), "Image");
+        let long = "a".repeat(250);
+        assert_eq!(image_title(&long).chars().count(), 200);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_native_image_upload_and_fallbacks() -> anyhow::Result<()> {
+        use axum::{
+            Json, Router,
+            body::Bytes,
+            extract::Path,
+            http::{HeaderMap, StatusCode},
+            routing::{post, put},
+        };
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        type BinUploads = Arc<Mutex<Vec<(String, Option<String>, Vec<u8>)>>>;
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let bin_uploads: BinUploads = Arc::new(Mutex::new(Vec::new()));
+        let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(100));
+        let file_seq = Arc::new(AtomicUsize::new(0));
+        let fail_upload_missing_scope = Arc::new(AtomicBool::new(false));
+        let fail_upload_server_err = Arc::new(AtomicBool::new(false));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let app = Router::new()
+            .route(
+                "/test-bucket/{*key}",
+                put({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>, body: Bytes| {
+                        let s3 = s3.clone();
+                        async move {
+                            s3.lock().unwrap().insert(key, body.to_vec());
+                            (
+                                StatusCode::OK,
+                                [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                            )
+                        }
+                    }
+                })
+                .get({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>| {
+                        let s3 = s3.clone();
+                        async move {
+                            match s3.lock().unwrap().get(&key).cloned() {
+                                Some(bytes) => Ok((
+                                    StatusCode::OK,
+                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                    bytes,
+                                )),
+                                None => Err(StatusCode::NOT_FOUND),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/upload/v1/{fid}",
+                post({
+                    let bin_uploads = bin_uploads.clone();
+                    let fail_upload_server_err = fail_upload_server_err.clone();
+                    move |Path(fid): Path<String>, headers: HeaderMap, body: Bytes| {
+                        let bin_uploads = bin_uploads.clone();
+                        let fail_upload_server_err = fail_upload_server_err.clone();
+                        async move {
+                            if fail_upload_server_err.load(Ordering::SeqCst) {
+                                return (StatusCode::INTERNAL_SERVER_ERROR, "upload boom");
+                            }
+                            let auth = headers
+                                .get(axum::http::header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
+                            bin_uploads.lock().unwrap().push((fid, auth, body.to_vec()));
+                            (StatusCode::OK, "OK")
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/{method}",
+                post({
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    let file_seq = file_seq.clone();
+                    let fail_upload_missing_scope = fail_upload_missing_scope.clone();
+                    move |Path(method): Path<String>, body: String| {
+                        let calls = calls.clone();
+                        let ts_seq = ts_seq.clone();
+                        let file_seq = file_seq.clone();
+                        let fail_upload_missing_scope = fail_upload_missing_scope.clone();
+                        async move {
+                            let fields: HashMap<String, String> =
+                                url::form_urlencoded::parse(body.as_bytes())
+                                    .into_owned()
+                                    .collect();
+                            calls.lock().unwrap().push((method.clone(), fields.clone()));
+                            match method.as_str() {
+                                "conversations.info" => {
+                                    let ch =
+                                        fields.get("channel").map(String::as_str).unwrap_or("");
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "channel": {
+                                                "id": ch,
+                                                "name": "priv-sync",
+                                                "is_private": true,
+                                                "is_archived": false,
+                                                "is_mpim": false,
+                                                "is_member": true,
+                                                "is_ext_shared": false
+                                            }
+                                        })),
+                                    )
+                                }
+                                "conversations.members" => (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "members": ["UBOT", "U_OWNER"],
+                                        "response_metadata": { "next_cursor": "" }
+                                    })),
+                                ),
+                                "chat.postMessage" => {
+                                    let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                    let ch = fields.get("channel").cloned().unwrap_or_default();
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "channel": ch,
+                                            "ts": format!("1700.{n}")
+                                        })),
+                                    )
+                                }
+                                "files.getUploadURLExternal" => {
+                                    if fail_upload_missing_scope.load(Ordering::SeqCst) {
+                                        return (
+                                            StatusCode::OK,
+                                            Json(json!({ "ok": false, "error": "missing_scope" })),
+                                        );
+                                    }
+                                    let n = file_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                                    let fid = format!("F_IMG_{n}");
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "upload_url": format!("http://{addr}/upload/v1/{fid}"),
+                                            "file_id": fid
+                                        })),
+                                    )
+                                }
+                                "files.completeUploadExternal" | "files.delete" => {
+                                    (StatusCode::OK, Json(json!({ "ok": true })))
+                                }
+                                _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                            }
+                        }
+                    }
+                }),
+            );
+
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = fake_secret_cli();
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        let prev_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
+        let prev_s3_bucket = std::env::var("SYSTEM_KNOWLEDGE_S3_BUCKET").ok();
+        let prev_s3_key = std::env::var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY").ok();
+        let prev_s3_sec = std::env::var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-gcp-project");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
+        }
+
+        let result = studio_db::test_util::isolated("slack_native_img_upload", |pool| {
+            let calls = calls.clone();
+            let bin_uploads = bin_uploads.clone();
+            let fail_upload_missing_scope = fail_upload_missing_scope.clone();
+            let fail_upload_server_err = fail_upload_server_err.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Edwin Chow')")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(format!("sync-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let thread_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                )
+                .bind(thread_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let install_id = Uuid::new_v4();
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','T1','UBOT',$3,9,$4,'C_SYNC')",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(&token_ref)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+
+                let owner_conn = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                     VALUES($1,$2,$3,$4,'slack','Owner Slack','h1',now() + interval '1 day')",
+                )
+                .bind(owner_conn)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                     VALUES($1,$2,'U_OWNER',$3,$4)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(install_id)
+                .bind(owner)
+                .bind(owner_conn)
+                .execute(&pool)
+                .await?;
+
+                let storage = crate::knowledge_files::Storage::configured()?;
+                let insert_png = |pool: sqlx::PgPool,
+                                  storage: crate::knowledge_files::Storage,
+                                  caption: String,
+                                  bytes: Vec<u8>| async move {
+                    let mid = Uuid::new_v4();
+                    let key = format!("media/{org}/{project}/{mid}");
+                    let len = bytes.len() as i64;
+                    let obj = storage.put(&key, bytes).await?;
+                    let sha = obj.sha256().to_owned();
+                    let obj_json = serde_json::to_value(&obj)?;
+                    sqlx::query(
+                        "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+                         VALUES($1,$2,$3,$4,'image','image/png',$5,$6,$7,$8,'ready',now())",
+                    )
+                    .bind(mid)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .bind(len)
+                    .bind(&sha)
+                    .bind(&caption)
+                    .bind(&obj_json)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+                         VALUES($1,$2,'thread',$3,'upload',$4)",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(mid)
+                    .bind(thread_id.to_string())
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                    Ok::<Uuid, anyhow::Error>(mid)
+                };
+
+                let m1 = insert_png(pool.clone(), storage.clone(), "First screenshot".into(), b"png-1".to_vec()).await?;
+                let m2 = insert_png(pool.clone(), storage.clone(), "Second screenshot".into(), b"png-2".to_vec()).await?;
+                let m3 = insert_png(pool.clone(), storage.clone(), "Standalone shot".into(), b"png-3".to_vec()).await?;
+
+                let install_v9 = Install {
+                    id: install_id,
+                    provider: Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-native-img".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
+                    managed: true,
+                };
+                let thread_link = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
+                let parent_card = channel_parent_card(
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &ParentMeta {
+                        starter: Some("Edwin Chow".into()),
+                        ..Default::default()
+                    },
+                );
+
+                // 1. Multi-image comment on manifest v9+: ONE files.completeUploadExternal call
+                //    preserving both images in order, captions as titles, and attribution + body.
+                let multi_comment = json!({
+                    "eventId": "evt-multi-1",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-multi-1",
+                        "threadId": thread_id.to_string(),
+                        "change": "comment",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "body": "Here are both screenshots",
+                        "line": "Edwin Chow commented: Here are both screenshots",
+                        "media": [
+                            {
+                                "id": m1.to_string(),
+                                "kind": "image",
+                                "caption": "First screenshot",
+                                "access": true,
+                                "url": format!("http://localhost/m/{m1}/original/999/sig1"),
+                                "previewUrl": format!("http://localhost/m/{m1}/preview/999/sig1")
+                            },
+                            {
+                                "id": m2.to_string(),
+                                "kind": "image",
+                                "caption": "Second screenshot",
+                                "access": true,
+                                "url": format!("http://localhost/m/{m2}/original/999/sig2"),
+                                "previewUrl": format!("http://localhost/m/{m2}/preview/999/sig2")
+                            }
+                        ]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v9,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &multi_comment,
+                )
+                .await?;
+
+                {
+                    let log = calls.lock().unwrap();
+                    let get_urls: Vec<_> = log
+                        .iter()
+                        .filter(|(m, _)| m == "files.getUploadURLExternal")
+                        .collect();
+                    let completes: Vec<_> = log
+                        .iter()
+                        .filter(|(m, _)| m == "files.completeUploadExternal")
+                        .collect();
+                    let reply_posts: Vec<_> = log
+                        .iter()
+                        .filter(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
+                        .collect();
+                    assert_eq!(get_urls.len(), 2, "expected 2 staged uploads: {log:?}");
+                    assert_eq!(
+                        get_urls[0].1.get("alt_txt").map(String::as_str),
+                        Some("First screenshot")
+                    );
+                    assert_eq!(
+                        get_urls[1].1.get("alt_txt").map(String::as_str),
+                        Some("Second screenshot")
+                    );
+                    assert_eq!(completes.len(), 1, "expected 1 batched completeUploadExternal: {log:?}");
+                    assert!(
+                        reply_posts.is_empty(),
+                        "native upload must not duplicate comment via chat.postMessage: {reply_posts:?}"
+                    );
+                    assert_eq!(completes[0].1.get("channel_id").map(String::as_str), Some("C_SYNC"));
+                    assert_eq!(completes[0].1.get("thread_ts").map(String::as_str), Some("1700.100"));
+                    let comment_text = completes[0]
+                        .1
+                        .get("initial_comment")
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    assert!(
+                        comment_text.contains("Edwin Chow") && comment_text.contains("Here are both screenshots"),
+                        "initial_comment must preserve attribution and comment body: {comment_text}"
+                    );
+                    let files_json: Value = serde_json::from_str(
+                        completes[0].1.get("files").map(String::as_str).unwrap_or("[]"),
+                    )?;
+                    assert_eq!(
+                        files_json,
+                        json!([
+                            {"id": "F_IMG_1", "title": "First screenshot"},
+                            {"id": "F_IMG_2", "title": "Second screenshot"}
+                        ])
+                    );
+                }
+                {
+                    let bins = bin_uploads.lock().unwrap();
+                    assert_eq!(bins.len(), 2);
+                    assert!(bins[0].1.is_none(), "no auth header on upload_url");
+                    assert_eq!(bins[0].2, b"png-1");
+                    assert!(bins[1].1.is_none(), "no auth header on upload_url");
+                    assert_eq!(bins[1].2, b"png-2");
+                }
+                // Tracking rows persisted so cleanup_mirrored_media calls files.delete.
+                let tracked: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_media \
+                     WHERE resource_id=$1 AND slack_file_id IN ('F_IMG_1', 'F_IMG_2')",
+                )
+                .bind(thread_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(tracked, 2, "both uploaded images must be tracked for cleanup");
+
+                // 2. Standalone image-only upload on manifest v9+: uploaded natively with header.
+                calls.lock().unwrap().clear();
+                bin_uploads.lock().unwrap().clear();
+                let solo_event = json!({
+                    "eventId": "evt-solo-1",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-solo-1",
+                        "threadId": thread_id.to_string(),
+                        "change": "media",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow added an image to the thread: “Standalone shot”",
+                        "media": [{
+                            "id": m3.to_string(),
+                            "kind": "image",
+                            "caption": "Standalone shot",
+                            "access": true,
+                            "url": format!("http://localhost/m/{m3}/original/999/sig3"),
+                            "previewUrl": format!("http://localhost/m/{m3}/preview/999/sig3")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v9,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &solo_event,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let completes: Vec<_> = log
+                        .iter()
+                        .filter(|(m, _)| m == "files.completeUploadExternal")
+                        .collect();
+                    assert_eq!(completes.len(), 1, "expected native upload for standalone image: {log:?}");
+                    assert_eq!(
+                        completes[0].1.get("initial_comment").map(String::as_str),
+                        Some("Edwin Chow shared an image")
+                    );
+                }
+
+                // 3. Fallback when files:write is absent (manifest v8): uses signed image_url blocks.
+                calls.lock().unwrap().clear();
+                let install_v8 = Install {
+                    id: install_id,
+                    provider: Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-native-img".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE - 1,
+                    managed: true,
+                };
+                let v8_event = json!({
+                    "eventId": "evt-v8-1",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-v8-1",
+                        "threadId": thread_id.to_string(),
+                        "change": "comment",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "body": "Legacy app without files:write",
+                        "line": "Edwin Chow commented: Legacy app without files:write",
+                        "media": [{
+                            "id": m1.to_string(),
+                            "kind": "image",
+                            "caption": "First screenshot",
+                            "access": true,
+                            "url": format!("http://localhost/m/{m1}/original/999/sig1"),
+                            "previewUrl": format!("http://localhost/m/{m1}/preview/999/sig1")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v8,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &v8_event,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert!(
+                        !log.iter().any(|(m, _)| m.starts_with("files.")),
+                        "manifest v8 must not call files.* APIs: {log:?}"
+                    );
+                    let post = log
+                        .iter()
+                        .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
+                        .expect("expected chat.postMessage fallback");
+                    let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
+                    assert_eq!(blocks[1]["type"], "image");
+                    assert!(blocks[1]["image_url"].as_str().unwrap().contains("/preview/"));
+                }
+
+                // 4. Failure fallback when files.getUploadURLExternal returns missing_scope or upload POST fails.
+                calls.lock().unwrap().clear();
+                fail_upload_missing_scope.store(true, Ordering::SeqCst);
+                let missing_scope_event = json!({
+                    "eventId": "evt-fail-scope",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-fail-scope",
+                        "threadId": thread_id.to_string(),
+                        "change": "comment",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "body": "Fallback on missing_scope",
+                        "line": "Edwin Chow commented: Fallback on missing_scope",
+                        "media": [{
+                            "id": m1.to_string(),
+                            "kind": "image",
+                            "caption": "First screenshot",
+                            "access": true,
+                            "url": format!("http://localhost/m/{m1}/original/999/sig1"),
+                            "previewUrl": format!("http://localhost/m/{m1}/preview/999/sig1")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v9,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &missing_scope_event,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let post = log
+                        .iter()
+                        .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
+                        .expect("missing_scope must fall back to chat.postMessage");
+                    let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
+                    assert_eq!(blocks[1]["type"], "image");
+                }
+
+                calls.lock().unwrap().clear();
+                fail_upload_missing_scope.store(false, Ordering::SeqCst);
+                fail_upload_server_err.store(true, Ordering::SeqCst);
+                let m4 = insert_png(
+                    pool.clone(),
+                    storage.clone(),
+                    "Fallback shot".into(),
+                    b"png-4".to_vec(),
+                )
+                .await?;
+                let server_err_event = json!({
+                    "eventId": "evt-fail-500",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-fail-500",
+                        "threadId": thread_id.to_string(),
+                        "change": "media",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow added an image to the thread: “Fallback shot”",
+                        "media": [{
+                            "id": m4.to_string(),
+                            "kind": "image",
+                            "caption": "Fallback shot",
+                            "access": true,
+                            "url": format!("http://localhost/m/{m4}/original/999/sig4"),
+                            "previewUrl": format!("http://localhost/m/{m4}/preview/999/sig4")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v9,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &server_err_event,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let post = log
+                        .iter()
+                        .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
+                        .expect("upload POST 500 must fall back to chat.postMessage");
+                    let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
+                    assert_eq!(blocks[1]["type"], "image");
+                }
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+            match prev_s3_ep {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT"),
+            }
+            match prev_s3_bucket {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_BUCKET"),
+            }
+            match prev_s3_key {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY"),
+            }
+            match prev_s3_sec {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn sandbox_free_merged_thread_stays_done_across_activity_and_unfurl() -> anyhow::Result<()>
+    {
+        use axum::{Json, Router, http::Uri};
+        use std::sync::{Arc, Mutex};
+
+        type SlackCallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let calls: SlackCallLog = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let next_ts = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+
+        let app = Router::new().fallback(move |uri: Uri, body: String| {
+            let recorded = recorded.clone();
+            let next_ts = next_ts.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let mut fields: HashMap<String, String> =
+                    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&body) {
+                        map.into_iter()
+                            .map(|(k, v)| {
+                                (
+                                    k,
+                                    v.as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| v.to_string()),
+                                )
+                            })
+                            .collect()
+                    } else {
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect()
+                    };
+                let channel = fields
+                    .get("channel")
+                    .cloned()
+                    .unwrap_or_else(|| "CSYNC".into());
+                fields.entry("channel".into()).or_insert(channel.clone());
+                if method == "conversations.info" {
+                    return Json(json!({
+                        "ok": true,
+                        "channel": { "id": channel, "is_private": true }
+                    }));
+                }
+                if method == "conversations.history" {
+                    return Json(json!({ "ok": true, "messages": [] }));
+                }
+                recorded.lock().unwrap().push((method, fields));
+                let n = next_ts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Json(json!({"ok": true, "channel": channel, "ts": format!("1700.000{n}")}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = std::env::temp_dir()
+            .join(format!("slack-done-after-merge-{}", Uuid::new_v4()))
+            .join("gcloud");
+        std::fs::create_dir_all(cli.parent().unwrap())?;
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ \"$1\" = secrets ] && [ \"$2\" = versions ] && [ \"$3\" = access ]; then printf 'xoxb-done-test'; exit 0; fi\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+
+        let result = studio_db::test_util::isolated("slack_done_after_merge", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                let project_id = Uuid::new_v4();
+                let install_id = Uuid::new_v4();
+                let repo_id = Uuid::new_v4();
+
+                sqlx::query(
+                    "INSERT INTO users(id,email,name) VALUES($1,'owner@done.test','Edwin Chow')",
+                )
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                    .bind(project_id)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                     VALUES($1,$2,$1,$2,'project','{}',$3)",
+                )
+                .bind(project_id)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','TDONE','UBOT',$3,9,$4,'CSYNC')",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(&token_ref)
+                .bind(project_id)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) \
+                     VALUES($1,'done-test','our-git','token','done','organization',$2,'done','done','done','active')",
+                )
+                .bind(repo_id)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) \
+                     VALUES($1,$2,'gethamster/oss-system','main',true)",
+                )
+                .bind(repo_id)
+                .bind(project_id)
+                .execute(&pool)
+                .await?;
+
+                let insert_thread = |pool: PgPool, title: &'static str| async move {
+                    let tid = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                         VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                    )
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project_id)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,$2,$2,'discovery')",
+                    )
+                    .bind(tid)
+                    .bind(title)
+                    .execute(&pool)
+                    .await?;
+                    Ok::<Uuid, anyhow::Error>(tid)
+                };
+
+                // (a) Sandbox-free thread with a merged change: parent card becomes Done and
+                //     stays Done across subsequent thread.activity events and link unfurls.
+                let t_merged = insert_thread(pool.clone(), "Sandbox-free merged thread").await?;
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,approved_by,approved_at,merge_sha) \
+                     VALUES($1,$2,$3,$4,'aaa','bbb','ccc','merged',$5,'edwin/fix',$5,now(),'ddd')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(t_merged)
+                .bind(repo_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let merged_event = json!({
+                    "eventId": "evt-merged-1",
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_merged.to_string(),
+                        "title": "Sandbox-free merged thread",
+                        "change": "merged"
+                    }
+                })
+                .to_string();
+                project(&state, &merged_event).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "expected initial Done parent card post: {log:?}");
+                    assert_eq!(log[0].0, "chat.postMessage");
+                    assert!(
+                        log[0]
+                            .1
+                            .get("text")
+                            .is_some_and(|t| t.contains("Done")),
+                        "initial card must show Done: {:?}",
+                        log[0].1
+                    );
+                }
+
+                // Follow-up comment (thread.activity) must NOT revert parent card to Working.
+                calls.lock().unwrap().clear();
+                let followup_comment = json!({
+                    "eventId": "evt-comment-2",
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_merged.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "comment",
+                        "by": { "id": owner.to_string(), "name": "Edwin Chow" },
+                        "body": "Verified after merge."
+                    }
+                })
+                .to_string();
+                project(&state, &followup_comment).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let updates: Vec<_> = log
+                        .iter()
+                        .filter(|(m, _)| m == "chat.update")
+                        .collect();
+                    assert!(
+                        updates.is_empty(),
+                        "follow-up thread.activity must not revert Done parent card to Working: {updates:?}"
+                    );
+                    assert_eq!(
+                        log.len(),
+                        1,
+                        "expected only the threaded comment reply, no parent edit: {log:?}"
+                    );
+                    assert_eq!(log[0].0, "chat.postMessage");
+                    assert!(log[0].1.contains_key("thread_ts"));
+                }
+
+                // Link unfurl snapshot must also resolve to Done.
+                let snap = load_thread_snapshot(&pool, t_merged)
+                    .await?
+                    .expect("merged thread snapshot");
+                assert_eq!(
+                    crate::chat::thread_card::ThreadCardState::resolve(
+                        &snap.effective_phase,
+                        &snap.meta
+                    ),
+                    crate::chat::thread_card::ThreadCardState::Done,
+                    "link unfurl of merged sandbox-free thread must show Done"
+                );
+
+                // (b) Multi-change sandbox-free thread: one merged, one still pending -> stays Working.
+                calls.lock().unwrap().clear();
+                let t_multi = insert_thread(pool.clone(), "Multi-change thread").await?;
+                let sub_b = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,approved_by,approved_at,merge_sha) \
+                     VALUES($1,$2,$3,$4,'aaa','bbb','ccc','merged',$5,'edwin/part-1',$5,now(),'ddd')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(t_multi)
+                .bind(repo_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch) \
+                     VALUES($1,$2,$3,$4,'aaa','eee','fff','pending',$5,'edwin/part-2')",
+                )
+                .bind(sub_b)
+                .bind(project_id)
+                .bind(t_multi)
+                .bind(repo_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let first_merge = json!({
+                    "eventId": "evt-multi-1",
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_multi.to_string(),
+                        "title": "Multi-change thread",
+                        "change": "merged"
+                    }
+                })
+                .to_string();
+                project(&state, &first_merge).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    assert!(
+                        log[0]
+                            .1
+                            .get("text")
+                            .is_some_and(|t| t.contains("Working")),
+                        "thread with one merged and one pending change must stay Working: {:?}",
+                        log[0].1
+                    );
+                }
+
+                // Once the second change merges, a thread.activity event updates the card to Done
+                // even without a thread.updated(change=merged) event.
+                calls.lock().unwrap().clear();
+                sqlx::query(
+                    "UPDATE source_submissions SET state='merged',approved_by=$2,approved_at=now(),merge_sha='ggg',updated_at=now() WHERE id=$1",
+                )
+                .bind(sub_b)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                let second_merge_activity = json!({
+                    "eventId": "evt-multi-2",
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_multi.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "change",
+                        "by": { "id": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow merged part 2",
+                        "about": { "id": sub_b.to_string(), "title": "Part 2" }
+                    }
+                })
+                .to_string();
+                project(&state, &second_merge_activity).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let update = log
+                        .iter()
+                        .find(|(m, _)| m == "chat.update")
+                        .expect("parent card must update to Done once all changes merge");
+                    assert!(
+                        update
+                            .1
+                            .get("text")
+                            .is_some_and(|t| t.contains("Done")),
+                        "parent card must read Done after all changes merge: {:?}",
+                        update.1
+                    );
+                }
+
+                // (c) "More coming:" close-out keeps a merged sandbox-free thread in Working.
+                calls.lock().unwrap().clear();
+                let t_more = insert_thread(pool.clone(), "More coming thread").await?;
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,approved_by,approved_at,merge_sha) \
+                     VALUES($1,$2,$3,$4,'aaa','bbb','ccc','merged',$5,'edwin/part-1',$5,now(),'ddd')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(t_more)
+                .bind(repo_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO thread_closeouts(thread_id,kind,reason) VALUES($1,'more_coming','follow-up PR next')",
+                )
+                .bind(t_more)
+                .execute(&pool)
+                .await?;
+
+                let more_merged = json!({
+                    "eventId": "evt-more-1",
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_more.to_string(),
+                        "title": "More coming thread",
+                        "change": "merged"
+                    }
+                })
+                .to_string();
+                project(&state, &more_merged).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    assert!(
+                        log[0]
+                            .1
+                            .get("text")
+                            .is_some_and(|t| t.contains("Working")),
+                        "thread with more_coming close-out must stay Working: {:?}",
+                        log[0].1
+                    );
+                }
+                let more_snap = load_thread_snapshot(&pool, t_more)
+                    .await?
+                    .expect("more_coming thread snapshot");
+                assert_eq!(
+                    crate::chat::thread_card::ThreadCardState::resolve(
+                        &more_snap.effective_phase,
+                        &more_snap.meta
+                    ),
+                    crate::chat::thread_card::ThreadCardState::Working,
+                    "unfurl of more_coming thread must stay Working"
+                );
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn timeline_media_prefers_original_url_for_gif_and_preview_for_other_images() {
+        let (images, other) = timeline_media(&json!({
+            "media": [
+                {
+                    "kind": "image",
+                    "mediaType": "image/gif",
+                    "caption": "Spinning loader",
+                    "access": true,
+                    "url": "https://studio.example/m/gif/original",
+                    "previewUrl": "https://studio.example/m/gif/preview"
+                },
+                {
+                    "kind": "image",
+                    "mediaType": "image/gif",
+                    "caption": "GIF without original",
+                    "access": true,
+                    "url": "",
+                    "previewUrl": "https://studio.example/m/gif2/preview"
+                },
+                {
+                    "kind": "image",
+                    "mediaType": "image/gif",
+                    "caption": "GIF missing url",
+                    "access": true,
+                    "previewUrl": "https://studio.example/m/gif3/preview"
+                },
+                {
+                    "kind": "image",
+                    "mediaType": "image/png",
+                    "caption": "Static PNG",
+                    "access": true,
+                    "url": "https://studio.example/m/png/original",
+                    "previewUrl": "https://studio.example/m/png/preview"
+                },
+                {
+                    "kind": "image",
+                    "caption": "Omitted mediaType",
+                    "access": true,
+                    "url": "https://studio.example/m/legacy/original",
+                    "previewUrl": "https://studio.example/m/legacy/preview"
+                },
+                {
+                    "kind": "html",
+                    "mediaType": "image/gif",
+                    "caption": "Page stays preview",
+                    "access": true,
+                    "url": "https://studio.example/m/page/original",
+                    "previewUrl": "https://studio.example/m/page/preview"
+                }
+            ]
+        }));
+        assert_eq!(images.len(), 6);
+        assert_eq!(images[0].url, "https://studio.example/m/gif/original");
+        assert_eq!(images[1].url, "https://studio.example/m/gif2/preview");
+        assert_eq!(images[2].url, "https://studio.example/m/gif3/preview");
+        assert_eq!(images[3].url, "https://studio.example/m/png/preview");
+        assert_eq!(images[4].url, "https://studio.example/m/legacy/preview");
+        assert_eq!(images[5].url, "https://studio.example/m/page/preview");
+        assert!(other.contains("https://studio.example/m/page/original"));
+    }
+
+    #[tokio::test]
+    async fn activity_images_and_native_slack_upload_preserve_animated_gif() -> anyhow::Result<()> {
+        use axum::{
+            Json, Router,
+            body::Bytes,
+            extract::Path,
+            http::{HeaderMap, StatusCode},
+            routing::{post, put},
+        };
+        use futures::TryStreamExt;
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+
+        // Valid 2-frame animated GIF89a (1x1 red -> blue, infinite loop).
+        const ANIMATED_GIF: &[u8] = &[
+            b'G', b'I', b'F', b'8', b'9', b'a', 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xFF,
+            0x00, 0x00, 0x00, 0x00, 0xFF, 0x21, 0xFF, 0x0B, b'N', b'E', b'T', b'S', b'C', b'A',
+            b'P', b'E', b'2', b'.', b'0', 0x03, 0x01, 0x00, 0x00, 0x00, 0x21, 0xF9, 0x04, 0x04,
+            0x0A, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+            0x02, 0x02, 0x44, 0x01, 0x00, 0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00, 0x2C,
+            0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x4C, 0x01, 0x00,
+            0x3B,
+        ];
+        const STATIC_JPEG_PREVIEW: &[u8] = b"\xFF\xD8\xFF\xE0static-first-frame-jpeg-preview\xFF\xD9";
+
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        type BinUploads = Arc<Mutex<Vec<(String, Option<String>, Vec<u8>)>>>;
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let bin_uploads: BinUploads = Arc::new(Mutex::new(Vec::new()));
+        let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let file_seq = Arc::new(AtomicUsize::new(0));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let app = Router::new()
+            .route(
+                "/test-bucket/{*key}",
+                put({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>, body: Bytes| {
+                        let s3 = s3.clone();
+                        async move {
+                            s3.lock().unwrap().insert(key, body.to_vec());
+                            (
+                                StatusCode::OK,
+                                [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                            )
+                        }
+                    }
+                })
+                .get({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>| {
+                        let s3 = s3.clone();
+                        async move {
+                            match s3.lock().unwrap().get(&key).cloned() {
+                                Some(bytes) => Ok((
+                                    StatusCode::OK,
+                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                    bytes,
+                                )),
+                                None => Err(StatusCode::NOT_FOUND),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/upload/v1/{fid}",
+                post({
+                    let bin_uploads = bin_uploads.clone();
+                    move |Path(fid): Path<String>, headers: HeaderMap, body: Bytes| {
+                        let bin_uploads = bin_uploads.clone();
+                        async move {
+                            let content_type = headers
+                                .get(axum::http::header::CONTENT_TYPE)
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
+                            bin_uploads
+                                .lock()
+                                .unwrap()
+                                .push((fid, content_type, body.to_vec()));
+                            (StatusCode::OK, "OK")
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/{method}",
+                post({
+                    let calls = calls.clone();
+                    let file_seq = file_seq.clone();
+                    move |Path(method): Path<String>, body: String| {
+                        let calls = calls.clone();
+                        let file_seq = file_seq.clone();
+                        async move {
+                            let fields: HashMap<String, String> =
+                                url::form_urlencoded::parse(body.as_bytes())
+                                    .into_owned()
+                                    .collect();
+                            calls.lock().unwrap().push((method.clone(), fields));
+                            match method.as_str() {
+                                "files.getUploadURLExternal" => {
+                                    let n = file_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                                    let fid = format!("F_GIF_{n}");
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "upload_url": format!("http://{addr}/upload/v1/{fid}"),
+                                            "file_id": fid
+                                        })),
+                                    )
+                                }
+                                _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                            }
+                        }
+                    }
+                }),
+            );
+
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        let prev_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
+        let prev_s3_bucket = std::env::var("SYSTEM_KNOWLEDGE_S3_BUCKET").ok();
+        let prev_s3_key = std::env::var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY").ok();
+        let prev_s3_sec = std::env::var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "test-gif-media-signing-secret-0123456789",
+            );
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
+        }
+
+        let result = studio_db::test_util::isolated("slack_gif_preservation", |pool| {
+            let calls = calls.clone();
+            let bin_uploads = bin_uploads.clone();
+            async move {
+                let mut state = test_state(pool.clone()).await;
+                let mut config = (*state.config).clone();
+                config.harness_service_secret = Some("test-gif-media-signing-secret-0123456789".into());
+                state.config = Arc::new(config);
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Edwin Chow')")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(format!("sync-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let thread_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                )
+                .bind(thread_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let list_conn = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                     VALUES($1,$2,$3,$4,'slack','List Feed','h-gif',now() + interval '1 day')",
+                )
+                .bind(list_conn)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let install_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel,thread_list_connection) \
+                     VALUES($1,$2,'slack','T1','UBOT','tok-ref',9,$3,'C_SYNC',$4)",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(project)
+                .bind(list_conn)
+                .execute(&pool)
+                .await?;
+
+                let storage = crate::knowledge_files::Storage::configured()?;
+                let gif_id = Uuid::new_v4();
+                let gif_obj = storage
+                    .put(
+                        &format!("media/{org}/{project}/{gif_id}"),
+                        ANIMATED_GIF.to_vec(),
+                    )
+                    .await?;
+                let gif_preview_obj = storage
+                    .put(
+                        &format!("media/{org}/{project}/{gif_id}/preview.jpg"),
+                        STATIC_JPEG_PREVIEW.to_vec(),
+                    )
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,preview_object,state,ready_at) \
+                     VALUES($1,$2,$3,$4,'image','image/gif',$5,$6,'Animated demo',$7,$8,'ready',now())",
+                )
+                .bind(gif_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .bind(ANIMATED_GIF.len() as i64)
+                .bind(gif_obj.sha256())
+                .bind(serde_json::to_value(&gif_obj)?)
+                .bind(serde_json::to_value(&gif_preview_obj)?)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+                     VALUES($1,$2,'thread',$3,'upload',$4)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(gif_id)
+                .bind(thread_id.to_string())
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let install = Install {
+                    id: install_id,
+                    provider: Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-gif-test".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
+                    managed: true,
+                };
+
+                // 1. activity_images DB expansion returns /original/ URL (not /preview/) for image/gif.
+                let (images, videos, other) = activity_images(
+                    &state,
+                    &install,
+                    &json!({ "mediaIds": [gif_id.to_string()] }),
+                )
+                .await;
+                assert!(videos.is_empty());
+                assert!(other.is_empty());
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].media_id, Some(gif_id));
+                assert!(
+                    images[0].url.contains("/original/"),
+                    "GIF expansion must use /original/ URL, got: {}",
+                    images[0].url
+                );
+                assert!(
+                    !images[0].url.contains("/preview/"),
+                    "GIF expansion must not use /preview/ URL, got: {}",
+                    images[0].url
+                );
+
+                // 2. stream_slack_image returns MediaType::Gif and exact original animated GIF bytes.
+                let item = crate::media::item(&state, gif_id).await?;
+                let streamed = crate::media::stream_slack_image(&state, &item).await?;
+                assert_eq!(streamed.media_type, crate::media::MediaType::Gif);
+                assert_eq!(streamed.size, ANIMATED_GIF.len() as u64);
+                let mut streamed_bytes = Vec::new();
+                let mut s = streamed.stream;
+                while let Some(chunk) = s.try_next().await? {
+                    streamed_bytes.extend_from_slice(&chunk);
+                }
+                assert_eq!(
+                    streamed_bytes, ANIMATED_GIF,
+                    "stream_slack_image must stream exact animated GIF89a bytes, not JPEG preview"
+                );
+
+                // 3. Native Slack GIF upload path sends .gif filename, Content-Type: image/gif, and exact GIF bytes.
+                let staged = stage_image_for_slack(&state, &install, &images[0]).await?;
+                assert_eq!(staged.media_id, gif_id);
+                {
+                    let log = calls.lock().unwrap();
+                    let get_url = log
+                        .iter()
+                        .find(|(m, _)| m == "files.getUploadURLExternal")
+                        .expect("expected files.getUploadURLExternal call");
+                    let filename = get_url
+                        .1
+                        .get("filename")
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    assert!(
+                        filename.ends_with(".gif"),
+                        "expected .gif filename, got: {filename}"
+                    );
+                }
+                {
+                    let uploads = bin_uploads.lock().unwrap();
+                    assert_eq!(uploads.len(), 1);
+                    assert_eq!(
+                        uploads[0].1.as_deref(),
+                        Some("image/gif"),
+                        "expected Content-Type: image/gif"
+                    );
+                    assert_eq!(
+                        uploads[0].2, ANIMATED_GIF,
+                        "expected exact original animated GIF89a bytes in Slack upload"
+                    );
+                }
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+            match prev_s3_ep {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT"),
+            }
+            match prev_s3_bucket {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_BUCKET"),
+            }
+            match prev_s3_key {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY"),
+            }
+            match prev_s3_sec {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn event_media_ids_extracts_unique_accessible_ids() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
+        let blocked = Uuid::new_v4();
+        let data = json!({
+            "media": [
+                { "id": a.to_string(), "access": true },
+                { "id": blocked.to_string(), "access": false }
+            ],
+            "mediaIds": [a.to_string(), b.to_string(), blocked.to_string()],
+            "data": { "mediaIds": [b.to_string(), blocked.to_string()] },
+            "body": format!("See [media:{c}] and [media:{a}] and [media:{blocked}]")
+        });
+        assert_eq!(event_media_ids(&data), vec![a, b, c]);
+    }
+
+    #[test]
+    fn media_event_keys_are_distinct_per_channel_and_origin() {
+        let m = Uuid::new_v4();
+        assert_ne!(
+            list_media_event_key("C_ONE", m),
+            list_media_event_key("C_TWO", m)
+        );
+        assert_ne!(
+            super::super::origin_mirror::origin_media_key("C1", "1700.1", m),
+            super::super::origin_mirror::origin_media_key("C1", "1700.2", m)
+        );
+    }
+
+    #[tokio::test]
+    async fn slack_sync_deduplicates_media_and_comment_previews() -> anyhow::Result<()> {
+        if std::env::var("TEST_DATABASE_URL").is_err() {
+            return Ok(());
+        }
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+
+        use axum::{
+            Json, Router,
+            body::Bytes,
+            extract::Path,
+            http::StatusCode,
+            routing::{post, put},
+        };
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(1));
+        let file_seq = Arc::new(AtomicUsize::new(0));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let app = Router::new()
+            .route(
+                "/test-bucket/{*key}",
+                put({
+                    let objects = objects.clone();
+                    move |Path(key): Path<String>, body: Bytes| {
+                        let objects = objects.clone();
+                        async move {
+                            objects.lock().unwrap().insert(key, body.to_vec());
+                            (
+                                StatusCode::OK,
+                                [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                            )
+                        }
+                    }
+                })
+                .get({
+                    let objects = objects.clone();
+                    move |Path(key): Path<String>| {
+                        let objects = objects.clone();
+                        async move {
+                            match objects.lock().unwrap().get(&key).cloned() {
+                                Some(bytes) => Ok((
+                                    StatusCode::OK,
+                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                    bytes,
+                                )),
+                                None => Err(StatusCode::NOT_FOUND),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/upload/v1/{file_id}",
+                post(|Path(_file_id): Path<String>, _body: Bytes| async move { StatusCode::OK }),
+            )
+            .route(
+                "/{method}",
+                post({
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    let file_seq = file_seq.clone();
+                    move |Path(method): Path<String>, body: String| {
+                        let calls = calls.clone();
+                        let ts_seq = ts_seq.clone();
+                        let file_seq = file_seq.clone();
+                        async move {
+                            let payload: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
+                                let map: serde_json::Map<String, Value> =
+                                    url::form_urlencoded::parse(body.as_bytes())
+                                        .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+                                        .collect();
+                                Value::Object(map)
+                            });
+                            calls.lock().unwrap().push((method.clone(), payload.clone()));
+                            match method.as_str() {
+                                "conversations.info" => {
+                                    let ch = payload["channel"].as_str().unwrap_or("");
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "channel": {
+                                                "id": ch,
+                                                "name": "priv-sync",
+                                                "is_private": true,
+                                                "is_archived": false,
+                                                "is_mpim": false,
+                                                "is_member": true,
+                                                "is_ext_shared": false
+                                            }
+                                        })),
+                                    )
+                                }
+                                "conversations.members" => (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "members": ["UBOT", "U_OWNER"],
+                                        "response_metadata": { "next_cursor": "" }
+                                    })),
+                                ),
+                                "chat.postMessage" => {
+                                    let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                    let ch = payload["channel"].as_str().unwrap_or("").to_owned();
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "channel": ch,
+                                            "ts": format!("1700.{n}")
+                                        })),
+                                    )
+                                }
+                                "files.getUploadURLExternal" => {
+                                    let n = file_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                                    let fid = format!("F_DEDUP_{n}");
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "upload_url": format!("http://{addr}/upload/v1/{fid}"),
+                                            "file_id": fid
+                                        })),
+                                    )
+                                }
+                                _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                            }
+                        }
+                    }
+                }),
+            );
+
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = fake_secret_cli();
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        let prev_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
+        let prev_s3_bucket = std::env::var("SYSTEM_KNOWLEDGE_S3_BUCKET").ok();
+        let prev_s3_key = std::env::var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY").ok();
+        let prev_s3_sec = std::env::var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-gcp-project");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
+        }
+
+        let result = studio_db::test_util::isolated("slack_sync_dedup_media", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Edwin Chow')")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(format!("sync-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let thread_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                )
+                .bind(thread_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Dedup test','Dedup test','building')",
+                )
+                .bind(thread_id)
+                .execute(&pool)
+                .await?;
+
+                let install_id = Uuid::new_v4();
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','T1','UBOT',$3,9,$4,'C_SYNC')",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(&token_ref)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+                let owner_conn = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                     VALUES($1,$2,$3,$4,'slack','Owner Slack','h1',now() + interval '1 day')",
+                )
+                .bind(owner_conn)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                     VALUES($1,$2,'U_OWNER',$3,$4)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(install_id)
+                .bind(owner)
+                .bind(owner_conn)
+                .execute(&pool)
+                .await?;
+
+                let storage = crate::knowledge_files::Storage::configured()?;
+                let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde".to_vec();
+
+                let insert_html_with_poster = |caption: &str| {
+                    let pool = pool.clone();
+                    let storage = storage.clone();
+                    let png_bytes = png_bytes.clone();
+                    let caption = caption.to_owned();
+                    async move {
+                        let mid = Uuid::new_v4();
+                        let html_obj = storage
+                            .put(&format!("media/{org}/{project}/{mid}.html"), b"<!doctype html><p>ok</p>".to_vec())
+                            .await?;
+                        let preview_obj = storage
+                            .put(&format!("media/{org}/{project}/{mid}.png"), png_bytes)
+                            .await?;
+                        let sha = html_obj.sha256().to_owned();
+                        sqlx::query(
+                            "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,preview_object,state,ready_at) \
+                             VALUES($1,$2,$3,$4,'html','text/html',25,$5,$6,$7,$8,'ready',now())",
+                        )
+                        .bind(mid)
+                        .bind(org)
+                        .bind(project)
+                        .bind(owner)
+                        .bind(&sha)
+                        .bind(&caption)
+                        .bind(serde_json::to_value(&html_obj)?)
+                        .bind(serde_json::to_value(&preview_obj)?)
+                        .execute(&pool)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+                             VALUES($1,$2,'thread',$3,'upload',$4)",
+                        )
+                        .bind(Uuid::new_v4())
+                        .bind(mid)
+                        .bind(thread_id.to_string())
+                        .bind(owner)
+                        .execute(&pool)
+                        .await?;
+                        Ok::<Uuid, anyhow::Error>(mid)
+                    }
+                };
+
+                let insert_png = |caption: &str| {
+                    let pool = pool.clone();
+                    let storage = storage.clone();
+                    let png_bytes = png_bytes.clone();
+                    let caption = caption.to_owned();
+                    async move {
+                        let mid = Uuid::new_v4();
+                        let obj = storage
+                            .put(&format!("media/{org}/{project}/{mid}.png"), png_bytes.clone())
+                            .await?;
+                        let sha = obj.sha256().to_owned();
+                        sqlx::query(
+                            "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+                             VALUES($1,$2,$3,$4,'image','image/png',$5,$6,$7,$8,'ready',now())",
+                        )
+                        .bind(mid)
+                        .bind(org)
+                        .bind(project)
+                        .bind(owner)
+                        .bind(png_bytes.len() as i64)
+                        .bind(&sha)
+                        .bind(&caption)
+                        .bind(serde_json::to_value(&obj)?)
+                        .execute(&pool)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+                             VALUES($1,$2,'thread',$3,'upload',$4)",
+                        )
+                        .bind(Uuid::new_v4())
+                        .bind(mid)
+                        .bind(thread_id.to_string())
+                        .bind(owner)
+                        .execute(&pool)
+                        .await?;
+                        Ok::<Uuid, anyhow::Error>(mid)
+                    }
+                };
+
+                let install = Install {
+                    id: install_id,
+                    provider: Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-test".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
+                    managed: true,
+                };
+                let self_url = format!("https://studio.example/threads/{thread_id}");
+                let card = channel_parent_card(
+                    "Dedup test",
+                    "building",
+                    &self_url,
+                    &ParentMeta::default(),
+                );
+
+                // Scenario 1 (63-second gap): HTML page with poster uploaded and mirrored first,
+                // then a comment attaches the same page later -> preview uploaded ONCE, comment
+                // posts text + compact link without a second preview upload or image block.
+                let page_delayed = insert_html_with_poster("Observed verification table").await?;
+                let media_ev_1 = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": Uuid::new_v4().to_string(),
+                        "threadId": thread_id.to_string(),
+                        "change": "media",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow added a page to the thread: “Observed verification table”",
+                        "media": [{
+                            "id": page_delayed.to_string(),
+                            "kind": "html",
+                            "mediaType": "text/html",
+                            "caption": "Observed verification table",
+                            "access": true,
+                            "url": format!("https://studio.example/m/{page_delayed}/original"),
+                            "previewUrl": format!("https://studio.example/m/{page_delayed}/preview")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state, &install, "C_SYNC", thread_id, Some(project), "Dedup test", "building",
+                    &self_url, &card, &media_ev_1,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let uploads = log.iter().filter(|(m, _)| m == "files.completeUploadExternal").count();
+                    assert_eq!(uploads, 1, "standalone HTML page upload should mirror preview once");
+                }
+                calls.lock().unwrap().clear();
+
+                let comment_ev_1 = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": Uuid::new_v4().to_string(),
+                        "threadId": thread_id.to_string(),
+                        "change": "comment",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow commented on the thread with a page",
+                        "body": "The pre-raise review came back clean and the change is raised.",
+                        "data": { "mediaIds": [page_delayed.to_string()] },
+                        "media": [{
+                            "id": page_delayed.to_string(),
+                            "kind": "html",
+                            "mediaType": "text/html",
+                            "caption": "Observed verification table",
+                            "access": true,
+                            "url": format!("https://studio.example/m/{page_delayed}/original"),
+                            "previewUrl": format!("https://studio.example/m/{page_delayed}/preview")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state, &install, "C_SYNC", thread_id, Some(project), "Dedup test", "building",
+                    &self_url, &card, &comment_ev_1,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let uploads = log.iter().filter(|(m, _)| m == "files.completeUploadExternal").count();
+                    assert_eq!(uploads, 0, "delayed comment must NOT re-upload already-mirrored preview: {log:?}");
+                    let posts: Vec<_> = log.iter().filter(|(m, _)| m == "chat.postMessage").collect();
+                    assert_eq!(posts.len(), 1, "delayed comment should still post its text reply: {posts:?}");
+                    let post_json = posts[0].1.to_string();
+                    assert!(
+                        !post_json.contains("\"type\":\"image\""),
+                        "delayed comment must NOT include duplicate image block: {post_json}"
+                    );
+                    assert!(
+                        post_json.contains("The pre-raise review came back clean"),
+                        "delayed comment must preserve comment text: {post_json}"
+                    );
+                    assert!(
+                        post_json.contains(&format!("/api/v1/media/{page_delayed}")),
+                        "delayed comment should keep compact page link: {post_json}"
+                    );
+                }
+                calls.lock().unwrap().clear();
+
+                // Scenario 2 (same sweep): comment already exists in thread_activity referencing
+                // the HTML page before the standalone `media` event is projected -> `media` is
+                // suppressed (0 Slack posts), and `comment` posts ONCE with the preview image.
+                let page_same_sweep = insert_html_with_poster("Same-sweep evidence").await?;
+                let comment_entry_2 = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,body,data,operation_id) \
+                     VALUES($1,$2,$3,$4,$5,'comment','Attached evidence for review.',$6,$7)",
+                )
+                .bind(comment_entry_2)
+                .bind(org)
+                .bind(project)
+                .bind(thread_id)
+                .bind(owner)
+                .bind(json!({ "mediaIds": [page_same_sweep.to_string()] }))
+                .bind(format!("comment:{comment_entry_2}"))
+                .execute(&pool)
+                .await?;
+
+                let media_ev_2 = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": Uuid::new_v4().to_string(),
+                        "threadId": thread_id.to_string(),
+                        "change": "media",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow added a page to the thread: “Same-sweep evidence”",
+                        "media": [{
+                            "id": page_same_sweep.to_string(),
+                            "kind": "html",
+                            "mediaType": "text/html",
+                            "caption": "Same-sweep evidence",
+                            "access": true,
+                            "url": format!("https://studio.example/m/{page_same_sweep}/original"),
+                            "previewUrl": format!("https://studio.example/m/{page_same_sweep}/preview")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state, &install, "C_SYNC", thread_id, Some(project), "Dedup test", "building",
+                    &self_url, &card, &media_ev_2,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let slack_writes = log
+                        .iter()
+                        .filter(|(m, _)| m == "chat.postMessage" || m == "files.completeUploadExternal")
+                        .count();
+                    assert_eq!(slack_writes, 0, "standalone media covered by pending comment must be suppressed: {log:?}");
+                }
+                calls.lock().unwrap().clear();
+
+                let comment_ev_2 = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": comment_entry_2.to_string(),
+                        "threadId": thread_id.to_string(),
+                        "change": "comment",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow commented on the thread with a page",
+                        "body": "Attached evidence for review.",
+                        "data": { "mediaIds": [page_same_sweep.to_string()] },
+                        "media": [{
+                            "id": page_same_sweep.to_string(),
+                            "kind": "html",
+                            "mediaType": "text/html",
+                            "caption": "Same-sweep evidence",
+                            "access": true,
+                            "url": format!("https://studio.example/m/{page_same_sweep}/original"),
+                            "previewUrl": format!("https://studio.example/m/{page_same_sweep}/preview")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state, &install, "C_SYNC", thread_id, Some(project), "Dedup test", "building",
+                    &self_url, &card, &comment_ev_2,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let uploads: Vec<_> = log
+                        .iter()
+                        .filter(|(m, _)| m == "files.completeUploadExternal")
+                        .collect();
+                    assert_eq!(uploads.len(), 1, "comment must post the preview image once: {log:?}");
+                    let initial = uploads[0].1["initial_comment"].as_str().unwrap_or("");
+                    assert!(
+                        initial.contains("Attached evidence for review."),
+                        "uploaded preview must carry the comment text: {initial}"
+                    );
+                }
+                calls.lock().unwrap().clear();
+
+                // Scenario 3: Standalone PNG upload with NO comment mirrors immediately (1 post),
+                // and a subsequent empty-body comment referencing that same PNG is suppressed.
+                let standalone_png = insert_png("Standalone screenshot").await?;
+                let media_ev_3 = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": Uuid::new_v4().to_string(),
+                        "threadId": thread_id.to_string(),
+                        "change": "media",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow added an image to the thread: “Standalone screenshot”",
+                        "media": [{
+                            "id": standalone_png.to_string(),
+                            "kind": "image",
+                            "mediaType": "image/png",
+                            "caption": "Standalone screenshot",
+                            "access": true,
+                            "url": format!("https://studio.example/m/{standalone_png}/original"),
+                            "previewUrl": format!("https://studio.example/m/{standalone_png}/preview")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state, &install, "C_SYNC", thread_id, Some(project), "Dedup test", "building",
+                    &self_url, &card, &media_ev_3,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let uploads = log.iter().filter(|(m, _)| m == "files.completeUploadExternal").count();
+                    assert_eq!(uploads, 1, "standalone PNG upload with no comment must mirror immediately");
+                }
+                calls.lock().unwrap().clear();
+
+                let empty_comment_ev_3 = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": Uuid::new_v4().to_string(),
+                        "threadId": thread_id.to_string(),
+                        "change": "comment",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow commented on the thread with an image",
+                        "body": null,
+                        "data": { "mediaIds": [standalone_png.to_string()] },
+                        "media": [{
+                            "id": standalone_png.to_string(),
+                            "kind": "image",
+                            "mediaType": "image/png",
+                            "caption": "Standalone screenshot",
+                            "access": true,
+                            "url": format!("https://studio.example/m/{standalone_png}/original"),
+                            "previewUrl": format!("https://studio.example/m/{standalone_png}/preview")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state, &install, "C_SYNC", thread_id, Some(project), "Dedup test", "building",
+                    &self_url, &card, &empty_comment_ev_3,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let slack_writes = log
+                        .iter()
+                        .filter(|(m, _)| m == "chat.postMessage" || m == "files.completeUploadExternal")
+                        .count();
+                    assert_eq!(slack_writes, 0, "empty-body comment for already-mirrored PNG must be suppressed: {log:?}");
+                }
+                calls.lock().unwrap().clear();
+
+                // Scenario 4: Posterless HTML page (link-only) -> `media` mirrors link once,
+                // subsequent empty-body comment referencing it is suppressed via slack_thread_list_events.
+                let link_only_page = Uuid::new_v4();
+                let media_ev_4 = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": Uuid::new_v4().to_string(),
+                        "threadId": thread_id.to_string(),
+                        "change": "media",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow added a page to the thread: “Posterless report”",
+                        "media": [{
+                            "id": link_only_page.to_string(),
+                            "kind": "html",
+                            "mediaType": "text/html",
+                            "caption": "Posterless report",
+                            "access": true,
+                            "url": format!("https://studio.example/m/{link_only_page}/original")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state, &install, "C_SYNC", thread_id, Some(project), "Dedup test", "building",
+                    &self_url, &card, &media_ev_4,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let posts = log.iter().filter(|(m, _)| m == "chat.postMessage").count();
+                    assert_eq!(posts, 1, "posterless HTML page must mirror once");
+                }
+                calls.lock().unwrap().clear();
+
+                let empty_comment_ev_4 = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": Uuid::new_v4().to_string(),
+                        "threadId": thread_id.to_string(),
+                        "change": "comment",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow commented on the thread with a page",
+                        "body": "",
+                        "data": { "mediaIds": [link_only_page.to_string()] },
+                        "media": [{
+                            "id": link_only_page.to_string(),
+                            "kind": "html",
+                            "mediaType": "text/html",
+                            "caption": "Posterless report",
+                            "access": true,
+                            "url": format!("https://studio.example/m/{link_only_page}/original")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state, &install, "C_SYNC", thread_id, Some(project), "Dedup test", "building",
+                    &self_url, &card, &empty_comment_ev_4,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let posts = log.iter().filter(|(m, _)| m == "chat.postMessage").count();
+                    assert_eq!(posts, 0, "empty-body comment for already-mirrored posterless page must be suppressed: {log:?}");
+                }
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+            match prev_s3_ep {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT"),
+            }
+            match prev_s3_bucket {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_BUCKET"),
+            }
+            match prev_s3_key {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY"),
+            }
+            match prev_s3_sec {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn human_web_comment_on_slack_dm_record_only_thread_mirrors_once() -> anyhow::Result<()> {
+        use axum::{Json, extract::Path, http::StatusCode};
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(1));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let app = axum::Router::new().route(
+            "/{method}",
+            axum::routing::post({
+                let calls = calls.clone();
+                let ts_seq = ts_seq.clone();
+                move |Path(method): Path<String>, body: String| {
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    async move {
+                        let fields: HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        if method == "chat.postMessage" || method == "chat.update" {
+                            calls.lock().unwrap().push((method.clone(), fields.clone()));
+                        }
+                        match method.as_str() {
+                            "conversations.info" => {
+                                let ch = fields.get("channel").map(String::as_str).unwrap_or("");
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "channel": {
+                                            "id": ch,
+                                            "is_im": ch.starts_with('D'),
+                                            "is_private": true,
+                                            "is_archived": false,
+                                            "is_mpim": false,
+                                            "is_member": true,
+                                            "is_ext_shared": false
+                                        }
+                                    })),
+                                )
+                            }
+                            "chat.postMessage" => {
+                                let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                let ch = fields.get("channel").cloned().unwrap_or_default();
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "channel": ch,
+                                        "ts": format!("1900.{n}")
+                                    })),
+                                )
+                            }
+                            _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                        }
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = std::env::temp_dir()
+            .join(format!("studio-slack-comment-mirror-{}", Uuid::new_v4()))
+            .join("gcloud");
+        std::fs::create_dir_all(cli.parent().unwrap())?;
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ \"$1\" = secrets ] && [ \"$2\" = versions ] && [ \"$3\" = access ]; then printf 'xoxb-comment-mirror-test'; exit 0; fi\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+
+        let result = studio_db::test_util::isolated("slack_dm_record_only_comment_mirror", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                let project_id = Uuid::new_v4();
+                let install_id = Uuid::new_v4();
+                let conn_id = Uuid::new_v4();
+                let link_id = Uuid::new_v4();
+
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'owner@comment.test','Edwin Chow')")
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                    .bind(project_id)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project_id)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','TCOMMENT','UBOT',$3,9,$4,'CSYNC')",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(&token_ref)
+                .bind(project_id)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                     VALUES($1,$2,$3,$4,'slack','Slack',md5(random()::text),now()+interval '1 day')",
+                )
+                .bind(conn_id)
+                .bind(org)
+                .bind(project_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                     VALUES($1,$2,'UOWNER',$3,$4)",
+                )
+                .bind(link_id)
+                .bind(install_id)
+                .bind(owner)
+                .bind(conn_id)
+                .execute(&pool)
+                .await?;
+
+                let insert_thread = |pool: PgPool, title: &'static str, phase: &'static str| async move {
+                    let tid = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                    )
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project_id)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,$2,$2,$3)",
+                    )
+                    .bind(tid)
+                    .bind(title)
+                    .bind(phase)
+                    .execute(&pool)
+                    .await?;
+                    Ok::<Uuid, anyhow::Error>(tid)
+                };
+
+                // 1. Create a first thread from Slack DM ("D_DM", "1700.0001"), then create a
+                //    second record-only thread (startDelivery: false -> discovery phase) from the
+                //    same Slack DM thread. remember_deliveries must upsert resource_id to the new
+                //    thread rather than silently dropping it via ON CONFLICT DO NOTHING.
+                let t_first = insert_thread(pool.clone(), "First DM ask", "delivery").await?;
+                let t_record = insert_thread(pool.clone(), "Record-only DM thread", "discovery").await?;
+                let install = crate::chat::install(&state, install_id)
+                    .await?
+                    .expect("install");
+                let dm_ask = crate::chat::worker::Ask {
+                    event_id: String::new(),
+                    install: install_id,
+                    conversation: "D_DM".into(),
+                    thread: "1700.0001".into(),
+                    state: "working",
+                };
+                crate::chat::worker::remember_deliveries(
+                    &state,
+                    &install,
+                    &dm_ask,
+                    link_id,
+                    &json!({"startedThreads": [{"threadId": t_first}]}),
+                )
+                .await?;
+                sqlx::query("UPDATE intelligence_channel_threads SET notice_card=$1 WHERE resource_id=$2")
+                    .bind(json!({"ts":"1700.0042"})).bind(t_first).execute(&pool).await?;
+                crate::chat::worker::remember_deliveries(
+                    &state,
+                    &install,
+                    &dm_ask,
+                    link_id,
+                    &json!({"startedThreads": [{"threadId": t_record}]}),
+                )
+                .await?;
+                let (mapped, card): (Uuid, Option<Value>) = sqlx::query_as(
+                    "SELECT resource_id, notice_card FROM intelligence_channel_threads \
+                     WHERE org_id=$1 AND connection_id=$2 AND provider_workspace='TCOMMENT' AND thread_key='D_DM:1700.0001'",
+                )
+                .bind(org)
+                .bind(install_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(
+                    mapped, t_record,
+                    "creating a second thread from the same Slack thread must update resource_id"
+                );
+                assert!(card.is_none(), "a different delivery cannot edit the previous card");
+                calls.lock().unwrap().clear();
+
+                // 2. Project thread.updated so #thread-updates (CSYNC) has its root card, then
+                //    project a Studio Web human text-only comment on the record-only thread.
+                //    The comment must mirror ONCE to the originating Slack DM thread ("D_DM",
+                //    "1700.0001") and must NOT post any duplicate comment preview in CSYNC.
+                let updated_body = json!({
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_record.to_string(),
+                        "title": "Record-only DM thread",
+                        "change": "started",
+                        "state": "running"
+                    }
+                })
+                .to_string();
+                project(&state, &updated_body).await?;
+                calls.lock().unwrap().clear();
+
+                let comment_entry = Uuid::new_v4();
+                let web_comment = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_record.to_string(),
+                        "entryId": comment_entry.to_string(),
+                        "change": "comment",
+                        "body": "Ship this after the staging check passes.",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "data": { "mediaIds": [] }
+                    }
+                })
+                .to_string();
+                project(&state, &web_comment).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let dm_posts: Vec<_> = log
+                        .iter()
+                        .filter(|(_, f)| f.get("channel").map(String::as_str) == Some("D_DM"))
+                        .collect();
+                    let sync_posts: Vec<_> = log
+                        .iter()
+                        .filter(|(_, f)| f.get("channel").map(String::as_str) == Some("CSYNC"))
+                        .collect();
+                    assert_eq!(dm_posts.len(), 1, "expected exactly 1 DM reply: {log:?}");
+                    assert!(
+                        sync_posts.is_empty(),
+                        "must not post duplicate comment preview in #thread-updates: {sync_posts:?}"
+                    );
+                    assert_eq!(dm_posts[0].0, "chat.postMessage");
+                    assert_eq!(dm_posts[0].1.get("thread_ts").map(String::as_str), Some("1700.0001"));
+                    let text = dm_posts[0].1.get("text").map(String::as_str).unwrap_or_default();
+                    assert!(
+                        text.contains("Edwin Chow commented on the thread"),
+                        "missing actor header: {text}"
+                    );
+                    assert!(
+                        text.contains("Ship this after the staging check passes."),
+                        "missing comment body: {text}"
+                    );
+                    assert!(
+                        text.contains(&format!("<http://localhost/threads/{t_record}|Open in Hamster>")),
+                        "missing Open in Hamster link: {text}"
+                    );
+                }
+
+                // 3. Replaying the same entryId is idempotent (post-once).
+                calls.lock().unwrap().clear();
+                project(&state, &web_comment).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "replayed comment entry must not post twice"
+                );
+
+                // Dispatch receipts reach the original conversation once, even when
+                // the member's comment already came from that Slack conversation.
+                let receipt = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_record, "entryId": Uuid::new_v4(), "change": "comment",
+                        "by": { "memberId": owner, "name": "Edwin Chow" },
+                        "body": "The build received the comment from Edwin Chow.",
+                        "data": { "agent": "delivery-sandbox", "deliveryReceipt": true,
+                                  "replyTo": { "via": "slack", "entryId": Uuid::new_v4() } }
+                    }
+                }).to_string();
+                project(&state, &receipt).await?;
+                project(&state, &receipt).await?;
+                {
+                    let mut log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    let (method, fields) = &log[0];
+                    assert_eq!(method, "chat.postMessage");
+                    assert_eq!(fields["channel"], "D_DM");
+                    assert_eq!(fields["thread_ts"], "1700.0001");
+                    assert_eq!(fields["text"], "The build received the comment from Edwin Chow.");
+                    log.clear();
+                }
+
+                // 4. Slack-originated comment (via="slack") never echoes back.
+                let slack_echo = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_record.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "comment",
+                        "body": "Reply from Slack DM",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "data": { "via": "slack", "mediaIds": [] }
+                    }
+                })
+                .to_string();
+                project(&state, &slack_echo).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "via=slack comment must not echo back"
+                );
+
+                // 5. Delivery-sandbox progress comment never leaks to Slack.
+                let agent_comment = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_record.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "comment",
+                        "body": "Running cargo test...",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "data": { "agent": "delivery-sandbox", "mediaIds": [] }
+                    }
+                })
+                .to_string();
+                project(&state, &agent_comment).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "delivery-sandbox comment must not leak to Slack"
+                );
+
+                // 6. Unattributed system comment never leaks to Slack.
+                let system_comment = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_record.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "comment",
+                        "body": "Automated status check",
+                        "by": null,
+                        "data": { "mediaIds": [] }
+                    }
+                })
+                .to_string();
+                project(&state, &system_comment).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "unattributed system comment must not leak to Slack"
+                );
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
             }
         }
         result

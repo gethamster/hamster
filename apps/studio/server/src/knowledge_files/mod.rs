@@ -5,6 +5,7 @@ mod amend;
 pub mod artifacts;
 #[cfg(test)]
 mod binding_repair_smoke;
+pub(crate) mod build;
 pub(crate) mod context;
 mod create;
 pub(crate) mod decision_items;
@@ -13,11 +14,14 @@ mod drafts;
 pub(crate) mod graph;
 pub(crate) mod grep;
 pub(crate) mod guidance;
+pub(crate) mod lesson_index;
 mod lesson_topics;
 pub(crate) mod lesson_uses;
 #[cfg(test)]
 mod lesson_uses_smoke;
 mod lessons;
+pub(crate) mod maintenance;
+pub use maintenance::run as run_maintenance;
 pub(crate) use decisions::{SameDecision, find_same_decision};
 #[cfg(test)]
 mod lifecycle_smoke;
@@ -508,6 +512,25 @@ pub(crate) async fn readable_by_all(
     Ok(visible)
 }
 
+/// Whether `actor_id` may approve (decide) `doc_id` in `project_id`: checks both
+/// project-level `approve` and file-level `approve` (including governed document policies).
+pub(crate) async fn can_approve(
+    state: &AppState,
+    actor_id: Uuid,
+    org_id: Uuid,
+    project_id: Uuid,
+    doc_id: Uuid,
+) -> AppResult<bool> {
+    let authority = Authority {
+        actor_id,
+        org_id,
+        project_id,
+        grant: None,
+        native: None,
+    };
+    amend::may_approve(state, &authority, doc_id).await
+}
+
 /// Trusted identity supplied by either the existing grant boundary or native context.
 struct Authority<'a> {
     actor_id: Uuid,
@@ -516,6 +539,15 @@ struct Authority<'a> {
     grant: Option<&'a Grant>,
     native: Option<&'a crate::intelligence::ExecutionContext>,
 }
+impl Authority<'_> {
+    // Private activity metadata. The timeline removes connection IDs before rendering.
+    fn connection(&self) -> Option<Uuid> {
+        self.grant
+            .map(|grant| grant.id)
+            .or_else(|| self.native.and_then(|context| context.external_grant_id))
+    }
+}
+
 impl<'a> From<&'a Grant> for Authority<'a> {
     fn from(grant: &'a Grant) -> Self {
         Self {
@@ -539,7 +571,19 @@ async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) ->
     }
     if let Some(context) = authority.native {
         if let Some(id) = context.external_grant_id {
-            let grant = agent_access::active_grant(state, id, authority.project_id).await?;
+            let grant = if action == "read"
+                && let Some(conversation) = context.conversation_id
+            {
+                agent_access::active_grant_for_chat_link(
+                    state,
+                    id,
+                    authority.project_id,
+                    conversation,
+                )
+                .await?
+            } else {
+                agent_access::active_grant(state, id, authority.project_id).await?
+            };
             if grant.actor_id != authority.actor_id
                 || grant.project_id != authority.project_id
                 || grant.org_id != authority.org_id
@@ -547,11 +591,30 @@ async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) ->
                 return Err(AppError::Forbidden);
             }
         }
-        for member in &context.audience {
-            state
-                .authz
-                .check(*member, authority.org_id, authority.project_id, "read")
-                .await?;
+        let audience: Vec<Uuid> = context
+            .audience
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if audience.len() > 500 {
+            return Err(AppError::Forbidden);
+        }
+        if !audience.is_empty() {
+            let permitted: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT actor.id) \
+                 FROM unnest($3::uuid[]) AS actor(id) \
+                 CROSS JOIN LATERAL authz_permitted_resources($1, actor.id, ARRAY[$2]::uuid[], 'read') AS r(id)",
+            )
+            .bind(authority.org_id)
+            .bind(authority.project_id)
+            .bind(&audience)
+            .fetch_one(&state.pool)
+            .await?;
+            if permitted != audience.len() as i64 {
+                return Err(AppError::Forbidden);
+            }
         }
     }
     state
@@ -569,6 +632,7 @@ fn empty_read(operation: &str) -> AppResult<Value> {
     Ok(match operation {
         "knowledge.search" => json!({"revision":null,"results":[]}),
         "knowledge.list" => json!({"revision":null,"documents":[]}),
+        "knowledge.lesson_index" => lesson_index::empty(),
         "knowledge.read" => json!({"revision":null,"files":[]}),
         "knowledge.accepted" => json!({"decisions":[]}),
         "vocabulary.glossary" | "vocabulary.terms" => json!({"revision":null,"terms":[]}),
@@ -789,12 +853,11 @@ pub async fn execute_native(
             return Err(AppError::Forbidden);
         }
         let mut tx = state.pool.begin().await?;
-        crate::intelligence::knowledge::guard(
+        crate::intelligence::knowledge::guard_read(
             state,
             &mut tx,
             context,
             context.organization_id,
-            "read",
             true,
         )
         .await?;
@@ -832,6 +895,86 @@ pub async fn execute_native(
         }
         result => result,
     }
+}
+
+/// One knowledge hit returned by a single-project BM25 search inside `projects.search`.
+#[derive(Clone, Debug)]
+pub(crate) struct ProjectKnowledgeHit {
+    pub(crate) id: Uuid,
+    pub(crate) title: String,
+    pub(crate) doc_type: String,
+    pub(crate) standing: String,
+    pub(crate) path: String,
+    pub(crate) snippet: String,
+    pub(crate) rationale: Option<String>,
+    pub(crate) score: f64,
+    pub(crate) rank: usize,
+    pub(crate) revision: Uuid,
+}
+
+/// Runs a BM25 knowledge search on one project under a caller-verified per-project `state` and
+/// `context`. Returns an empty list when the project has no published knowledge head.
+pub(crate) async fn search_project_native_with_storage(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    project_id: Uuid,
+    query: &str,
+    standing: Option<&str>,
+    types: &[String],
+    limit: usize,
+    storage: &Storage,
+) -> AppResult<Vec<ProjectKnowledgeHit>> {
+    let authority = Authority {
+        actor_id: context.actor_id,
+        org_id: context.organization_id,
+        project_id,
+        grant: None,
+        native: Some(context),
+    };
+    let graph = match retrieval::graph_at(state, &authority, None, storage).await {
+        Ok(graph) => graph,
+        Err(AppError::NotFound) if head(state, project_id).await?.is_none() => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
+    let hits = graph.search_current(query, standing, types, limit);
+    let mut results = Vec::with_capacity(hits.len());
+    for (rank, (id, score)) in hits.into_iter().enumerate() {
+        let summary = graph.summary(id);
+        results.push(ProjectKnowledgeHit {
+            id,
+            title: summary["title"].as_str().unwrap_or_default().to_owned(),
+            doc_type: summary["type"].as_str().unwrap_or_default().to_owned(),
+            standing: summary["standing"].as_str().unwrap_or_default().to_owned(),
+            path: summary["path"].as_str().unwrap_or_default().to_owned(),
+            snippet: graph.snippet(id, query),
+            rationale: graph.rationale(id).map(str::to_owned),
+            score: (score * 1000.0).round() / 1000.0,
+            rank,
+            revision: graph.revision,
+        });
+    }
+    Ok(results)
+}
+
+/// Reads one knowledge document in `project_id` under a caller-verified per-project `state`
+/// and `context`, reusing `knowledge.get` + provenance with an explicit [`Storage`].
+pub(crate) async fn get_project_document_native_with_storage(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    project_id: Uuid,
+    id: Uuid,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let authority = Authority {
+        actor_id: context.actor_id,
+        org_id: context.organization_id,
+        project_id,
+        grant: None,
+        native: Some(context),
+    };
+    execute_authorized(state, &authority, "knowledge.get", &json!({ "id": id }), storage).await
 }
 
 /// Native history reads use the same project, file and audience authority as
@@ -967,13 +1110,13 @@ async fn execute_authorized(
             Ok(json!({"decisions":decisions}))
         }
         // Before the first publication there is no revision: an empty corpus, not an error.
-        "knowledge.search" | "knowledge.list" | "knowledge.context"
+        "knowledge.search" | "knowledge.list" | "knowledge.context" | "knowledge.lesson_index"
             if args["revision"].is_null() && head(state, grant.project_id).await?.is_none() =>
         {
             authorize(state, grant, "read").await?;
             empty_read(operation)
         }
-        "knowledge.search" | "knowledge.list" | "knowledge.neighbors" => {
+        "knowledge.search" | "knowledge.list" | "knowledge.neighbors" | "knowledge.lesson_index" => {
             retrieval::execute(state, grant, operation, args, storage).await
         }
         "knowledge.get" => {
@@ -983,21 +1126,29 @@ async fn execute_authorized(
             with_discussion(state, grant.org_id, found).await
         }
         "knowledge.context" => {
-            let mut package = context::prepare(state, grant, args, storage).await?;
+            authorize(state, grant, "read").await?;
+            let Some(request) = args["request"].as_str() else {
+                return Err(invalid(
+                    "Provide the feature request text, an optional revision and optional seed document IDs.",
+                ));
+            };
+            if request.trim().is_empty() || request.len() > 8000 {
+                return Err(invalid("Provide a feature request up to 8000 characters."));
+            }
+            let overlap_fut = Box::pin(crate::workspace::overlap::check(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                request,
+                None,
+            ));
+            let (package, overlap) =
+                tokio::join!(context::prepare(state, grant, args, storage), overlap_fut);
+            let mut package = package?;
             // The overlap check (decision 144ffc24): other threads on the same idea, judged by
             // meaning, which Chief names before it opens a thread.
-            if let Some(request) = args["request"].as_str() {
-                package["overlap"] = Box::pin(crate::workspace::overlap::check(
-                    state,
-                    grant.actor_id,
-                    grant.org_id,
-                    grant.project_id,
-                    request,
-                    None,
-                ))
-                .await
-                .json();
-            }
+            package["overlap"] = overlap.json();
             Ok(package)
         }
         // Line search for a delivery sandbox's `knowledge search` (`team.knowledge.search`);
@@ -1147,6 +1298,7 @@ async fn publish(
         })
         .collect();
     let mut files = Vec::with_capacity(proposed_set.len());
+    let mut dirty_ids = Vec::new();
     for file in proposed_set {
         // An unchanged file keeps its exact stored object version; only changed bytes upload.
         let unchanged = base
@@ -1156,6 +1308,7 @@ async fn publish(
         let object = match unchanged {
             Some(object) => object,
             None => {
+                dirty_ids.push(file.id);
                 let key = format!("projects/{}/files/{}", grant.project_id, file.id);
                 storage.put(&key, file.content.into_bytes()).await?
             }
@@ -1165,6 +1318,11 @@ async fn publish(
             path: file.path,
             object,
         });
+    }
+    for old in &base {
+        if !proposed.iter().any(|f| f.id == old.0) && !dirty_ids.contains(&old.0) {
+            dirty_ids.push(old.0);
+        }
     }
     let commit = Commit {
         project: grant.project_id,
@@ -1189,6 +1347,27 @@ async fn publish(
     )
     .await?;
     tx.commit().await?;
+    let base_pairs: Vec<(Uuid, &str)> = base
+        .iter()
+        .map(|(id, _, content, _)| (*id, content.as_str()))
+        .collect();
+    let proposed_pairs: Vec<(Uuid, &str)> = proposed
+        .iter()
+        .map(|file| (file.id, file.content.as_str()))
+        .collect();
+    crate::chat::alignment::on_files_published(
+        state,
+        grant.org_id,
+        grant.project_id,
+        grant.actor_id,
+        revision,
+        &base_pairs,
+        &proposed_pairs,
+    )
+    .await;
+    for file_id in dirty_ids {
+        crate::chat::unfurl::mark_dirty(&state.pool, "knowledge", file_id).await;
+    }
     Ok(publication_receipt(
         state,
         grant.project_id,
@@ -1327,13 +1506,15 @@ async fn record_revisions(
             .bind(file.id.to_string())
             .fetch_one(&mut **tx)
             .await?;
-        let title = okf::parse(&file.content)
-            .map(|c| c.title)
-            .unwrap_or_default();
+        let concept = okf::parse(&file.content).map_err(invalid)?;
         let mut data = conversation::what_changed(previous.1, &file.content);
+        data["deciders"] = json!(concept.deciders);
+        if let Some(connection) = grant.connection() {
+            data["connection"] = json!(connection);
+        }
         data["from"] = json!(earlier + 1);
         data["to"] = json!(earlier + 2);
-        data["title"] = json!(title);
+        data["title"] = json!(concept.title);
         data["revision"] = json!(revision);
         data["documentId"] = json!(shown);
         data["previousRevision"] = json!(head);

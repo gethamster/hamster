@@ -136,12 +136,21 @@ impl WorkspaceCommand {
 pub enum ContextQuery {
     Projects {},
     Threads {
-        /// Words matched against every thread's title and brief, including Done threads
-        /// older than the newest 100. Omit it to list those newest 100.
+        /// Only for `kind: "threads"`: words matched against every thread's title and brief,
+        /// including Done threads older than the newest 100. Omit it to list those newest 100.
+        /// `kind: "threads"` has no `cursor` pagination; use `q` to search older threads.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         q: Option<String>,
+        /// Only for `kind: "threads"`: set `true` for silent internal or pre-flight overlap checks
+        /// so chat surfaces do not render an unrequested inline Threads card. Omit or set `false`
+        /// when the person explicitly asked to list or view threads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        silent: Option<bool>,
     },
     Thread {
+        /// Resource UUID. Required for `kind: "thread"`, `"thread_delivery"`, `"document"`,
+        /// `"thread_events"`, `"document_revisions"`, and `"document_revision"`.
+        /// Not used for `kind: "projects"` or `"threads"`.
         id: String,
     },
     ThreadDelivery {
@@ -152,6 +161,9 @@ pub enum ContextQuery {
     },
     ThreadEvents {
         id: String,
+        /// Only for `kind: "thread_events"`: integer event sequence cursor from a previous
+        /// `thread_events` page. Not supported for `kind: "threads"` (use `q` instead).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<i64>,
     },
     DocumentRevisions {
@@ -159,9 +171,48 @@ pub enum ContextQuery {
     },
     DocumentRevision {
         id: String,
+        /// Only for `kind: "document_revision"`: the checkpoint/revision UUID to read.
         #[serde(rename = "checkpointId")]
         checkpoint_id: String,
     },
+}
+
+/// Known optional/sibling fields across [`ContextQuery`] variants that appear together after
+/// `object_root` flattens the tagged enum schema.
+const CONTEXT_QUERY_SIBLING_FIELDS: [&str; 5] = ["q", "silent", "id", "cursor", "checkpointId"];
+
+/// Sanitize flattened `context` tool inputs before strict [`ContextQuery`] deserialization:
+/// - Rejects non-null `cursor` on `kind: "threads"` with an actionable error instead of a raw
+///   serde `unknown field 'cursor', expected 'q'` failure.
+/// - Strips explicit `null` values only for the known sibling variant fields above so models
+///   filling unused nullable properties of the flattened schema do not fail deserialization,
+///   while preserving `deny_unknown_fields` for any unknown key (even when `null`).
+pub(crate) fn sanitize_context_input(mut input: Value) -> anyhow::Result<Value> {
+    if let Some(map) = input.as_object_mut() {
+        if map.get("kind").and_then(Value::as_str) == Some("threads")
+            && map.get("cursor").is_some_and(|v| !v.is_null())
+        {
+            anyhow::bail!(
+                "`cursor` is only supported for kind \"thread_events\". kind \"threads\" returns up to 100 newest threads and has no cursor pagination; pass `q` to search older threads by title or brief."
+            );
+        }
+        for key in CONTEXT_QUERY_SIBLING_FIELDS {
+            if map.get(key).is_some_and(Value::is_null) {
+                map.remove(key);
+            }
+        }
+    }
+    Ok(input)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetupHelpQuery {
+    /// Optional setup topic: `slack`, `agent_kit` (or `claude_code`, `codex`, `cursor`,
+    /// `antigravity`), `invite` (or `members`, `access`), `models`, `webhooks`, or `source`.
+    /// Omit for an overview of all workspace setup links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -220,7 +271,7 @@ pub struct ResearchSearch {
     /// Limit the search to a directory or glob, such as `apps/studio` or `**/*.rs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Read `query` as an extended regular expression.
+    /// Read `query` as a POSIX extended regular expression (PCRE syntax like `(?:...)` or `(?i)` is unsupported).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regex: Option<bool>,
     /// Most results: 10 lines when omitted and 50 at most; 50 paths when omitted and 200 at most.
@@ -232,6 +283,12 @@ pub struct ResearchSearch {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SignalsInspect {
     pub thread_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignalsLookupError {
+    pub error_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -525,4 +582,293 @@ pub enum ConnectionProvider {
     Grok,
     Other,
     Email,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceProjectQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceRepositoriesSelect {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// One or more repositories as `owner/name` or `owner/name@branch`.
+    pub repositories: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceRepositoriesNew {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// The new repository's name, when the person gave one: letters, digits, `.`, `-` or `_`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The GitHub account or organization for it, when the person named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadCloseReason {
+    Finished,
+    Replaced,
+    Dropped,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadClose {
+    pub thread_id: String,
+    pub operation_id: String,
+    /// Why the thread closes: `finished`, `replaced` (requires `replacedBy`), or `dropped`.
+    pub reason: ThreadCloseReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Required when `reason` is `replaced`: the id of the replacing thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadReopen {
+    pub thread_id: String,
+    pub operation_id: String,
+    /// Short reason the closed thread is reopening (1-500 characters).
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadRetry {
+    pub thread_id: String,
+    pub operation_id: String,
+    /// Optional delivery id to retry. When omitted, retries the latest blocked, exhausted, or failed delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadAnswerQuestion {
+    pub thread_id: String,
+    pub question_id: String,
+    pub operation_id: String,
+    pub answer: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceChangesList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Optional state filter (e.g. `open`, `awaiting_review`, `merged`, `rejected`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub states: Option<Vec<String>>,
+    /// Maximum changes to return (default 25, max 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceChangeGet {
+    pub change_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Whether to include a bounded diff excerpt (default true, capped at 8 KB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_diff: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceChangeComment {
+    pub change_id: String,
+    pub operation_id: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrganizationList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrganizationCreateUnit {
+    pub operation_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrganizationCreateProject {
+    pub operation_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrganizationRename {
+    pub operation_id: String,
+    pub id: String,
+    pub name: String,
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GoalsList {
+    /// Optional standing filter: `accepted`, `proposed`, `historical`, or `reference`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GoalsGet {
+    /// Stable document ID (provide exactly one of `id` or `path`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// OKF path under `goals/` (provide exactly one of `id` or `path`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResearchList {
+    /// Optional target project ID from `[HOST CONTEXT]`. Omit to list the current project's repositories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectsSearch {
+    /// Search words (up to 200 characters). A thread or change hit needs one of them, and hits holding more rank first. Optional when `since` is given.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub query: String,
+    /// Optional: only threads and changes changed at or after this date (`YYYY-MM-DD`, counted from when that day begins anywhere) or RFC 3339 time, for questions about a time window such as "shipped in the last five days". Knowledge is matched by words only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// Optional subset of `knowledge`, `thread`, and `change` (Built-in Git changes only; use `source_changes_list` with `projectId` for GitHub pull requests). Defaults to all three.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+    /// Optional OKF knowledge document type filter (for example `["decision"]` or `["lesson"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
+    /// Optional knowledge standing filter: `accepted`, `proposed`, `historical`, or `reference`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<String>,
+    /// Optional project IDs to narrow the search. Omit to search every allowed project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<String>>,
+    /// Maximum hits to return (1 to 25, default 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectsRead {
+    /// Project ID from a `search` hit's `project.id`.
+    pub project_id: String,
+    /// `knowledge` or `thread`.
+    pub kind: String,
+    /// Document or thread UUID from `search`.
+    pub id: String,
+}
+
+#[cfg(test)]
+mod context_query_tests {
+    use super::*;
+
+    #[test]
+    fn threads_with_null_cursor_deserializes_cleanly() {
+        let sanitized =
+            sanitize_context_input(json!({"kind": "threads", "cursor": null, "q": null})).unwrap();
+        let parsed: ContextQuery = serde_json::from_value(sanitized).unwrap();
+        assert!(matches!(
+            parsed,
+            ContextQuery::Threads {
+                q: None,
+                silent: None
+            }
+        ));
+    }
+
+    #[test]
+    fn threads_silent_flag_deserializes_and_strips_null_on_siblings() {
+        let silent =
+            sanitize_context_input(json!({"kind": "threads", "q": "auth", "silent": true}))
+                .unwrap();
+        let parsed: ContextQuery = serde_json::from_value(silent).unwrap();
+        assert!(matches!(
+            parsed,
+            ContextQuery::Threads {
+                q: Some(ref q),
+                silent: Some(true)
+            } if q == "auth"
+        ));
+
+        let sibling_null =
+            sanitize_context_input(json!({"kind": "thread", "id": "t1", "silent": null})).unwrap();
+        let parsed_sibling: ContextQuery = serde_json::from_value(sibling_null).unwrap();
+        assert!(matches!(
+            parsed_sibling,
+            ContextQuery::Thread { ref id } if id == "t1"
+        ));
+    }
+
+    #[test]
+    fn threads_with_non_null_cursor_returns_actionable_error() {
+        let err = sanitize_context_input(json!({"kind": "threads", "cursor": 42}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("thread_events"), "{err}");
+        assert!(err.contains("`q`"), "{err}");
+    }
+
+    #[test]
+    fn thread_events_keeps_cursor_and_rejects_unknown_null_fields() {
+        let sanitized =
+            sanitize_context_input(json!({"kind": "thread_events", "id": "t1", "cursor": 7}))
+                .unwrap();
+        let parsed: ContextQuery = serde_json::from_value(sanitized).unwrap();
+        assert!(matches!(
+            parsed,
+            ContextQuery::ThreadEvents { ref id, cursor: Some(7) } if id == "t1"
+        ));
+
+        // Unknown fields must NOT be stripped even when null (deny_unknown_fields preserved).
+        let forged =
+            sanitize_context_input(json!({"kind": "threads", "actorId": null})).unwrap();
+        assert!(serde_json::from_value::<ContextQuery>(forged).is_err());
+    }
 }

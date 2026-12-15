@@ -9,8 +9,9 @@
 //! - Only feedback comes across: acknowledgements, emoji and hand-offs to another person stay in
 //!   Slack ([`Message::runs_no_turn`]), and the decision model judges the rest
 //!   ([`super::addressee::is_feedback`], fail closed).
-//! - A Closed thread takes no replies, and a conversation shared outside the workspace (Slack
-//!   Connect) is left alone.
+//! - A Closed thread takes no replies. A conversation shared with other organizations (Slack
+//!   Connect) follows the same rules: a person from the other organization replies into the
+//!   thread only through a linked member account that may comment on it.
 //! - The comment is marked `via: slack`, so [`super::origin_mirror`] never posts it back.
 //!
 //! A reply that does not come across behaves as it did before this feature.
@@ -89,9 +90,6 @@ pub(super) async fn route(
     else {
         return Ok(Outcome::Pass);
     };
-    if super::slack::shared_outside(&install.token, &message.conversation).await {
-        return Ok(Outcome::Pass);
-    }
     if closed {
         note_once(state, install, message, thread, "origin-closed-note", CLOSED_NOTE).await?;
         return Ok(Outcome::Handled(true));

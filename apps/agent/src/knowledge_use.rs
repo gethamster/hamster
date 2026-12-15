@@ -219,6 +219,9 @@ fn scan(attempts: &Path, state: &Path) -> (Vec<Use>, Offsets) {
 
 /// The offsets key for the failed-fetch file.
 const FAILED_KEY: &str = "failed";
+/// The offsets keys for triggered lesson serves and post-trigger recoveries (`lesson_match`).
+const TRIGGER_EVENTS_KEY: &str = "trigger_events";
+const RECOVERED_EVENTS_KEY: &str = "recovered_events";
 
 /// The failed fetches recorded after `from`, with where the file was read to.
 fn failures(file: &Path, from: u64) -> (Vec<Use>, u64) {
@@ -280,6 +283,42 @@ pub(crate) async fn report(client: &StudioClient, root: &Path, generation: u64) 
                 return;
             }
         }
+    }
+    // Report triggered lesson serves and post-trigger recoveries in a separate best-effort batch
+    // so an older Studio (before studio-agent-api level 36) still logs `uses` above cleanly.
+    let trigger_from = offsets.0.get(TRIGGER_EVENTS_KEY).copied().unwrap_or(0);
+    let recovered_from = offsets.0.get(RECOVERED_EVENTS_KEY).copied().unwrap_or(0);
+    let (triggers, trigger_next, recovered_next) = crate::lesson_match::read_triggers(
+        Path::new(crate::lesson_match::DEFAULT_STATE),
+        trigger_from,
+        recovered_from,
+    );
+    let mut triggers_settled = true;
+    for batch in triggers.chunks(BATCH) {
+        let sent = client
+            .execute(
+                "team.knowledge.used",
+                json!({"generation": generation, "uses": [], "triggers": batch}),
+            )
+            .await;
+        match sent {
+            Ok(_) => {}
+            Err(error) if decided(&error) => {
+                tracing::info!(error = %format!("{error:#}"), "Studio did not log triggered lesson uses for this delivery");
+                break;
+            }
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "Triggered lesson uses were not logged yet");
+                triggers_settled = false;
+                break;
+            }
+        }
+    }
+    if triggers_settled {
+        offsets.0.insert(TRIGGER_EVENTS_KEY.into(), trigger_next);
+        offsets
+            .0
+            .insert(RECOVERED_EVENTS_KEY.into(), recovered_next);
     }
     if let Ok(bytes) = serde_json::to_vec(&offsets) {
         let _ = std::fs::write(&state, bytes);

@@ -1,5 +1,5 @@
 //! Connect, choose the project, disconnect: an organization admin manages the organization's
-//! own app for each provider (Settings → Integrations). Credentials are taken once, proved with
+//! own app for each provider (Settings → Organization → Agents). Credentials are taken once, proved with
 //! the provider, and kept in the secret store. Reads only say that they are set.
 use super::{Connected, Provider, ingress::request_url};
 use crate::{
@@ -221,7 +221,10 @@ async fn connect(
     }
     .await;
     match saved {
-        Ok(replaced) => revoke_secrets(replaced).await,
+        Ok(replaced) => {
+            super::slack::invalidate_install_caches(install);
+            revoke_secrets(replaced).await;
+        }
         Err(error) => {
             revoke_secrets(stored).await;
             return Err(error);
@@ -279,7 +282,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .await?;
     let earlier: Vec<Uuid> = replaced.iter().map(|(id, _)| *id).collect();
     sqlx::query(
-        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,project_id,app_version,client_id,client_reference) SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$10,COALESCE($11,(SELECT project_id FROM chat_installs WHERE id=ANY($8) LIMIT 1)),$12,$13,$14",
+        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,project_id,app_version,client_id,client_reference,update_notified_version) SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$10,COALESCE($11,(SELECT project_id FROM chat_installs WHERE id=ANY($8) LIMIT 1)),$12,$13,$14,$15",
     )
     .bind(install)
     .bind(org)
@@ -295,6 +298,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(app.as_ref().map(|a| a.version))
     .bind(app.as_ref().and_then(|a| a.client_id))
     .bind(app.as_ref().and_then(|a| a.client_ref))
+    .bind(app.as_ref().map(|a| a.version).unwrap_or(0))
     .execute(&mut *tx)
     .await?;
     // A same-workspace app update keeps the thread list. Another workspace starts without one.
@@ -375,6 +379,7 @@ async fn end_links(tx: &mut sqlx::PgConnection, installs: &[Uuid]) -> AppResult<
 /// A replaced or removed install's secrets are deleted; a failure leaves an unused secret, logged.
 pub(super) async fn revoke_secrets(installs: Secrets) {
     for (install, references) in installs {
+        super::slack::invalidate_install_caches(install);
         for reference in references {
             if let Err(error) = secret_store::revoke(install, &reference).await {
                 tracing::warn!(%install, %error, "could not delete a replaced chat app secret");

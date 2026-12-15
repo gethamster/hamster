@@ -225,6 +225,26 @@ pub fn change_note(content: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Concrete runtime signals that trigger a lesson during work (`triggers:` or
+/// extension `triggers:`). Optional; older lessons get deterministic extraction in
+/// `lesson_index.rs`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Triggers {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    #[serde(default)]
+    pub commands: Vec<String>,
+}
+
+impl Triggers {
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty() && self.errors.is_empty() && self.commands.is_empty()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Concept {
     pub kind: String,
@@ -242,9 +262,11 @@ pub struct Concept {
     pub sources: Vec<String>,
     /// Present on a well-formed `type: term` document.
     pub term: Option<TermSpec>,
-    /// `supabuild.recorded: YYYY-MM-DD` on a lesson: when it was learned, so selection lists
+    /// `recorded: YYYY-MM-DD` on a lesson: when it was learned, so selection lists
     /// the newest of equally matching lessons first. As written; never trusted as a date.
     pub recorded: Option<String>,
+    /// Optional explicit triggers (`paths`, `errors`, `commands`) for just-in-time lesson lookup.
+    pub triggers: Triggers,
     pub body: String,
 }
 
@@ -385,6 +407,7 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
     } else {
         None
     };
+    let triggers = parse_triggers(field("triggers").or_else(|| meta.get("triggers")));
     Ok(Concept {
         kind,
         title,
@@ -408,8 +431,27 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
                     .map(|s| s.trim().to_owned()),
             })
             .filter(|r| !r.is_empty() && r.len() <= 32),
+        triggers,
         body,
     })
+}
+
+fn parse_triggers(value: Option<&Yaml>) -> Triggers {
+    let Some(map) = value.and_then(Yaml::as_mapping) else {
+        return Triggers::default();
+    };
+    let take = |key: &str| {
+        strings(map.get(key))
+            .into_iter()
+            .filter(|item| item.len() <= 200)
+            .take(16)
+            .collect()
+    };
+    Triggers {
+        paths: take("paths"),
+        errors: take("errors"),
+        commands: take("commands"),
+    }
 }
 
 /// The term a `type: term` document declares, or why it is malformed. Publication

@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/release-holds-read.schema.json",
+  "title": "Active thread holds of one Releases project v1",
+  "description": "What Studio serves at GET /internal/managed-releases/{tenant}/{project}/holds and Releases serves to controllers at GET /v1/managed/{tenant}/{project}/holds. Only holds in force are listed; a lifted, resolved or expired hold is absent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tenant_id",
+    "project_id",
+    "read_at",
+    "holds"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "project_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "read_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "holds": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/$defs/hold"
+      }
+    }
+  },
+  "$defs": {
+    "hold": {
+      "title": "Thread hold on a release, track or rollout v1",
+      "description": "One active hold a member placed from a thread. Studio owns the record; Releases and the controllers only read it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "hold_id",
+        "tenant_id",
+        "project_id",
+        "target",
+        "holder",
+        "reason",
+        "thread",
+        "cause",
+        "placed_at",
+        "expires_at"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "hold_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "tenant_id": {
+          "description": "The Releases tenant of the project that owns the target.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "project_id": {
+          "description": "The Releases project that owns the target.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "target": {
+          "oneOf": [
+            {
+              "description": "Promotion into this track waits.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "track"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "track"
+                },
+                "track": {
+                  "$ref": "#/$defs/track"
+                }
+              }
+            },
+            {
+              "description": "This build is not promoted, followed or deployed further.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "build_id"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "release"
+                },
+                "build_id": {
+                  "$ref": "#/$defs/build"
+                }
+              }
+            },
+            {
+              "description": "Installs that follow this track on this deployment target keep the release they run; with install, only that one install.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "track",
+                "deployment_target"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "rollout"
+                },
+                "track": {
+                  "$ref": "#/$defs/track"
+                },
+                "deployment_target": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]+(?:-[a-z0-9_]+)*$",
+                  "maxLength": 128
+                },
+                "install": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+                }
+              }
+            }
+          ]
+        },
+        "holder": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "member_id",
+            "name"
+          ],
+          "properties": {
+            "member_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "thread": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "thread_id",
+            "url"
+          ],
+          "properties": {
+            "thread_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https?://"
+            }
+          }
+        },
+        "cause": {
+          "description": "What ends the hold on its own: the thread closing, or that check passing on that build and deployment target. expires_at is only a backstop.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "thread"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "build_id",
+                "deployment_target"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "check"
+                },
+                "build_id": {
+                  "$ref": "#/$defs/build"
+                },
+                "deployment_target": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              }
+            }
+          ]
+        },
+        "placed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "renewed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "description": "The backstop: the hold ends here unless renewed with a reason. Studio's named settings bound it (default 4 hours, at most 24).",
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "track": {
+      "enum": [
+        "developer-preview",
+        "early-release",
+        "general-release"
+      ]
+    },
+    "build": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}

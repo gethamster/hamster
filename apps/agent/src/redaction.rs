@@ -216,7 +216,8 @@ fn render_for_fence(value: JsonValue) -> String {
 /// untrusted-data fence that preserves literal code (including `<<<`/`>>>` and token-shaped
 /// test fixtures) for edit/write round trips.
 pub fn model_output_file_read(mut definition: ToolDefinition) -> ToolDefinition {
-    debug_assert!(definition.to_model_output.is_none());
+    // Deliberately replaces Adam's own `read_file` projection, which inlines image and PDF
+    // bytes unfenced. Chief reads text knowledge files, so every read stays fenced text.
     definition.to_model_output = Some(Arc::new(|output: JsonValue| {
         Box::pin(async move {
             let rendered = render_for_fence(model_file_read_value(output));
@@ -233,10 +234,7 @@ pub fn model_output_file_read(mut definition: ToolDefinition) -> ToolDefinition 
 /// placeholders redacted, binary blobs omitted, size bounded, `[HOST CONTEXT]` neutralized,
 /// and wrapped in `<<<untrusted-data source="...">>> ... <<<end-untrusted-data>>>`.
 /// The stored tool result is unchanged.
-pub fn model_output_fenced(
-    source: &'static str,
-    mut definition: ToolDefinition,
-) -> ToolDefinition {
+pub fn model_output_fenced(source: &'static str, mut definition: ToolDefinition) -> ToolDefinition {
     debug_assert!(definition.to_model_output.is_none());
     definition.to_model_output = Some(Arc::new(move |output: JsonValue| {
         Box::pin(async move {
@@ -600,7 +598,10 @@ mod tests {
         assert!(after.contains("let marker = \"<<<conflict>>>\";"));
         assert!(after.contains("// <<<<<<< HEAD"));
         assert!(after.contains("// >>>>>>> main"));
-        assert!(after.contains("[HOST CONTEXT]"), "on-disk file is not corrupted");
+        assert!(
+            after.contains("[HOST CONTEXT]"),
+            "on-disk file is not corrupted"
+        );
     }
 
     #[tokio::test]
@@ -640,8 +641,7 @@ mod tests {
             "truncated": false,
         }))
         .await
-        .unwrap()
-        else {
+        .unwrap() else {
             panic!("expected fenced text output");
         };
         assert!(bash_out.starts_with("<<<untrusted-data source=\"bash\">>>\n"));
@@ -669,8 +669,7 @@ mod tests {
             "truncated": false,
         }))
         .await
-        .unwrap()
-        else {
+        .unwrap() else {
             panic!("expected fenced text output");
         };
         let inner = escaped_out

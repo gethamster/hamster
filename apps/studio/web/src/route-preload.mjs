@@ -6,7 +6,7 @@ import { isSystemHash } from "./system-route.mjs";
 import { threadRoute } from "./threads.mjs";
 
 const RELEASES_HASH = /^#(?:releases(?:\?|$)|settings\/(?:releases$|projects\/[^/]+\/releases$))/;
-const SETTINGS_HASH = /^#settings(?:\/(?:[\w-]+|projects\/[^/]+\/(?:source|delivery|build|dependencies|variables|telemetry|access)(?:\?.*)?))?$/;
+const SETTINGS_HASH = /^#settings(?:\/(?:[\w-]+|projects\/[^/]+\/(?:source|delivery|knowledge|build|dependencies|variables|telemetry|access)(?:\?.*)?))?$/;
 const DESIGN_INDEX_HASH = /^#dev\/components(?:\?|$)/;
 
 /**
@@ -29,7 +29,7 @@ export function resolveInitialRouteChunk(loc = typeof window !== "undefined" ? w
   if (rawParams.get("document") !== null) return "shared-document";
 
   const hash = effectiveHash(loc);
-  if (!hash) return null;
+  if (!hash || hash === "#") return "system";
   if (RELEASES_HASH.test(hash)) return "releases";
   if (SETTINGS_HASH.test(hash)) return "settings";
   if (isSignalsHash(hash)) return "signals";

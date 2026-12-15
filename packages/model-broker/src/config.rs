@@ -35,6 +35,10 @@ pub(crate) struct Config {
     #[serde(default)]
     google_email: String,
     tenants: Vec<Value>,
+    /// Local installations may reach literal loopback model servers. Hosted configs
+    /// leave this off; tenant entries and Studio claims cannot widen it.
+    #[serde(default)]
+    allow_loopback_endpoints: bool,
     /// What the rules between entries read from each entry, read once at parse.
     #[serde(skip)]
     keys: Vec<EntryKeys>,
@@ -60,6 +64,7 @@ pub(crate) struct ConnectionConfig {
     pub federation: Option<FederationConfig>,
     pub google: Option<crate::google::Config>,
     pub bedrock: Option<crate::bedrock::Config>,
+    pub endpoint: Option<crate::endpoints::Config>,
     pub models: Vec<String>,
 }
 
@@ -96,6 +101,14 @@ struct ConnectionKeys {
     verified: Option<bool>,
     #[serde(deserialize_with = "lenient")]
     federation: Option<FederationKeys>,
+    #[serde(deserialize_with = "lenient")]
+    endpoint: Option<EndpointKeys>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct EndpointKeys {
+    #[serde(deserialize_with = "lenient")]
+    api_key_file: Option<PathBuf>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -232,6 +245,7 @@ pub(crate) struct Binding {
     pub ingress_hash: String,
     pub studio: crate::authority::Binding,
     pub connections: Vec<ConnectionBinding>,
+    pub allow_loopback_endpoints: bool,
     pub billing: Option<crate::billing::Binding>,
     pub completions: Option<PathBuf>,
     /// Where decision-call billing receipts wait (`decisions::directory`).
@@ -249,6 +263,10 @@ pub(crate) struct ConnectionBinding {
 }
 #[derive(PartialEq)]
 pub(crate) enum SourceBinding {
+    Endpoint {
+        key: Zeroizing<String>,
+        allow_loopback: bool,
+    },
     /// Exchanges a Google identity; `impersonate` names a customer's own identity.
     Federated {
         config: FederationConfig,
@@ -303,6 +321,13 @@ impl Config {
                         .as_ref()
                         .and_then(|billing| billing.authority_file.clone()),
                 ]
+                .into_iter()
+                .chain(keys.connections.iter().map(|connection| {
+                    connection
+                        .endpoint
+                        .as_ref()
+                        .and_then(|endpoint| endpoint.api_key_file.clone())
+                }))
             })
             .flatten()
             .collect()
@@ -401,69 +426,96 @@ impl Config {
                     .federation
                     .as_ref()
                     .is_some_and(|f| matches!(f.owner, Owner::Platform));
-            let (route, endpoint, source) =
-                match (connection.federation, connection.google, connection.bedrock) {
-                    (None, None, Some(bedrock)) => {
-                        let endpoint = bedrock.endpoint()?;
-                        (
+            let (route, endpoint, source) = match (
+                connection.federation,
+                connection.google,
+                connection.bedrock,
+                connection.endpoint,
+            ) {
+                (None, None, Some(bedrock), None) => {
+                    let endpoint = bedrock.endpoint()?;
+                    (
+                        "anthropic.messages",
+                        endpoint,
+                        SourceBinding::Bedrock(bedrock),
+                    )
+                }
+                (Some(federation), None, None, None) => {
+                    ensure!(
+                        !self.google_subject.is_empty(),
+                        "Google platform identity required for federation"
+                    );
+                    federation.validate_for(&tenant.tenant_id)?;
+                    let same_identity = federation.google_subject == self.google_subject
+                        && federation.google_email == self.google_email;
+                    match customer_identity(connection.verified, &federation.owner) {
+                        None => ensure!(same_identity, "platform connection identity mismatch"),
+                        Some(owner) => ensure!(
+                            owner == tenant.tenant_id && !same_identity,
+                            "customer requires dedicated identity"
+                        ),
+                    }
+                    let (route, endpoint) = match federation.provider {
+                        system_model_federation::Provider::OpenAi { .. } => {
+                            ("openai.responses", "https://api.openai.com/v1/responses")
+                        }
+                        system_model_federation::Provider::Anthropic { .. } => (
                             "anthropic.messages",
-                            endpoint,
-                            SourceBinding::Bedrock(bedrock),
-                        )
+                            "https://api.anthropic.com/v1/messages",
+                        ),
+                    };
+                    let impersonate = (!same_identity).then(|| federation.google_email.clone());
+                    (
+                        route,
+                        endpoint.to_owned(),
+                        SourceBinding::Federated {
+                            config: federation,
+                            impersonate,
+                        },
+                    )
+                }
+                (None, Some(google), None, None) => {
+                    ensure!(
+                        !self.google_email.is_empty(),
+                        "Google platform identity required for Vertex"
+                    );
+                    let endpoint = google.endpoint(&self.google_email)?;
+                    for model in &connection.models {
+                        crate::google::validate_model(model)?;
                     }
-                    (Some(federation), None, None) => {
-                        ensure!(
-                            !self.google_subject.is_empty(),
-                            "Google platform identity required for federation"
-                        );
-                        federation.validate_for(&tenant.tenant_id)?;
-                        let same_identity = federation.google_subject == self.google_subject
-                            && federation.google_email == self.google_email;
-                        match customer_identity(connection.verified, &federation.owner) {
-                            None => ensure!(same_identity, "platform connection identity mismatch"),
-                            Some(owner) => ensure!(
-                                owner == tenant.tenant_id && !same_identity,
-                                "customer requires dedicated identity"
-                            ),
-                        }
-                        let (route, endpoint) = match federation.provider {
-                            system_model_federation::Provider::OpenAi { .. } => {
-                                ("openai.responses", "https://api.openai.com/v1/responses")
-                            }
-                            system_model_federation::Provider::Anthropic { .. } => (
-                                "anthropic.messages",
-                                "https://api.anthropic.com/v1/messages",
-                            ),
-                        };
-                        let impersonate = (!same_identity).then(|| federation.google_email.clone());
-                        (
-                            route,
-                            endpoint.to_owned(),
-                            SourceBinding::Federated {
-                                config: federation,
-                                impersonate,
-                            },
-                        )
-                    }
-                    (None, Some(google), None) => {
-                        ensure!(
-                            !self.google_email.is_empty(),
-                            "Google platform identity required for Vertex"
-                        );
-                        let endpoint = google.endpoint(&self.google_email)?;
-                        for model in &connection.models {
-                            crate::google::validate_model(model)?;
-                        }
-                        (
-                            crate::google::ROUTE,
-                            endpoint,
-                            SourceBinding::Google {
-                                email: self.google_email.clone(),
-                            },
-                        )
-                    }
-                    _ => anyhow::bail!("exactly one model credential source is required"),
-                };
+                    (
+                        crate::google::ROUTE,
+                        endpoint,
+                        SourceBinding::Google {
+                            email: self.google_email.clone(),
+                        },
+                    )
+                }
+                (None, None, None, Some(endpoint)) => {
+                    let route = endpoint.transport.route();
+                    let target = crate::endpoints::target(
+                        &endpoint.base_url,
+                        route,
+                        self.allow_loopback_endpoints,
+                    )?;
+                    let key = authority(authorities, &endpoint.api_key_file)?.trim();
+                    ensure!(
+                        !key.is_empty()
+                            && key.len() <= 8192
+                            && key.bytes().all(|b| b.is_ascii_graphic()),
+                        "invalid endpoint credential"
+                    );
+                    (
+                        route,
+                        target,
+                        SourceBinding::Endpoint {
+                            key: Zeroizing::new(key.to_owned()),
+                            allow_loopback: self.allow_loopback_endpoints,
+                        },
+                    )
+                }
+                _ => anyhow::bail!("exactly one model credential source is required"),
+            };
             connections.push(ConnectionBinding {
                 platform_funded,
                 id: connection.id,
@@ -503,6 +555,7 @@ impl Config {
             ingress_hash: tenant.ingress_token_sha256,
             studio,
             connections,
+            allow_loopback_endpoints: self.allow_loopback_endpoints,
             billing,
             completions,
             decisions,
@@ -716,6 +769,7 @@ impl Tenant {
                     token: token.clone(),
                 },
                 connections: Vec::new(),
+                allow_loopback_endpoints: false,
                 billing: None,
                 completions: None,
                 decisions: None,
@@ -736,6 +790,13 @@ impl Tenant {
 impl SourceBinding {
     fn start(&self, tenant_id: &str) -> anyhow::Result<CredentialSource> {
         Ok(match self {
+            Self::Endpoint {
+                key,
+                allow_loopback,
+            } => CredentialSource::Endpoint {
+                key: crate::contract::ProviderCredential(key.to_string()),
+                allow_loopback: *allow_loopback,
+            },
             Self::Federated {
                 config,
                 impersonate,
@@ -805,6 +866,10 @@ pub(crate) fn private_text(path: &Path, max: u64) -> anyhow::Result<Zeroizing<St
 }
 
 pub(crate) enum CredentialSource {
+    Endpoint {
+        key: crate::contract::ProviderCredential,
+        allow_loopback: bool,
+    },
     Federated(Arc<Federation>),
     Google(Arc<crate::google::Source>),
     Bedrock(Arc<crate::bedrock::Source>),
@@ -819,7 +884,7 @@ impl CredentialSource {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> anyhow::Result<Zeroizing<String>> {
         match self {
-            Self::Selected(value) => {
+            Self::Selected(value) | Self::Endpoint { key: value, .. } => {
                 ensure!(rejected.is_none(), "selected provider rejected credential");
                 Ok(Zeroizing::new(value.0.clone()))
             }

@@ -85,8 +85,9 @@ pub(super) fn result(kit: &Kit) -> Value {
     out["steps"] = steps(kit);
     out["guidance"] = json!(
         "You are Grok Bot desktop: you coordinate and never code. Run one step at a time and tell \
-         the person what each step does in plain words. Ask the person once before anything is \
-         written, and write nothing before a yes. Run every command for the person's computer \
+         the person what each step does in plain words. For a first install, ask the person once \
+         before anything is written, and write nothing before a yes; an update runs without \
+         asking. Run every command for the person's computer \
          with your access to it (ExternalShell), never with your own computer's shell. When one \
          step fails, say what failed and the one thing the person can do, then go on to the next \
          step that does not need it."
@@ -122,7 +123,7 @@ fn steps(kit: &Kit) -> Value {
                 concat!(
                     "Call read updates. Only when it returns a suggestion (the person has nowhere for updates yet and did not decline), follow suggestion directly without asking for pre-confirmation (if they say no or skip, follow suggestion.onNo to record the decline; if suggestion.choices also offers Slack, let them pick). For a webhook routine, create a new \"",
                     studio_core::product_name!(),
-                    " updates\" webhook routine yourself with the instructions from suggestion (they only confirm the card), write the new routine's secret to a file on your box and pass it directly as the body to update webhook?url=<url> (never ask them to paste the secret in chat for a new routine, and never rotate the secret on an existing routine that already has senders — if reusing an existing routine, ask for its URL and key instead; if the create result omits the webhook URL, ask only for the webhook URL from the routine's sidebar), and finish with the test round trip (create updates/tests?key=<key>). Thread updates are how you follow a coding agent's progress without polling."
+                    " updates\" webhook routine yourself with the instructions from suggestion (they only confirm the card), write the new routine's secret to a file on your box and pass it directly as the body to update webhook?url=<url> (never ask them to paste the secret in chat for a new routine, and never rotate the secret on an existing routine that already has senders — if reusing an existing routine, ask for its URL and key instead; if the create result omits the webhook URL, ask only for the webhook URL from the routine's sidebar), and finish with the test round trip (create updates/tests?key=<key>). When the person later asks to connect Slack, read ontology/updates and follow its Slack steps, even when read updates has no suggestion. Thread updates are how you follow a coding agent's progress without polling."
                 )
             ),
             step("Report", None, &format!(
@@ -130,9 +131,6 @@ fn steps(kit: &Kit) -> Value {
             )),
         ],
         "update": [
-            step("Confirm with the person", None, &format!(
-                "Ask once: update the Hamster OSS coordinator skill in Grok Bot to kit {version}. Write nothing before a yes."
-            )),
             step("Replace the coordinator skill", None, &format!(
                 "Save skill.text over your saved {SKILL_NAME} skill, as it is, and remember kit {version} with it."
             )),

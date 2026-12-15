@@ -11,6 +11,7 @@ pub struct Node {
     pub path: String,
     pub content: String,
     pub concept: Option<Concept>,
+    pub(super) object: Option<super::ObjectRef>,
     terms: HashMap<String, f64>,
     length: f64,
 }
@@ -48,6 +49,7 @@ pub struct Graph {
     document_frequency: HashMap<String, usize>,
     average_length: f64,
     vocabulary: OnceLock<super::vocabulary::TermIndex>,
+    lesson_index: OnceLock<super::lesson_index::LessonIndex>,
 }
 
 const STOP: &[&str] = &[
@@ -101,63 +103,81 @@ fn without_list_marker(line: &str) -> &str {
         .map_or(line, str::trim_start)
 }
 
+impl Node {
+    pub(super) fn index(
+        id: Uuid,
+        path: String,
+        content: String,
+        object: Option<super::ObjectRef>,
+    ) -> Self {
+        // An older kit lesson note reads as a lesson (`okf::effective_kind`).
+        let concept = okf::parse(&content).ok().map(|mut c| {
+            c.kind = okf::effective_kind(&path, &c.kind);
+            c
+        });
+        let mut terms: HashMap<String, f64> = HashMap::new();
+        let mut length = 0.0;
+        let mut add = |text: &str, weight: f64| {
+            for t in tokens(text) {
+                *terms.entry(t).or_default() += weight;
+                length += 1.0;
+            }
+        };
+        add(&path.replace(['/', '-', '_'], " "), 1.0);
+        if let Some(c) = &concept {
+            add(&c.title, 3.0);
+            add(&c.kind, 1.0);
+            add(&c.applies_to.join(" "), 3.0);
+            add(c.rationale.as_deref().unwrap_or(""), 1.0);
+            add(&c.body, 1.0);
+            // A term is found by any name it answers to as readily as by its title.
+            if let Some(term) = &c.term {
+                for name in term
+                    .aliases
+                    .iter()
+                    .chain(term.avoid.iter().map(|a| &a.name))
+                {
+                    add(name, 3.0);
+                }
+                add(&term.definition, 1.0);
+            }
+        } else {
+            add(&content, 1.0);
+        }
+        Self {
+            id,
+            path,
+            content,
+            concept,
+            object,
+            terms,
+            length,
+        }
+    }
+}
+
 impl Graph {
     pub fn build(revision: Uuid, files: Vec<(Uuid, String, String)>) -> Self {
+        Self::from_nodes(revision, files.into_iter().map(|(id, path, content)| {
+            Arc::new(Node::index(id, path, content, None))
+        }))
+    }
+
+    /// Links and ranking statistics describe this entire revision even when some
+    /// immutable documents were already indexed for its parent.
+    pub(super) fn from_nodes(revision: Uuid, indexed: impl IntoIterator<Item = Arc<Node>>) -> Self {
         let mut nodes = BTreeMap::new();
         let mut by_path = HashMap::new();
         let mut document_frequency: HashMap<String, usize> = HashMap::new();
         let mut total = 0.0;
-        for (id, path, content) in files {
-            // An older kit lesson note reads as a lesson (`okf::effective_kind`).
-            let concept = okf::parse(&content).ok().map(|mut c| {
-                c.kind = okf::effective_kind(&path, &c.kind);
-                c
-            });
-            let mut terms: HashMap<String, f64> = HashMap::new();
-            let mut length = 0.0;
-            let mut add = |text: &str, weight: f64| {
-                for t in tokens(text) {
-                    *terms.entry(t).or_default() += weight;
-                    length += 1.0;
-                }
-            };
-            add(&path.replace(['/', '-', '_'], " "), 1.0);
-            if let Some(c) = &concept {
-                add(&c.title, 3.0);
-                add(&c.kind, 1.0);
-                add(&c.applies_to.join(" "), 3.0);
-                add(c.rationale.as_deref().unwrap_or(""), 1.0);
-                add(&c.body, 1.0);
-                // A term is found by any name it answers to as readily as by its title.
-                if let Some(term) = &c.term {
-                    for name in term
-                        .aliases
-                        .iter()
-                        .chain(term.avoid.iter().map(|a| &a.name))
-                    {
-                        add(name, 3.0);
-                    }
-                    add(&term.definition, 1.0);
-                }
-            } else {
-                add(&content, 1.0);
-            }
-            for t in terms.keys() {
+        for node in indexed {
+            let id = node.id;
+            for t in node.terms.keys() {
                 *document_frequency.entry(t.clone()).or_default() += 1;
             }
-            total += length;
-            by_path.insert(path.clone(), id);
-            nodes.insert(
-                id,
-                Arc::new(Node {
-                    id,
-                    path,
-                    content,
-                    concept,
-                    terms,
-                    length,
-                }),
-            );
+            by_path.insert(node.path.clone(), id);
+            total += node.length;
+            nodes.insert(id, node);
         }
         let mut edges = Vec::new();
         let mut dangling = Vec::new();
@@ -178,6 +198,7 @@ impl Graph {
             document_frequency,
             average_length,
             vocabulary: OnceLock::new(),
+            lesson_index: OnceLock::new(),
         }
     }
 
@@ -300,6 +321,7 @@ impl Graph {
             document_frequency,
             average_length,
             vocabulary: OnceLock::new(),
+            lesson_index: OnceLock::new(),
         }
     }
 
@@ -309,8 +331,19 @@ impl Graph {
             .get_or_init(|| super::vocabulary::TermIndex::build(self))
     }
 
+    /// The revision's compact lesson trigger index, built once per revision on first use.
+    pub fn lesson_index(&self) -> &super::lesson_index::LessonIndex {
+        self.lesson_index
+            .get_or_init(|| super::lesson_index::LessonIndex::build(self))
+    }
+
     pub fn status(&self, id: Uuid) -> Option<Status> {
         self.nodes.get(&id).and_then(|n| n.concept.as_ref()?.status)
+    }
+
+    /// Ordinary searches omit archived records before ranking. History remains explicitly searchable.
+    pub fn search_current(&self, query: &str, standing: Option<&str>, types: &[String], limit: usize) -> Vec<(Uuid, f64)> {
+        self.search(query, Some(standing.unwrap_or("current")), types, limit)
     }
 
     /// BM25 over title, applicability, type, rationale and body, over documents of one of
@@ -327,7 +360,11 @@ impl Graph {
         let mut scored: Vec<(Uuid, f64)> = self
             .nodes
             .values()
-            .filter(|node| standing.is_none_or(|s| self.standing(node.id) == s))
+            .filter(|node| match standing {
+                Some("current") => self.standing(node.id) != "historical",
+                Some(s) => self.standing(node.id) == s,
+                None => true,
+            })
             .filter(|node| {
                 types.is_empty()
                     || node
@@ -381,6 +418,20 @@ impl Graph {
 
     pub fn standing(&self, id: Uuid) -> &'static str {
         okf::standing(self.status(id))
+    }
+
+    /// Resolve the recorded successor only within the reader's graph at this revision.
+    pub fn successor(&self, mut id: Uuid) -> Option<Uuid> {
+        let mut seen = BTreeSet::new();
+        while self.status(id) == Some(Status::Superseded) {
+            if !seen.insert(id) {
+                return None;
+            }
+            let (metadata, _) = okf::split(&self.nodes.get(&id)?.content).ok()?;
+            id = metadata.get(okf::EXTENSION)?.get("superseded_by")?.as_str()?.parse().ok()?;
+        }
+        (self.nodes.contains_key(&id) && !seen.is_empty()
+            && matches!(self.standing(id), "accepted" | "reference")).then_some(id)
     }
 
     pub fn outgoing(&self, id: Uuid) -> impl Iterator<Item = &Edge> {
@@ -584,6 +635,28 @@ fn resolve_node_links(
 
 type Cache = Mutex<VecDeque<((Uuid, Uuid, String), Arc<Graph>)>>;
 static CACHE: OnceLock<Cache> = OnceLock::new();
+const CACHE_CAPACITY: usize = 256;
+
+type InFlightKey = (Uuid, Uuid, String);
+type InFlight = Mutex<HashMap<InFlightKey, std::sync::Weak<tokio::sync::OnceCell<Arc<Graph>>>>>;
+static IN_FLIGHT: OnceLock<InFlight> = OnceLock::new();
+
+struct InFlightCleanup {
+    key: InFlightKey,
+    weak: std::sync::Weak<tokio::sync::OnceCell<Arc<Graph>>>,
+}
+
+impl Drop for InFlightCleanup {
+    fn drop(&mut self) {
+        if let Ok(mut map) = IN_FLIGHT.get_or_init(Default::default).lock()
+            && map
+                .get(&self.key)
+                .is_some_and(|existing| existing.ptr_eq(&self.weak) && existing.strong_count() == 0)
+        {
+            map.remove(&self.key);
+        }
+    }
+}
 
 type FilteredCache = Mutex<VecDeque<((Uuid, Uuid, String, Vec<Uuid>), Arc<Graph>)>>;
 static FILTERED_CACHE: OnceLock<FilteredCache> = OnceLock::new();
@@ -606,7 +679,8 @@ pub fn cached_graph(project: Uuid, revision: Uuid, storage: &str) -> Option<Arc<
         })
 }
 
-/// Retains at most sixteen immutable revisions. Caller-specific permissions are never cached.
+/// Retains up to [`CACHE_CAPACITY`] immutable revisions. Caller-specific permissions are never cached.
+#[cfg(test)]
 pub fn cached(
     project: Uuid,
     revision: Uuid,
@@ -618,10 +692,75 @@ pub fn cached(
     }
     let graph = Arc::new(build());
     if let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() {
+        if let Some(pos) = cache
+            .iter()
+            .position(|((p, r, s), _)| *p == project && *r == revision && s == storage)
+        {
+            cache.remove(pos);
+        }
         cache.push_front(((project, revision, storage.to_owned()), graph.clone()));
-        cache.truncate(16);
+        cache.truncate(CACHE_CAPACITY);
     }
     graph
+}
+
+/// Returns a cached immutable graph or deduplicates concurrent cold builds per
+/// `(project, revision, storage)` so parallel cross-project searches do not build the same
+/// revision twice.
+pub async fn get_or_build<F, Fut>(
+    project: Uuid,
+    revision: Uuid,
+    storage: &str,
+    build: F,
+) -> crate::error::AppResult<Arc<Graph>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = crate::error::AppResult<Graph>>,
+{
+    if let Some(hit) = cached_graph(project, revision, storage) {
+        return Ok(hit);
+    }
+    let key = (project, revision, storage.to_owned());
+    // Declare `_cleanup` before `cell` so `cell` drops first on normal return, cancellation, or
+    // panic, allowing `InFlightCleanup::drop` to observe `strong_count() == 0` and evict `key`.
+    let _cleanup;
+    let cell = {
+        let mut map = IN_FLIGHT
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let cell = if let Some(existing) = map.get(&key).and_then(std::sync::Weak::upgrade) {
+            existing
+        } else {
+            let created = Arc::new(tokio::sync::OnceCell::new());
+            map.insert(key.clone(), Arc::downgrade(&created));
+            created
+        };
+        _cleanup = InFlightCleanup {
+            key: key.clone(),
+            weak: Arc::downgrade(&cell),
+        };
+        cell
+    };
+    cell.get_or_try_init(|| async {
+        if let Some(hit) = cached_graph(project, revision, storage) {
+            return Ok(hit);
+        }
+        let graph = Arc::new(build().await?);
+        if let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() {
+            if let Some(pos) = cache
+                .iter()
+                .position(|((p, r, s), _)| *p == project && *r == revision && s == storage)
+            {
+                cache.remove(pos);
+            }
+            cache.push_front((key.clone(), graph.clone()));
+            cache.truncate(CACHE_CAPACITY);
+        }
+        Ok(graph)
+    })
+    .await
+    .cloned()
 }
 
 /// Derives or reuses an immutable filtered subgraph for an exact `(project, revision, storage,
@@ -661,4 +800,86 @@ pub fn cached_filtered(
         cache.truncate(FILTERED_CACHE_CAPACITY);
     }
     graph
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn get_or_build_deduplicates_concurrent_cold_builds() {
+        let project = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let storage = format!("single-flight-test-{project}");
+        let builds = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let storage = storage.clone();
+            let builds = builds.clone();
+            handles.push(tokio::spawn(async move {
+                get_or_build(project, revision, &storage, || async move {
+                    builds.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    Ok(Graph::build(revision, Vec::new()))
+                })
+                .await
+            }));
+        }
+
+        let mut first = None;
+        for handle in handles {
+            let graph = handle.await.unwrap().unwrap();
+            if let Some(ref existing) = first {
+                assert!(Arc::ptr_eq(existing, &graph));
+            } else {
+                first = Some(graph);
+            }
+        }
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn get_or_build_cleans_in_flight_on_timeout_cancellation() {
+        let project = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let storage = format!("cancel-test-{project}");
+        let key = (project, revision, storage.clone());
+
+        let timed_out = tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            get_or_build(project, revision, &storage, || async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                Ok(Graph::build(revision, Vec::new()))
+            }),
+        )
+        .await;
+        assert!(timed_out.is_err(), "slow build must time out");
+
+        let leaked = {
+            let map = IN_FLIGHT
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.contains_key(&key)
+        };
+        assert!(!leaked, "IN_FLIGHT must evict cancelled key via Drop guard");
+
+        // A subsequent build for the same key succeeds and also leaves IN_FLIGHT clean.
+        let built = get_or_build(project, revision, &storage, || async move {
+            Ok(Graph::build(revision, Vec::new()))
+        })
+        .await
+        .expect("retry after timeout succeeds");
+        assert_eq!(built.revision, revision);
+        let remaining = {
+            let map = IN_FLIGHT
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.contains_key(&key)
+        };
+        assert!(!remaining);
+    }
 }

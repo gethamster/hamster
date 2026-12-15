@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { entryVisibility, exchangeMessages, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { activeHolds, entryVisibility, exchangeMessages, helpWaiting, openingMessage, remainingWork, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -337,6 +337,16 @@ test('a merged change says where Releases took it: live in an environment, or pu
   const merged = { kind: 'change', at: '2026-11-26T01:36:10Z', about: { kind: 'change', id: 'submission:f' }, data: { state: 'merged' } };
   assert.equal(line([merged, { ...merged, data: { state: 'published' } }]).status, 'Published');
   assert.equal(line([{ ...merged, data: { state: 'merged', release: { state: 'deployed', environment: 'production' } } }]).status, 'Live in production');
+  // A release check's result rides beside where the change shipped; a rerun replaces the result
+  // it reran, and a change no check reported on reads as before.
+  const failed = { state: 'checked', check: 'failed', step: 'native install: first start', deploymentTarget: 'standalone-linux-x86_64', runs: 1, rerun: false };
+  const published = { ...merged, data: { state: 'published' } };
+  assert.equal(line([merged, published, { ...merged, data: failed }]).status, 'Published · Checked: failed at “native install: first start”');
+  const rerun = { ...failed, check: 'passed', step: null, runs: 2, rerun: true };
+  assert.equal(line([merged, published, { ...merged, data: failed }, { ...merged, data: rerun }]).status, 'Published · Checked: passed, rerun');
+  assert.equal(line([{ ...merged, data: { state: 'merged', release: { state: 'published' }, checks: [rerun, { ...failed, check: 'held', deploymentTarget: 'kubernetes-hosted' }] } }]).status,
+    'Published · Checked: passed on standalone-linux-x86_64, rerun; held at “native install: first start” on kubernetes-hosted');
+  assert.equal(line([merged, { ...merged, data: failed }]).status, 'Checked: failed at “native install: first start”');
   assert.equal(line([{ kind: 'folded', entries: [merged, { ...merged, data: { state: 'deployed', environment: '' } }] }]).status, 'Live');
 });
 
@@ -410,5 +420,222 @@ test('primary proposal and decision entries keep dedicated web rendering with no
     ['knowledge', 'Max accepted the decision', 'Retry twice', null],
     ['conversation', 'Max rejected the proposal “Retry thrice”', null, 'Too noisy.'],
     ['conversation', 'Max retired the proposal “Old policy”', null, 'Superseded.'],
+  ]);
+});
+
+// Andrew adds help to Max's thread; Max's local session declines one entry with a line and the
+// other still waits. A thread nobody helped shows no help at all.
+test('help entries carry their state and the thread counts what still waits', () => {
+  const thread = { viewerId: 'max', conversation: [
+    { entryId: 'h1', kind: 'comment', at: '2026-12-07T08:01:00Z', body: 'Native installs fail with the new key type.', by: { memberId: 'andrew', name: 'Andrew' }, to: [], about: null, data: { kind: 'help' },
+      help: { state: 'declined', note: 'Fixed on main already', by: "Max's local session", at: '2026-12-07T08:05:00Z' },
+      pickedUp: [{ entryId: 'p1', agent: 'local-session', as: "Max's local session", at: '2026-12-07T08:05:00Z', outcome: 'declined', note: 'Fixed on main already' }] },
+    { entryId: 'h2', kind: 'comment', at: '2026-12-07T08:10:00Z', body: 'Linux builds need the tunnel setting.', by: { memberId: 'andrew', name: 'Andrew' }, to: [], about: null, data: { kind: 'help' }, help: { state: 'waiting' }, pickedUp: [] },
+    { entryId: 'c', kind: 'comment', at: '2026-12-07T08:11:00Z', body: 'Thanks.', by: { memberId: 'max', name: 'Max' }, to: [], about: null, data: {}, pickedUp: [] },
+  ] };
+  const [declined, waiting, plain] = exchangeMessages(thread);
+  assert.equal(declined.help.state, 'declined');
+  assert.equal(declined.pickedUp[0].note, 'Fixed on main already');
+  assert.deepEqual(waiting.help, { state: 'waiting' });
+  assert.equal('help' in plain, false);
+  assert.equal(helpWaiting(thread), 1);
+  assert.equal(helpWaiting({ conversation: [thread.conversation[2]] }), 0);
+  assert.equal(helpWaiting(null), 0);
+});
+
+// Bob holds general release and a standalone rollout from Max's thread; the thread read lists
+// the holds in force, and their lines sit on the timeline. A thread holding nothing shows none.
+test('a thread shows the holds in force that its read lists', () => {
+  const at = '2026-12-07T08:00:00Z';
+  const thread = {
+    holds: [
+      { hold_id: 'h1', holds: 'general-release', state: 'in_force', expires_at: '2026-12-07T18:00:00Z', holder: { member_id: 'bob', name: 'Bob' } },
+      { hold_id: 'h2', holds: 'build 1a2b3c4d', state: 'lifted', expires_at: '2026-12-07T12:00:00Z', holder: { member_id: 'bob', name: 'Bob' } },
+    ],
+    conversation: ['placed', 'renewed', 'lifted'].map((action, n) => ({ entryId: `e${n}`, kind: 'hold', visibility: 'primary', at, by: { memberId: 'bob', name: 'Bob' }, summary: 's', data: { holdId: 'h1', action } })),
+  };
+  assert.deepEqual(activeHolds(thread), [{ holdId: 'h1', holds: 'general-release', expiresAt: '2026-12-07T18:00:00Z', by: 'Bob' }]);
+  assert.deepEqual(activeHolds({ conversation: thread.conversation }), []);
+  assert.deepEqual(activeHolds(null), []);
+  assert.equal(timelineEvents(thread).filter(e => e.entry === 'hold').length, 3);
+});
+
+test("a thread's list of remaining work shows who claimed what, and a claim names its item", () => {
+  const thread = {
+    viewerId: 'ana',
+    moreComing: { line: '- Rotate the old keys\n- Remove the fallback', items: [
+      { item: 1, text: 'Rotate the old keys', claimedBy: { memberId: 'bob', name: 'Bob' }, change: { id: 'submission:1', title: 'Rotate keys', state: 'pending' } },
+      { item: 2, text: 'Remove the fallback', claimedBy: null, change: null },
+    ] },
+    conversation: [
+      { entryId: 'c1', kind: 'comment', at: '2026-12-07T09:00:00Z', by: { memberId: 'bob', name: 'Bob' }, body: "I'll rotate the old keys this week.", data: { kind: 'claim', item: { n: 1, text: 'Rotate the old keys' }, mediaIds: [] } },
+      { entryId: 'c2', kind: 'comment', at: '2026-12-07T09:05:00Z', by: { memberId: 'ana', name: 'Ana' }, body: 'Thanks.', data: { mediaIds: [] } },
+    ],
+  };
+  assert.deepEqual(remainingWork(thread), [
+    { item: 1, text: 'Rotate the old keys', claimedBy: 'Bob', change: { id: 'submission:1', title: 'Rotate keys', state: 'pending' } },
+    { item: 2, text: 'Remove the fallback', claimedBy: null, change: null },
+  ]);
+  const [claim, plain] = exchangeMessages(thread);
+  assert.equal(claim.claim, 'Rotate the old keys');
+  assert.equal(claim.text, "I'll rotate the old keys this week.");
+  assert.equal(plain.claim, undefined);
+  // A claim whose member has no name is still a claim, not an open item.
+  assert.equal(remainingWork({ moreComing: { items: [{ item: 1, text: 'Remove the fallback', claimedBy: { memberId: 'cho', name: null } }] } })[0].claimedBy, 'Someone');
+  // A thread without a list, or with a plain line, shows nothing.
+  assert.deepEqual(remainingWork({ conversation: [] }), []);
+  assert.deepEqual(remainingWork({ moreComing: undefined }), []);
+  assert.deepEqual(remainingWork(null), []);
+});
+
+test('a change raised for an item of the remaining work names it beside its status', () => {
+  const change = { id: 'submission:f', state: 'pending', requestedBy: 'Bob', raisedAt: '2026-12-08T01:35:00Z', updatedAt: '2026-12-08T01:35:00Z', headSha: 'a', branch: 'rotate' };
+  const thread = (conversation, state = {}) => ({ id: 't', projectId: 'p', title: 'T', teamWork: { sourceChanges: [{ ...change, ...state }] }, conversation });
+  const line = (...args) => timelineEvents(thread(...args)).find(event => event.kind === 'change');
+  const raised = { kind: 'change', at: '2026-12-08T01:35:00Z', about: { kind: 'change', id: 'submission:f' }, data: { state: 'raised', item: { n: 2, text: 'Rotate the old keys' } } };
+  assert.equal(line([raised]).status, 'Awaiting review · For “Rotate the old keys”');
+  // Folded into the change's merged line, the item still shows.
+  const merged = { approvedBy: 'Max', approvedAt: '2026-12-08T02:00:00Z', state: 'merged' };
+  assert.equal(line([{ ...raised, data: { state: 'merged', item: raised.data.item, release: { state: 'published' } } }], merged).status, 'Published · For “Rotate the old keys”');
+  // A change raised for no item reads exactly as before.
+  assert.equal(line([{ ...raised, data: { state: 'raised' } }]).status, 'Awaiting review');
+  assert.equal(line([{ ...raised, data: { state: 'merged' } }], merged).status, null);
+});
+
+test('GitHub PR change entries render when sourceChanges is empty, and enrich timestamp-less sourceChanges without duplicates', () => {
+  const prId = 'github:acme/app#170';
+  const raisedAt = '2026-12-10T09:10:00Z';
+  const mergedAt = '2026-12-10T09:42:00Z';
+
+  // 1. Merged GitHub PR with sourceChanges: [], by: null, data.raisedAt, data.description, data.headSha
+  const mergedOnly = {
+    id: 't-gh-1', projectId: 'proj-acme', title: 'OAuth rollout', members, records: { artifacts: [] },
+    teamWork: { sourceChanges: [] },
+    conversation: [{
+      entryId: 'e1', kind: 'change', at: mergedAt, by: null,
+      about: { kind: 'change', id: prId, title: 'Add OAuth device sign-in' },
+      data: { state: 'merged', title: 'Add OAuth device sign-in', raisedAt, description: 'Supports OAuth device flow.', headSha: 'a1b2c3d4e5f67890' },
+    }],
+  };
+  const [mergedLine] = timelineEvents(mergedOnly).filter(e => e.kind === 'change');
+  assert.equal(mergedLine.text, 'Merged');
+  assert.equal(mergedLine.state, 'merged');
+  assert.equal(mergedLine.at, mergedAt);
+  assert.equal(mergedLine.since, raisedAt);
+  assert.equal(mergedLine.change, 'Add OAuth device sign-in');
+  assert.equal(mergedLine.description, 'Supports OAuth device flow.');
+  assert.deepEqual(mergedLine.heads, ['a1b2c3d4e5f67890']);
+  assert.equal(mergedLine.href, '#releases?project=proj-acme&change=github%3Aacme%2Fapp%23170');
+
+  // 2. Open/raised GitHub PR with sourceChanges: [], by: { name }, data.state: 'raised'
+  const openOnly = {
+    id: 't-gh-2', projectId: 'proj-acme', title: 'OAuth rollout', members, records: { artifacts: [] },
+    teamWork: { sourceChanges: [] },
+    conversation: [{
+      entryId: 'e2', kind: 'change', at: '2026-12-10T10:35:00Z', by: { memberId: 'sam', name: 'Sam Chen' },
+      about: { kind: 'change', id: 'github:acme/app#177', title: 'Refresh session cookies' },
+      data: { state: 'raised', title: 'Refresh session cookies' },
+    }],
+  };
+  const [openLine] = timelineEvents(openOnly).filter(e => e.kind === 'change');
+  assert.equal(openLine.text, 'Sam Chen');
+  assert.equal(openLine.state, 'pending');
+  assert.equal(openLine.status, 'Awaiting review');
+  assert.equal(openLine.change, 'Refresh session cookies');
+
+  // 3. GitHub PR present in BOTH timestamp-less sourceChanges AND conversation -> single enriched line using change.title
+  const both = {
+    ...mergedOnly,
+    teamWork: {
+      sourceChanges: [{
+        id: prId, provider: 'github', repository: 'acme/app', state: 'merged',
+        title: 'Add OAuth device sign-in (PR title)', branch: 'alex/oauth-device',
+      }],
+    },
+  };
+  const bothLines = timelineEvents(both).filter(e => e.kind === 'change');
+  assert.equal(bothLines.length, 1);
+  assert.equal(bothLines[0].text, 'Merged');
+  assert.equal(bothLines[0].at, mergedAt);
+  assert.equal(bothLines[0].since, raisedAt);
+  assert.equal(bothLines[0].change, 'Add OAuth device sign-in (PR title)');
+  assert.equal(bothLines[0].description, 'Supports OAuth device flow.');
+
+  // Unavailable sourceChange enriches state and title from conversation.
+  const unavailable = {
+    ...mergedOnly,
+    teamWork: {
+      sourceChanges: [{ id: prId, provider: 'github', repository: 'acme/app', state: 'unavailable' }],
+    },
+  };
+  const [unavailLine] = timelineEvents(unavailable).filter(e => e.kind === 'change');
+  assert.equal(unavailLine.state, 'merged');
+  assert.equal(unavailLine.change, 'Add OAuth device sign-in');
+});
+
+test('GitHub PR lifecycle entries collapse to one line with raisedBy, since, release, checks, folded entries, results, items, closed and draft states', () => {
+  const prId = 'github:acme/app#170';
+  const note = (title, body) => `---\ntype: result\ntitle: ${title}\n---\n${body}\n`;
+
+  // 4. Multiple entries (raised + updated + merged + deployed + checked) + 6. attachResults + 7. raisedFor
+  const lifecycle = {
+    id: 't-gh-life', projectId: 'proj-acme', title: 'OAuth rollout', members,
+    teamWork: { sourceChanges: [] },
+    records: {
+      artifacts: [
+        { id: 'r-sha', fileId: 'r-sha', title: 'Smoke test', path: 'notes/results/smoke.md', content: note('Smoke test', 'Verified on a1b2c3d.'), publishedAt: '2026-12-10T09:30:00Z', publishedBy: 'Alex Rivera' },
+        { id: 'r-id', fileId: 'r-id', title: 'ID check', path: 'notes/results/id.md', content: note('ID check', `Checked ${prId}.`), publishedAt: '2026-12-10T09:35:00Z', publishedBy: 'Sam Chen' },
+      ],
+    },
+    conversation: [
+      { entryId: 'c1', kind: 'change', at: '2026-12-10T09:10:00Z', by: { memberId: 'alex', name: 'Alex Rivera' }, about: { kind: 'change', id: prId, title: 'Add OAuth device sign-in' }, data: { state: 'raised', headSha: 'a1b2c3d4e5f67890', item: { n: 1, text: 'Device flow sign-in' } } },
+      { entryId: 'c2', kind: 'change', at: '2026-12-10T09:20:00Z', by: { memberId: 'alex', name: 'Alex Rivera' }, about: { kind: 'change', id: prId }, data: { state: 'updated', headSha: 'def5678901234567' } },
+      { entryId: 'c3', kind: 'change', at: '2026-12-10T09:42:00Z', by: { memberId: 'sam', name: 'Sam Chen' }, about: { kind: 'change', id: prId }, data: { state: 'merged', mergeSha: '9998887776665554' } },
+      { entryId: 'c4', kind: 'change', at: '2026-12-10T09:50:00Z', by: null, about: { kind: 'change', id: prId }, data: { state: 'deployed', environment: 'production' } },
+      { entryId: 'c5', kind: 'change', at: '2026-12-10T09:55:00Z', by: null, about: { kind: 'change', id: prId }, data: { state: 'checked', check: 'passed', deploymentTarget: 'kubernetes-hosted' } },
+    ],
+  };
+  const events = timelineEvents(lifecycle);
+  const lines = events.filter(e => e.kind === 'change');
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].text, 'Sam Chen merged');
+  assert.equal(lines[0].at, '2026-12-10T09:42:00Z');
+  assert.equal(lines[0].since, '2026-12-10T09:10:00Z');
+  assert.equal(lines[0].raisedBy, 'Alex Rivera');
+  assert.equal(lines[0].status, 'Live in production · Checked: passed · For “Device flow sign-in”');
+  assert.deepEqual(lines[0].results.map(r => r.title), ['Smoke test', 'ID check']);
+  assert.equal(events.some(e => e.result), false, 'attached result notes do not render standalone');
+
+  // 5. kind: 'change' nested inside entry.kind === 'folded' -> still synthesized
+  const foldedThread = {
+    id: 't-gh-fold', projectId: 'proj-acme', title: 'Folded PR', members, records: { artifacts: [] },
+    teamWork: { sourceChanges: [] },
+    conversation: [{
+      kind: 'folded',
+      entries: [
+        { entryId: 'f1', kind: 'change', at: '2026-12-10T11:00:00Z', by: { memberId: 'alex', name: 'Alex Rivera' }, about: { kind: 'change', id: 'github:acme/app#180', title: 'Folded PR title' }, data: { state: 'raised' } },
+      ],
+    }],
+  };
+  const [foldedLine] = timelineEvents(foldedThread).filter(e => e.kind === 'change');
+  assert.equal(foldedLine.text, 'Alex Rivera');
+  assert.equal(foldedLine.change, 'Folded PR title');
+  assert.equal(foldedLine.status, 'Awaiting review');
+
+  // 8. Closed unmerged GitHub PR (with and without actor) and draft PR
+  const closedAndDraft = {
+    id: 't-gh-closed', projectId: 'proj-acme', title: 'Closed & Draft', members, records: { artifacts: [] },
+    teamWork: { sourceChanges: [] },
+    conversation: [
+      { entryId: 'cl1', kind: 'change', at: '2026-12-10T12:00:00Z', by: null, about: { kind: 'change', id: 'github:acme/app#174', title: 'Retry on 429' }, data: { state: 'closed' } },
+      { entryId: 'cl2', kind: 'change', at: '2026-12-10T12:05:00Z', by: { memberId: 'sam', name: 'Sam Chen' }, about: { kind: 'change', id: 'github:acme/app#175', title: 'Drop old cache' }, data: { state: 'closed' } },
+      { entryId: 'dr1', kind: 'change', at: '2026-12-10T12:10:00Z', by: { memberId: 'alex', name: 'Alex Rivera' }, about: { kind: 'change', id: 'github:acme/app#179', title: 'WIP token rotation' }, data: { state: 'draft' } },
+    ],
+  };
+  const cdLines = timelineEvents(closedAndDraft).filter(e => e.kind === 'change');
+  assert.deepEqual(cdLines.map(l => [l.state, l.text, l.status, l.change]), [
+    ['closed', 'Closed', null, 'Retry on 429'],
+    ['closed', 'Sam Chen closed', null, 'Drop old cache'],
+    ['draft', 'Alex Rivera', 'Draft', 'WIP token rotation'],
   ]);
 });

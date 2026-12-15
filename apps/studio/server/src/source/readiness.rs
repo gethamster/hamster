@@ -1,5 +1,6 @@
 //! Source setup and coding subscription status for System MCP.
 use crate::error::{AppError, AppResult};
+use crate::system_mcp::links::{ProjectSettingsPage, SettingsPage};
 use serde_json::{Value, json};
 use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
@@ -7,13 +8,18 @@ use uuid::Uuid;
 /// `{origin}/#settings/projects/<id>/source`: where a person connects GitHub and chooses the
 /// project's repositories and base branches.
 pub(crate) fn settings_url(origin: &str, project: Uuid) -> String {
-    format!("{origin}/#settings/projects/{project}/source")
+    ProjectSettingsPage::Source.url(origin, project)
 }
 
 /// `{origin}/git/<owner>/<name>.git`: where a member clones and pushes an Our Git repository.
 /// Studio serves `/git/` itself on every install, so the instance origin is the Git host.
 pub(crate) fn clone_url(origin: &str, full_name: &str) -> String {
     format!("{}/git/{full_name}.git", origin.trim_end_matches('/'))
+}
+
+/// `{web}/{full_name}.git`: where a member clones and pushes an external-host repository.
+pub(crate) fn external_clone_url(web: &str, full_name: &str) -> String {
+    format!("{}/{full_name}.git", web.trim_end_matches('/'))
 }
 
 /// Source status is independent of delivery admission. A thread can start before its
@@ -53,7 +59,7 @@ pub(crate) async fn delivery(
             // `repositoryId` is what raising a pushed branch on a thread names.
             "repositories": our_git
                 .into_iter()
-                .map(|(name, branch, _, id)| json!({"cloneUrl": clone_url(origin, &name), "fullName": name, "baseBranch": branch, "repositoryId": id}))
+                .map(|(name, branch, _, id)| json!({"provider": "our_git", "cloneUrl": clone_url(origin, &name), "fullName": name, "baseBranch": branch, "repositoryId": id}))
                 .collect::<Vec<_>>(),
             "missing": [],
             "sourceMissing": missing,
@@ -73,8 +79,8 @@ pub(crate) async fn delivery(
             .fetch_one(pool)
             .await?;
     // A repository counts only while the installation it came from is still connected.
-    let linked: Vec<(String, String)> = sqlx::query_as(
-        "SELECT r.full_name,COALESCE(r.base_branch,r.default_branch) FROM project_repositories r
+    let linked: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT r.full_name,COALESCE(r.base_branch,r.default_branch),r.repository_id FROM project_repositories r
          JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id
          WHERE r.project_id=$1 AND r.org_id=$2 ORDER BY r.full_name",
     )
@@ -82,6 +88,11 @@ pub(crate) async fn delivery(
     .bind(org)
     .fetch_all(pool)
     .await?;
+    let web = app
+        .as_ref()
+        .ok()
+        .map(|app| app.web())
+        .unwrap_or(crate::github::app::DEFAULT_WEB);
     let mut missing = missing_steps(connected, !linked.is_empty());
     if let Some(problem) = unusable {
         missing.insert(0, problem);
@@ -103,11 +114,40 @@ pub(crate) async fn delivery(
             "operator"
         },
         "githubUnavailable": unavailable,
-        "repositories": repositories(linked),
+        "repositories": repositories(web, linked),
         "missing": [],
         "sourceMissing": missing,
         "studioUrl": studio_url,
     }))
+}
+
+/// Where the project already keeps code to work on, from the database alone: Built-in Git when a
+/// Built-in Git repository is selected, else GitHub when it has GitHub repositories whose
+/// installation is still connected, else none. [`delivery`] reads the same rows; this skips the
+/// GitHub App lookup, which asks sandbox access over the network, so Web Chief's early GitHub
+/// card (`github::source_hint`) answers at once.
+pub(crate) async fn source_kind(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Option<super::Provider>> {
+    let (our_git, github): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected),
+                EXISTS(SELECT 1 FROM project_repositories r
+                 JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id
+                 WHERE r.project_id=$1 AND r.org_id=$2)",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_one(pool)
+    .await?;
+    Ok(if our_git {
+        Some(super::Provider::OurGit)
+    } else if github {
+        Some(super::Provider::Github)
+    } else {
+        None
+    })
 }
 
 /// Report the member's coding subscription for the coding session stage.
@@ -121,15 +161,18 @@ pub(crate) async fn with_subscription(
     if let Err(error) = crate::providers::import_legacy(pool, actor).await {
         tracing::debug!(%error, "legacy coding subscription not imported");
     }
-    let legacy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind IN ('claude','codex') AND state<>'revoked')")
+    let mut providers: Vec<String> = sqlx::query_scalar("SELECT DISTINCT legacy_kind FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind IN ('claude','codex') AND state<>'revoked'")
         .bind(actor)
-        .fetch_one(pool)
+        .fetch_all(pool)
         .await?;
-    let subscribed = legacy
-        || crate::providers::coding_subscriptions(pool, &[(org, actor)])
-            .await?
-            .contains(&(org, actor));
-    readiness["codingSubscription"] = json!(subscribed);
+    for provider in crate::providers::coding_subscription_providers(pool, org, actor).await? {
+        if !providers.contains(&provider) {
+            providers.push(provider);
+        }
+    }
+    readiness["codingSubscription"] = json!(!providers.is_empty());
+    // Which ones, so a card asked about one provider doesn't call another one connected.
+    readiness["codingSubscriptions"] = json!(providers);
     // Why a missing subscription can be fine: this installation offers the hosted model.
     readiness["hostedCoding"] = json!(crate::provider_models::hosted_coding());
     Ok(())
@@ -244,9 +287,15 @@ pub(crate) async fn github_waiting_authorizations(
 /// relative link opens nothing from the person's chat.
 fn subscription_fallback(origin: &str) -> String {
     if origin.is_empty() {
-        format!("{SUBSCRIPTION_FALLBACK} in {PRODUCT_NAME} Settings → Providers.")
+        format!(
+            "{SUBSCRIPTION_FALLBACK} in {PRODUCT_NAME} {}.",
+            SettingsPage::PersonalInference.label()
+        )
     } else {
-        format!("{SUBSCRIPTION_FALLBACK} at {origin}/#settings/providers.")
+        format!(
+            "{SUBSCRIPTION_FALLBACK} at {}.",
+            SettingsPage::PersonalInference.url(origin)
+        )
     }
 }
 const SUBSCRIPTION_FALLBACK: &str = "Only if the sign-in cannot start in this chat, send the person the Settings link instead: they choose their coding subscription and sign in there, then reply";
@@ -271,9 +320,17 @@ const OUR_GIT_UNAVAILABLE: &str = concat!(
     "."
 );
 
-fn repositories(rows: Vec<(String, String)>) -> Vec<Value> {
+fn repositories(web: &str, rows: Vec<(String, String, i64)>) -> Vec<Value> {
     rows.into_iter()
-        .map(|(full_name, base_branch)| json!({"fullName": full_name, "baseBranch": base_branch}))
+        .map(|(full_name, base_branch, id)| {
+            json!({
+                "fullName": full_name,
+                "baseBranch": base_branch,
+                "provider": "github",
+                "repositoryId": id.to_string(),
+                "cloneUrl": external_clone_url(web, &full_name),
+            })
+        })
         .collect()
 }
 
@@ -396,7 +453,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "actor": "member", "action": "link_own_github_identity",
                 "tool": "update", "path": "github/account", "toolAvailable": true,
                 "browserAction": "redirectUrl",
-                "page": "#settings/github", "readAfter": "source",
+                "page": SettingsPage::PersonalSource.hash(), "readAfter": "source",
             }),
             format!(
                 "{OWN_GITHUB_LINK} {OWN_GITHUB_LINK_STEPS}{}",
@@ -582,14 +639,15 @@ const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share th
 /// organization admin.
 #[cfg(test)]
 pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
-    for_manager(readiness, admin, admin);
+    for_manager(readiness, admin, admin, false);
 }
 
 /// Adds `canConfigure` and `nextStep`, what to tell the member. `manages`: the member holds
 /// Merge Git on the project, so they choose and create its repositories themselves.
 /// `admin`: they also administer the organization (connect GitHub, export). Anyone else
-/// asks an admin.
-pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
+/// asks an admin. `card`: the host draws cards, so a sign-in is shown with `show_source`,
+/// whose Connect button starts it.
+pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool, card: bool) {
     readiness["canConfigure"] = json!(manages);
     if readiness["provider"] == "github" {
         if readiness["githubUnavailable"] == true {
@@ -604,7 +662,7 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
             readiness["githubNextStep"] = json!({
                 "actor": if readiness["githubAppManagement"] == "operator" { "operator" } else { "installation_admin" },
                 "action": if readiness["githubAppManagement"] == "operator" { "configure_github_app" } else { "check_own_app_support_in_browser" },
-                "page": if readiness["githubAppManagement"] == "operator" { Value::Null } else { json!("#settings/integrations") },
+                "page": if readiness["githubAppManagement"] == "operator" { Value::Null } else { json!(SettingsPage::InstanceSource.hash()) },
                 "toolAvailable": false,
                 "readAfter": "source",
             });
@@ -631,7 +689,7 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
     // in the other unfinished states, a request that has to wait is saved, and the team and a
     // first task come next.
     if ready && readiness["mustConnectGitHub"] == true {
-        let link = github_pending_step(readiness, admin, "member_not_authorized").instruction;
+        let link = github_advice(readiness, admin, card, |recovery| recovery.instruction);
         readiness["nextStep"] = json!(format!("{NOT_LINKED} {link} {SAVE_WAITING} {team}"));
         return;
     }
@@ -674,12 +732,18 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
             next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, decisions and repository-free work can continue while setup waits. An empty project reporting provider github is not a request to connect GitHub. Only if the person asks to connect GitHub, ");
         } else {
             next.push_str(concat!(" During initial onboarding, handle only connecting code in this turn and wait for the person's answer before offering local coding agents or other setup steps. Recommend connecting code because it lets ", studio_core::product_name!(), " inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required ", studio_core::product_name!(), " authorization. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. If the person already named another Git host (such as GitLab, Bitbucket, or Gitea), do not start GitHub authorization: read ontology/source and the available source settings before describing support."));
-            if can_start_github_now {
+            if can_start_github_now && card {
+                next.push_str(" Otherwise, because GitHub is this instance's configured code connection, do not ask the person to confirm before starting GitHub authorization: ");
+                next.push_str(&card_sign_in("github"));
+                next.push_str(
+                    " Let them know they can say skip to leave code unconnected for now.",
+                );
+            } else if can_start_github_now {
                 next.push_str(" Otherwise, because GitHub is this instance's configured code connection, do not ask the person to confirm before starting GitHub authorization: call update github/installations right away and present the install link and device code (or connect link) directly in this turn, while letting them know they can say skip to leave code unconnected for now.");
             }
             next.push_str(" These connections make the shared workspace more useful, but knowledge, decisions and repository-free work can continue while setup waits. ");
         }
-        next.push_str(&source_next(readiness, admin, manages, url, hosted));
+        next.push_str(&source_next(readiness, admin, manages, url, hosted, card));
     }
     if optional_mention {
         next.push(' ');
@@ -688,8 +752,14 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
     if subscription_missing {
         let origin = url.split_once("/#").map(|(o, _)| o).unwrap_or_default();
         next.push(' ');
-        next.push_str(SUBSCRIPTION_IN_CHAT);
-        next.push_str(SUBSCRIPTION_WHEN_NEEDED);
+        if card {
+            next.push_str(SUBSCRIPTION_CHOICE);
+            next.push(' ');
+            next.push_str("Call show_source with service set to that provider: its Connect button starts the sign-in. If no card shows, give the person show_source's studioUrl.");
+        } else {
+            next.push_str(SUBSCRIPTION_IN_CHAT);
+            next.push_str(SUBSCRIPTION_WHEN_NEEDED);
+        }
         next.push(' ');
         next.push_str(&subscription_fallback(origin));
     }
@@ -698,6 +768,43 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
 
 /// The coding subscription connects beside the code, in parallel, not after it.
 const SUBSCRIPTION_WHEN_NEEDED: &str = " Connect the coding subscription in the same step as the code, not after it. Start the subscription sign-in now and tell the person once that they can finish both browser sign-ins while each one waits. Reuse an existing connection.";
+
+/// The `read source` argument a host that draws cards gets from the server, never from the
+/// path: its route takes no such query.
+pub(crate) const SIGN_IN_BY_CARD: &str = "signInByCard";
+/// The subscription step on a card host: which provider, without starting its sign-in.
+const SUBSCRIPTION_CHOICE: &str = "To run a coding session, the person connects their own coding subscription: reuse the provider they already named, or ask which one they use (claude, codex or cursor). Never infer their coding subscription from this chat app or recommend one without being asked.";
+
+/// A card host's sign-in step for `service`, in place of the `update` call that starts it.
+pub(crate) fn card_sign_in(service: &str) -> String {
+    format!(
+        "Call show_source with service {service}: its Connect button starts the sign-in. If no card shows, give the person show_source's studioUrl."
+    )
+}
+
+/// The card host's step for a GitHub recovery whose next step is a sign-in, or none.
+fn card_github(step: &Value) -> Option<String> {
+    let service = match step["path"].as_str()? {
+        "github/installations" => "github",
+        "github/account" => "github-account",
+        _ => return None,
+    };
+    (step["tool"] == "update").then(|| card_sign_in(service))
+}
+
+/// What to tell the member about GitHub, in the words `plain` picks; on a card host a sign-in
+/// goes through the card.
+fn github_advice(
+    readiness: &Value,
+    admin: bool,
+    card: bool,
+    plain: fn(GitHubRecovery) -> String,
+) -> String {
+    let recovery = github_pending_step(readiness, admin, "member_not_authorized");
+    card.then(|| card_github(&recovery.step))
+        .flatten()
+        .unwrap_or_else(|| plain(recovery))
+}
 
 /// GitHub is one way to connect code, not a requirement. A missing Our Git repository
 /// blocks delivery that needs one. Notify an admin, or a member who can merge Git, to
@@ -719,7 +826,14 @@ fn without_github(url: &str, admin: bool, manages: bool) -> String {
     )
 }
 
-fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted: bool) -> String {
+fn source_next(
+    readiness: &Value,
+    admin: bool,
+    manages: bool,
+    url: &str,
+    hosted: bool,
+    card: bool,
+) -> String {
     // Without the hosted model the subscription is the other setup step to continue with.
     let carry_on = if hosted {
         "Knowledge, decisions and repository-free work can continue."
@@ -729,7 +843,7 @@ fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted:
     if readiness["githubUnavailable"] == true {
         format!(
             "{} {carry_on}",
-            github_pending_step(readiness, admin, "member_not_authorized").advice
+            github_advice(readiness, admin, card, |recovery| recovery.advice)
         )
     } else if readiness["appConfigured"] == false && readiness["githubAppMissing"] == false {
         format!(
@@ -743,7 +857,7 @@ fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted:
             concat!(
                 "An installation administrator must sign in to ",
                 studio_core::product_name!(),
-                " and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
+                " and check Settings > Instance > Source > GitHub. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
             )
         };
         // Where Studio can create a repository, the guidance before this step already says so.
@@ -757,13 +871,15 @@ fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted:
     } else if readiness["provider"] == "our_git" {
         format!("an admin of this instance can reconnect Our Git in {PRODUCT_NAME} at {url}.")
     } else if manages {
-        let mut how = vec![github_pending_step(readiness, admin, "member_not_authorized").advice];
+        let mut how = vec![github_advice(readiness, admin, card, |recovery| {
+            recovery.advice
+        })];
         if readiness["repositories"]
             .as_array()
             .is_none_or(Vec::is_empty)
         {
             how.push(
-                concat!("choose the repositories here: read source/repositories. If the person named repositories, save only the named ones that available lists, each on its default branch unless they named a branch, with update source/repositories. If a named repository is not in available, never save another repository in its place: in one message, tell them it is not shared with ", studio_core::product_name!(), " and give the one step that the refusal names; follow its authorization step, and read source/repositories again once GitHub connects. If the person wants a new repository or has no code yet, save nothing: give them the createUrl from newRepository for their account (ask which account only when there are two or more), say that they create the repository there and reply when it exists; then read source/repositories again and save only that new repository, on its default branch (", studio_core::product_name!(), " adds a first commit to an empty repository). If it is not in available and repositoriesComplete is true, give its shareWithAppUrl so they add the repository to the GitHub App, then read again. Only if it is still not in available, follow newRepositoryRefresh: it starts a new GitHub authorization, so send its code with its link (otherwise its connect link), say the earlier approval does not cover the new repository, and wait with read source?wait=github; then read source/repositories again. If they named none and did not ask for a new repository, save nothing yet: in one message, ask once whether the project uses an existing repository or a new one. List what available has by fullName (when more than 10, the count and the accounts instead) and give the createUrl from newRepository for the new one. Then save only the repositories they name, each on its default branch, with update source/repositories, or follow the new-repository steps above. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. When the complete list is empty, give the createUrl from newRepository to start a new repository, or the App's settings on GitHub to share an existing one, then they reply. Never send an empty update").to_owned(),
+                concat!("choose the repositories here: read source/repositories. If the person named repositories, save only the named ones that available lists, each on its default branch unless they named a branch, with update source/repositories. If a named repository is not in available, never save another repository in its place: in one message, tell them it is not shared with ", studio_core::product_name!(), " and give the one step that the refusal names; follow its authorization step, and read source/repositories again once GitHub connects. If the person wants a new repository or has no code yet, save nothing: give them the createUrl from newRepository for their account, with &name=<name> added when they named it (ask which account only when there are two or more), say that they create the repository there and reply when it exists; then read source/repositories again and save only that new repository, on its default branch (", studio_core::product_name!(), " adds a first commit to an empty repository). If it is not in available and repositoriesComplete is true, give its shareWithAppUrl so they add the repository to the GitHub App, then read again. Only if it is still not in available, follow newRepositoryRefresh: it starts a new GitHub authorization, so send its code with its link (otherwise its connect link), say the earlier approval does not cover the new repository, and wait with read source?wait=github; then read source/repositories again. If they named none and did not ask for a new repository, save nothing yet: in one message, ask once whether the project uses an existing repository or a new one. List what available has by fullName (when more than 10, the count and the accounts instead) and give the createUrl from newRepository for the new one. Then save only the repositories they name, each on its default branch, with update source/repositories, or follow the new-repository steps above. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. When the complete list is empty, give the createUrl from newRepository to start a new repository, or the App's settings on GitHub to share an existing one, then they reply. Never send an empty update").to_owned(),
             );
         }
         format!(
@@ -779,7 +895,7 @@ fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted:
     } else {
         format!(
             "{} The responsible repository binder or an admin of this instance must address the source access described here: {}",
-            github_pending_step(readiness, admin, "member_not_authorized").advice,
+            github_advice(readiness, admin, card, |recovery| recovery.advice),
             source_steps(readiness)
         )
     }
@@ -1028,6 +1144,39 @@ mod tests {
     }
 
     #[test]
+    fn a_card_host_shows_each_sign_in_with_show_source() {
+        let unconnected = json!({
+            "ready": true, "sourceReady": false, "codingSubscription": false,
+            "provider": "github", "ourGitCreationAvailable": false,
+            "appConfigured": true, "githubConnected": false, "mustConnectGitHub": true,
+            "repositories": [], "sourceMissing": missing_steps(false, false),
+            "studioUrl": "https://studio.test/#settings/projects/p/source",
+        });
+        for admin in [true, false] {
+            let mut card = unconnected.clone();
+            for_manager(&mut card, admin, admin, true);
+            let next = card["nextStep"].as_str().unwrap();
+            assert!(next.contains("Call show_source with service"), "{next}");
+            for start in [
+                "update github/installations",
+                "update github/account",
+                "update providers/subscription",
+            ] {
+                assert!(!next.contains(start), "{start}: {next}");
+            }
+            let mut plain = unconnected.clone();
+            for_member(&mut plain, admin);
+            assert!(!plain["nextStep"].as_str().unwrap().contains("show_source"));
+        }
+        let mut ready = json!({"ready": true, "sourceReady": true, "codingSubscription": true, "studioUrl": "u"});
+        for_manager(&mut ready, true, true, true);
+        assert_eq!(
+            ready["nextStep"],
+            format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}")
+        );
+    }
+
+    #[test]
     fn steps_name_what_is_missing_in_order() {
         assert_eq!(missing_steps(true, true), Vec::<&str>::new());
         assert_eq!(missing_steps(false, false).len(), 2);
@@ -1129,7 +1278,7 @@ mod tests {
                 && next.contains("coding session")
                 && next.contains("update providers/subscription")
                 && next.find("update providers/subscription")
-                    < next.find("https://studio.test/#settings/providers")
+                    < next.find("https://studio.test/#settings/personal-inference")
                 && next.contains("Only if the sign-in cannot start in this chat"),
             "{next}"
         );
@@ -1230,7 +1379,7 @@ mod tests {
         for_member(&mut no_origin, false);
         let next = no_origin["nextStep"].as_str().unwrap();
         assert!(
-            next.contains("Settings → Providers") && !next.contains("/#settings"),
+            next.contains("Settings → Personal → Inference") && !next.contains("/#settings"),
             "{next}"
         );
     }
@@ -1255,7 +1404,7 @@ mod tests {
             assert!(!next.contains(forbidden), "{next}");
         }
         assert!(
-            !next.contains("cannot run yet") && !next.contains("Settings → Providers"),
+            !next.contains("cannot run yet") && !next.contains("Settings → Personal → Inference"),
             "{next}"
         );
         // Connected own subscription: nothing to mention.
@@ -1401,6 +1550,24 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("call update github/installations right away")
+        );
+    }
+
+    #[test]
+    fn github_repositories_emit_provider_id_and_clone_url() {
+        let entries = repositories(
+            "https://github.com/",
+            vec![("owner/repo".into(), "main".into(), 9)],
+        );
+        assert_eq!(
+            entries,
+            vec![json!({
+                "fullName": "owner/repo",
+                "baseBranch": "main",
+                "provider": "github",
+                "repositoryId": "9",
+                "cloneUrl": "https://github.com/owner/repo.git",
+            })]
         );
     }
 }

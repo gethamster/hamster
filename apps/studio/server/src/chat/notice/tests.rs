@@ -18,13 +18,14 @@ fn event(change: &str) -> Value {
 }
 
 #[test]
-fn every_change_has_a_route_and_progress_only_edits() {
+fn only_delivery_updates_are_notices() {
     for change in [
-        "started", "progress", "ready", "answered", "approved", "held",
-    ] {
-        assert_eq!(route(change), Some(Route::Edit), "{change}");
-    }
-    for change in [
+        "started",
+        "progress",
+        "ready",
+        "answered",
+        "approved",
+        "held",
         "question",
         "blocked",
         "failed",
@@ -34,10 +35,25 @@ fn every_change_has_a_route_and_progress_only_edits() {
         "merged",
         "stopped",
     ] {
-        assert_eq!(route(change), Some(Route::Post), "{change}");
+        assert!(is_notice(change), "{change}");
     }
-    assert_eq!(route(""), None);
-    assert_eq!(route("unknown"), None);
+    assert!(!is_notice(""));
+    assert!(!is_notice("unknown"));
+}
+
+#[test]
+fn work_ending_with_a_pending_change_keeps_one_review_in_either_event_order() {
+    let mut data = event("completed");
+    assert_eq!(notice_change(&data), "completed");
+    data["sourceChange"]["state"] = json!("pending");
+    let key = |d: &Value| crate::chat::worker::bridge_key(notice_change(d), d);
+    let completion = key(&data);
+    data["change"] = json!("submitted");
+    assert_eq!(key(&data), completion);
+    data["change"] = json!("progress");
+    assert_eq!(key(&data), completion);
+    data["sourceChange"]["headSha"] = json!("updated");
+    assert_ne!(key(&data), completion);
 }
 
 #[test]
@@ -55,7 +71,7 @@ fn the_fallback_says_what_happened_without_a_link() {
 }
 
 #[test]
-fn the_live_card_has_title_status_fields_buttons_and_timeline() {
+fn review_has_one_change_link_and_no_duplicate_actions() {
     let mut state = CardState::default();
     state.record("started", "started::", &event("started"), 1_700_000_000);
     state.record(
@@ -70,35 +86,170 @@ fn the_live_card_has_title_status_fields_buttons_and_timeline() {
         &event("submitted"),
         &state,
         Some("U1"),
-        true,
+        false,
+    );
+    assert_eq!(card.children.len(), 3, "compact 3-block live card");
+    assert!(
+        !card
+            .children
+            .iter()
+            .any(|c| matches!(c, CardChild::Fields { .. })),
+        "compact live card must not emit CardChild::Fields"
     );
     let json = serde_json::to_string(&card).unwrap();
-    assert!(json.contains("Stream CSV rows") && json.contains("👀 A change is ready for review."));
-    assert!(json.contains("4e19a60") && !json.contains("4e19a603c"));
-    assert!(json.contains("<@U1>") && json.contains("Add export to CSV"));
-    assert!(json.contains("Review the change") && json.contains("\"primary\""));
     assert!(
-        json.contains("notice_open")
-            && json.contains(concat!("Open in ", studio_core::product_name!()))
+        json.contains("*Stream CSV rows*\\n🔵 *In review*"),
+        "{json}"
     );
+    assert!(json.contains("4e19a60") && !json.contains("4e19a603c"));
+    assert!(json.contains("Started by <@U1>") && json.contains("Add export to CSV"));
+    assert!(matches!(&card.children[1], CardChild::Link { url, label }
+        if url == "https://s/#releases?change=1" && label == "Full change"));
+    assert!(!json.contains("thread=1") && !json.contains("Open in Hamster"));
     assert!(json.contains("Working <!date^1700000000^") && json.contains(" · In review"));
     assert!(
         !json.contains(concat!("Open in ", studio_core::product_name!(), ": https")),
         "summary leaked: {json}"
     );
-    let short = super::card(
-        Provider::Slack,
-        "submitted",
-        &event("submitted"),
-        &state,
-        None,
-        false,
-    );
+}
+
+#[test]
+fn dm_card_omits_started_by_while_shared_channel_keeps_it_in_muted_footer() {
+    let mut state = CardState::default();
+    let data = json!({
+        "change": "started",
+        "title": "Fix Soundfont loading errors for bright-piano",
+        "studioUrl": "https://s/#thread=1",
+        "progress": "Inspecting bright-piano soundfont loader"
+    });
+    state.record("started", "started::", &data, 1_700_000_000);
+
+    let dm = card(Provider::Slack, "started", &data, &state, Some("U1"), true);
+    assert_eq!(dm.children.len(), 2);
     assert!(
-        !short
-            .children
+        !dm.children
             .iter()
             .any(|c| matches!(c, CardChild::Fields { .. }))
+    );
+    let dm_json = serde_json::to_string(&dm).unwrap();
+    assert!(!dm_json.contains("Started by"), "{dm_json}");
+    assert!(!dm_json.contains("<@U1>"), "{dm_json}");
+    assert!(dm_json.contains("Started <!date^1700000000^"), "{dm_json}");
+    assert!(
+        !dm_json.contains("Working <!date^1700000000^"),
+        "single-stage timeline should deduplicate into Started <time>: {dm_json}"
+    );
+
+    let shared = card(Provider::Slack, "started", &data, &state, Some("U1"), false);
+    assert_eq!(shared.children.len(), 2);
+    let shared_json = serde_json::to_string(&shared).unwrap();
+    assert!(
+        shared_json.contains("Started by <@U1> · <!date^1700000000^"),
+        "{shared_json}"
+    );
+}
+
+#[test]
+fn live_progress_collapses_whitespace_escapes_and_strips_raw_urls() {
+    let state = CardState::default();
+    let data = json!({
+        "change": "progress",
+        "title": "Fix Soundfont loading",
+        "studioUrl": "https://s/#thread=1",
+        "progress": "Checking  https://internal.example/run/1\n\tfor <bright-piano> & http://foo.bar/baz loader"
+    });
+    let json = serde_json::to_string(&card(
+        Provider::Slack,
+        "progress",
+        &data,
+        &state,
+        None,
+        true,
+    ))
+    .unwrap();
+    assert!(
+        json.contains("⚪ *Working* — Checking for &lt;bright-piano&gt; &amp; loader"),
+        "{json}"
+    );
+    assert!(!json.contains("internal.example"), "{json}");
+    assert!(!json.contains("foo.bar"), "{json}");
+
+    // Empty or URL-only progress falls back cleanly for started vs progress.
+    let started_empty = serde_json::to_string(&card(
+        Provider::Slack,
+        "started",
+        &json!({"title": "T", "progress": "https://only.url/here"}),
+        &state,
+        None,
+        true,
+    ))
+    .unwrap();
+    assert!(
+        started_empty.contains("⚪ *Working* — Starting delivery…"),
+        "{started_empty}"
+    );
+
+    let progress_empty = serde_json::to_string(&card(
+        Provider::Slack,
+        "progress",
+        &json!({"title": "T", "progress": "   \n  "}),
+        &state,
+        None,
+        true,
+    ))
+    .unwrap();
+    assert!(
+        progress_empty.contains("*T*\\n⚪ *Working*\""),
+        "{progress_empty}"
+    );
+}
+
+#[test]
+fn single_stage_timeline_deduplicates_and_multi_stage_shows_progression() {
+    let mut state = CardState::default();
+    let started = json!({
+        "change": "started",
+        "title": "Ship fix",
+        "repository": "oss-signals",
+        "sourceChange": {"headSha": "abc1234567890"},
+        "studioUrl": "https://s/#thread=1"
+    });
+    state.record("started", "started::", &started, 1_700_000_000);
+    let single = serde_json::to_string(&card(
+        Provider::Slack,
+        "started",
+        &started,
+        &state,
+        Some("U1"),
+        true,
+    ))
+    .unwrap();
+    assert!(
+        single.contains("abc1234 · oss-signals · Started <!date^1700000000^"),
+        "{single}"
+    );
+
+    let submitted = json!({
+        "change": "submitted",
+        "title": "Ship fix",
+        "repository": "oss-signals",
+        "sourceChange": {"headSha": "abc1234567890", "studioUrl": "https://s/#change=1"},
+        "studioUrl": "https://s/#thread=1"
+    });
+    state.record("submitted", "submitted:c1:", &submitted, 1_700_000_420);
+    let multi = serde_json::to_string(&card(
+        Provider::Slack,
+        "submitted",
+        &submitted,
+        &state,
+        Some("U1"),
+        true,
+    ))
+    .unwrap();
+    assert!(
+        multi.contains("abc1234 · oss-signals · Working <!date^1700000000^")
+            && multi.contains(" · In review <!date^1700000420^"),
+        "{multi}"
     );
 }
 
@@ -111,12 +262,12 @@ fn a_merged_card_names_the_merge_commit_and_a_question_its_question() {
         &event("merged"),
         &state,
         None,
-        true,
+        false,
     ))
     .unwrap();
     assert!(merged.contains("bbbbbbb") && !merged.contains("4e19a60"));
     assert!(!merged.contains("\"primary\""));
-    let asked = serde_json::to_string(&card(
+    let live_question = serde_json::to_string(&card(
         Provider::Slack,
         "question",
         &event("question"),
@@ -125,7 +276,78 @@ fn a_merged_card_names_the_merge_commit_and_a_question_its_question() {
         false,
     ))
     .unwrap();
+    assert!(live_question.contains("🔵 *Question* — Waiting for your answer."));
+    assert!(!live_question.contains("Keep the old export?"));
+    let asked =
+        serde_json::to_string(&question_prompt(Provider::Slack, &event("question"))).unwrap();
     assert!(asked.contains("Keep the old export?"));
+    assert!(!asked.contains("> Keep the old export?"));
+    assert!(asked.contains("Reply in this thread to answer."));
+}
+
+#[test]
+fn question_splits_compact_live_card_from_lightweight_thread_prompt() {
+    let mut state = CardState::default();
+    let data = event("question");
+    state.record("started", "started::", &data, 1_700_000_000);
+    state.record("question", "question::q1", &data, 1_700_000_120);
+
+    let live = card(
+        Provider::Slack,
+        "question",
+        &data,
+        &state,
+        Some("U1"),
+        false,
+    );
+    assert_eq!(live.children.len(), 3, "compact 3-block live card");
+    let live_json = serde_json::to_string(&live).unwrap();
+    assert!(
+        live_json.contains("*Stream CSV rows*\\n🔵 *Question* — Waiting for your answer."),
+        "{live_json}"
+    );
+    assert!(
+        !live_json.contains("Keep the old export?"),
+        "live card must not repeat the question body: {live_json}"
+    );
+    assert!(live_json.contains("Full change") && !live_json.contains("Open in Hamster"));
+    assert!(
+        live_json.contains("Started by <@U1>") && live_json.contains("Question <!date^1700000120^"),
+        "{live_json}"
+    );
+
+    let short = question_prompt(Provider::Slack, &data);
+    assert_eq!(short.children.len(), 2, "question + reply hint only");
+    assert!(
+        !short
+            .children
+            .iter()
+            .any(|c| matches!(c, CardChild::Actions { .. })),
+        "lightweight question prompt must not duplicate action buttons"
+    );
+    let short_json = serde_json::to_string(&short).unwrap();
+    assert!(short_json.contains("Keep the old export?"), "{short_json}");
+    assert!(!short_json.contains("> Keep the old export?"), "{short_json}");
+    assert!(
+        short_json.contains("Reply in this thread to answer."),
+        "{short_json}"
+    );
+    assert!(!short_json.contains("Stream CSV rows"), "{short_json}");
+    assert!(!short_json.contains("🔵 *Question*"), "{short_json}");
+    assert!(
+        !short_json.contains(concat!("Open in ", studio_core::product_name!())),
+        "{short_json}"
+    );
+
+    // Without a question body, the lightweight prompt still renders cleanly.
+    let no_question = question_prompt(
+        Provider::Slack,
+        &json!({"change": "question", "title": "Add export to CSV"}),
+    );
+    assert_eq!(no_question.children.len(), 1);
+    let no_question_json = serde_json::to_string(&no_question).unwrap();
+    assert!(no_question_json.contains("Reply in this thread to answer."));
+    assert!(!no_question_json.contains("Add export to CSV"));
 }
 
 #[test]
@@ -137,7 +359,7 @@ fn titles_cannot_add_mentions_or_links() {
         &data,
         &CardState::default(),
         None,
-        true,
+        false,
     ))
     .unwrap();
     assert!(
@@ -160,7 +382,7 @@ fn a_short_sha_and_a_repository_from_a_multi_repository_thread_show() {
         &data,
         &CardState::default(),
         Some("U1"),
-        true,
+        false,
     ))
     .unwrap();
     assert!(
@@ -247,14 +469,18 @@ async fn stub_slack() -> (String, Calls, Mode) {
         async move {
             let edit = *answer.lock().unwrap();
             let method = uri.path().trim_start_matches('/').to_owned();
+            let thread = url::form_urlencoded::parse(body.as_bytes())
+                .find(|(key,_)| key == "thread_ts")
+                .map(|(_,value)| value.into_owned());
             let n = {
                 let mut calls = seen.lock().unwrap();
                 calls.push((method.clone(), body));
                 calls.len()
             };
             axum::Json(match (method.as_str(), edit) {
+                ("chat.getPermalink", _) => json!({"ok": true, "permalink":"https://example.org/review"}),
                 ("chat.update", "ok") | ("chat.postMessage", _) => {
-                    json!({"ok": true, "channel": "C1", "ts": format!("{n}.000100")})
+                    json!({"ok": true, "channel": "C1", "ts": format!("{n}.000100"), "message":{"thread_ts":thread}})
                 }
                 (_, error) => json!({"ok": false, "error": error}),
             })
@@ -291,6 +517,7 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         token: "xoxb-test".into(),
         project_id: None,
         app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
+        managed: true,
     };
     let origin = Origin {
         install,
@@ -298,6 +525,8 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         conversation: "C1".into(),
         thread: "1.1".into(),
         starter: Some("UANA".into()),
+        review: None,
+        controls: None,
     };
     Ok((installed, origin))
 }
@@ -316,12 +545,11 @@ async fn stored(
     Ok((card, row.get("last_notice")))
 }
 
-/// One delivery moving through started → submitted → merged keeps one live card, edited in
-/// place; submitted and merged also post a short card. A second subscription that reports
-/// the same changes again sends nothing. A card Slack can no longer edit is replaced.
+/// A completed delivery can enter review immediately. Keep editing its one message
+/// through merge, including when multiple subscriptions observe the same changes.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_one_live_card_is_edited_and_only_some_changes_post() -> anyhow::Result<()> {
+async fn postgres_one_live_card_through_review_and_merge() -> anyhow::Result<()> {
     let (url, calls, mode) = stub_slack().await;
     // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
     unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
@@ -332,20 +560,12 @@ async fn postgres_one_live_card_is_edited_and_only_some_changes_post() -> anyhow
             let (pool, install, origin) = (pool.clone(), &install, &origin);
             async move {
                 let key = crate::chat::worker::bridge_key(change, &data);
-                handle(
-                    &pool,
-                    install,
-                    origin,
-                    route(change).unwrap(),
-                    change,
-                    &key,
-                    &data,
-                    1_700_000_000,
-                )
-                .await
+                handle(&pool, install, origin, change, &key, &data, 1_700_000_000).await
             }
         };
         assert!(run("started", data.clone()).await?);
+        data["change"] = json!("completed");
+        assert!(run("completed", data.clone()).await?);
         data["change"] = json!("submitted");
         assert!(run("submitted", data.clone()).await?);
         data["change"] = json!("merged");
@@ -365,9 +585,8 @@ async fn postgres_one_live_card_is_edited_and_only_some_changes_post() -> anyhow
             methods,
             [
                 "chat.postMessage",
-                "chat.postMessage",
                 "chat.update",
-                "chat.postMessage",
+                "chat.update",
                 "chat.update"
             ]
         );
@@ -399,10 +618,10 @@ async fn postgres_one_live_card_is_edited_and_only_some_changes_post() -> anyhow
                 .iter()
                 .map(|(n, _)| n.as_str())
                 .collect::<Vec<_>>(),
-            ["Working", "In review", "Merged"]
+            ["Working", "Done", "In review", "Merged"]
         );
 
-        // A deleted card is replaced by a new post on the next edit-only change.
+        // A deleted card is replaced by a new post on the next update.
         sqlx::query("DELETE FROM intelligence_channel_threads")
             .execute(&pool)
             .await?;
@@ -411,35 +630,11 @@ async fn postgres_one_live_card_is_edited_and_only_some_changes_post() -> anyhow
         let (install, origin) = origin_row(&pool).await?;
         let data = event("started");
         let key = crate::chat::worker::bridge_key("started", &data);
-        assert!(
-            handle(
-                &pool,
-                &install,
-                &origin,
-                Route::Edit,
-                "started",
-                &key,
-                &data,
-                10
-            )
-            .await?
-        );
+        assert!(handle(&pool, &install, &origin, "started", &key, &data, 10).await?);
         let mut ready = data.clone();
         ready["change"] = json!("ready");
         let key = crate::chat::worker::bridge_key("ready", &ready);
-        assert!(
-            handle(
-                &pool,
-                &install,
-                &origin,
-                Route::Edit,
-                "ready",
-                &key,
-                &ready,
-                20
-            )
-            .await?
-        );
+        assert!(handle(&pool, &install, &origin, "ready", &key, &ready, 20).await?);
         let methods: Vec<String> = calls
             .lock()
             .unwrap()
@@ -463,22 +658,440 @@ async fn postgres_one_live_card_is_edited_and_only_some_changes_post() -> anyhow
         failed["change"] = json!("failed");
         let key = crate::chat::worker::bridge_key("failed", &failed);
         assert!(
-            handle(
-                &pool,
-                &install,
-                &origin,
-                Route::Post,
-                "failed",
-                &key,
-                &failed,
-                30
-            )
-            .await
-            .is_err()
+            handle(&pool, &install, &origin, "failed", &key, &failed, 30)
+                .await
+                .is_err()
         );
         assert_eq!(stored(&pool, &origin).await?, before);
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() -> anyhow::Result<()>
+{
+    let (url, calls, _mode) = stub_slack().await;
+    // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("chat_notice_compact_live", |pool| async move {
+        let (org, install_id) = crate::chat::worker::tests::install(&pool).await?;
+        let user: Uuid = sqlx::query_scalar(
+            "INSERT INTO users(id,name) VALUES(gen_random_uuid(),'Alex') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let dm_delivery = Uuid::new_v4();
+        let shared_delivery = Uuid::new_v4();
+        for delivery in [dm_delivery, shared_delivery] {
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,kind,private,creator_id) VALUES($1,$2,'thread',false,$3)",
+            )
+            .bind(delivery)
+            .bind(org)
+            .bind(user)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread) \
+             VALUES($1,$2,'T1','D0123DM:100.1',$3,$4,ARRAY[$4],'building:0','D0123DM','100.1'), \
+                   ($1,$2,'T1','C0123SHARED:200.1',$5,$4,ARRAY[$4],'building:0','C0123SHARED','200.1')",
+        )
+        .bind(org)
+        .bind(install_id)
+        .bind(dm_delivery)
+        .bind(user)
+        .bind(shared_delivery)
+        .execute(&pool)
+        .await?;
+
+        let installed = Install {
+            id: install_id,
+            provider: Provider::Slack,
+            app_user_id: "UBOT".into(),
+            token: "xoxb-test".into(),
+            project_id: None,
+            app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
+        };
+        let dm_origin = Origin {
+            install: install_id,
+            key: "D0123DM:100.1".into(),
+            conversation: "D0123DM".into(),
+            thread: "100.1".into(),
+            starter: Some("U01MEMBER".into()),
+            review: None,
+            controls: None,
+        };
+        let mut shared_origin = Origin {
+            install: install_id,
+            key: "C0123SHARED:200.1".into(),
+            conversation: "C0123SHARED".into(),
+            thread: "200.1".into(),
+            starter: Some("U01MEMBER".into()),
+            review: None,
+            controls: None,
+        };
+
+        // Case 1a: Chief's reply in 1:1 DM when delivery starts -> 0 buttons, 0 boilerplate bullet.
+        let chief_result = json!({
+            "result": {"text": "I started delivery to fix the Soundfont loading errors for bright-piano."},
+            "startedThreads": [{
+                "threadId": dm_delivery.to_string(),
+                "state": "queued",
+                "title": "Fix Soundfont loading errors for bright-piano",
+                "studioUrl": format!("https://foundry.tryhamster.dev/threads/{dm_delivery}")
+            }],
+            "card": {
+                "kind": "thread",
+                "title": "Fix Soundfont loading errors for bright-piano",
+                "link": {
+                    "url": format!("https://foundry.tryhamster.dev/threads/{dm_delivery}"),
+                    "label": "Open in Hamster"
+                },
+                "data": {"id": dm_delivery.to_string()}
+            }
+        });
+        let filtered_card = crate::chat::worker::reply_card(&chief_result, false);
+        assert!(filtered_card.is_none());
+        let reply_text = chief_result["result"]["text"].as_str().unwrap();
+        let reply_blocks = crate::chat::slack::ask_reply_blocks(reply_text, &[], None, None, None)
+            .expect("plain prose reply renders as native markdown block");
+        assert_eq!(reply_blocks.len(), 1);
+        assert_eq!(reply_blocks[0]["type"], "markdown");
+        crate::chat::slack::api::post_blocks(
+            &installed.token,
+            &dm_origin.conversation,
+            Some(&dm_origin.thread),
+            reply_text,
+            reply_blocks,
+        )
+        .await?;
+
+        // Case 1b: Live delivery status card posted in 1:1 DM.
+        let dm_started = json!({
+            "change": "started",
+            "title": "Fix Soundfont loading errors for bright-piano",
+            "progress": "Inspecting bright-piano soundfont loader",
+            "studioUrl": format!("https://foundry.tryhamster.dev/threads/{dm_delivery}")
+        });
+        assert!(
+            handle(
+                &pool,
+                &installed,
+                &dm_origin,
+                "started",
+                &crate::chat::worker::bridge_key("started", &dm_started),
+                &dm_started,
+                1_700_000_000,
+            )
+            .await?
+        );
+
+        // Case 2: Live delivery status card posted in shared channel.
+        let shared_started = json!({
+            "change": "started",
+            "title": "Fix Soundfont loading errors for bright-piano",
+            "progress": "Inspecting bright-piano soundfont loader",
+            "studioUrl": format!("https://foundry.tryhamster.dev/threads/{shared_delivery}")
+        });
+        assert!(
+            handle(
+                &pool,
+                &installed,
+                &shared_origin,
+                "started",
+                &crate::chat::worker::bridge_key("started", &shared_started),
+                &shared_started,
+                1_700_000_000,
+            )
+            .await?
+        );
+
+        // Case 3: Delivery transitions to In review -> updates live card in-place.
+        shared_origin.review = Some(review::fixture());
+        let shared_submitted = json!({
+            "change": "submitted",
+            "title": "Fix Soundfont loading errors for bright-piano",
+            "repository": "oss-signals",
+            "studioUrl": format!("https://foundry.tryhamster.dev/threads/{shared_delivery}"),
+            "sourceChange": {
+                "id": "chg-1",
+                "title": "Fix Soundfont loading errors for bright-piano",
+                "headSha": "abc1234567890def",
+                "studioUrl": format!("https://foundry.tryhamster.dev/threads/{shared_delivery}?change=chg-1")
+            }
+        });
+        assert!(
+            handle(
+                &pool,
+                &installed,
+                &shared_origin,
+                "submitted",
+                &crate::chat::worker::bridge_key("submitted", &shared_submitted),
+                &shared_submitted,
+                1_700_000_420,
+            )
+            .await?
+        );
+
+        let captured: Vec<Value> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(method, body)| {
+                let mut params = serde_json::Map::new();
+                for (k, v) in url::form_urlencoded::parse(body.as_bytes()) {
+                    if k == "blocks" {
+                        params.insert(
+                            k.into_owned(),
+                            serde_json::from_str::<Value>(&v).unwrap_or(json!(v)),
+                        );
+                    } else {
+                        params.insert(k.into_owned(), json!(v));
+                    }
+                }
+                json!({"method": method, "payload": params})
+            })
+            .collect();
+
+        if let Ok(path) = std::env::var("CAPTURE_SLACK_PAYLOADS_PATH") {
+            std::fs::write(&path, serde_json::to_string_pretty(&captured)?)?;
+        }
+
+        // Verify Case 1 (DM Chief reply + DM live card).
+        let dm_reply_blocks = captured[0]["payload"]["blocks"].as_array().unwrap();
+        assert!(!serde_json::to_string(dm_reply_blocks)?.contains("Open in Hamster"));
+        assert!(!captured[0]["payload"]["text"].as_str().unwrap().contains("Its status card follows"));
+
+        let dm_card_blocks = captured[1]["payload"]["blocks"].as_array().unwrap();
+        assert_eq!(dm_card_blocks.len(), 2, "status and timeline");
+        assert!(dm_card_blocks.iter().all(|b| b.get("fields").is_none()));
+        let dm_card_json = serde_json::to_string(dm_card_blocks)?;
+        assert!(dm_card_json.contains("Inspecting bright-piano soundfont loader"));
+        assert!(!dm_card_json.contains("Open in Hamster"));
+        assert!(dm_card_json.contains("Started <!date^1700000000^"));
+        assert!(!dm_card_json.contains("Started by"));
+
+        // Verify Case 2 (Shared channel live card).
+        let shared_card_blocks = captured[2]["payload"]["blocks"].as_array().unwrap();
+        assert_eq!(shared_card_blocks.len(), 2, "status and timeline");
+        assert!(shared_card_blocks.iter().all(|b| b.get("fields").is_none()));
+        let shared_card_json = serde_json::to_string(shared_card_blocks)?;
+        assert!(shared_card_json.contains("Started by <@U01MEMBER> · <!date^1700000000^"));
+
+        // Verify Case 3 (In review update via chat.update).
+        assert_eq!(captured.len(), 4, "review must not also post a short card");
+        let update_call = &captured[3];
+        assert_eq!(update_call["method"], "chat.update");
+        assert_eq!(update_call["payload"]["ts"], "3.000100");
+        let update_blocks = update_call["payload"]["blocks"].as_array().unwrap();
+        assert_eq!(update_blocks.len(), 5);
+        assert_eq!(update_blocks[4]["type"], "context");
+        assert_eq!(update_blocks[2]["type"], "image");
+        assert_eq!(update_blocks[3]["elements"][0]["text"]["text"], "Approve");
+        assert_eq!(update_blocks[3]["elements"][1]["text"]["text"], "Request changes");
+        let update_json = serde_json::to_string(update_blocks)?;
+        assert_eq!(update_json.matches("|Full change>").count(), 1);
+        assert!(!update_json.contains("Open in Hamster"));
+        assert!(update_json.contains("abc1234 · oss-signals"));
+        assert!(update_json.contains("Working <!date^1700000000^"));
+        assert!(update_json.contains("In review <!date^1700000420^"));
+
+        // A new version still edits that message, and does not repeat the first alert.
+        let mut revised = shared_submitted.clone();
+        revised["sourceChange"]["headSha"] = json!("fresh");
+        shared_origin.review.as_mut().unwrap().notify = true;
+        let key = crate::chat::worker::bridge_key("submitted", &revised);
+        assert!(handle(&pool, &installed, &shared_origin, "submitted", &key, &revised, 1_700_000_450).await?);
+        assert_eq!(calls.lock().unwrap().len(), 5);
+        assert_eq!(calls.lock().unwrap()[4].0, "chat.update");
+
+        // In a second conversation, the first silent edit has no named reviewer.
+        let mut dm_origin = dm_origin;
+        dm_origin.review = shared_origin.review;
+        assert!(handle(&pool, &installed, &dm_origin, "submitted", &key, &revised, 1_700_000_460).await?);
+        assert!(!handle(&pool, &installed, &dm_origin, "submitted", &key, &revised, 1_700_000_470).await?);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 8);
+        assert_eq!(calls[5].0, "chat.update");
+        assert_eq!(calls[6].0, "chat.getPermalink");
+        assert_eq!(calls[7].0, "chat.postMessage");
+        let pointer: std::collections::HashMap<_,_> = url::form_urlencoded::parse(calls[7].1.as_bytes()).collect();
+        assert_eq!(pointer["text"], "<@U01MEMBER> <https://example.org/review|Review it here>.");
+        assert!(!pointer.contains_key("blocks"));
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_question_posts_lightweight_prompt_and_transitions_cleanly_to_done()
+-> anyhow::Result<()> {
+    let (url, calls, _mode) = stub_slack().await;
+    // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("chat_notice_question_live", |pool| async move {
+        let (install, origin) = origin_row(&pool).await?;
+        let mut data = json!({
+            "change": "started",
+            "title": "Add CSV export",
+            "progress": "Inspecting export pipeline",
+            "studioUrl": "https://foundry.tryhamster.dev/#thread=1",
+            "questions": [{"id": "q1", "question": "Keep the legacy JSON export alongside CSV?"}]
+        });
+
+        let run = |change: &'static str, data: Value, now: i64| {
+            let (pool, install, origin) = (pool.clone(), &install, &origin);
+            async move {
+                let key = crate::chat::worker::bridge_key(change, &data);
+                handle(&pool, install, origin, change, &key, &data, now).await
+            }
+        };
+
+        assert!(run("started", data.clone(), 1_700_000_000).await?);
+        data["change"] = json!("question");
+        assert!(run("question", data.clone(), 1_700_000_120).await?);
+        data["change"] = json!("answered");
+        assert!(run("answered", data.clone(), 1_700_000_180).await?);
+        data["change"] = json!("completed");
+        assert!(run("completed", data.clone(), 1_700_000_300).await?);
+
+        let captured: Vec<Value> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(method, body)| {
+                let mut params = serde_json::Map::new();
+                for (k, v) in url::form_urlencoded::parse(body.as_bytes()) {
+                    if k == "blocks" {
+                        params.insert(
+                            k.into_owned(),
+                            serde_json::from_str::<Value>(&v).unwrap_or(json!(v)),
+                        );
+                    } else {
+                        params.insert(k.into_owned(), json!(v));
+                    }
+                }
+                json!({"method": method, "payload": params})
+            })
+            .collect();
+
+        if let Ok(path) = std::env::var("CAPTURE_SLACK_PAYLOADS_PATH") {
+            std::fs::write(&path, serde_json::to_string_pretty(&captured)?)?;
+        }
+
+        // The question is the only separate post. Every status edits the original.
+        let methods: Vec<&str> = captured
+            .iter()
+            .map(|c| c["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "chat.postMessage",
+                "chat.update",
+                "chat.postMessage",
+                "chat.update",
+                "chat.update",
+            ]
+        );
+
+        let prompt_blocks = serde_json::to_string(&captured[2]["payload"]["blocks"])?;
+        assert!(prompt_blocks.contains("Keep the legacy JSON export alongside CSV?"));
+        assert!(!prompt_blocks.contains("> Keep the legacy JSON export alongside CSV?"));
+        assert!(prompt_blocks.contains("Reply in this thread to answer."));
+        assert!(!prompt_blocks.contains("Add CSV export"));
+        assert!(!prompt_blocks.contains("🔵 *Question*"));
+        assert!(!prompt_blocks.contains("Open in Hamster"));
+
+        let live_question_blocks = serde_json::to_string(&captured[1]["payload"]["blocks"])?;
+        assert!(
+            live_question_blocks
+                .contains("*Add CSV export*\\n🔵 *Question* — Waiting for your answer.")
+        );
+        assert!(live_question_blocks.contains("|View thread>"));
+        assert!(!live_question_blocks.contains("Keep the legacy JSON export alongside CSV?"));
+
+        let live_done_blocks = serde_json::to_string(&captured[4]["payload"]["blocks"])?;
+        assert!(live_done_blocks.contains("*Add CSV export*\\n🟢 *Done* — The work is finished."));
+        assert!(!live_done_blocks.contains("🔵 *Question*"));
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_question_edits_once_reminds_only_when_needed_and_replaces_a_deleted_card()
+-> anyhow::Result<()> {
+    let (url, calls, mode) = stub_slack().await;
+    // SAFETY: the database smokes run serially with their own Slack endpoint.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("question_card",move |pool|async move{
+        let (install,origin)=origin_row(&pool).await?;
+        let question=|who:Value|json!({"id":Uuid::new_v4(),"respondentId":who,
+            "question":"Which account?\n\nAnswers: Connected coding subscription · Built-in coding enabled"});
+        let mut data=json!({"title":"Add CSV export","studioUrl":"https://example.test","questions":[question(json!(Uuid::new_v4()))]});
+        let send=|change:&'static str, data:Value,now:i64| {
+            let (pool,install,origin)=(pool.clone(),&install,&origin);
+            async move {
+                let key=crate::chat::worker::bridge_key(change,&data);
+                handle(&pool,install,origin,change,&key,&data,now).await
+            }
+        };
+        assert!(send("started",data.clone(),1).await?);
+        assert!(send("question",data.clone(),60).await?);
+        assert!(!send("question",data.clone(),65).await?);
+        let blocks=|i:usize| {
+            let calls=calls.lock().unwrap();
+            let (_,body)=&calls[i];
+            url::form_urlencoded::parse(body.as_bytes()).find(|(k,_)|k=="blocks").unwrap().1.into_owned()
+        };
+        assert_eq!(calls.lock().unwrap().len(),2);
+        assert_eq!(calls.lock().unwrap()[1].0,"chat.update");
+        let live=blocks(1);
+        assert!(live.contains("Which account?")&&live.contains("Connected coding subscription")&&live.contains("Built-in coding enabled")&&live.contains("Write an answer"),"{live}");
+        assert!(!live.contains("Answers:")&&!live.contains("Open in Hamster")&&!live.contains("Reply in this thread"));
+        assert!(send("answered",data.clone(),70).await?);
+        assert!(!blocks(2).contains("Write an answer"));
+        data["questions"][0]=question(Value::Null);
+        assert!(send("question",data.clone(),80).await?);
+        assert!(blocks(4).contains("Answer the question")&&!blocks(4).contains("Which account?"));
+        data["questions"][0]=question(json!(Uuid::new_v4()));
+        assert!(send("question",data.clone(),950).await?);
+        assert!(blocks(6).contains("Answer the question"));
+        *mode.lock().unwrap()="message_not_found";
+        data["questions"][0]=question(json!(Uuid::new_v4()));
+        assert!(send("question",data.clone(),1000).await?);
+        assert_eq!(calls.lock().unwrap().len(),9);
+        assert_eq!(calls.lock().unwrap()[8].0,"chat.postMessage");
+        assert!(blocks(8).contains("Write an answer"));
+        assert_eq!(stored(&pool,&origin).await?.0.ts.as_deref(),Some("9.000100"));
+
+        // The replacement stays live when delivery moves from a question to review.
+        *mode.lock().unwrap() = "ok";
+        assert!(send("answered",data.clone(),1010).await?);
+        let mut origin = origin;
+        origin.review = Some(review::fixture());
+        data["sourceChange"] = json!({"id":"chg-1","headSha":"abc1234567890def","studioUrl":"https://example.test/change"});
+        let key = crate::chat::worker::bridge_key("submitted",&data);
+        assert!(handle(&pool,&install,&origin,"submitted",&key,&data,1020).await?);
+        let state = stored(&pool,&origin).await?.0;
+        assert_eq!(state.ts.as_deref(),Some("9.000100"));
+        assert!(state.questions.is_empty() && state.review.is_some());
+        assert_eq!(calls.lock().unwrap().len(),11);
+        assert_eq!(calls.lock().unwrap()[10].0,"chat.update");
+        let review = blocks(10);
+        assert!(review.contains("Approve") && review.contains("Request changes"),"{review}");
+        assert_eq!(review.matches("|Full change>").count(),1);
+        assert!(!review.contains("Write an answer") && !review.contains("Which account?"));
+        Ok(())
+    }).await
 }

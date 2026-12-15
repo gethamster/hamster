@@ -9,6 +9,8 @@ pub(crate) struct Selection {
     /// connection (`openai-compatible`). Absent for every fixed-host provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     /// The window the model advertises; absent when no catalog advertises one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window_tokens: Option<u64>,
@@ -36,20 +38,36 @@ impl Selection {
             "openai" => "openai.responses",
             "anthropic" => "anthropic.messages",
             "chatgpt" => "codex.responses",
-            // The agent calls an OpenAI-compatible server through OpenAI's Chat Completions model.
+            // The connection names its wire API; older connections default to Chat Completions.
+            "openai-compatible" if self.transport.as_deref() == Some("responses") => {
+                "openai.responses"
+            }
             "openai-compatible" => "openai.chat",
             _ => "google.vertex.chat",
         }
     }
 }
-/// Whether this conversation is a thread's work (it has a `team_work` row), and whether that
-/// work runs in its thread's serving environment, which makes it a delivery.
+/// Chief starts a delivery under the requesting member's grant. The model belongs to
+/// that member from placement, including while the sandbox is still requested.
+/// The binding check separately restricts callbacks to the current serving generation.
 async fn thread_work(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
 ) -> AppResult<(bool, bool)> {
-    Ok(sqlx::query_as("SELECT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=$1),EXISTS(SELECT 1 FROM team_work w JOIN team_delivery_environments e ON e.thread_id=w.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND w.grant_id=$4 AND e.phase IN ('starting','active','suspend_requested','quiesced'))")
-        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).bind(context.external_grant_id).fetch_one(&mut *conn).await?)
+    Ok(sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1),
+                EXISTS(SELECT 1 FROM team_work w
+                       JOIN team_delivery_environments e ON e.thread_id=w.thread_id
+                       WHERE w.conversation_id=$1 AND w.org_id=$2
+                         AND w.actor_id=$3 AND w.grant_id=$4
+                         AND e.phase IN ('requested','starting','active','suspend_requested','quiesced'))",
+    )
+    .bind(context.conversation_id)
+    .bind(context.organization_id)
+    .bind(context.actor_id)
+    .bind(context.external_grant_id)
+    .fetch_one(&mut *conn)
+    .await?)
 }
 async fn personal_chief(
     conn: &mut sqlx::PgConnection,
@@ -158,12 +176,14 @@ pub(super) fn hosted_provider_unusable_reason(
     if !hosted_transport()? {
         return Ok(None);
     }
-    if !matches!(library, "openrouter" | "tuara" | "openai" | "anthropic") {
+    if !matches!(library, "openrouter" | "tuara" | "openai" | "anthropic")
+        && !(library == "openai-compatible" && endpoints::enabled())
+    {
         return Ok(Some(
             HostedProviderUnusableReason::ProviderNotSupportedOnHostedTransport,
         ));
     }
-    if studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none() {
+    if !credential_source::available() {
         return Ok(Some(
             HostedProviderUnusableReason::HostedProviderTransportNotConfigured,
         ));
@@ -193,13 +213,10 @@ pub(crate) async fn selected(
     selected_on(&mut conn, context).await
 }
 
-/// [`selected`], read through `conn` alone. A caller that holds a transaction passes its
-/// connection: it then waits for no second connection of the pool while it holds rows that
-/// other model calls wait for.
-pub(crate) async fn selected_on(
+async fn work_scope(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
-) -> AppResult<Option<Selection>> {
+) -> AppResult<(&'static str, bool)> {
     let (thread, delivery) = thread_work(conn, context).await?;
     // A personal provider reaches the owner's Chief only through the hosted transport,
     // which resolves its credential per call. Without it, Chief runs in the project's
@@ -216,6 +233,33 @@ pub(crate) async fn selected_on(
     } else {
         "discovery"
     };
+    Ok((role, private))
+}
+
+async fn selected_with_scope(
+    state: &AppState,
+    context: &ExecutionContext,
+) -> AppResult<(Option<Selection>, &'static str, bool)> {
+    let mut conn = state.pool.acquire().await?;
+    let (role, private) = work_scope(&mut conn, context).await?;
+    let selection = for_scope(&mut conn, context, private, role)
+        .await?
+        .map(|selection| Selection {
+            work: role,
+            personal: private,
+            ..selection
+        });
+    Ok((selection, role, private))
+}
+
+/// [`selected`], read through `conn` alone. A caller that holds a transaction passes its
+/// connection: it then waits for no second connection of the pool while it holds rows that
+/// other model calls wait for.
+pub(crate) async fn selected_on(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+) -> AppResult<Option<Selection>> {
+    let (role, private) = work_scope(conn, context).await?;
     Ok(for_scope(conn, context, private, role)
         .await?
         .map(|selection| Selection {
@@ -282,8 +326,19 @@ pub(super) async fn for_scope(
         return Err(reason.error());
     }
     let provider = compatible(&library).ok_or(AppError::Forbidden)?;
+    let config: Value = row.get("public_config");
+    let transport = if library == "openai-compatible" {
+        let models = endpoints::configured_models(&config)?;
+        if !models.is_empty() && !models.iter().any(|entry| entry["id"] == model) {
+            return Err(invalid(
+                "The selected model is no longer configured for this endpoint. Choose a model in Settings.",
+            ));
+        }
+        Some(endpoints::transport(&config)?.to_owned())
+    } else {
+        None
+    };
     let base_url = if library == "openai-compatible" {
-        let config: Value = row.get("public_config");
         let endpoint = config["endpoint"].as_str().unwrap_or_default();
         Some(
             system_provider_library::sandbox_base_url(
@@ -298,6 +353,7 @@ pub(super) async fn for_scope(
     Ok(Some(Selection {
         provider: provider.into(),
         base_url,
+        transport,
         context_window_tokens: None,
         model_id: model,
         connection_id: row.get("connection_id"),
@@ -308,6 +364,49 @@ pub(super) async fn for_scope(
         max_output_tokens: None,
     }))
 }
+async fn resolve_reasoning(
+    state: &AppState,
+    context: &ExecutionContext,
+    work: &str,
+    personal: bool,
+    provider: &str,
+    model_id: &str,
+) -> AppResult<super::reasoning::Applied> {
+    let advertised = super::catalog::advertised_reasoning(provider, model_id).await;
+    let saved = if work == "discovery" {
+        let mut conn = state.pool.acquire().await?;
+        super::reasoning::saved(&mut conn, context.actor_id, personal).await?
+    } else {
+        None
+    };
+    super::reasoning::resolve_for_call(
+        work,
+        saved,
+        &advertised,
+        context.conversation_id,
+        |conversation_id| super::reasoning::classify_session(state, context, conversation_id),
+    )
+    .await
+}
+
+fn packaged_response(
+    window: Option<u64>,
+    applied: Option<super::reasoning::Applied>,
+    web_search: Option<bool>,
+) -> Value {
+    let mut response = json!({"selection":null,"contextWindowTokens":window});
+    if let Some(applied) = applied {
+        if let Some(effort) = applied.effort {
+            response["reasoningEffort"] = json!(effort);
+        }
+        response["maxOutputTokens"] = json!(applied.max_output_tokens);
+    }
+    if let Some(enabled) = web_search {
+        response["webSearch"] = json!(enabled);
+    }
+    response
+}
+
 pub(crate) async fn native(
     state: &AppState,
     context: &ExecutionContext,
@@ -319,27 +418,34 @@ pub(crate) async fn native(
     ) {
         return Err(AppError::Forbidden);
     }
-    let mut selection = selected(state, context).await?;
+    let (mut selection, work, personal) = selected_with_scope(state, context).await?;
     if let Some(selected) = &mut selection {
+        if selected.provider == "openai-compatible"
+            && (hosted_transport()? || selected.transport.as_deref() == Some("responses"))
+        {
+            if args["endpointCapable"] != true {
+                return Err(invalid(
+                    "This agent cannot use the selected endpoint yet. Choose another model until the instance is updated.",
+                ));
+            }
+            endpoints::require().await?;
+        }
         selected.context_window_tokens =
             super::catalog::advertised_window(&selected.provider, &selected.model_id).await;
-        let advertised =
-            super::catalog::advertised_reasoning(&selected.provider, &selected.model_id).await;
-        let saved = if selected.work == "discovery" {
-            let mut conn = state.pool.acquire().await?;
-            super::reasoning::saved(&mut conn, context.actor_id, selected.personal).await?
-        } else {
-            None
-        };
-        let applied = super::reasoning::applied(
-            super::reasoning::wanted(selected.work, saved).as_deref(),
-            &advertised,
-        );
+        let applied = resolve_reasoning(
+            state,
+            context,
+            selected.work,
+            selected.personal,
+            &selected.provider,
+            &selected.model_id,
+        )
+        .await?;
         selected.reasoning_effort = applied.effort;
         selected.max_output_tokens = Some(applied.max_output_tokens);
     }
-    // An agent names its packaged model so the window follows what that model advertises
-    // when no Settings choice applies.
+    // An agent names its packaged model so the window (and reasoning when opt-in) follows
+    // what that model advertises when no Settings choice applies.
     let packaged = &args["model"];
     if selection.is_none()
         && let (Some(provider), Some(model)) =
@@ -348,9 +454,23 @@ pub(crate) async fn native(
         && valid_model(model)
     {
         let window = super::catalog::advertised_window(provider, model).await;
-        return Ok(json!({"selection":null,"contextWindowTokens":window}));
+        let applied = if args["packagedReasoningCapable"] == true {
+            Some(resolve_reasoning(state, context, work, personal, provider, model).await?)
+        } else {
+            None
+        };
+        let web_search = if args["webSearchCapable"] == true {
+            Some(crate::web_research::builtin_enabled(state).await?)
+        } else {
+            None
+        };
+        return Ok(packaged_response(window, applied, web_search));
     }
-    Ok(json!({"selection":selection}))
+    let mut response = json!({"selection":selection});
+    if args["webSearchCapable"] == true {
+        response["webSearch"] = json!(crate::web_research::builtin_enabled(state).await?);
+    }
+    Ok(response)
 }
 fn compatible_provider(provider: &str) -> bool {
     matches!(
@@ -486,5 +606,60 @@ mod hosted_coding_tests {
         assert!(hosted_coding_from(Ok(Some(vertex(true))), || Ok(true)));
         assert!(!hosted_coding_from(Ok(None), || Ok(true)));
         assert!(hosted_coding_from(Ok(None), || Ok(false)));
+    }
+
+    #[test]
+    fn packaged_response_gates_top_level_reasoning_fields() {
+        use super::packaged_response;
+        use crate::provider_models::reasoning::Applied;
+        use serde_json::json;
+
+        // Without opt-in (`applied: None`), older agents never see unknown top-level fields.
+        let legacy = packaged_response(Some(1_048_576), None, Some(false));
+        assert_eq!(
+            legacy,
+            json!({"selection": null, "contextWindowTokens": 1_048_576, "webSearch": false})
+        );
+        assert!(legacy.get("reasoningEffort").is_none());
+        assert!(legacy.get("maxOutputTokens").is_none());
+
+        // With opt-in and an explicit/auto effort, both fields are emitted.
+        let capable = packaged_response(
+            Some(1_048_576),
+            Some(Applied {
+                effort: Some("low".into()),
+                max_output_tokens: 12_288,
+            }),
+            Some(true),
+        );
+        assert_eq!(
+            capable,
+            json!({
+                "selection": null,
+                "contextWindowTokens": 1_048_576,
+                "reasoningEffort": "low",
+                "maxOutputTokens": 12_288,
+                "webSearch": true
+            })
+        );
+
+        // With opt-in and no resolved effort (e.g. model default), only `maxOutputTokens` is emitted.
+        let default_only = packaged_response(
+            Some(1_048_576),
+            Some(Applied {
+                effort: None,
+                max_output_tokens: 32_768,
+            }),
+            None,
+        );
+        assert_eq!(
+            default_only,
+            json!({
+                "selection": null,
+                "contextWindowTokens": 1_048_576,
+                "maxOutputTokens": 32_768
+            })
+        );
+        assert!(default_only.get("reasoningEffort").is_none());
     }
 }

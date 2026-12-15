@@ -107,6 +107,20 @@ pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = concat!(
     " cannot create a new account. Invite the email address of an existing account, or enable local authentication."
 );
 
+pub const HOSTED_PASSWORD_INVITATIONS_DISABLED: &str = concat!(
+    "Local password sign-in is disabled on this hosted instance, so ",
+    studio_core::product_name!(),
+    " cannot create a new account here. Invite teammates from tryhamster.dev, or invite the email address of an existing account."
+);
+
+pub fn password_invitations_disabled_message(hosted: bool) -> &'static str {
+    if hosted {
+        HOSTED_PASSWORD_INVITATIONS_DISABLED
+    } else {
+        PRIVATE_PASSWORD_INVITATIONS_DISABLED
+    }
+}
+
 fn local_authentication_allowed(policy: &Value) -> bool {
     policy["allowLocalAuthentication"]
         .as_bool()
@@ -423,7 +437,7 @@ fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> App
         (Kind::ExternalCreation, 400 | 409) if names_existing_account(bytes) => {
             AppError::Conflict("Sign in to your existing account to connect this provider.".into())
         }
-        (Kind::PasswordLogin, 400 | 403 | 404) => {
+        (Kind::PasswordLogin, 400 | 403 | 404 | 409 | 412) => {
             AppError::Invalid("The email or password is incorrect.".into())
         }
         (Kind::PasswordLogin, _) => AppError::Unavailable(SIGN_IN_TRY_AGAIN.into()),
@@ -1697,14 +1711,22 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
-    complete(
+    let checks = json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME});
+    let v = retry_session_projection(true, || {
+        z.request(HttpMethod::POST, "/v2/sessions", Some(checks.clone()))
+    })
+    .await?;
+    let session_id = value_string(&v, "/sessionId")?;
+    let session_token = value_string(&v, "/sessionToken")?;
+    let session = retry_session_projection(true, || z.get_session(session_id)).await?;
+    complete_session_at(
         s,
         z,
-        value_string(&v, "/sessionId")?,
-        value_string(&v, "/sessionToken")?,
+        (session_id, &session),
+        session_token,
         None,
         &i.login_token,
+        Destination::Given(None),
     )
     .await
 }
@@ -1879,8 +1901,13 @@ pub(super) async fn ensure_identity(
 }
 /// The live invitations a sign-in as `$2` admits: every one that needs no mailed link, and
 /// the proof-required one minted with the join token whose hash (`$3`) this sign-in carries.
+/// An invitation with projects or a non-default role is stored with `proof_required` and no
+/// `join_token_hash`, which a Studio that does not apply access reads as "admits nobody"; its
+/// proof is `scope_join_token_hash`. The same reading is in `identity_join`, recovery, People's
+/// list and the invitation edit.
 const ADMITTING: &str = "issuer=$1 AND subject=$2 AND revoked_at IS NULL \
-    AND (expires_at IS NULL OR expires_at>now()) AND (NOT proof_required OR join_token_hash=$3)";
+    AND (expires_at IS NULL OR expires_at>now()) \
+    AND (NOT (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) OR (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash ELSE join_token_hash END)=$3)";
 pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
@@ -1945,6 +1972,26 @@ async fn complete_at(
         signin::return_path(path)?;
     }
     let result = z.get_session(session_id).await?;
+    complete_session_at(
+        s,
+        z,
+        (session_id, &result),
+        session_token,
+        auth_request,
+        login_token,
+        destination,
+    )
+    .await
+}
+async fn complete_session_at(
+    s: &AppState,
+    z: &ZitadelClient,
+    (session_id, result): (&str, &Value),
+    session_token: &str,
+    auth_request: Option<&str>,
+    login_token: &str,
+    destination: Destination<'_>,
+) -> AppResult<Response> {
     let session = &result["session"];
     if session["expirationDate"]
         .as_str()
@@ -2066,8 +2113,9 @@ async fn complete_at(
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
-    let invitations =
-        format!("SELECT id,org_id,invited_by FROM identity_invitations WHERE {ADMITTING}");
+    let invitations = format!(
+        "SELECT id,org_id,invited_by,projects,tier,note FROM identity_invitations WHERE {ADMITTING}"
+    );
     let invitations = sqlx::query(&invitations)
         .bind(&z.config.issuer)
         .bind(sub)
@@ -2233,7 +2281,30 @@ async fn admit_invited(
         .bind(user)
         .execute(&mut *tx)
         .await?;
-    s.authz.grant_invited_member_in_tx(tx, org, user).await?;
+    // The access the invitation names, in this transaction: a project invitation gives
+    // nothing on the organization, so the person never holds more than it names.
+    let access = crate::authz::InvitedAccess::stored(
+        invitation.get::<Option<Vec<Uuid>>, _>("projects"),
+        invitation.get::<Option<i16>, _>("tier"),
+    );
+    s.authz
+        .grant_invited_access_in_tx(tx, org, user, &access)
+        .await?;
+    // The inviter's note reaches the person once they are in (`welcome`): the invitation email's
+    // text is per message type, not per send, so it cannot carry it.
+    let note = invitation.get::<Option<String>, _>("note");
+    sqlx::query(
+        "INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) \
+         VALUES($1,$2,$1,'identity.invitation.accepted',$3)",
+    )
+    .bind(org)
+    .bind(user)
+    .bind(json!({
+        "invitationId": id, "invitedBy": sender, "note": note,
+        "projects": access.stored_projects(), "role": access.role_name(),
+    }))
+    .execute(&mut *tx)
+    .await?;
     let active = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
     Ok(sqlx::query_scalar(active)
         .bind(org)
@@ -2956,15 +3027,23 @@ async fn external_session(
     newly_created: bool,
 ) -> AppResult<Value> {
     let checks = json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":intent,"idpIntentToken":token}},"lifetime":super::identity_sessions::LIFETIME});
-    // CreateUser may precede the provider's user read projection. Retry only its
-    // explicit not-found response; creation, other subjects and other errors stay final.
+    retry_session_projection(newly_created, || {
+        z.request(HttpMethod::POST, "/v2/sessions", Some(checks.clone()))
+    })
+    .await
+}
+
+async fn retry_session_projection<F, Fut>(newly_created: bool, mut request: F) -> AppResult<Value>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = AppResult<Value>>,
+{
+    // A just-created user or session may precede the provider's read projection.
+    // Retry only explicit not-found; account creation and other errors stay final.
     let mut remaining = if newly_created { 4 } else { 0 };
     let mut delay = Duration::from_millis(100);
     loop {
-        match z
-            .request(HttpMethod::POST, "/v2/sessions", Some(checks.clone()))
-            .await
-        {
+        match request().await {
             Err(AppError::NotFound) if remaining > 0 => {
                 remaining -= 1;
                 tokio::time::sleep(delay).await;
@@ -3306,7 +3385,7 @@ async fn recovery_finish_inner(
         // is revoked, expired or consumed, its code admits nobody.
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM identity_invitations WHERE issuer=$1 AND subject=$2 \
-             AND NOT proof_required AND revoked_at IS NULL \
+             AND NOT (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) AND revoked_at IS NULL \
              AND (expires_at IS NULL OR expires_at>now()))",
         )
         .bind(&z.config.issuer)
@@ -3664,6 +3743,26 @@ mod creation_tests {
         assert!(expiry > now && expiry <= now + 300);
     }
     use super::*;
+
+    #[test]
+    fn session_projection_first_success_and_other_errors_never_wait() {
+        use futures::FutureExt;
+
+        for expected in [Ok(json!({"sessionId":"created"})), Err(AppError::Forbidden)] {
+            let succeeds = expected.is_ok();
+            let mut response = Some(expected);
+            let result = retry_session_projection(true, || {
+                std::future::ready(response.take().expect("only one request"))
+            })
+            .now_or_never()
+            .expect("first success and non-404 errors complete without a timer");
+            if succeeds {
+                assert_eq!(result.unwrap()["sessionId"], "created");
+            } else {
+                assert!(matches!(result, Err(AppError::Forbidden)));
+            }
+        }
+    }
 
     #[test]
     fn accepts_zitadel_callback_user_parameter() {
@@ -4242,5 +4341,41 @@ mod active_role_cache_tests {
             Ok(())
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod password_login_and_invite_copy_tests {
+    use super::*;
+
+    #[test]
+    fn password_login_412_no_password_set_maps_to_generic_invalid_credentials() {
+        let body = br#"{"code":9,"message":"User has not set a password (COMMAND-3nJ4t)","details":[{"id":"COMMAND-3nJ4t"}]}"#;
+        for status in [400, 403, 404, 409, 412] {
+            let err = identity_failure(IdentityRequestKind::PasswordLogin, status, body);
+            match err {
+                AppError::Invalid(message) => {
+                    assert_eq!(message, "The email or password is incorrect.");
+                    assert!(!message.to_lowercase().contains("hamster"));
+                    assert!(!message.to_lowercase().contains("oidc"));
+                }
+                other => panic!("expected AppError::Invalid for status {status}, got {other:?}"),
+            }
+        }
+        assert!(matches!(
+            identity_failure(IdentityRequestKind::PasswordLogin, 503, b""),
+            AppError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn hosted_invite_copy_directs_to_tryhamster_without_local_auth_toggle() {
+        let hosted = password_invitations_disabled_message(true);
+        assert!(hosted.contains("tryhamster.dev"));
+        assert!(hosted.contains("existing account"));
+        assert!(!hosted.contains("enable local authentication"));
+
+        let local = password_invitations_disabled_message(false);
+        assert_eq!(local, PRIVATE_PASSWORD_INVITATIONS_DISABLED);
     }
 }

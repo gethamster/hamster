@@ -97,8 +97,10 @@ pub(crate) async fn execute_scoped(
     args: &Value,
     pre_scoped: Option<(&AppState, &crate::intelligence::ExecutionContext)>,
 ) -> AppResult<Value> {
-    if capability != "budget.settle"
-        && (args["provider"] != PROVIDER || args["modelId"] != cfg.binding.model_id)
+    if !matches!(capability, "budget.policy" | "budget.reserve")
+        || args["provider"] != PROVIDER
+        || args["modelId"] != cfg.binding.model_id
+        || (capability == "budget.reserve" && args["hostedBroker"] != true)
     {
         return Err(AppError::Forbidden);
     }
@@ -109,7 +111,20 @@ pub(crate) async fn execute_scoped(
         owned = budgets::scoped(state, &args["scope"]).await?;
         (&owned.0, &owned.1)
     };
+    let policy = admission_pool::when_unlocked(|| policy(state, cfg, context)).await?;
+    if capability == "budget.policy" {
+        return Ok(policy);
+    }
+    permits::reserve_platform_scoped(state, &cfg.admission, args, Some((state, context))).await
+}
+
+async fn policy(
+    state: &AppState,
+    cfg: &Config,
+    context: &crate::intelligence::ExecutionContext,
+) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
+    admission_pool::bound_waits(&mut tx).await?;
     state
         .authz
         .check_in_tx(
@@ -128,7 +143,7 @@ pub(crate) async fn execute_scoped(
         context.organization_id,
     )
     .await?;
-    let row = sqlx::query("SELECT id,revision,provider_binding FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND ownership='platform' AND state='active' AND is_default FOR SHARE")
+    let row = sqlx::query("SELECT id,revision,provider_binding FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND ownership='platform' AND state='active' AND is_default FOR UPDATE")
         .bind(context.organization_id).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *tx).await?.ok_or_else(|| no_hosted_connection(PROVIDER))?;
     if row.get::<Uuid, _>("id")
         != connections::platform_connection_id(
@@ -136,31 +151,35 @@ pub(crate) async fn execute_scoped(
             context.organization_id,
             PROVIDER,
         )
-        || row.get::<Option<Value>, _>("provider_binding") != Some(cfg.value())
     {
         return Err(connections::operator_refusal());
     }
-    if capability == "budget.policy" {
-        let window = permits::interactive_window(
-            &mut tx,
-            &cfg.admission,
-            context.organization_id,
-            context.conversation_id.ok_or(AppError::Forbidden)?,
-            "FOR SHARE",
-        )
-        .await?;
-        let response = json!({"kind":"bounded_calls","budgetId":window.get::<Uuid,_>("id"),"connectionId":row.get::<Uuid,_>("id"),"connectionRevision":row.get::<i64,_>("revision"),"maxModelCalls":window.get::<i32,_>("max_calls"),"maxInputBytes":cfg.admission.policy.max_input_bytes,"maxOutputBytes":cfg.admission.policy.max_output_bytes,"maxTokens":cfg.admission.policy.max_output_tokens,"deadlineUnixMs":window.get::<chrono::DateTime<chrono::Utc>,_>("deadline").timestamp_millis()});
-        tx.commit().await?;
-        return Ok(response);
+    let mut stored = row
+        .get::<Option<Value>, _>("provider_binding")
+        .ok_or_else(connections::operator_refusal)?;
+    let old_model = stored["model_id"]
+        .as_str()
+        .ok_or_else(connections::operator_refusal)?;
+    let changed = old_model != cfg.binding.model_id;
+    stored["model_id"] = json!(cfg.binding.model_id);
+    // A model change keeps the derived identity. A region or provider change does not.
+    if stored != cfg.value() {
+        return Err(connections::operator_refusal());
     }
+    if changed {
+        sqlx::query("UPDATE model_connections SET provider_binding=$2,updated_at=now() WHERE id=$1 AND ownership='platform'")
+            .bind(row.get::<Uuid,_>("id")).bind(stored).execute(&mut *tx).await?;
+    }
+    let policy = permits::platform_policy(
+        &mut tx,
+        &cfg.admission,
+        context.organization_id,
+        context.conversation_id.ok_or(AppError::Forbidden)?,
+        &row,
+    )
+    .await?;
     tx.commit().await?;
-    match capability {
-        "budget.reserve" => {
-            permits::reserve_vertex_scoped(state, &cfg.admission, args, Some((state, context)))
-                .await
-        }
-        _ => Err(AppError::Forbidden),
-    }
+    Ok(policy)
 }
 
 #[cfg(test)]
@@ -212,7 +231,7 @@ async fn postgres_bedrock_first_call_uses_derived_connection_and_bounded_admissi
         let actor = super::id(&session["user"], "id")?;
         let org = super::id(&session["organizations"][0], "id")?;
         let scope = super::smoke::conversation(&state, actor, org).await?;
-        let config = Config { binding: Binding { region:"us-west-2".into(), model_id:"us.anthropic.claude-sonnet-5-5".into() }, admission:super::smoke::config() };
+        let mut config = Config { binding: Binding { region:"us-west-2".into(), model_id:"us.anthropic.claude-sonnet-5-5".into() }, admission:super::smoke::config() };
         let args = json!({"hostedBroker":true,"scope":scope,"callId":Uuid::new_v4(),"requestHash":"a".repeat(64),"provider":PROVIDER,"modelId":config.binding.model_id,"inputBytes":500,"requestedOutputTokens":512});
         let permit = execute_scoped(&state, &config, "budget.reserve", &args, None).await?;
         assert!(permit["callPermit"].is_string());
@@ -225,7 +244,15 @@ async fn postgres_bedrock_first_call_uses_derived_connection_and_bounded_admissi
         let mut other = args.clone();
         other["modelId"] = json!("gemini-4-hydrogen");
         assert!(execute_scoped(&state, &config, "budget.reserve", &other, None).await.is_err());
+        config.binding.model_id = "us.anthropic.claude-sonnet-4-6".into();
         let mut coding = args;
+        coding["modelId"] = json!(config.binding.model_id);
+        let updated = execute_scoped(&state, &config, "budget.policy", &coding, None).await?;
+        assert_eq!(updated["connectionId"], permit["connectionId"]);
+        assert_eq!(updated["connectionRevision"], permit["connectionRevision"]);
+        let binding: Value = sqlx::query_scalar("SELECT provider_binding FROM model_connections WHERE id=$1")
+            .bind(super::id(&updated, "connectionId")?).fetch_one(&pool).await?;
+        assert_eq!(binding, config.value());
         coding["class"] = json!("coding");
         coding["callId"] = json!(Uuid::new_v4());
         assert!(execute_scoped(&state, &config, "budget.reserve", &coding, None).await.is_err(), "a Chief conversation cannot claim a delivery coding budget");

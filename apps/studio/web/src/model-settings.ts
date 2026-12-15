@@ -12,6 +12,8 @@ export type DecisionOptions = { platformConnectionId: string; connections: (Mode
 export type ModelSettings = { defaults: ModelDefault[]; decisions: DecisionOptions; connections: ModelSettingsConnection[]; unusable: UnusableConnection[]; canManageInstance: boolean; installationDefault: (EffectiveModel & { source: 'installation' }) | null;
   /** The server's own answer to whether an ask to Chief would be accepted; false means it is refused for want of a model. */
   chiefHasModel?: boolean;
+  /** Active administrators in a shared organization who can choose Chief's model, populated for non-admins when Chief has no model. */
+  administrators?: string[];
   reasoning: ReasoningSetting[]; reasoningOptions: Record<ProviderScope, ReasoningOptions>;
   /** The member's preferred coding agent; null is automatic. */
   codingAgent: CodingAgent | null };

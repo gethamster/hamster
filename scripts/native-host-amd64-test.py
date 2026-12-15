@@ -283,6 +283,35 @@ class SpliceTests(unittest.TestCase):
                              {row["archive"] for row in catalog["profile"]["artifacts"].values()})
             self.assertEqual(before, self.baseline())
 
+    def test_helper_splice_refreshes_retained_sandbox_hooks_without_changing_services(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base, before = Path(temporary), self.baseline()
+            before["profile"]["artifacts"]["system-helper"] = {
+                "archive": "old-helper.tar.gz", "sha256": "8" * 64, "bytes": 5,
+                "sourceCommit": "b" * 40, "platform": producer.PLATFORM}
+            services = before["profile"]["services"]
+            for name in ["openshell-gateway", "sandbox-access", "sandbox-owner"]:
+                services[name] = {"artifact": "agent", "environment": {}, "ports": {"http": 17422}}
+            legacy = {"artifact": "system-helper", "service": "openshell-gateway",
+                      "arguments": ["sandbox", "prepare"], "unlessExists": "config/sandbox/prepared.json"}
+            unrelated = {"artifact": "walgit", "service": "walgit", "arguments": ["preserve"]}
+            before["initialise"] = [legacy, unrelated]
+            original = json.dumps(before, sort_keys=True)
+            root = base / "system-helper"
+            (root / "bin").mkdir(parents=True)
+            (root / "bin/system").write_bytes(elf())
+            receipt = {"artifact": "system-helper", "platform": producer.PLATFORM,
+                       "sourceCommit": PIN, "files": producer.inventory(root)}
+            result = producer.load(producer.splice(before, "system-helper", root, receipt, base / "out"))
+            self.assertEqual(result["profile"]["services"], services)
+            self.assertIn(unrelated, result["initialise"])
+            prepare = next(item for item in result["initialise"] if item["service"] == "openshell-gateway")
+            self.assertEqual(prepare["unlessExists"], "config/sandbox/refresh-on-start")
+            self.assertIn("--access", prepare["arguments"])
+            self.assertEqual(sum(item.get("arguments", [])[:2] == ["sandbox", "migrate-keys"]
+                                 for item in result["initialise"]), 1)
+            self.assertEqual(json.dumps(before, sort_keys=True), original)
+
     def test_splice_reuses_a_matching_archive_and_rejects_a_stale_one(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

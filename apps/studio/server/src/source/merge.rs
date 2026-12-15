@@ -257,19 +257,20 @@ pub(super) async fn apply(
     write: Write,
 ) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
-    let unchanged: Option<Uuid> = sqlx::query_scalar("SELECT id FROM source_submissions WHERE id=$1 AND state='approved' AND head_sha=$2 AND merge_sha IS NOT DISTINCT FROM $3 FOR UPDATE")
+    let unchanged: Option<Uuid> = sqlx::query_scalar("SELECT thread_id FROM source_submissions WHERE id=$1 AND state='approved' AND head_sha=$2 AND merge_sha IS NOT DISTINCT FROM $3 FOR UPDATE")
         .bind(id).bind(&inputs.head).bind(&inputs.merge).fetch_optional(&mut *tx).await?;
-    if unchanged.is_none() {
+    let Some(submission_thread) = unchanged else {
         tracing::info!(%id, "Another merge worker recorded this approved change first");
         return Ok(());
-    }
+    };
     let should_wake_export = matches!(
         write,
         Write::Merged { .. } | Write::Landed | Write::Hold(_)
     );
     let merged_thread = match &write {
         Write::Merged { thread, .. } => Some(*thread),
-        _ => None,
+        Write::Landed | Write::Hold(_) => Some(submission_thread),
+        Write::Keep(_) => None,
     };
     match write {
         Write::Keep(merge) => keep(&mut tx, id, &merge).await?,
@@ -293,6 +294,7 @@ pub(super) async fn apply(
                     .bind(id)
                     .fetch_one(&mut *tx)
                     .await?;
+            crate::workspace::scope::clear_changes(&mut tx, &[id]).await?;
             crate::thread_conversation::record_change(&mut tx, id, "merged", approver).await?;
             // A member's raised branch is not the thread's delivery: its merge ends no work.
             if !raised {

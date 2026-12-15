@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "kinds": {
+    "decisions": {
+      "mcpCardView": "native",
+      "studioWebChief": "native",
+      "slack": "native",
+      "draw": "open",
+      "webSurface": "inline"
+    },
+    "decision": {
+      "mcpCardView": "native",
+      "studioWebChief": "native",
+      "slack": "native",
+      "draw": "act",
+      "webSurface": "inline"
+    },
+    "thread": {
+      "mcpCardView": "native",
+      "studioWebChief": "native",
+      "slack": "native",
+      "draw": "open",
+      "webSurface": "inline"
+    },
+    "threads": {
+      "mcpCardView": "native",
+      "studioWebChief": "native",
+      "slack": "native",
+      "draw": "open",
+      "webSurface": "inline"
+    },
+    "guidance": {
+      "mcpCardView": "native",
+      "studioWebChief": "native",
+      "slack": "native",
+      "draw": "open",
+      "webSurface": "inline"
+    },
+    "capture": {
+      "mcpCardView": "native",
+      "studioWebChief": "native",
+      "slack": "link_only",
+      "draw": "live",
+      "webSurface": "inline"
+    },
+    "message": {
+      "mcpCardView": "native",
+      "studioWebChief": "native",
+      "slack": "native",
+      "draw": "act",
+      "webSurface": "inline"
+    },
+    "question": {
+      "mcpCardView": "native",
+      "studioWebChief": "native",
+      "slack": "native",
+      "draw": "act",
+      "webSurface": "inbox"
+    },
+    "source": {
+      "mcpCardView": "native",
+      "studioWebChief": "native",
+      "slack": "native",
+      "draw": "act",
+      "aliases": ["github"],
+      "webSurface": "inline"
+    },
+    "change": {
+      "mcpCardView": "native",
+      "studioWebChief": "link_only",
+      "slack": "link_only",
+      "draw": "act"
+    },
+    "notice": {
+      "mcpCardView": "native",
+      "studioWebChief": "link_only",
+      "slack": "native",
+      "draw": "live",
+      "aliases": ["incident"]
+    }
+  }
+}

@@ -88,7 +88,7 @@ fn protected_snapshot_must_be_published_as_general_not_just_signed() -> Result<(
     candidate["tracks"]["general-release"] = general["tracks"]["general-release"].clone();
     let parsed = crate::release_tracks::Manifest::parse(&serde_json::to_vec(&candidate)?)?;
     let digest = parsed.tracks[&Track::DeveloperPreview].digest()?;
-    let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[11u8; 48]).into())?;
     fixture.source.objects.borrow_mut().insert(
         format!("releases/tracks/{digest}.json"),
         sign(&key, &candidate),

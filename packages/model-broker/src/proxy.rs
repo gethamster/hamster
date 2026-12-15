@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 #[derive(Clone)]
 pub struct Broker {
     /// The loaded table and the last file refused as a whole, set together by the
-    /// watcher. A request reads the table once, at admission.
+    /// watcher. Admission can await a connection not yet published by tenant-sync.
     pub(crate) state: Arc<RwLock<Arc<crate::reload::State>>>,
     /// What the broker keeps for its whole life: limits by tenant id, outboxes by directory.
     pub(crate) runtime: Arc<crate::reload::Runtime>,
@@ -39,10 +39,13 @@ impl Broker {
         Router::new()
             .route("/healthz", get(|| async { StatusCode::OK }))
             .route("/readyz", get(ready))
+            .route("/capabilities", get(capabilities).post(capabilities))
+            .route("/endpoints/models", post(crate::endpoints::models))
             .route("/sessions/vertex", post(crate::sessions::issue))
             .route("/sessions/usage", post(crate::sessions::usage))
             .route("/sessions/decision", post(crate::decisions::decide))
             .route("/openai/v1/responses", post(openai))
+            .route("/openai/v1/chat/completions", post(openai_chat))
             .route("/openrouter/v1/chat/completions", post(openrouter))
             .route("/tuara/v1/chat/completions", post(tuara))
             .route("/anthropic/v1/messages", post(anthropic))
@@ -56,6 +59,18 @@ impl Broker {
 /// last refused file.
 async fn ready(State(broker): State<Broker>) -> axum::Json<Value> {
     axum::Json(broker.state().readiness())
+}
+async fn capabilities(
+    State(broker): State<Broker>,
+    headers: HeaderMap,
+) -> Result<axum::Json<Value>, StatusCode> {
+    let tenant = crate::sessions::tenant(&broker, &headers)?;
+    Ok(axum::Json(
+        serde_json::json!({"openaiCompatible": {"transports": ["chat", "responses"], "publicAddressesOnly": !tenant.binding.allow_loopback_endpoints}}),
+    ))
+}
+async fn openai_chat(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
+    execute(broker, "openai.chat", headers, bytes, None).await
 }
 async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
     execute(broker, "openai.responses", headers, bytes, None).await
@@ -200,7 +215,7 @@ async fn admit(
         return Err(StatusCode::UNAUTHORIZED.into());
     }
     let hash = hex::encode(Sha256::digest(service.as_bytes()));
-    let tenant = broker
+    let mut tenant = broker
         .table()
         .tenants
         .iter()
@@ -209,11 +224,30 @@ async fn admit(
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let capacity = throttle(&tenant).await?;
     let permit = bearer(&headers, "authorization")?;
-    let request = match model {
-        Some(model) => crate::google::inspect(model, &bytes),
-        None => policy::inspect(route, &bytes),
+    let (request, web_search) = match model {
+        Some(model) => crate::google::inspect(model, &bytes).map(|request| (request, false)),
+        None => policy::inspect_web(route, &bytes),
     }
-    .map_err(|_| StatusCode::BAD_REQUEST)?;
+    .map_err(|error| {
+        // Policy errors name checks, never input values. Do not log the body or
+        // serde's parser diagnostic; malformed JSON has no trusted model label.
+        let input = serde_json::from_slice::<Value>(&bytes).ok();
+        let model = model
+            .or_else(|| input.as_ref()?.get("model")?.as_str())
+            .unwrap_or("unknown");
+        let check = if error.is::<serde_json::Error>() {
+            "request JSON".to_owned()
+        } else {
+            error.to_string()
+        };
+        tracing::warn!(
+            route,
+            model = %config::label(model),
+            check = %check.escape_debug(),
+            "model_request_refused"
+        );
+        StatusCode::BAD_REQUEST
+    })?;
     let claim = ClaimRequest {
         tenant_id: &tenant.binding.id,
         permit,
@@ -222,6 +256,11 @@ async fn admit(
         wire_sha256: hex::encode(Sha256::digest(&bytes)),
         input_bytes: bytes.len() as u64,
         max_output_tokens: request.max_output,
+        web_search_capable: web_search,
+        endpoint_capable: route == "openai.chat"
+            || headers
+                .get("x-model-endpoint-capable")
+                .is_some_and(|value| value == "1"),
     };
     // Nothing has reached the provider yet, so Studio being down (it restarts its single
     // replica on every rollout) is a retryable 503. A refusal denies, and so does a late
@@ -256,35 +295,72 @@ async fn admit(
             },
         )?;
     lease.selected_provider = lease.provider_credential.is_some();
+    let endpoint_capable = claim.endpoint_capable;
     timing.bind(tenant.clone(), &lease);
     timing.stage("model.admission", admission_started);
     let admitted = async {
+        if lease.provider_endpoint.is_some()
+            && (!endpoint_capable || lease.provider_credential.is_none())
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if web_search && !lease.web_search {
+            return Err(StatusCode::FORBIDDEN);
+        }
         validate_lease(&lease, &tenant, route, &request, bytes.len())
             .map_err(|_| StatusCode::FORBIDDEN)?;
         let connection = if let Some(credential) = &lease.provider_credential {
-            selected_connection(route, credential)?
+            if let Some(endpoint) = &lease.provider_endpoint {
+                if credential.0.is_empty()
+                    || credential.0.len() > 8192
+                    || !credential.0.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                let allow_loopback = tenant.binding.allow_loopback_endpoints;
+                config::Connection {
+                    platform_funded: false,
+                    endpoint: crate::endpoints::target(endpoint, route, allow_loopback)
+                        .map_err(|_| StatusCode::FORBIDDEN)?,
+                    source: Arc::new(config::CredentialSource::Endpoint {
+                        key: credential.clone(),
+                        allow_loopback,
+                    }),
+                }
+            } else {
+                selected_connection(route, credential)?
+            }
         } else {
-            tenant
-                .connection(
+            let mut connection = tenant.connection(
+                lease.connection_id,
+                lease.connection_revision,
+                route,
+                &lease.model_id,
+            );
+            // Studio may create the connection while reserving the first call. The
+            // operator's next sync then publishes it, and the watcher loads it. Do not
+            // relax an existing revision's route/model restriction to cover that lag.
+            if connection.is_none() && connection_pending(&tenant, &lease) {
+                let started = std::time::Instant::now();
+                let refreshed = connection_tenant(&broker, &tenant, &lease).await;
+                timing.stage("model.configuration", started);
+                tenant = refreshed?;
+                // Revocation can happen during the wait. The lease is claimed only
+                // once, but its authority must still authorize it before any spend.
+                if !authorized(&tenant, &lease).await {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                validate_lease(&lease, &tenant, route, &request, bytes.len())
+                    .map_err(|_| StatusCode::FORBIDDEN)?;
+                timing.bind(tenant.clone(), &lease);
+                connection = tenant.connection(
                     lease.connection_id,
                     lease.connection_revision,
                     route,
                     &lease.model_id,
-                )
-                .ok_or_else(|| {
-                    // Studio and the entry name the connection independently; the person
-                    // sees only a 403, so this line says the two disagree.
-                    let listed = &tenant.binding.connections;
-                    if !listed.iter().any(|c| c.id == lease.connection_id) {
-                        tracing::warn!(
-                            tenant = %crate::config::label(&tenant.binding.id),
-                            connection_id = %crate::config::label(&lease.connection_id.to_string()),
-                            connections_listed = listed.len(),
-                            "lease_connection_not_listed"
-                        );
-                    }
-                    StatusCode::FORBIDDEN
-                })?
+                );
+            }
+            connection.ok_or(StatusCode::FORBIDDEN)?
         };
         // An unreachable billing authority is a 503, like an unreachable claim: the lease
         // settles as failed below and the caller may reserve a fresh call. A refusal or a
@@ -343,6 +419,12 @@ async fn admit(
     // is cancelled, the provider may have the request.
     let in_flight = std::sync::atomic::AtomicBool::new(false);
     let upstream = async {
+        let client = match &*source {
+            config::CredentialSource::Endpoint { allow_loopback, .. } => {
+                crate::endpoints::client(&endpoint, *allow_loopback).await?
+            }
+            _ => broker.client.clone(),
+        };
         let mut rejected: Option<Zeroizing<String>> = None;
         for _ in 0..2 {
             let credential_started = std::time::Instant::now();
@@ -357,7 +439,7 @@ async fn admit(
             };
             timing.stage("model.credentials", credential_started);
             let upstream_started = std::time::Instant::now();
-            let request = broker.client.post(&endpoint);
+            let request = client.post(&endpoint);
             let request = if route == "anthropic.messages"
                 && matches!(&*source, config::CredentialSource::Selected(_))
             {
@@ -383,7 +465,7 @@ async fn admit(
                 _ => request.build()?,
             };
             in_flight.store(true, std::sync::atomic::Ordering::SeqCst);
-            let response = broker.client.execute(request).await;
+            let response = client.execute(request).await;
             if response
                 .as_ref()
                 .map_or_else(|error| error.is_builder() || error.is_connect(), |_| true)
@@ -524,6 +606,69 @@ async fn admit(
         Body::from_stream(body),
     )
         .into_response())
+}
+
+/// Whether publication could supply the lease's connection: an absent id or a
+/// revision newer than the loaded one. Equal/older revisions fail without waiting.
+fn connection_pending(tenant: &Tenant, lease: &Lease) -> bool {
+    tenant
+        .binding
+        .connections
+        .iter()
+        .find(|connection| connection.id == lease.connection_id)
+        .is_none_or(|connection| connection.revision < lease.connection_revision)
+}
+
+/// Waits only on configuration already validated and published by the existing
+/// watcher; no request opens files or starts another watcher. Tenant-sync runs every
+/// 30 seconds and the broker loads every 5 seconds, so one round is bounded by 35.
+async fn connection_tenant(
+    broker: &Broker,
+    original: &Tenant,
+    lease: &Lease,
+) -> Result<Arc<Tenant>, StatusCode> {
+    const PUBLICATION_ROUND: std::time::Duration = std::time::Duration::from_secs(35);
+    // Checking the in-memory table adds at most 100 ms after the watcher publishes it.
+    const CHECK_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+    let wait = PUBLICATION_ROUND.min(std::time::Duration::from_millis(
+        lease.deadline_unix_ms.saturating_sub(now_ms()),
+    ));
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        let current = broker
+            .table()
+            .tenants
+            .iter()
+            .find(|tenant| tenant.binding.id == original.binding.id)
+            .cloned()
+            .ok_or(StatusCode::FORBIDDEN)?;
+        // A removed tenant or changed trust boundary cannot inherit an earlier claim.
+        if current.binding.ingress_hash != original.binding.ingress_hash
+            || current.binding.studio != original.binding.studio
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if !connection_pending(&current, lease) {
+            return Ok(current);
+        }
+        if tokio::time::Instant::now() >= until {
+            // Keep the existing diagnostic, once, after publication had its chance.
+            let listed = &current.binding.connections;
+            if !listed
+                .iter()
+                .any(|connection| connection.id == lease.connection_id)
+            {
+                tracing::warn!(
+                    tenant = %crate::config::label(&current.binding.id),
+                    connection_id = %lease.connection_id,
+                    connections_listed = listed.len(),
+                    "lease_connection_not_listed"
+                );
+            }
+            return Err(StatusCode::FORBIDDEN);
+        }
+        tokio::time::sleep_until(until.min(tokio::time::Instant::now() + CHECK_EVERY)).await;
+    }
 }
 fn validate_lease(
     lease: &Lease,

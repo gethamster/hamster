@@ -1,7 +1,10 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Shield } from 'lucide-react';
 import { isTransientError, request } from '@/api';
+import { useAuth } from '@/auth/AuthBoundary';
+import { settingsQueryKey } from '@/workspace-query-keys.mjs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
@@ -14,64 +17,109 @@ import { LoadingPulse } from '@/components/LoadingPulse';
 import { Choice, Field, FormActions, formClass, formValue, ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
 import { useAdminForm } from './useAdminForm';
 import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
-import { failedReadOutcome, userMessage } from "../api-errors.mjs";
+import { failedReadOutcome, isAccessRefusal, userMessage } from "../api-errors.mjs";
+import { ProjectInvite } from './InviteAccess';
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
+
+export function resourceAccessQueryKey(orgId: string, resourceId: string, userId: string) {
+  return settingsQueryKey(orgId, resourceId, userId, 'resource-access');
+}
+
 // Access is granted only on the project selected in Settings; finer-grained resources are not offered here.
-export function AccessPage(props: AccessPageProps & { projectId: string }) {
+export function AccessPage(props: AccessPageProps & { projectId: string; orgId?: string }) {
   // The general resource directory can be truncated; the project list is complete.
   const selected = props.data.projects.some(project => project.id === props.projectId) ? props.projectId : '';
-  return <AccessView key={selected} {...props} {...useResourceAccess(props.base, selected)} />;
+  const resource = useResourceAccess(props.base, selected, props.orgId);
+  return <AccessView key={selected} {...props} {...resource} />;
 }
 
 /** One resource's access, loaded from `base` and reloaded after a change. */
-export function useResourceAccess(base: string, resourceId: string) {
-  const [access, setAccess] = useState<Access | null>(null);
-  const [loading, setLoading] = useState(false);
+export function useResourceAccess(base: string, resourceId: string, orgId = '') {
+  const { session } = useAuth();
+  const queryClient = useQueryClient();
+  const queryKey = useMemo(
+    () => resourceAccessQueryKey(orgId, resourceId, session.user.id),
+    [orgId, resourceId, session.user.id],
+  );
+  const mounted = useRef(true);
   const [error, setError] = useState('');
   const [retryable, setRetryable] = useState(false);
-  const generation = useRef(0);
-  const alive = useRef(true);
+
   useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; ++generation.current; };
-  }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    const version = ++generation.current;
-    setAccess(null); setError('');
-    if (!resourceId) { setLoading(false); return; }
-    setLoading(true);
-    void request<Access>(`${base}/resources/${resourceId}/access`, { signal: controller.signal }).then(value => {
-      if (version === generation.current && alive.current) setAccess(value);
-    }).catch(failure => {
-      if (!controller.signal.aborted && version === generation.current && alive.current) { setError(userMessage(failure)); setRetryable(isTransientError(failure)); }
-    }).finally(() => {
-      if (version === generation.current && alive.current) setLoading(false);
-    });
-    return () => controller.abort();
-  }, [base, resourceId]);
+    mounted.current = true;
+    setError('');
+    setRetryable(false);
+    return () => { mounted.current = false; };
+  }, [queryKey]);
+
+  const query = useQuery<Access | null>({
+    queryKey,
+    enabled: !!resourceId,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      try {
+        const next = await request<Access>(`${base}/resources/${resourceId}/access`, { signal });
+        if (mounted.current && !signal.aborted) {
+          setError('');
+          setRetryable(false);
+        }
+        return next;
+      } catch (failure) {
+        if (!signal.aborted && mounted.current) {
+          if (isAccessRefusal(failure)) {
+            queryClient.setQueryData(queryKey, null);
+            setError(userMessage(failure));
+            setRetryable(false);
+          } else if (queryClient.getQueryData(queryKey) == null) {
+            setError(userMessage(failure));
+            setRetryable(isTransientError(failure));
+          }
+        }
+        throw failure;
+      }
+    },
+  });
+
+  const access = resourceId ? (query.data ?? null) : null;
+  const queryRefusal = !!query.error && isAccessRefusal(query.error);
+  const queryFatalError = query.error && (queryRefusal || !query.data) ? query.error : null;
+  const effectiveError = error || (queryFatalError ? userMessage(queryFatalError) : '');
+  const effectiveRetryable = error ? retryable : (queryFatalError ? !queryRefusal && isTransientError(queryFatalError) : false);
+
   async function reload() {
-    const version = generation.current;
+    if (!resourceId) return;
     try {
       const value = await request<Access>(`${base}/resources/${resourceId}/access`);
-      if (version === generation.current && alive.current) { setAccess(value); setError(''); }
+      if (mounted.current) {
+        queryClient.setQueryData(queryKey, value);
+        setError('');
+        setRetryable(false);
+      }
     } catch (failure) {
-      if (version !== generation.current || !alive.current) return;
+      if (!mounted.current) return;
       // Try again runs with nothing loaded; a reload after a saved change runs with the grants on screen.
-      if (failedReadOutcome(failure, { shown: !!access, started: true }) === 'toast') reloadWarning('access', ADMIN_RELOAD_TOAST, failure);
-      else { setAccess(null); setError(userMessage(failure, 'Access could not be loaded. Refresh the page.')); setRetryable(isTransientError(failure)); }
+      const shown = queryClient.getQueryData(queryKey) != null;
+      if (failedReadOutcome(failure, { shown, started: true }) === 'toast') {
+        reloadWarning('access', ADMIN_RELOAD_TOAST, failure);
+      } else {
+        queryClient.setQueryData(queryKey, null);
+        setError(userMessage(failure, 'Access could not be loaded. Refresh the page.'));
+        setRetryable(isTransientError(failure));
+      }
     }
   }
-  return { access, loading, error, retryable, reload };
+  return { access, loading: query.isLoading, error: effectiveError, retryable: effectiveRetryable, reload };
 }
 
 /** A project's access as loaded: who holds which role on it, its inheritance and parent, and the form to add access.
  * Every change goes through `mutate`, then `reload`. */
-export function AccessView({ data, busy, base, mutate, canManageOrganization = false, projectId, access, loading, error, retryable, reload }: AccessPageProps & {
-  projectId: string; access: Access | null; loading: boolean; error: string; retryable: boolean; reload: () => Promise<void>;
+export function AccessView({ data, busy, base, mutate, canManageOrganization = false, projectId, orgId, access, loading, error, retryable, reload }: AccessPageProps & {
+  projectId: string; orgId?: string; access: Access | null; loading: boolean; error: string; retryable: boolean; reload: () => Promise<void>;
 }) {
   const [adding, setAdding] = useState(false);
+  const [inviting, setInviting] = useState(false);
   const form = useAdminForm(mutate);
   const [subjectType, setSubjectType] = useState('user');
   const [subjectId, setSubjectId] = useState('');
@@ -121,7 +169,10 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
     return resource.projectId === chosen.projectId;
   }) : [];
   return <>
-    <PanelContentHeader title="Access" actions={current && canAdd && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); form.clear(); }} />} />
+    <PanelContentHeader title="Access" actions={current && <div className="flex flex-wrap gap-2">
+      {canManageOrganization && orgId && chosen?.kind === 'project' && <Button size="sm" variant="secondary" aria-expanded={inviting} disabled={busy} onClick={() => { setInviting(!inviting); setAdding(false); }}>Invite people</Button>}
+      {canAdd && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInviting(false); setInheritance(false); setMoving(false); form.clear(); }} />}
+    </div>} />
     {!selected && <SettingsStatus label={data.projects.length ? 'Open a project to manage its access.' : 'No projects available'} />}
     {loading && <LoadingPulse label="Loading access…" />}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p>{retryable && <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}</div>}
@@ -140,6 +191,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
         }}><fieldset disabled={busy} className="grid gap-3"><Choice label="New parent" name="parent" items={parentChoices.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} defaultValue={current.resource.parentId || ''} disabled={busy} />
           <p className="text-sm text-muted-foreground">Inherited permissions and denials will follow the new parent.</p>{form.feedback}<FormActions busy={busy} label="Change parent" /></fieldset></form>}
       </SettingsSection>
+      {inviting && orgId && chosen && <ProjectInvite orgId={orgId} project={{ id: chosen.id, name: chosen.name }} onDone={() => void reload()} />}
       {canAdd && adding && <form onSubmit={submit} className={formClass} aria-describedby={form.describedBy}>
         <fieldset disabled={busy} className="grid gap-4">
           <Choice label="Share with" items={[{ id: 'user', name: 'Person' }, { id: 'group', name: 'Group' }]} value={subjectType} onValueChange={value => { setSubjectType(value); setSubjectId(''); }} disabled={busy} />

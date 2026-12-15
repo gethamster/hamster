@@ -291,7 +291,7 @@ fn link_entry() -> Value {
         "actor": "member", "action": "link_own_github_identity",
         "tool": "update", "path": "github/account", "toolAvailable": true,
         "browserAction": "redirectUrl",
-        "page": "#settings/github", "readAfter": "source",
+        "page": "#settings/personal-source", "readAfter": "source",
     }})
 }
 
@@ -621,7 +621,7 @@ fn a_page_step_is_its_page() {
         "admins": [],
         "blocked": [link_entry(), {"what": "The GitHub App is not configured.", "next": {
             "actor": "installation_admin", "action": "check_own_app_support_in_browser",
-            "page": "#settings/integrations", "toolAvailable": false, "readAfter": "source",
+            "page": "#settings/instance-source", "toolAvailable": false, "readAfter": "source",
         }}],
     });
     let mut result =
@@ -632,7 +632,7 @@ fn a_page_step_is_its_page() {
         format!(
             "Index\n\n{HEADING}\n\n\
              - {OWN_GITHUB_LINK}\n\
-             - The GitHub App is not configured. https://studio.test/#settings/integrations\n"
+             - The GitHub App is not configured. https://studio.test/#settings/instance-source\n"
         )
     );
 }
@@ -984,8 +984,8 @@ async fn postgres_read_root_agent_kit_and_per_connection_declination() -> anyhow
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_agent_kit_claude_host_classification_and_inactive_declination() -> anyhow::Result<()>
-{
+async fn postgres_agent_kit_claude_host_classification_and_inactive_declination()
+-> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_agent_kit_hosts_inactive", |pool| async move {
         let state = state_for(pool.clone()).await?;
         let conn1 = member(&state, "jay").await?;

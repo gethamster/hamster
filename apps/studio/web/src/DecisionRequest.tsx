@@ -6,6 +6,8 @@ import { PageContent } from './components/PageContent';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { Button } from './components/ui/button';
 import { LoadingPulse } from './components/LoadingPulse';
+import { toast } from './components/ui/sonner';
+import { applyOptimisticDecision } from './optimistic-ui.mjs';
 import { resumeResponse, validResponseOperation, approvalEvidence, approvalLabel, reconcileResponse, responseFinished, decisionDetails, mayRespond, parseDecisionRequest, responseIdentity, validDecisionId, type DecisionResponse, type DecisionView } from './decision-request.mjs';
 
 export function DecisionRequest({ decisionId }: { decisionId: string }) {
@@ -46,8 +48,10 @@ export function DecisionRequest({ decisionId }: { decisionId: string }) {
     if(!original && (pending?.decision || decision)==='approve' && !approvalEvidence(view).ready) return;
     locked.current=true; setBusy(true); setError('');
     const current=++generation.current;
+    const previousView=view;
+    const body=original || responseIdentity(pending,decision,operationId);
+    setView(applyOptimisticDecision(previousView, body.decision));
     try {
-      const body=original || responseIdentity(pending,decision,operationId);
       // Persist before sending. An uncertain response always retries this exact body.
       sessionStorage.setItem(storageKey,JSON.stringify(body)); setPending(body);
       const result=await reconcileResponse(()=>post(`${path}/respond`,body),()=>request(path));
@@ -55,8 +59,19 @@ export function DecisionRequest({ decisionId }: { decisionId: string }) {
       if(current!==generation.current) return;
       setView(next);
       if(responseFinished(next)) { sessionStorage.removeItem(storageKey); setPending(null); }
-      else setError(result.failure ? message(result.failure) : 'The response is not confirmed. Retry the saved response.');
-    } catch(failure) { if(current===generation.current) setError(message(failure)); }
+      else {
+        const failureMsg = result.failure ? message(result.failure) : 'The response is not confirmed. Retry the saved response.';
+        setError(failureMsg);
+        toast.error(failureMsg, { id: `decision:respond:${decisionId}` });
+      }
+    } catch(failure) {
+      if(current===generation.current) {
+        setView(previousView);
+        const failureMsg = message(failure);
+        setError(failureMsg);
+        toast.error(failureMsg, { id: `decision:respond:${decisionId}` });
+      }
+    }
     finally { if(current===generation.current) { locked.current=false; setBusy(false); } }
   }
   useEffect(()=>{

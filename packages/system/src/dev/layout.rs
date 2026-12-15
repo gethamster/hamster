@@ -344,7 +344,7 @@ fn openshell_tools(state: &Path) -> Result<(PathBuf, PathBuf)> {
     let pin = super::tools::pin()?;
     let bin = state.join("bin").join(pin.version);
     super::secrets::private_dir(state)?;
-    if !pin.tools().all(|tool| bin.join(tool).is_file()) {
+    if !super::tools::installed(&bin) {
         super::tools::install(&bin)?;
     }
     super::tools::verify(&bin)?;

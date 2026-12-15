@@ -27,6 +27,23 @@ pub(super) fn trusted_subset(current: &str, authority: &str) -> Result<bool> {
     Ok(current.iter().all(|key| authority.contains(key)))
 }
 
+/// The first key of a trust bundle, exactly as written, with its line ending.
+///
+/// Releases before key rotation compiled a single-key file; the rotation bundle starts
+/// with that same text, so this is the anchor their bootstrap CLIs compare byte for byte.
+pub(super) fn first_trust_key(pem: &str) -> Result<&str> {
+    use anyhow::{Context, ensure};
+    const END: &str = "-----END PUBLIC KEY-----";
+    let end = pem.find(END).context("release trust key bundle is empty")? + END.len();
+    let end = end + usize::from(pem[end..].starts_with('\n'));
+    let first = &pem[..end];
+    ensure!(
+        trusted_keys(first)?.len() == 1,
+        "invalid release trust key bundle"
+    );
+    Ok(first)
+}
+
 fn trusted_keys(pem: &str) -> Result<Vec<TrustedKey>> {
     use anyhow::{Context, ensure};
     use p256::pkcs8::DecodePublicKey as _;
@@ -105,6 +122,29 @@ pub(crate) fn verify_payload(bytes: &[u8], public_key_pem: &str) -> Result<Vec<u
         "release signature verification failed"
     );
     Ok(payload)
+}
+
+/// Verify new release input with the active P-384 authority only.
+/// Legacy keys remain available solely for retained, locally authenticated history.
+pub(crate) fn verify_active_payload(bytes: &[u8], public_key_pem: &str) -> Result<Vec<u8>> {
+    use anyhow::ensure;
+    use p384::pkcs8::{EncodePublicKey, LineEnding};
+    let mut active = String::new();
+    for key in trusted_keys(public_key_pem)? {
+        if let TrustedKey::P384(key) = key {
+            active.push_str(&key.to_public_key_pem(LineEnding::LF)?);
+        }
+    }
+    ensure!(!active.is_empty(), "active release trust requires P384");
+    verify_payload(bytes, &active)
+}
+
+pub(crate) fn verify_active_envelope(bytes: &[u8], pem: &str) -> Result<ReleaseManifest> {
+    let payload = verify_active_payload(bytes, pem)?;
+    let release: ReleaseManifest =
+        serde_json::from_slice(&payload).context("invalid verified release payload")?;
+    release.validate()?;
+    Ok(release)
 }
 
 #[cfg(test)]
@@ -223,5 +263,45 @@ mod tests {
             !trusted_subset(&format!("{general}{standalone}"), general)
                 .expect("valid mixed authority bundle")
         );
+    }
+
+    #[test]
+    fn first_trust_key_is_the_anchor_that_pre_rotation_bootstraps_compare() {
+        use sha2::{Digest, Sha256};
+        let general = include_str!("../../../../distribution/native/release-public-key.pem");
+        let anchor = first_trust_key(general).expect("compiled trust bundle");
+        // SHA-256 of release-public-key.pem as compiled before P-384 rotation began.
+        assert_eq!(
+            format!("{:x}", Sha256::digest(anchor)),
+            "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0"
+        );
+        assert!(trusted_subset(anchor, general).expect("anchor is in the bundle"));
+        assert!(first_trust_key("").is_err());
+        assert!(first_trust_key("-----END PUBLIC KEY-----\n").is_err());
+    }
+    #[test]
+    fn active_authority_rejects_legacy_signatures_while_history_remains_verifiable() {
+        use p384::ecdsa::signature::Signer as _;
+        use p384::ecdsa::{Signature as P384Signature, SigningKey as P384SigningKey};
+        use p384::pkcs8::EncodePublicKey as _;
+        let (historical, legacy) = signed();
+        let key = P384SigningKey::from_bytes((&[19u8; 48]).into()).expect("fixture key");
+        let active = key
+            .verifying_key()
+            .to_public_key_pem(p384::pkcs8::LineEnding::LF)
+            .expect("fixture public key");
+        let bundle = format!("{legacy}{active}");
+        let envelope: serde_json::Value = serde_json::from_slice(&historical).expect("envelope");
+        let payload = STANDARD
+            .decode(envelope["payload"].as_str().expect("payload"))
+            .expect("base64");
+        let signature: P384Signature = key.sign(&payload);
+        let current = serde_json::to_vec(&json!({"schema_version":1,"key_id":"current",
+            "payload":STANDARD.encode(&payload),"signature":STANDARD.encode(signature.to_der().as_bytes())}))
+            .expect("current envelope");
+        assert!(verify_active_envelope(&current, &bundle).is_ok());
+        assert!(verify_active_envelope(&historical, &bundle).is_err());
+        assert!(verify_active_payload(&historical, &legacy).is_err());
+        assert!(verify_envelope(&historical, &bundle).is_ok());
     }
 }

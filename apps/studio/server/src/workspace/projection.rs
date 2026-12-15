@@ -172,6 +172,11 @@ pub(super) async fn thread_fast_stamp(
                     WHERE thread_id = r.id
                 ), ''),
                 COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(GREATEST(placed_at, renewed_at, ended_at, expires_at)))::text, '')
+                    FROM release_holds
+                    WHERE thread_id = r.id AND (ended_at IS NULL OR ended_at > now() - interval '1 day')
+                ), ''),
+                COALESCE((
                     SELECT subscribed::text || ':' || reason || ':' || extract(epoch FROM updated_at)::text
                     FROM thread_subscriptions
                     WHERE thread_id = r.id AND member_id = $2
@@ -331,11 +336,7 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
                 crate::thread_conversation::thread_entries(&mut conn, id, None, 200).await?;
             let following =
                 crate::thread_conversation::subscription(&mut conn, id, actor).await?;
-            let origin_row = sqlx::query("SELECT o.conversation_id,o.created_at,u.name FROM (SELECT conversation_id,created_at FROM team_delegations WHERE thread_id=$1 UNION ALL SELECT (data->>'conversationId')::uuid,created_at FROM audit_events WHERE org_id=$2 AND resource_id=$1 AND action='thread.origin') o LEFT JOIN agent_conversations c ON c.id=o.conversation_id AND c.org_id=$2 LEFT JOIN users u ON u.id=c.creator_id ORDER BY o.created_at LIMIT 1")
-                .bind(id)
-                .bind(org)
-                .fetch_optional(&mut *conn)
-                .await?;
+            let origin_row = thread_origin(&mut conn, org, id).await?;
             let initial_questions = if evidence.is_none() {
                 Some(project_questions(&mut *conn, id).await?)
             } else {
@@ -650,6 +651,19 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     // What happened around it, attributed (`thread_conversation`), and whether the viewer follows it.
     result["conversation"] = json!(conversation_entries);
     result["following"] = following;
+    // Holds placed from it that are in force (`thread_holds`); absent when it holds nothing.
+    let holds = crate::managed_releases::thread_holds::in_force_on_thread(state, id).await?;
+    if !holds.is_empty() {
+        result["holds"] = json!(holds);
+    }
+    // Its list of remaining work with who claimed what (`thread_conversation::remaining`);
+    // absent unless its "more coming" line is a list.
+    {
+        let mut conn = state.pool.acquire().await?;
+        if let Some(list) = crate::thread_conversation::remaining::list(&mut conn, org, id).await? {
+            result["moreComing"] = list.json();
+        }
+    }
     if thread_data["backend"].is_object() {
         result["backend"] = thread_data["backend"].clone();
     }
@@ -762,7 +776,7 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     // Run independent secondary projections concurrently instead of stacking them
     // sequentially on the critical path. Box each future so `project_thread`'s
     // stack frame stays small in debug builds.
-    let origin_fut = Box::pin(origin_from_row(state, actor, org, origin_row));
+    let origin_fut = Box::pin(readable_origin(state, actor, org, origin_row));
     let local_sessions_fut = Box::pin(super::join::local_sessions(&state.pool, org, id));
     let media_fut = Box::pin(crate::media::thread_media(state, id));
     let proposals_fut = Box::pin(crate::knowledge_files::acceptance::proposals(
@@ -775,7 +789,6 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
             crate::team_work::add_source_changes(state, actor, org, project, id, &mut team_work)
                 .await;
         }
-        crate::team_work::add_spend(state, id, &mut team_work).await;
         Ok::<_, AppError>(team_work)
     });
     let project_extras_fut = Box::pin(async {
@@ -1367,29 +1380,53 @@ pub(crate) fn lifecycle<'a>(
     }
 }
 
+/// The conversation with Chief that opened a thread: which one, when, and whose it was.
+pub(crate) struct Origin {
+    pub conversation: Uuid,
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub by: Option<String>,
+}
+
 /// The conversation with Chief that opened thread `thread`, when it was opened from one:
 /// delivery work names it in `team_delegations`, a record-only thread in its `thread.origin`
-/// audit event (`team_work.rs` `record_only`). Gives when, by whom, and the conversation's id
-/// only when `actor` may read it: a conversation with Chief is its member's own.
-async fn origin_from_row(
+/// audit event (`team_work.rs` `record_only`).
+pub(crate) async fn thread_origin(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Option<Origin>> {
+    let row = sqlx::query("SELECT o.conversation_id,o.created_at,u.name FROM (SELECT conversation_id,created_at FROM team_delegations WHERE thread_id=$1 UNION ALL SELECT (data->>'conversationId')::uuid,created_at FROM audit_events WHERE org_id=$2 AND resource_id=$1 AND action='thread.origin') o LEFT JOIN agent_conversations c ON c.id=o.conversation_id AND c.org_id=$2 LEFT JOIN users u ON u.id=c.creator_id ORDER BY o.created_at LIMIT 1")
+        .bind(thread)
+        .bind(org)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row.map(|row| Origin {
+        conversation: row.get("conversation_id"),
+        at: row.get("created_at"),
+        by: row.get("name"),
+    }))
+}
+
+/// The thread's origin as its page shows it: when, by whom, and the conversation's id only
+/// when `actor` may read it: a conversation with Chief is its member's own.
+async fn readable_origin(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
-    row: Option<sqlx::postgres::PgRow>,
+    origin: Option<Origin>,
 ) -> AppResult<Value> {
-    let Some(row) = row else {
+    let Some(origin) = origin else {
         return Ok(Value::Null);
     };
-    let conversation: Uuid = row.get("conversation_id");
     let readable = state
         .authz
-        .check(actor, org, conversation, "read")
+        .check(actor, org, origin.conversation, "read")
         .await
         .is_ok();
     Ok(json!({
-        "conversationId": readable.then_some(conversation),
-        "at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
-        "by": row.get::<Option<String>, _>("name"),
+        "conversationId": readable.then_some(origin.conversation),
+        "at": origin.at,
+        "by": origin.by,
     }))
 }
 

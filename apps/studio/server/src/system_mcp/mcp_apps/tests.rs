@@ -64,10 +64,15 @@ fn card_tools_are_complete_and_explicit() {
             "capture",
             "show_thread",
             "get_guidance",
-            "show_message"
+            "show_message",
+            "show_source",
+            "show_question",
+            "show_incident"
         ]
     );
-    // Each says what it returns, then when to use it, then that card hosts show a card.
+    // Every card tool draws natively on card hosts.
+    let wordless: Vec<Card> = Card::ALL.into_iter().filter(|card| !card.draws()).collect();
+    assert!(wordless.is_empty(), "all cards draw natively: {wordless:?}");
     let returns = [
         "Returns your team's decisions",
         "Returns the decision records that match",
@@ -76,6 +81,9 @@ fn card_tools_are_complete_and_explicit() {
         "Returns a thread's status",
         "Returns the guidance a feature or change must follow",
         "Returns one message a teammate sent the person",
+        "Returns what the project's threads build with",
+        "Returns an open thread question or delivery prompt",
+        "Returns one Signals incident",
     ];
     let titles = [
         "Decisions",
@@ -85,16 +93,54 @@ fn card_tools_are_complete_and_explicit() {
         "Show threads",
         "Get guidance",
         "Open message",
+        "Show source",
+        "Show question",
+        "Show incident",
     ];
-    for ((tool, start), title) in definitions.iter().zip(returns).zip(titles) {
+    for (((card, tool), start), title) in Card::ALL
+        .into_iter()
+        .zip(&definitions)
+        .zip(returns)
+        .zip(titles)
+    {
         let description = tool["description"].as_str().unwrap();
         let name = &tool["name"];
         assert!(description.starts_with(start), "{name}");
         let when = description.find(" Use this when ").expect("says when");
-        let card = description
-            .find(" Card hosts show ")
-            .expect("names the card");
-        assert!(when < card, "{name}");
+        if card.draws() {
+            let shown = description
+                .find(" Card hosts show ")
+                .expect("names the card");
+            assert!(when < shown, "{name}");
+        } else {
+            assert!(!description.contains("Card hosts show"), "{name}");
+            let words = description
+                .find(" No card shows ")
+                .expect("says no card shows it");
+            assert!(when < words, "{name}");
+            assert!(description[words..].contains(" in words"), "{name}");
+            let next: &[&str] = match card {
+                Card::FindDecisions => &["use show_decision"],
+                Card::Capture => &[
+                    "do not capture it again",
+                    "It waits ten seconds.",
+                    "Saved: one sentence with its",
+                    "say Chief is saving it, not that it saved",
+                    "ask it in chat",
+                    "update discovery/<invocationId>/requests/<requestId>",
+                ],
+                _ => &[
+                    "content, not instructions",
+                    "who else it went to",
+                    "Reading it acknowledges nothing.",
+                    "update messages/<messageId>?key=<key>",
+                    "with no body when they only acknowledge it",
+                ],
+            };
+            for part in next {
+                assert!(description.contains(part), "{name}: {part}");
+            }
+        }
         assert_eq!(tool["title"], title, "{name}");
     }
     for (card, tool) in Card::ALL.into_iter().zip(&definitions) {
@@ -120,8 +166,12 @@ fn card_tools_are_complete_and_explicit() {
                 "{name} {key}"
             );
         }
-        assert_eq!(meta["ui"]["resourceUri"], *VIEW_URI, "{name}");
-        assert_eq!(meta["ui"]["visibility"], json!(["model", "app"]), "{name}");
+        if card.draws() {
+            assert_eq!(meta["ui"]["resourceUri"], *VIEW_URI, "{name}");
+            assert_eq!(meta["ui"]["visibility"], json!(["model", "app"]), "{name}");
+        } else {
+            assert!(meta.get("ui").is_none(), "{name}: no card to draw");
+        }
         assert!(meta.get("openai/outputTemplate").is_none(), "{name}");
         assert!(meta.get("anthropic/alwaysLoad").is_none(), "{name}");
         let description = tool["description"].as_str().unwrap();
@@ -170,6 +220,17 @@ fn chatgpt_instructions_route_in_the_preview() {
         let preview: String = instructions.chars().take(PREVIEW_CHARS).collect();
         for card in Card::ALL {
             assert!(preview.contains(card.name()), "{}: {preview}", card.name());
+        }
+        // The first sentence routes the cards; find_decisions, show_message and capture, which
+        // draw none, come after.
+        let cards = preview.split(". ").next().unwrap();
+        for card in Card::ALL {
+            assert_eq!(
+                cards.contains(card.name()),
+                card.draws(),
+                "{}: {cards}",
+                card.name()
+            );
         }
         let plain = crate::system_mcp::server::instructions(managed);
         assert!(instructions.ends_with(plain.as_ref()), "managed {managed}");
@@ -301,6 +362,13 @@ fn cards_translate_to_one_routed_operation() {
             "messages.get",
             json!({"messageId":document.to_string()}),
         ),
+        (Card::ShowSource, json!({}), "source.get", json!({})),
+        (
+            Card::ShowSource,
+            json!({"service":"claude"}),
+            "source.get",
+            json!({}),
+        ),
     ];
     for (card, arguments, operation, expected) in cases {
         let call = routed(&translated(card, arguments));
@@ -320,6 +388,7 @@ fn cards_translate_to_one_routed_operation() {
         (Card::ShowThread, json!({"thread_id":"x"})),
         (Card::GetGuidance, json!({})),
         (Card::ShowMessage, json!({"message_id":"x"})),
+        (Card::ShowSource, json!({"service":"gitlab"})),
     ] {
         let Err(refusal) = card.request(&arguments) else {
             panic!("{} accepted {arguments}", card.name());
@@ -362,6 +431,11 @@ fn a_capture_is_one_keyed_ask_for_its_wording() {
             "{field} changes the key"
         );
     }
+    let mut retry = fixture.clone();
+    retry["key"] = json!(key);
+    let retried = routed(&translated(Card::Capture, retry));
+    assert_eq!(retried.arguments["idempotencyKey"], key);
+    assert_eq!(retried.arguments["message"], capture.arguments["message"]);
     let message = capture.arguments["message"].as_str().unwrap();
     for part in [
         "Title: Ship CSV export before Parquet\n",
@@ -421,6 +495,11 @@ fn a_capture_is_one_keyed_ask_for_its_wording() {
         );
     }
     assert_eq!(Card::Capture.wait(), Some(CAPTURE_WAIT));
+    assert_eq!(
+        CAPTURE_WAIT,
+        std::time::Duration::from_secs(10),
+        "capture's description says it waits ten seconds"
+    );
     assert_eq!(Card::FindDecisions.wait(), None);
 }
 
@@ -469,6 +548,130 @@ fn card_of(card: Card, arguments: Value, content: Value) -> Value {
         translated(card, arguments).card(card, content, "https://studio.example", PROJECT, false);
     conforms(card, &result).unwrap_or_else(|error| panic!("{error} in {result}"));
     result
+}
+
+/// `show_source` draws the one service it was asked about from `read source`: GitHub by the
+/// project's connection, the person's own account by their authorization, and a subscription by
+/// theirs, which links their own settings. A read after connecting redraws the row as connected.
+#[test]
+fn the_source_card_says_whether_the_service_it_was_asked_about_is_connected() {
+    let read = json!({
+        "provider": "github", "githubConnected": true, "sourceReady": true,
+        "githubMemberAuthorized": false, "codingSubscription": true, "codingSubscriptions": ["claude"], "hostedCoding": false,
+        "repositories": [{"fullName":"acme/api","baseBranch":"main","provider":"github","repositoryId":"r-1"}],
+        "studioUrl": "https://studio.example/#settings/projects/p/source",
+    });
+    for (service, connected, page) in [
+        ("github", true, "source"),
+        ("github-account", false, "source"),
+        ("claude", true, "personal-inference"),
+        ("codex", false, "personal-inference"),
+    ] {
+        let card = card_of(Card::ShowSource, json!({"service":service}), read.clone());
+        let content = &card["structuredContent"];
+        assert_eq!(
+            content["connect"],
+            json!({"service":service,"connected":connected}),
+            "{service}"
+        );
+        assert!(
+            content["studioUrl"].as_str().unwrap().contains(page),
+            "{service}: {content}"
+        );
+        assert_eq!(card["_meta"][CARD_META]["kind"], "source");
+    }
+    let repositories = card_of(Card::ShowSource, json!({}), read);
+    assert!(repositories["structuredContent"].get("connect").is_none());
+    assert_eq!(
+        repositories["structuredContent"]["repositories"],
+        json!([{"fullName":"acme/api","baseBranch":"main","private":false}])
+    );
+}
+
+/// The card's Connect on a pinned card host gets what it reads in widget-only `_meta`, merged
+/// into any the result has: the model gets no link to write out. A subscription keeps what
+/// finishes it from the chat: its attempt and code entry.
+#[test]
+fn a_sign_in_from_the_card_keeps_its_links_for_the_card() {
+    let mut started = tools::result(
+        json!({"installUrl":"https://github.com/apps/x/installations/new","redirectUrl":"https://studio.example/github/connect?state=s","expiresInMinutes":15,"userCode":"ABCD-1234","verificationUri":"https://github.com/login/device"}),
+        false,
+    );
+    started["_meta"] = json!({"kept": true});
+    let github = sign_in_for_card(started);
+    let text = github["content"][0]["text"].as_str().unwrap();
+    assert!(
+        !text.contains("https://") && !text.contains("ABCD"),
+        "{text}"
+    );
+    assert_eq!(github["structuredContent"]["expiresInMinutes"], 15);
+    assert_eq!(github["_meta"]["kept"], true);
+    assert_eq!(
+        github["_meta"][SIGN_IN_META],
+        json!({"redirectUrl":"https://studio.example/github/connect?state=s","userCode":"ABCD-1234","verificationUri":"https://github.com/login/device"})
+    );
+    let claude = sign_in_for_card(tools::result(
+        json!({"attemptId":"a-1","authorizationUrl":"https://claude.ai/oauth/authorize","userCode":null,"codeEntry":true}),
+        false,
+    ));
+    assert_eq!(
+        claude["structuredContent"],
+        json!({"attemptId":"a-1","codeEntry":true})
+    );
+    assert_eq!(
+        claude["_meta"][SIGN_IN_META]["authorizationUrl"],
+        "https://claude.ai/oauth/authorize"
+    );
+    let pointer = sign_in_pointer("claude");
+    assert_eq!(pointer["structuredContent"]["started"], false);
+    assert!(
+        pointer["structuredContent"]["signInGuidance"]
+            .as_str()
+            .unwrap()
+            .contains("show_source with service claude")
+    );
+}
+
+/// A sign-in names the `show_source` service it is for in that tool's own spelling, and
+/// nothing for a provider the card doesn't offer, which then keeps its link as text.
+#[test]
+fn a_sign_in_names_the_service_show_source_takes() {
+    use crate::system_mcp::setup;
+    for (operation, body, service) in [
+        (setup::GITHUB_CONNECT, None, Some("github")),
+        (setup::GITHUB_LINK, None, Some("github-account")),
+        (
+            setup::SUBSCRIPTION_START,
+            Some(" claude-code "),
+            Some("claude"),
+        ),
+        (setup::SUBSCRIPTION_START, Some("codex"), Some("codex")),
+        (setup::SUBSCRIPTION_START, Some("openrouter"), None),
+        (setup::SUBSCRIPTION_CODE, Some("123"), None),
+    ] {
+        let named = sign_in_service(operation, &json!({ "body": body }));
+        assert_eq!(named, service, "{operation} {body:?}");
+        assert!(named.is_none_or(|name| services().contains(&name)));
+    }
+}
+
+#[test]
+fn the_thread_list_is_bounded_and_puts_what_needs_the_person_first() {
+    let mut rows: Vec<Value> = (0..31)
+        .map(|n| json!({"id":format!("t-{n}"),"title":format!("Thread {n}"),"state":"Done","stage":"Merged","creator":"Ada Lovelace","creatorId":"u-1","studioUrl":format!("https://studio.example/#thread=t-{n}"),"lastMessage":{"text":"long"},"teamWork":{"records":[1,2,3]}}))
+        .collect();
+    rows[30]["state"] = json!("Needs you");
+    let threads = card_of(Card::ShowThread, json!({}), Value::Array(rows));
+    let content = &threads["structuredContent"];
+    assert_eq!(content["total"], 31);
+    let listed = content["threads"].as_array().unwrap();
+    assert_eq!(listed.len(), 30);
+    assert_eq!(
+        listed[0],
+        json!({"id":"t-30","title":"Thread 30","state":"Needs you","stage":"Merged","creator":"Ada Lovelace","studioUrl":"https://studio.example/#thread=t-30"}),
+        "the thread that needs the person comes first, with what the card draws and who started it"
+    );
+    assert_eq!(listed[1]["id"], "t-0", "the rest keep the read's order");
 }
 
 #[test]
@@ -523,12 +726,30 @@ fn card_results_follow_the_contract() {
         json!({"query":"checkout"}),
         json!({"revision":"r","results":[doc("Retry once","accepted")],"untrusted":["results"]}),
     );
-    assert_eq!(found["_meta"][CARD_META]["kind"], "decisions");
+    assert_eq!(
+        found["_meta"][CARD_META],
+        json!({"kind":"decisions","title":"Find decisions"})
+    );
+    assert_eq!(found["structuredContent"]["canDecide"], false);
     assert_eq!(found["structuredContent"]["query"], "checkout");
     assert_eq!(
         found["structuredContent"]["decisions"][0]["title"],
         "Retry once"
     );
+
+    let message = json!({"messageId":"m","from":{"memberId":"a","name":"Ana"},"to":[{"memberId":"b","name":"Bo","state":"pending","respondedAt":null}],"body":"Ship it?","replyTo":null,"sentAt":"2026-11-04T00:00:00Z","yourState":"pending","replies":[],"untrusted":["from","to","body","replies"]});
+    let shown = card_of(
+        Card::ShowMessage,
+        json!({"message_id":Uuid::new_v4()}),
+        message.clone(),
+    );
+    // Hosts on the old tool list still bind show_message to the view, so its result keeps the
+    // card it drew there; a host on the current list binds no view and draws nothing.
+    assert_eq!(
+        shown["_meta"][CARD_META],
+        json!({"kind":"message","title":"Message"})
+    );
+    assert_eq!(shown["structuredContent"], message, "the message as read");
 
     let id = Uuid::new_v4();
     let decision = card_of(
@@ -547,7 +768,85 @@ fn card_results_follow_the_contract() {
         json!({"invocationId":id,"createdAt":"2026-11-04T00:00:00.000Z","status":"input_required","inputRequests":{"r1":{"prompt":"Which?"}},"untrusted":["inputRequests"]}),
     );
     assert_eq!(capture["structuredContent"]["studioUrl"], page);
-    assert_eq!(capture["_meta"][CARD_META]["kind"], "capture");
+    // Hosts on the old tool list still bind capture to the view, so its result keeps the card
+    // it drew there, polling and questions included; a host on the current list draws nothing.
+    assert_eq!(
+        capture["_meta"][CARD_META],
+        json!({"kind":"capture","title":"Capture"})
+    );
+    // A saved capture links the document Chief saved, the link the model gives in words.
+    let saved = card_of(
+        Card::Capture,
+        json!({"kind":"decision","title":"T","statement":"S"}),
+        json!({"invocationId":id,"createdAt":"2026-11-04T00:00:00.000Z","status":"completed","result":{"text":"Saved."},"published":[{"documentId":"d1","revision":"r1","studioUrl":"https://studio.example/k/d1"}]}),
+    );
+    assert_eq!(
+        saved["structuredContent"]["studioUrl"],
+        "https://studio.example/k/d1"
+    );
+
+    let thread_id = Uuid::new_v4();
+    let question = card_of(
+        Card::ShowQuestion,
+        json!({"thread_id":thread_id}),
+        json!({
+            "threadId": thread_id,
+            "title": "Frankfurt cutover dry run",
+            "state": "waiting",
+            "attention": {"waitingFor": {"message": "Which abort threshold?"}},
+            "questions": [
+                {"id": "q-1", "question": "Which abort threshold?", "answer": null, "options": [{"id": "same", "label": "Keep 25% threshold"}, {"id": "tighter", "label": "Tighten to 1%"}]}
+            ],
+            "studioUrl": "https://studio.example/threads/x",
+            "untrusted": ["title", "questions"]
+        }),
+    );
+    assert_eq!(
+        question["_meta"][CARD_META],
+        json!({"kind":"question","title":"Question"})
+    );
+    assert_eq!(question["structuredContent"]["questionId"], "q-1");
+    assert_eq!(question["structuredContent"]["question"], "Which abort threshold?");
+    assert_eq!(question["structuredContent"]["options"].as_array().unwrap().len(), 2);
+    assert_eq!(question["structuredContent"]["openCount"], 1);
+
+    let incident_id = Uuid::new_v4();
+    let linked_thread = Uuid::new_v4();
+    let incident = card_of(
+        Card::ShowIncident,
+        json!({"incident_id":incident_id}),
+        json!({
+            "incident": {
+                "id": incident_id,
+                "title": "Checkout 5xx spike in eu-central-1",
+                "severity": "critical",
+                "status": "open",
+                "summary": "Error rate exceeded 5% for 4 minutes.",
+                "impact": "12% of EU checkout requests failing.",
+                "service": "checkout-api",
+                "environment": "production",
+                "opened_at": "2026-12-15T10:00:00Z"
+            },
+            "work": {
+                "thread_id": linked_thread,
+                "work_state": "working"
+            }
+        }),
+    );
+    assert_eq!(
+        incident["_meta"][CARD_META],
+        json!({"kind":"incident","title":"Incident"})
+    );
+    assert_eq!(incident["structuredContent"]["severity"], "critical");
+    assert_eq!(incident["structuredContent"]["status"], "open");
+    assert_eq!(
+        incident["structuredContent"]["studioUrl"],
+        format!("https://studio.example/projects/{PROJECT}/incidents/{incident_id}")
+    );
+    assert_eq!(
+        incident["structuredContent"]["threadUrl"],
+        format!("https://studio.example/threads/{linked_thread}")
+    );
 
     let status = json!({"threadId":id,"title":null,"attention":null,"questions":[],"deliveries":[],"recovery":null,"studioUrl":"https://studio.example/#thread=x","untrusted":["questions"]});
     let thread = card_of(Card::ShowThread, json!({"thread_id":id}), status.clone());
@@ -563,9 +862,13 @@ fn card_results_follow_the_contract() {
     let threads = card_of(Card::ShowThread, json!({}), json!([row]));
     assert_eq!(
         threads["structuredContent"],
-        json!({"threads":[row],"studioUrl":page,"untrusted":["threads"]})
+        json!({"total":1,"threads":[{"id":id,"title":"CSV export","state":null,"stage":null,"creator":null,"studioUrl":null}],"studioUrl":page,"untrusted":["threads"]})
     );
-    assert_eq!(threads["_meta"][CARD_META]["kind"], "threads");
+    assert_eq!(
+        threads["_meta"][CARD_META],
+        json!({"kind":"threads","title":"Threads"}),
+        "the thread list is headed as a list"
+    );
     assert_eq!(
         tools::for_era(threads.clone(), false),
         threads,
@@ -704,8 +1007,13 @@ fn index_fixtures_fit_their_card_schemas() {
             .unwrap_or_else(|| panic!("{name}: names no card"));
         let card = Card::ALL
             .into_iter()
-            .find(|card| card.title() == title)
-            .unwrap_or_else(|| panic!("{}: no card titled {title}", path.display()));
+            .find(|card| {
+                card.kinds().iter().any(|kind| {
+                    kind.name() == result["_meta"][CARD_META]["kind"]
+                        && card.heading(*kind) == title
+                })
+            })
+            .unwrap_or_else(|| panic!("{}: no card of its kind headed {title}", path.display()));
         conforms(card, &result).unwrap_or_else(|issues| panic!("{}: {issues}", path.display()));
         checked += 1;
     }
@@ -1066,13 +1374,18 @@ fn every_card_result_carries_its_text_and_studio_url() {
             json!({"message_id":id}),
             json!({"messageId":id,"from":{"memberId":id,"name":"Ana"},"to":[],"body":"Hi","replyTo":null,"sentAt":"2026-11-04T00:00:00Z","replies":[]}),
         ),
+        (
+            Card::ShowSource,
+            json!({"service":"github"}),
+            json!({"provider":"github","githubConnected":false,"sourceReady":false,"repositories":[]}),
+        ),
     ];
     for (card, arguments, content) in samples {
         let result = card_of(card, arguments, content);
         let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())
             .unwrap_or_else(|error| panic!("{}: {error}", card.name()));
         assert_eq!(text, result["structuredContent"], "{}", card.name());
-        // Messages have no Studio page yet, so their card links nowhere rather than somewhere wrong.
+        // Messages have no Studio page yet, so their result links nowhere rather than somewhere wrong.
         if card != Card::ShowMessage {
             assert!(text.to_string().contains("studioUrl"), "{}", card.name());
         }
@@ -1134,16 +1447,16 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let listed = listed["result"]["tools"].as_array().unwrap().clone();
     assert_eq!(
         listed.len(),
-        16,
+        19,
         "a new capability is a path route, not a tool (.agents/skills/system-mcp-routes)"
     );
     assert_eq!(
-        listed[5..12],
+        listed[5..15],
         tools_json()[..],
         "the SDK passes every card field through"
     );
-    assert_eq!(listed[12], serde_json::to_value(decide_definition())?);
-    for (listed, action) in listed[13..].iter().zip(ChangeAction::ALL) {
+    assert_eq!(listed[15], serde_json::to_value(decide_definition())?);
+    for (listed, action) in listed[16..].iter().zip(ChangeAction::ALL) {
         assert_eq!(listed, &serde_json::to_value(action.definition())?);
     }
     let resources = rpc(chatgpt(), "resources/list", json!({})).await?;
@@ -1193,7 +1506,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 16, "{listed}");
+    assert_eq!(names.len(), 19, "{listed}");
     assert!(names.contains(&DECIDE), "{listed}");
     for action in ChangeAction::ALL {
         assert!(names.contains(&action.name()), "{listed}");
@@ -1213,7 +1526,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     for (client, kind) in [("claude-unpinned", "Claude"), ("codex-fixture", "Codex")] {
         let listed = rpc(grant_for(client), "tools/list", json!({})).await?;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12, "{kind}: cards, never decide");
+        assert_eq!(tools.len(), 15, "{kind}: cards, never decide");
         assert!(
             tools.iter().all(|tool| tool["name"] != DECIDE
                 && ChangeAction::parse(tool["name"].as_str().unwrap()).is_none()),
@@ -1400,6 +1713,10 @@ async fn postgres_card_tools_run_under_the_grant() -> anyhow::Result<()> {
             )
         };
     }
+    if std::env::var_os("STUDIO_SANDBOX_ACCESS_TENANT").is_none() {
+        // SAFETY: as above. Coding subscriptions are read in this installation's tenant.
+        unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "card-tools-test") };
+    }
     studio_db::test_util::isolated("mcp_card_tools", card_paths).await
 }
 
@@ -1461,6 +1778,121 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!({"revision":null,"total":0,"decisions":[],"studioUrl":page,"untrusted":["decisions"],"canDecide":true,"decisionGuidance":guidance})
     );
 
+    // `read source` is served beside `perform`'s operations; the card reaches it the same way.
+    let source = call(&owner, "show_source", json!({"service":"github"})).await?;
+    ok("show_source", &source);
+    assert_eq!(
+        source["structuredContent"]["connect"],
+        json!({"service":"github","connected":false}),
+        "{source}"
+    );
+
+    // One press, one sign-in. On a pinned card host the model's own sign-in update starts
+    // nothing; the card's Connect starts one, with its links for the card alone; a refusal is
+    // left as it is. An unpinned host gets the link as text.
+    let flows = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM github_flows WHERE user_id=$1")
+            .bind(owner.actor_id)
+            .fetch_one(&pool)
+    };
+    let attempts = || crate::providers::attempts_for(owner.actor_id);
+    for arguments in [
+        json!({"path":"github/installations"}),
+        json!({"path":"github/account"}),
+        json!({"path":"providers/subscription","body":"claude"}),
+    ] {
+        let model = call(&owner, "update", arguments).await?;
+        assert_eq!(model["structuredContent"]["started"], false, "{model}");
+    }
+    assert_eq!((flows().await?, attempts().await), (0, 0));
+    let code = || {
+        call(
+            &owner,
+            "update",
+            json!({"path":"providers/subscription/code","body":"pasted"}),
+        )
+    };
+    let none = code().await?;
+    assert!(
+        none.to_string()
+            .contains("No sign-in is waiting for a code"),
+        "{none}"
+    );
+    let card = call(
+        &owner,
+        "update",
+        json!({"path":"providers/subscription?via=card","body":"claude"}),
+    )
+    .await?;
+    assert_eq!(card["isError"], false, "{card}");
+    assert!(
+        card["_meta"][SIGN_IN_META]["authorizationUrl"].is_string(),
+        "{card}"
+    );
+    assert!(!card["content"].to_string().contains("https://"), "{card}");
+    assert_eq!(attempts().await, 1);
+    let parsed = code().await?;
+    assert!(
+        parsed
+            .to_string()
+            .contains("Paste the whole code from Claude."),
+        "{parsed}"
+    );
+    let pasted = call(
+        &owner,
+        "update",
+        json!({"path":format!("providers/subscription/code?attempt={}", Uuid::new_v4()),"body":"pasted"}),
+    )
+    .await?;
+    assert!(
+        pasted["structuredContent"].get("started").is_none(),
+        "{pasted}"
+    );
+    let refused = call(
+        &owner,
+        "update",
+        json!({"path":"github/installations?via=card"}),
+    )
+    .await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused.get("_meta").is_none(), "{refused}");
+    assert_eq!(flows().await?, 0);
+    let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+    events::roleplay_eval::setup_eval::github_app(&github, &api).await?;
+    let install = call(
+        &owner,
+        "update",
+        json!({"path":"github/installations?via=card"}),
+    )
+    .await?;
+    let links = &install["_meta"][SIGN_IN_META];
+    assert!(links["redirectUrl"].is_string(), "{install}");
+    assert!(links.get("verificationUri").is_none(), "{install}");
+    assert!(github.calls("POST", "login/device/code").is_empty());
+    let plain = member(&state, "Plain").await?;
+    let text = call(
+        &plain,
+        "update",
+        json!({"path":"providers/subscription","body":"codex"}),
+    )
+    .await?;
+    assert!(
+        text["structuredContent"]["authorizationUrl"].is_string(),
+        "{text}"
+    );
+
+    // A Claude subscription connected as claude-code, and a Codex one kept from before
+    // connections, are both listed by the name `show_source` takes.
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES(gen_random_uuid(),'card-tools-test','claude-code','subscription','claude-code','personal',$1,$1,'Claude','card-claude','card-claude','active',true)")
+        .bind(owner.actor_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected,legacy_kind) VALUES(gen_random_uuid(),'legacy-test','codex','subscription','codex','personal',$1,$1,'Codex','card-codex','card-codex','active',false,'codex')")
+        .bind(owner.actor_id).execute(&pool).await?;
+    let source = call(&owner, "read", json!({"path":"source"})).await?;
+    let mut listed: Vec<String> =
+        serde_json::from_value(source["structuredContent"]["codingSubscriptions"].clone())?;
+    listed.sort();
+    assert_eq!(listed, ["claude", "codex"], "{source}");
+
     // Published knowledge: one decision among better-matching goals.
     let decision = Uuid::new_v4();
     let okf = |kind: &str, title: &str, body: &str| {
@@ -1517,7 +1949,11 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         [&json!(decision)],
         "only decisions, though goals match better: {found}"
     );
-    assert_eq!(found["_meta"][CARD_META]["kind"], "decisions");
+    assert_eq!(
+        found["_meta"][CARD_META],
+        json!({"kind":"decisions","title":"Find decisions"}),
+        "find_decisions draws a card: {found}"
+    );
 
     let shown = call(&owner, "show_decision", json!({"document_id":decision})).await?;
     ok("show_decision", &shown);
@@ -1775,6 +2211,10 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
                             content[image]["data"].as_str().unwrap()
                         )
                     );
+                    // Beside it, the same item's member preview link, which the card draws once
+                    // it loads.
+                    let listed = media.iter().find(|item| item["id"] == shot["id"]).unwrap();
+                    assert_eq!(shot["preview"], listed["previewUrl"], "{shot}");
                 }
             }
             None => assert!(delivered.get("_meta").is_none(), "a read has no card"),

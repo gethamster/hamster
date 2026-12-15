@@ -9,19 +9,21 @@ import { Button } from "./components/ui/button";
 import { EmptyList } from "./components/EmptyList";
 import { toast } from "./components/ui/sonner";
 import { projectOrganization } from "./project-selection.mjs";
-import { knowledgeRoute, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, decidedFacts, listedDocuments, neighborDocument, normalizeDisplay, KNOWLEDGE_GROUPS, LIST_STANDINGS, type KnowledgeFilters, type KnowledgeDisplay } from "./knowledge.mjs";
+import { knowledgeRoute, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, decidedFacts, listedDocuments, neighborDocument, normalizeDisplay, KNOWLEDGE_GROUPS, LIST_STANDINGS, KNOWLEDGE_LIST_STALE_TIME_MS, KNOWLEDGE_DOCUMENT_STALE_TIME_MS, type KnowledgeFilters, type KnowledgeDisplay } from "./knowledge.mjs";
 import { effectiveHash, knowledgeUrl, navigate, subscribeNavigation } from "./navigation.mjs";
 import { ArrowLeft, X } from "lucide-react";
 import { PageAddAction } from "./components/PageAddAction";
-import { PageContent } from "./components/PageContent";
+import { DocumentPaneToolbar } from "./components/DocumentPaneToolbar";
 import { ListDisplay } from "./components/ListDisplay";
+import { Skeleton } from "./components/ui/skeleton";
+import { StatusRegion } from "./components/StatusRegion";
 import { KnowledgeList } from "./KnowledgeList";
 import { displayTitle } from "./display-title.mjs";
 import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeEditor } from "./KnowledgeEditor";
-import type { Summary, DocumentView } from "./knowledge-types";
+import type { Summary, BuildRequest, DocumentView } from "./knowledge-types";
 import { withinTextLimit } from "./text-limit.mjs";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { awaitsDecision, DECISION_REFRESH_MS } from "./decision-freshness.mjs";
@@ -74,6 +76,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   useEffect(() => () => { current.current = { ...current.current, active: false }; }, []);
   useEffect(() => { const timer = setTimeout(() => setSearch(filters.query.trim()), 250); return () => clearTimeout(timer); }, [filters.query]);
   useEffect(() => { setRationale(""); setDecisionError(""); }, [route.project, route.doc]);
+  useEffect(() => { setCreating(false); returnDocumentId.current = null; }, [route.project]);
   useEffect(() => {
     if (!active) return;
     const onHash = () => {
@@ -112,6 +115,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const scope = ["knowledge", apiSession()?.user.id, orgId, route.project] as const;
   const listKey = [...scope, "list", { ...filters, query: search }, display.sort];
   const list = useInfiniteQuery({ queryKey: listKey, enabled: active && allowed && !!route.project,
+    staleTime: KNOWLEDGE_LIST_STALE_TIME_MS,
     initialPageParam: { offset: 0 } as PageCursor,
     queryFn: ({ signal, pageParam }) => request<KnowledgePageResult>(knowledgeListPath(route.project!, { ...filters, query: search }, pageParam, display.sort), { signal }),
     getNextPageParam: (page): PageCursor | undefined => page.nextOffset === null ? undefined : { offset: page.nextOffset, revision: page.revision },
@@ -120,6 +124,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const documentOptions = (id: string) => ({
     queryKey: [...scope, "document", id, "current"],
     queryFn: ({ signal }: { signal: AbortSignal }) => request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${id}`, { signal }),
+    staleTime: KNOWLEDGE_DOCUMENT_STALE_TIME_MS,
   });
   // While it waits for a decision, the open document is read again, so a decision or revision by someone else shows.
   const document = useQuery({ ...documentOptions(route.doc || ""), enabled: active && allowed && !!route.doc,
@@ -173,12 +178,12 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     if (outcome === "toast") toast.warning("Changes saved, but the latest knowledge could not be loaded. Refresh to see it.", { id: "knowledge:reload", description: userMessage(failure, "Knowledge is unavailable. Refresh the page.") });
   });
   /** `file` decides a pending version of the open document instead of the document itself. */
-  async function decide(action: "accept" | "reject" | "retire", file?: string) {
+  async function decide(action: "accept" | "reject" | "retire", file?: string, build?: BuildRequest) {
     if (!view || !route.project) return;
     if (!withinTextLimit(rationale)) { setDecisionError("Keep the reason to 4,000 bytes or fewer."); return; }
     setPending(true); setDecisionError("");
     try {
-      const decided = await post<{ revision: string | null; action?: string }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale });
+      const decided = await post<{ revision: string | null; action?: string; buildStatus?: string }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale, build });
       setRationale("");
       const revision = decided.revision ?? view.revision;
       // The action is the decision the server just confirmed, so this status is the one it recorded.
@@ -186,6 +191,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       // The refresh below rereads the document; a read of its own here would report the same failure beside the refresh warning.
       show(view.document.id);
       await refresh();
+      return decided.buildStatus;
     } catch (failure) {
       if ((failure as { status?: number })?.status !== 409) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); return; }
       // Someone else decided or changed it first: show the latest. The page says what changed, and the reason stays.
@@ -225,12 +231,37 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
           orgId={orgId ?? ""} currentUserId={apiSession()?.user.id ?? ""} onShared={() => void client.invalidateQueries({ queryKey: documentOptions(view.document.id).queryKey })}
           onSaved={updated => { client.setQueryData(documentOptions(updated.document.id).queryKey, updated); void refresh(); }}
           rationale={rationale} setRationale={setRationale} decisionError={decisionError} pending={pending} open={open} decide={decide} />
-        : route.doc ? <div className="flex h-full min-h-0 flex-1 flex-col"><div className="mb-4 flex justify-end"><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>
-          {docError || projectError ? <p role="alert">{docError || projectError}</p> : !allowed ? <p role="alert">This project is unavailable. Select another project.</p> : <LoadingPulse label="Loading…" />}</div> : null}
+        : route.doc ? <section className="knowledge-document flex h-full min-h-0 w-full flex-col">
+          <DocumentPaneToolbar className="knowledge-document-toolbar" title={
+            !docError && !projectError && allowed ? <div className="flex items-center gap-2" aria-hidden="true">
+              <Skeleton className="h-6 w-20 rounded-full" />
+              <Skeleton className="h-6 w-14 rounded-full" />
+              <Skeleton className="h-6 w-16 rounded-full" />
+            </div> : null
+          } actions={!stacked && <Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button>} />
+          <div className="knowledge-document-body relative -me-(--pane-content-inset) flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pe-(--pane-content-inset)" aria-busy={!docError && !projectError && allowed ? true : undefined}>
+            {docError || projectError ? <p role="alert">{docError || projectError}</p>
+              : !allowed ? <p role="alert">This project is unavailable. Select another project.</p>
+              : <div className="flex flex-col gap-4 px-2 pt-2">
+                  <StatusRegion className="sr-only">Loading…</StatusRegion>
+                  <Skeleton className="h-7 w-2/3" />
+                  <div className="flex items-center gap-2">
+                    <Skeleton className="h-4 w-20" />
+                    <Skeleton className="h-4 w-28" />
+                  </div>
+                  <div className="mt-2 flex flex-col gap-2.5">
+                    <Skeleton className="h-4 w-full" />
+                    <Skeleton className="h-4 w-11/12" />
+                    <Skeleton className="h-4 w-4/5" />
+                  </div>
+                  <div className="mt-2 flex flex-col gap-2.5">
+                    <Skeleton className="h-4 w-full" />
+                    <Skeleton className="h-4 w-5/6" />
+                  </div>
+                </div>}
+          </div>
+        </section> : null}
   </>;
-  if (active && allowed && list.isPending && !results.length && !view && !creating && !listError && !docError && !projectError) {
-    return <PageContent fill><LoadingPulse label="Loading knowledge…" /></PageContent>;
-  }
   if (stacked && (creating || route.doc)) return <div className="knowledge-fullscreen flex h-full min-h-(--page-content-height) flex-col" hidden={!active}>
     <div className="px-2 pt-2"><Button variant="ghost" size="sm" onClick={close}><ArrowLeft size={16} aria-hidden="true" />Back to knowledge</Button></div>
     <div className="flex min-h-0 flex-1 flex-col px-2">{documentPanel}</div>

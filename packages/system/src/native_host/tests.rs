@@ -545,7 +545,7 @@ fn native_host_readiness_keeps_tcp_and_http_checks_and_denies_redirects() -> Res
 #[test]
 fn immutable_image_preparation_verifies_signed_seed_without_tenant_state() -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use p256::{
+    use p384::{
         ecdsa::{Signature, SigningKey, signature::Signer},
         pkcs8::{EncodePublicKey, LineEnding},
     };
@@ -555,7 +555,7 @@ fn immutable_image_preparation_verifies_signed_seed_without_tenant_state() -> Re
     let catalog_bytes = fs::read(&config.catalog_path)?;
     let catalog: Value = serde_json::from_slice(&catalog_bytes)?;
     let artifact = &catalog["profile"]["artifacts"]["service"];
-    let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[11u8; 48]).into())?;
     let pem = key.verifying_key().to_public_key_pem(LineEnding::LF)?;
     fs::write(&config.trusted_public_key, pem)?;
     let payload = serde_json::to_vec(

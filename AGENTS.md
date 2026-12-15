@@ -80,6 +80,9 @@ for the user and report what changed.
 opening or updating a pull request. A pull request adds at most one Studio migration.
 [user-messages](.agents/skills/user-messages/SKILL.md) is repository-local: apply it
 when writing error, status, or recovery text that a person or an agent reads.
+[impeccable](.agents/skills/impeccable/SKILL.md) is repository-local: a vendored, offline copy of
+the Apache-2.0 impeccable design commands (critique, audit, polish and others), applied after
+interface-design, which wins where they disagree. Its source and edits are in its `SOURCE.md`.
 [provider-profiles](.agents/skills/provider-profiles/SKILL.md) is repository-local:
 apply it when a sandbox workload needs a credential.
 [live-eval](.agents/skills/live-eval/SKILL.md) is repository-local. For tenant

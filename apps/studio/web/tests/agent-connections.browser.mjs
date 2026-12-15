@@ -25,7 +25,7 @@ const connection = {
   id: 'agent-1', clientId: 'other', label: 'Fixture agent', orgId: 'org-1', projectId: 'project-1', projectName: 'Example project', alsoProjects: [],
   createdAt: '2026-11-01T00:00:00Z', expiresAt: '2026-12-01T00:00:00Z', lastUsedAt: null, status: 'connected',
 };
-const listed = { connections: [connection], mcpUrl: 'https://studio.example.test/mcp', oauthClients: [] };
+const listed = { connections: [connection], mcpUrl: 'https://studio.example.test/mcp', connectGuideUrl: 'https://studio.example.test/connect.md', oauthClients: [] };
 let list = { status: 500, body: { error: 'Fixture list failure' } };
 let revokeReply = { status: 200, body: {} };
 let webhookRead = { status: 403, body: { error: 'Fixture webhook read refused' } };
@@ -43,10 +43,17 @@ await page.route('**/api/v1/git-connections', route => {
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true,
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
-  projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project', canManageAccess: true }],
+  projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project', canManageAccess: true }, { id: 'project-2', orgId: 'org-1', name: 'Second project', canManageAccess: true }],
 }));
+const projectSaves = [];
+const createdTokens = [];
+await page.route('**/api/v1/agent-connections/agent-1/projects', route => {
+  projectSaves.push(route.request().postDataJSON());
+  return reply(route, { connection: { ...connection, alsoProjects: [{ id: 'project-2', name: 'Second project' }] } });
+});
 await page.route('**/api/v1/agent-connections', route => {
   if (route.request().method() !== 'POST') return reply(route, list.body, list.status);
+  createdTokens.push(route.request().postDataJSON());
   list = { status: 403, body: { error: 'You no longer have access to these agent connections.' } };
   return reply(route, { connection: { ...connection, id: 'agent-2', label: 'Bot', status: 'pending' }, token: 'agent-token-1' });
 });
@@ -89,6 +96,15 @@ try {
   const row = agents.getByText('Fixture agent', { exact: true });
   await row.waitFor();
   assert.equal(await alertWith('Fixture list failure').count(), 0);
+  // The Connect agent card is on the page at once: the prompt, Manual MCP URL and the bearer-token link, with no toggle.
+  const connectCard = agents.getByRole('region', { name: 'Connect agent', exact: true });
+  await connectCard.getByTestId('connect-prompt-text').waitFor();
+  assert.match(await connectCard.getByTestId('connect-prompt-text').textContent(), /Follow the instructions at https?:\/\/\S+\/connect\.md to connect to Hamster\./);
+  await connectCard.getByRole('button', { name: 'Manual MCP URL', exact: true }).waitFor();
+  await connectCard.getByRole('button', { name: 'Need a bearer token instead?', exact: true }).waitFor();
+  assert.equal(await agents.getByRole('button', { name: 'Connect agent', exact: true }).count(), 0, 'No toggle hides the card.');
+  assert.equal(await agents.getByRole('button', { name: 'Cancel', exact: true }).count(), 0, 'No Cancel closes the card.');
+  assert.equal(await row.isVisible(), true, 'The list shows below the card.');
   // A connected row says only where it works; replacing its token has one name.
   await agents.getByText('Example project', { exact: true }).waitFor();
   assert.equal(await agents.getByText('Connected', { exact: false }).count(), 0, 'A connected row does not say Connected.');
@@ -98,6 +114,20 @@ try {
   await actions.getByRole('menuitem', { name: 'Replace token', exact: true }).waitFor();
   assert.deepEqual(await actions.getByRole('menuitem').allTextContents(), ['Replace token', 'Revoke']);
   await page.keyboard.press('Escape');
+
+  // Projects lists every project: the connection's default stays ticked and can't be changed; saving sends the rest.
+  await agents.getByRole('button', { name: 'Projects', exact: true }).click();
+  const rowProjects = agents.getByRole('group', { name: 'Projects', exact: true });
+  const sharing = 'The agent can share information between selected projects.';
+  assert.equal(await agents.getByText(sharing, { exact: true }).count(), 1, 'Editing projects says the agent can share information between them.');
+  const home = rowProjects.getByRole('checkbox', { name: 'Example project' });
+  assert.equal(await home.isChecked(), true);
+  assert.equal(await home.isDisabled(), true);
+  assert.match(await rowProjects.locator('label').filter({ hasText: 'Default' }).innerText(), /^Example project/);
+  await rowProjects.getByRole('checkbox', { name: 'Second project' }).check();
+  await agents.getByRole('button', { name: 'Save projects', exact: true }).click();
+  await rowProjects.waitFor({ state: 'detached' });
+  assert.deepEqual(projectSaves, [{ alsoProjectIds: ['project-2'] }]);
 
   // A revoke that succeeds removes the row even when the reload after it fails; one warning says both halves.
   list = { status: 500, body: { error: 'Fixture list reload failure' } };
@@ -138,34 +168,45 @@ try {
   webhookRead = { status: 200, body: { webhook: null } };
   await agents.getByRole('button', { name: 'Webhook', exact: true }).click();
 
-  // The webhook form shows the receiver's rejection at the form; a saved webhook says when it was last delivered, with no toast.
+  // The webhook form shows the receiver's rejection at the form; a saved webhook auto-collapses and confirms.
   await webhook.getByLabel('Webhook URL', { exact: true }).fill('https://hooks.example.test/studio');
-  await webhook.getByRole('button', { name: 'Test and save', exact: true }).click();
+  await webhook.getByRole('button', { name: 'Save & test', exact: true }).click();
   await webhook.getByRole('alert').filter({ hasText: 'The receiver refused the test event.' }).waitFor();
   assert.equal(await toastWith(page, 'The receiver refused the test event.').count(), 0, 'A rejected webhook save stays at the form, not in a toast.');
   webhookSave = { status: 200, body: { webhook: { host: 'hooks.example.test', authorization: false, events: ['thread.updated'], lastDeliveryAt: '2026-11-04T09:24:00Z', lastDeliveryError: null } } };
+  webhookRead = webhookSave;
   const saved = responded('/api/v1/agent-connections/agent-1/webhook', 200);
-  await webhook.getByRole('button', { name: 'Test and save', exact: true }).click();
+  await webhook.getByRole('button', { name: 'Save & test', exact: true }).click();
   await saved;
-  await webhook.getByText('Last delivered', { exact: false }).waitFor();
+  await webhook.waitFor({ state: 'detached' });
   await settle();
   assert.equal(await alertWith('The receiver refused the test event.').count(), 0, 'A saved webhook clears the earlier rejection.');
-  assert.equal(await toastWith(page, 'Test event accepted').count(), 0, 'A saved webhook is said once, by its delivery line.');
-  // Remove submits no field: its failure toasts and leaves no inline alert.
+  // Re-open the saved webhook to verify Remove failure toasts and leaves no inline alert.
+  await agents.getByRole('button', { name: 'Webhook', exact: true }).click();
+  await webhook.getByText('Last delivered', { exact: false }).waitFor();
   await webhook.getByRole('button', { name: 'Remove webhook', exact: true }).click();
   await webhook.getByRole('region', { name: 'Remove webhook', exact: true }).getByRole('button', { name: 'Remove webhook', exact: true }).click();
   await toastWith(page, 'Fixture webhook remove failure').waitFor();
   assert.equal(await alertWith('Fixture webhook remove failure').count(), 0, 'A failed remove toasts and leaves no inline alert.');
   await webhook.getByRole('button', { name: 'Close', exact: true }).click();
 
-  // The incident hand-off's connection is Studio's to renew, so its row offers Revoke only.
-  list = { status: 200, body: { ...listed, connections: [{ ...connection, id: 'agent-handoff', clientId: 'incident-handoff', label: 'Incident hand-off' }] } };
+  // Studio-held connections (incident hand-off, Studio Web, standalone webhooks) are not shown in the Agents list.
+  list = {
+    status: 200,
+    body: {
+      ...listed,
+      connections: [
+        { ...connection, id: 'agent-handoff', clientId: 'incident-handoff', label: 'Incident hand-off' },
+        { ...connection, id: 'agent-web', clientId: 'studio-web', label: 'Studio Web' },
+        { ...connection, id: 'agent-webhook', clientId: 'webhook', label: 'Orca' },
+      ],
+    },
+  };
   await poll();
-  await agents.getByText('Incident hand-off', { exact: true }).waitFor();
-  assert.equal(await agents.getByRole('button', { name: 'Webhook', exact: true }).count(), 0, 'The hand-off row takes no webhook.');
-  const handoffActions = await openAgentActions('Incident hand-off');
-  assert.deepEqual(await handoffActions.getByRole('menuitem').allTextContents(), ['Revoke'], 'The hand-off row offers only revocation.');
-  await page.keyboard.press('Escape');
+  await agents.getByText('No agents connected', { exact: true }).waitFor();
+  assert.equal(await agents.getByText('Incident hand-off', { exact: true }).count(), 0, 'The hand-off connection is not listed.');
+  assert.equal(await agents.getByText('Studio Web', { exact: true }).count(), 0, 'The Studio Web connection is not listed.');
+  assert.equal(await agents.getByText('Orca', { exact: true }).count(), 0, 'The standalone webhook connection is not listed.');
   list = { status: 200, body: { ...listed, connections: [{ ...connection, status: 'expired' }] } };
   await poll();
   await row.waitFor();
@@ -207,20 +248,29 @@ try {
   list = { status: 200, body: listed };
   await poll();
   await row.waitFor();
-  await agents.getByRole('button', { name: 'Connect agent', exact: true }).click();
+  await agents.getByRole('button', { name: 'Need a bearer token instead?', exact: true }).click();
   await agents.getByLabel('Name', { exact: true }).fill('Bot');
+  const newProjects = agents.getByRole('group', { name: 'Projects', exact: true });
+  assert.equal(await agents.getByRole('button', { name: 'Create token', exact: true }).isEnabled(), false, 'No project is ticked yet.');
+  assert.equal(await agents.getByText(sharing, { exact: true }).count(), 1, 'A token that can cover several projects says so.');
+  await newProjects.getByRole('checkbox', { name: 'Second project' }).check();
+  await newProjects.getByRole('checkbox', { name: 'Example project' }).check();
   await agents.getByRole('button', { name: 'Create token', exact: true }).click();
   await agents.getByRole('alert').filter({ hasText: 'You no longer have access to these agent connections.' }).waitFor();
+  assert.deepEqual([createdTokens[0].projectId, createdTokens[0].alsoProjectIds], ['project-2', ['project-1']], 'The first ticked project is the default.');
   const token = agents.getByRole('group', { name: 'New access token', exact: true });
   assert.equal(await token.isVisible(), true, 'The token stays beside the refusal.');
   assert.equal(await token.getByText(listed.mcpUrl, { exact: true }).isVisible(), true, 'Its address stays with it.');
   await token.getByRole('button', { name: 'Copy token', exact: true }).click();
   await token.getByRole('button', { name: 'Token copied', exact: true }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'agent-token-1');
-  // Cancel stays available beside the refusal, so the setup can be closed; opening it again waits for a good load.
-  await agents.getByRole('button', { name: 'Cancel', exact: true }).click();
+  // Done stays available beside the refusal, so the token can be dismissed; the card comes back with a good load.
+  await agents.getByRole('button', { name: 'Done', exact: true }).click();
   await token.waitFor({ state: 'detached' });
-  assert.equal(await agents.getByRole('button', { name: 'Connect agent', exact: true }).isDisabled(), true, 'Connect agent stays disabled while the list is refused.');
+  assert.equal(await connectCard.count(), 0, 'The connect card waits for a good load.');
+  list = { status: 200, body: listed };
+  await poll();
+  await connectCard.getByTestId('connect-prompt-text').waitFor();
 
   // Personal Source owns Git access tokens; the name field submits by keyboard.
   await page.goto(`${server.resolvedUrls.local[0]}#settings/personal-source`);

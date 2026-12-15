@@ -35,10 +35,15 @@ pub(super) async fn landing(checkout: &Checkout, base: &str, head: &str) -> AppR
     merge_tree(checkout, &[base, head]).await
 }
 
-async fn merge_tree(checkout: &Checkout, commits: &[&str]) -> AppResult<Landing> {
+/// Arguments for `git merge-tree` producing a tree oid on line 1 or conflicting paths on exit 1.
+pub(super) fn merge_tree_args<'a>(commits: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec!["merge-tree", "--write-tree", "--name-only", "--no-messages"];
     args.extend_from_slice(commits);
-    let (code, output) = checkout.exit(&args, None, None).await?;
+    args
+}
+
+/// Parse the exit code and stdout of `git merge-tree --write-tree --name-only --no-messages`.
+pub(super) fn parse_merge_tree(code: i32, output: &str) -> AppResult<Landing> {
     let mut lines = output.lines();
     let tree = lines.next().unwrap_or_default().trim().to_owned();
     match code {
@@ -55,6 +60,12 @@ async fn merge_tree(checkout: &Checkout, commits: &[&str]) -> AppResult<Landing>
         }
         _ => Err(unreadable()),
     }
+}
+
+async fn merge_tree(checkout: &Checkout, commits: &[&str]) -> AppResult<Landing> {
+    let args = merge_tree_args(commits);
+    let (code, output) = checkout.exit(&args, None, None).await?;
+    parse_merge_tree(code, &output)
 }
 
 /// What merging `head` into `base` gives when `merge_base` is their one merge base. The three

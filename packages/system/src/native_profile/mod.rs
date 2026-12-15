@@ -105,6 +105,14 @@ fn environment_name(value: &str) -> bool {
         && !value.starts_with("DOCKER_")
         && value != "ADAM_SANDBOX_NETWORK_BEST_EFFORT"
 }
+/// The OpenShell gateway service, which also runs the sandbox initializer.
+const GATEWAY_SERVICE: &str = "openshell-gateway";
+/// Sandbox preparation runs as the gateway with a cleared environment, so an explicit
+/// local Docker endpoint reaches it only by inheritance. That one name, inherited by
+/// that one service, is the only Docker input a native profile may declare.
+fn inherits_docker_endpoint(service: &str, variable: &str) -> bool {
+    service == GATEWAY_SERVICE && variable == "DOCKER_HOST"
+}
 impl Artifact {
     fn validate(&self) -> Result<()> {
         paths::relative(&self.archive)?;
@@ -176,13 +184,13 @@ impl Profile {
             for directory in &service.state_directories {
                 paths::relative(directory)?;
             }
-            for name in service
-                .environment
-                .keys()
-                .chain(&service.inherit_environment)
-            {
+            let inherited = service
+                .inherit_environment
+                .iter()
+                .filter(|variable| !inherits_docker_endpoint(name, variable));
+            for variable in service.environment.keys().chain(inherited) {
                 ensure!(
-                    environment_name(name),
+                    environment_name(variable),
                     "Docker and best-effort sandbox variables are not native inputs"
                 );
             }

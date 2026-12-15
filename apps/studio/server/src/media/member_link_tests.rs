@@ -12,12 +12,21 @@ async fn connection(pool: &sqlx::PgPool, org: Uuid, project: Uuid, member: Uuid)
 }
 
 async fn fetch(app: &Router, url: &str, range: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let headers: Vec<(&str, &str)> = range.into_iter().map(|r| ("Range", r)).collect();
+    fetch_with_headers(app, url, &headers).await
+}
+
+async fn fetch_with_headers(
+    app: &Router,
+    url: &str,
+    extra_headers: &[(&str, &str)],
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let path = url
         .strip_prefix("http://localhost")
         .expect("links are absolute");
     let mut request = Request::get(path);
-    if let Some(range) = range {
-        request = request.header("Range", range);
+    for (name, value) in extra_headers {
+        request = request.header(*name, *value);
     }
     let response = app
         .clone()
@@ -127,6 +136,13 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
             assert_eq!(status, StatusCode::NOT_FOUND, "{forged}");
             assert_eq!(headers["cache-control"], "no-store");
             assert!(body.is_empty(), "a refusal says nothing");
+            let (doc_status, _, _) = fetch_with_headers(
+                &app,
+                &forged,
+                &[("Sec-Fetch-Dest", "document"), ("Accept", "text/html")],
+            )
+            .await;
+            assert_eq!(doc_status, StatusCode::NOT_FOUND, "forged stays 404 on document nav: {forged}");
         }
 
         // Every served fetch is audited under the member and the connection.
@@ -138,21 +154,48 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
         sqlx::query("DELETE FROM authz_grants WHERE subject_id=$1").bind(reader).execute(&pool).await?;
         sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1").bind(org).execute(&pool).await?;
         assert_eq!(fetch(&app, &link.url, None).await.0, StatusCode::NOT_FOUND, "access revoked");
+        assert_eq!(
+            fetch_with_headers(&app, &link.url, &[("Sec-Fetch-Dest", "document")]).await.0,
+            StatusCode::NOT_FOUND,
+            "access revoked stays 404 even on document navigation"
+        );
         grant(&pool, org, project, reader, &["read"]).await;
         assert_eq!(fetch(&app, &link.url, None).await.0, StatusCode::OK, "access restored");
 
         // Revoking the connection stops it.
         sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1").bind(as_reader).execute(&pool).await?;
         assert_eq!(fetch(&app, &link.url, None).await.0, StatusCode::NOT_FOUND, "connection revoked");
+        assert_eq!(
+            fetch_with_headers(&app, &link.url, &[("Sec-Fetch-Dest", "document")]).await.0,
+            StatusCode::NOT_FOUND,
+            "connection revoked stays 404 even on document navigation"
+        );
         assert!(issue_member_links(&state, as_reader, &[item.id]).await?.is_empty(), "a revoked connection gets no links");
         let as_reader = connection(&pool, org, project, reader).await;
-        let fresh = issue_member_links_for(&state, as_reader, &[item.id], chrono::Duration::seconds(2)).await?;
-        let fresh = fresh[0].url.clone();
+        let fresh_links = issue_member_links_for(&state, as_reader, &[item.id], chrono::Duration::seconds(2)).await?;
+        let fresh = fresh_links[0].url.clone();
+        let fresh_preview = fresh_links[0].preview_url.clone().unwrap();
         assert_eq!(fetch(&app, &fresh, None).await.0, StatusCode::OK);
 
-        // Expiry stops it.
+        // Expiry stops non-document requests with 404, but redirects browser document navigations
+        // on `original` to `/api/v1/media/{id}` while keeping `preview` at 404.
         tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
-        assert_eq!(fetch(&app, &fresh, None).await.0, StatusCode::NOT_FOUND, "expired");
+        assert_eq!(fetch(&app, &fresh, None).await.0, StatusCode::NOT_FOUND, "expired non-document");
+        let (status, headers, _) = fetch_with_headers(
+            &app,
+            &fresh,
+            &[("Sec-Fetch-Dest", "document"), ("Accept", "text/html")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "expired original document nav redirects");
+        assert_eq!(headers["location"], format!("/api/v1/media/{}", item.id));
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(headers["referrer-policy"], "no-referrer");
+        assert_eq!(
+            fetch_with_headers(&app, &fresh_preview, &[("Sec-Fetch-Dest", "document")]).await.0,
+            StatusCode::NOT_FOUND,
+            "expired preview never redirects"
+        );
 
         // Deleting the item stops it.
         let live = issue_member_links(&state, as_reader, &[item.id]).await?[0].url.clone();
@@ -160,11 +203,20 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
         let attachment = attachments(&state, item.id).await?[0].id;
         assert!(detach(&state, owner, attachment).await?.media_deleted);
         assert_eq!(fetch(&app, &live, None).await.0, StatusCode::NOT_FOUND, "item deleted");
+        assert_eq!(
+            fetch_with_headers(&app, &live, &[("Sec-Fetch-Dest", "document")]).await.0,
+            StatusCode::NOT_FOUND,
+            "deleted item stays 404 on document navigation"
+        );
         assert!(issue_member_links(&state, as_reader, &[item.id]).await?.is_empty());
 
         let refusals: Vec<String> = fetches(&pool, item.id).await.into_iter()
             .filter_map(|(_, data)| data["refusal"].as_str().map(str::to_owned)).collect();
-        assert_eq!(refusals, ["access", "connection", "expired", "access"], "every refused fetch of a known link is audited with its reason");
+        assert_eq!(
+            refusals,
+            ["access", "access", "connection", "connection", "expired", "expired", "expired", "access", "access"],
+            "every refused fetch of a known link is audited with its reason"
+        );
 
         // An unattached upload gets no link, even for its uploader's own connection.
         let draft_bytes = png(32, 32);
@@ -173,8 +225,11 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
         let as_owner = connection(&pool, org, project, owner).await;
         assert!(issue_member_links(&state, as_owner, &[draft.id]).await?.is_empty());
 
-        // Records are swept a day after they expire.
-        sqlx::query("UPDATE media_links SET expires_at=now()-interval '2 days',created_at=now()-interval '3 days'").execute(&pool).await?;
+        // Records stay for 90 days after expiry so old Slack links still redirect cleanly, then sweep.
+        sqlx::query("UPDATE media_links SET expires_at=now()-interval '89 days',created_at=now()-interval '90 days'").execute(&pool).await?;
+        let kept = sweep(&state).await?;
+        assert_eq!(kept.links, 0, "links expired < 90 days are retained: {kept:?}");
+        sqlx::query("UPDATE media_links SET expires_at=now()-interval '91 days',created_at=now()-interval '92 days'").execute(&pool).await?;
         let swept = sweep(&state).await?;
         assert!(swept.links >= 4, "{swept:?}");
         let left: i64 = sqlx::query_scalar("SELECT count(*) FROM media_links").fetch_one(&pool).await?;

@@ -10,6 +10,16 @@ const line = ({ reason, next }) => `${reason} ${next}`;
 const MODEL_FAILED = line(turnFailures.failures.model_call_failed);
 const OTHER_FAILED = line(turnFailures.unknown);
 
+test("a stopped workflow offers the saved conversation without exposing the usage handoff", () => {
+  const event = { type: "session.failed", data: { code: "WORKFLOW_EXECUTION_FAILED",
+    message: "The prior Session usage handoff could not be verified.",
+    details: { errorId: "9de8bf72-f777-4167-803b-000aaf8cf7ff" } } };
+  const shown = agentFailureReason(event);
+  console.log(`restart failure replay: ${shown}`);
+  assert.equal(shown, "Chief's conversation stopped unexpectedly. Send a message to continue from the saved conversation. (Error 9de8bf72-f777-4167-803b-000aaf8cf7ff)");
+  assert.equal(turnFailure(event).retryable, true);
+});
+
 test("every coded refusal reads as its own sentence in Chief and in a thread, whatever the message says", () => {
   for (const [code, sentence] of Object.entries(refusals.sentences)) {
     for (const type of ["turn.failed", "session.failed"]) {
@@ -116,4 +126,18 @@ test("history never renders unrecognized reasons or untrusted rejection text", (
   const event = {type:"delivery.rejected",data:{deliveryIds:["alice:operation-1"],reason:"secret foreign text",message:"secret"}};
   assert.equal(agentDeliveryError([event], "alice"), "");
   assert.equal(agentDeliveryError([{type:"message.received",data:{deliveryIds:["alice:operation-1"]}}], "alice"), "");
+});
+
+test("an unconfirmed operation requires reconciliation instead of another Slack answer", () => {
+  for (const data of [
+    { code: "SESSION_EFFECT_OUTCOME_UNKNOWN" },
+    { code: "session_effect_outcome_unknown" },
+    { code: "SESSION_FAILED", failure: { code: "session_effect_outcome_unknown", retryable: true } },
+  ]) {
+    const event = { type: "session.failed", data: { ...data, message: UPSTREAM, details: { errorId: "interrupted-operation" } } };
+    assert.equal(turnFailure(event).retryable, false);
+    assert.equal(agentResponseError([{ type: "turn.failed", data: { code: "MODEL_CALL_FAILED" } }, event]), agentFailureReason(event));
+    assert.equal(agentFailureReason(event), `${line(turnFailures.failures.session_effect_outcome_unknown)} (Error interrupted-operation)`);
+    assert.doesNotMatch(agentFailureReason(event), /Send a message|usage handoff|UPSTREAM/);
+  }
 });

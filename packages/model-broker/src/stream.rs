@@ -226,7 +226,9 @@ impl Usage {
                     .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
                     .collect::<Vec<_>>()
                     .join("\n");
-                if data == "[DONE]" && matches!(provider, "openrouter.chat" | "tuara.chat") {
+                if data == "[DONE]"
+                    && matches!(provider, "openrouter.chat" | "tuara.chat" | "openai.chat")
+                {
                     anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
                     self.terminal = true;
                     continue;
@@ -245,7 +247,7 @@ impl Usage {
                     .into_iter()
                     .find_map(|id| id.as_str().and_then(crate::upstream::valid_id));
                 }
-                if matches!(provider, "openrouter.chat" | "tuara.chat") {
+                if matches!(provider, "openrouter.chat" | "tuara.chat" | "openai.chat") {
                     self.failed |= value.get("error").is_some_and(|error| !error.is_null());
                     self.first_content |= value["choices"].as_array().is_some_and(|items| {
                         items.iter().any(|item| {

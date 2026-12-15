@@ -58,6 +58,11 @@ def compose(catalog, platform="darwin-arm64", chief=True):
     # The sandbox services arrive once; a catalog that has them keeps them as they are.
     if not {"openshell-gateway", "sandbox-access"} <= set(services):
         add_sandbox_services(result, platform)
+    # Native profiles reject Docker environment overrides. Repair the brief
+    # inherited override while keeping the user's other explicit choices.
+    gateway = services["openshell-gateway"]
+    services["openshell-gateway"] = {**gateway, "inheritEnvironment": [
+        name for name in gateway.get("inheritEnvironment", []) if name != "DOCKER_HOST"]}
     # Chief's own pieces are added to catalogs that already had sandbox access too.
     # A Mac release adds them only with its sandbox agent (``chief``), so publishing a
     # single other Mac component keeps working before one exists.
@@ -66,7 +71,43 @@ def compose(catalog, platform="darwin-arm64", chief=True):
         add_knowledge_store(result)
         result["profile"]["services"]["studio"]["environment"].setdefault(
             "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON", LOCAL_MODEL_POLICY)
+    refresh_initializers(result)
     return result
+
+
+def refresh_initializers(result):
+    """Refresh owned sandbox hooks in retained catalogs as well as new ones."""
+    profile = result["profile"]
+    services = profile["services"]
+    if not {"openshell-gateway", "sandbox-access", "studio"} <= set(services):
+        return
+    if "system-helper" not in profile["artifacts"]:
+        return
+    ports = ["--gateway-port", "{port:openshell-gateway/http}", "--access-port", "{port:sandbox-access/http}",
+             "--studio-port", "{port:studio/http}", "--state", "{state}"]
+    helper = {"artifact": "system-helper", "executable": "bin/system",
+              # Docker's CLI and its socket live under the user's home on Docker Desktop and OrbStack.
+              "environment": {"PATH": HELPER_PATH}}
+    owned = {"openshell-gateway": "prepare", "studio": "enroll", "sandbox-owner": "migrate-keys"}
+    initialise = [item for item in result.get("initialise", [])
+                  if not (item.get("artifact") == "system-helper"
+                          and item.get("arguments", [])[:2] == ["sandbox", owned.get(item.get("service"))])]
+    initialise.append({**helper, "service": "openshell-gateway",
+                       "arguments": ["sandbox", "prepare", *ports, "--openshell", "{artifact:openshell}",
+                                     "--images", "{artifact:sandbox-images}",
+                                     "--access", "{artifact:local-sandbox-access}"],
+                       # Every start: it is idempotent, and it loads and tags owner images a
+                       # dangling-image prune removed while the installation was stopped.
+                       "unlessExists": "config/sandbox/refresh-on-start"})
+    initialise.append({**helper, "service": "studio",
+                       "arguments": ["sandbox", "enroll", *ports],
+                       "unlessExists": "config/sandbox/enrolled.json"})
+    if "sandbox-owner" in services:
+        initialise.append({**helper, "service": "sandbox-owner",
+                       "arguments": ["sandbox", "migrate-keys", *ports,
+                                     "--openshell", "{artifact:openshell}"],
+                       "unlessExists": "config/sandbox/p384-key-migration-complete"})
+    result["initialise"] = initialise
 
 
 def add_sandbox_services(result, platform):
@@ -106,24 +147,6 @@ def add_sandbox_services(result, platform):
     studio = services["studio"]["environment"]
     studio["STUDIO_SANDBOX_ACCESS_URL"] = "http://127.0.0.1:{port:sandbox-access/http}"
     studio["STUDIO_SANDBOX_ACCESS_TENANT"] = "local"
-    ports = ["--gateway-port", "{port:openshell-gateway/http}", "--access-port", "{port:sandbox-access/http}",
-             "--studio-port", "{port:studio/http}", "--state", "{state}"]
-    helper = {"artifact": "system-helper", "executable": "bin/system",
-              # Docker's CLI and its socket live under the user's home on Docker Desktop and OrbStack.
-              "environment": {"PATH": HELPER_PATH}}
-    initialise = [item for item in result.get("initialise", [])
-                  if not (item.get("artifact") == "system-helper" and item.get("arguments", [""])[0] == "sandbox")]
-    initialise.append({**helper, "service": "openshell-gateway",
-                       "arguments": ["sandbox", "prepare", *ports, "--openshell", "{artifact:openshell}",
-                                     "--images", "{artifact:sandbox-images}",
-                                     "--access", "{artifact:local-sandbox-access}"],
-                       # Every start: it is idempotent, and it loads and tags owner images a
-                       # dangling-image prune removed while the installation was stopped.
-                       "unlessExists": "config/sandbox/refresh-on-start"})
-    initialise.append({**helper, "service": "studio",
-                       "arguments": ["sandbox", "enroll", *ports],
-                       "unlessExists": "config/sandbox/enrolled.json"})
-    result["initialise"] = initialise
     result["readiness"]["openshell-gateway"] = {"tcpPort": "http"}
     result["readiness"]["sandbox-access"] = {"http": "http://127.0.0.1:{port:sandbox-access/http}/ready"}
     order = [name for name in result["order"] if name not in ("openshell-gateway", "sandbox-access")]

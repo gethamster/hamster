@@ -97,7 +97,7 @@ pub(crate) async fn chosen(pool: &sqlx::PgPool) -> AppResult<Option<Chosen>> {
 /// Saved provider keys are read through the credential relay. Without one a chosen key can
 /// never be exported, so it cannot be chosen.
 fn relay_missing() -> bool {
-    studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none()
+    !credential_source::available()
 }
 
 const NO_RELAY: &str =
@@ -109,7 +109,7 @@ fn unavailable() -> AppError {
     )
 }
 
-/// What Settings > Models offers for Decisions: the platform choice, the instance connections
+/// What Settings → Instance → Inference (Models tab) offers for Decisions: the platform choice, the instance connections
 /// that can serve a decision model, and the models.
 pub(super) fn offer(connections: &[Value]) -> AppResult<Value> {
     let mut list = vec![json!({

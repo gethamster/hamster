@@ -1,7 +1,10 @@
 import { Field, formClass } from './admin/AdminControls';
 import { Checkbox } from './components/ui/checkbox';
 import { Switch } from './components/ui/switch';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from './auth/AuthBoundary';
+import { settingsQueryKey } from './workspace-query-keys.mjs';
 import { Braces, KeyRound } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -31,11 +34,12 @@ export function ProjectVariables(props: ProjectSettingsProps) {
 }
 
 function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
-  const [records, setRecords] = useState<ProjectVariable[] | null>(null);
+  const { session } = useAuth();
+  const queryClient = useQueryClient();
+  const queryKey = useMemo(() => settingsQueryKey(orgId, projectId, session.user.id, 'variables'), [orgId, projectId, session.user.id]);
   const [form, setForm] = useState<VariableInput | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [secret, setSecret] = useState(false);
-  const [secretsAvailable, setSecretsAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -43,16 +47,31 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   const mounted = useRef(true);
   const errorId = useId();
   const secretStoreId = useId();
-  async function load(signal?: AbortSignal) {
-    const data = await loadVariables(orgId, projectId, signal);
-    if (mounted.current && !signal?.aborted) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); }
-  }
+
   useEffect(() => {
     mounted.current = true;
-    const controller = new AbortController();
-    load(controller.signal).catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
-    return () => { mounted.current = false; controller.abort(); };
-  }, [orgId, projectId]);
+    setError('');
+    return () => { mounted.current = false; };
+  }, [queryKey]);
+
+  const query = useQuery({
+    queryKey,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      try {
+        const data = await loadVariables(orgId, projectId, signal);
+        if (mounted.current && !signal.aborted) setError('');
+        return data;
+      } catch (failure) {
+        if (!signal.aborted && mounted.current) setError(userMessage(failure));
+        throw failure;
+      }
+    },
+  });
+
+  const records = query.data?.variables ?? null;
+  const secretsAvailable = !!query.data?.buildSecretsAvailable;
+  const load = () => query.refetch();
 
   async function act(operation: () => Promise<void>, message = '', toastId?: string, target = 'variables') {
     if (busy) return;
@@ -69,11 +88,22 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   async function save() {
     if (!form) return;
     const saved = await (secret ? saveSecret : saveVariable)(orgId, projectId, form);
-    if (mounted.current) { setRecords(current => [...(current ?? []).filter(record => record.id !== saved.id), saved]); setForm(null); }
+    if (mounted.current) {
+      queryClient.setQueryData(queryKey, (current: { variables: ProjectVariable[]; buildSecretsAvailable?: boolean } | undefined) => ({
+        buildSecretsAvailable: current?.buildSecretsAvailable ?? false,
+        variables: [...(current?.variables ?? []).filter(record => record.id !== saved.id), saved],
+      }));
+      setForm(null);
+    }
   }
   async function remove(record: ProjectVariable) {
     await (record.kind === 'secret' ? deleteSecret : deleteVariable)(orgId, projectId, record);
-    if (mounted.current) setRecords(current => current?.filter(item => item.id !== record.id) ?? []);
+    if (mounted.current) {
+      queryClient.setQueryData(queryKey, (current: { variables: ProjectVariable[]; buildSecretsAvailable?: boolean } | undefined) => ({
+        buildSecretsAvailable: current?.buildSecretsAvailable ?? false,
+        variables: (current?.variables ?? []).filter(item => item.id !== record.id),
+      }));
+    }
   }
   return <div className="grid gap-6" aria-busy={busy}>
     <PanelContentHeader title="Variables and secrets" actions={<>
@@ -103,7 +133,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       <SettingsActions busy={busy} submitLabel={secret ? 'Save secret' : 'Save variable'} onCancel={() => { setForm(null); setError(''); }} />
     </form>}
     {!records && !error && <LoadingPulse label="Loading…" />}
-    {records?.length === 0 && !form && <SettingsStatus label="No variables configured" />}
+    {records?.length === 0 && !form && <SettingsStatus label="No variables or secrets configured" />}
     {!!records?.length && <DividedList card>{[...records].sort((a, b) => a.environment.localeCompare(b.environment) || a.name.localeCompare(b.name)).map(record =>
       <DetailRow key={record.id} icon={record.kind === 'secret' ? <KeyRound size={16} /> : <Braces size={16} />} title={record.name}
         meta={`${record.environment || 'Project default'} · ${record.consumers.length ? record.consumers.map(value => consumers.find(consumer => consumer.value === value)?.label).join(', ') : 'No consumers'}`}
@@ -114,7 +144,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
             aria-expanded={deleting === record.id} onClick={() => setDeleting(deleting === record.id ? null : record.id)}>Delete</Button></>}
         panel={deleting === record.id && <ConfirmInline label={`Delete ${record.name}`} message={`Delete ${record.name}? You cannot undo this.`} confirmLabel="Delete" busy={busy}
           onConfirm={() => void act(() => remove(record), '', 'variables:delete')} onCancel={() => setDeleting(null)} />}>
-        {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
+        {record.kind === 'variable' && <code className="font-mono text-xs text-muted-foreground wrap-anywhere whitespace-pre-wrap">{record.value}</code>}
       </DetailRow>)}</DividedList>}
     </SettingsSection>
   </div>;

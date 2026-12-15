@@ -876,6 +876,9 @@ impl Owner {
         generation: &Value,
         result: Result<()>,
     ) -> Option<(&'static str, Option<String>)> {
+        if self.backoff.stopped_after_losses(subject) {
+            return Some(("startup_failed", None));
+        }
         let Err(error) = result else {
             self.backoff.succeeded(subject);
             return None;
@@ -1324,7 +1327,7 @@ impl Owner {
                     });
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
-                let quiet = self.quiet(&key, env);
+                let quiet = self.quiet(&key);
                 let checked = self
                     .check(&key, generation, quiet, env["applicationRevision"].as_str())
                     .await;
@@ -2033,6 +2036,18 @@ impl Owner {
             };
             recheck_pause(idle.1)
         };
+        let wait = if self
+            .store
+            .records
+            .get(key)
+            .and_then(|record| record.image_transcript_retry.as_ref())
+            .is_some_and(|retry| {
+                retry.generation == generation && retry.deadline > workspace::image::now()
+            }) {
+            wait.min(RECHECK_INTERVAL)
+        } else {
+            wait
+        };
         self.next_check
             .insert(key.to_owned(), Instant::now() + wait);
         serving
@@ -2299,6 +2314,7 @@ impl Owner {
     /// loss against its sandbox when `loss` says so (see `Owner::counted_losses`). System
     /// fences the generation, revokes its key and asks for the next one, which
     /// recovery brings up. A refusal means System no longer wants it serving.
+    /// Returns true when System accepted the loss.
     async fn lose(
         &mut self,
         key: &str,
@@ -2306,7 +2322,7 @@ impl Owner {
         generation: i64,
         reason: &str,
         loss: Loss,
-    ) {
+    ) -> bool {
         if loss == Loss::Counted
             && let Some(sandbox) = &record.sandbox_id
         {
@@ -2357,7 +2373,9 @@ impl Owner {
                     "reason": reason}),
             ),
         };
-        let outcome = match self.api(body).await {
+        let report = self.api(body).await;
+        let accepted = report.is_ok();
+        let outcome = match report {
             Ok(_) if parked && key.starts_with("workspace:") => {
                 // One clear answer for the person's next start request.
                 self.queue_workspace_start_failure(
@@ -2376,6 +2394,7 @@ impl Owner {
         self.store.record(json!({"event": outcome, "subject": key,
             "sandboxId": record.sandbox_id, "generation": generation, "reason": reason,
             "counted": loss == Loss::Counted}));
+        accepted
     }
 
     /// A starting generation with no boot in progress whose agent already serves it:

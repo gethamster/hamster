@@ -9,11 +9,17 @@ pub(crate) mod join_smoke;
 pub(crate) mod lifecycle;
 #[cfg(test)]
 mod lifecycle_smoke;
+mod open_changes;
 pub(crate) mod overlap;
 #[cfg(test)]
 mod overlap_smoke;
+pub(crate) use open_changes::open_changes;
+pub(crate) mod scope;
+#[cfg(test)]
+mod scope_smoke;
 pub(crate) use commands::comment_operation;
 pub use commands::{Command, execute as execute_command};
+pub(crate) use commands::{by_person, from_agent};
 mod list;
 #[cfg(test)]
 mod list_smoke;
@@ -43,7 +49,7 @@ use axum::{
 };
 pub(crate) use list::summaries_in_tx;
 pub use list::{MAX_PAGE, list_matching_page, list_thread_page, list_threads};
-pub(crate) use projection::{OPEN, open_questions, thread_attention};
+pub(crate) use projection::{OPEN, open_questions, thread_origin, thread_attention};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
 use serde_json::{Value, json};

@@ -80,6 +80,7 @@ async fn visible_targets(
             TargetRef::Thread(id) => thread_ids.push(*id),
             TargetRef::Change(id) => change_ids.push(id.clone()),
             TargetRef::Release(_) => release_keys.push(key.clone()),
+            TargetRef::Conversation(_) => {}
         }
     }
     if !thread_ids.is_empty() {
@@ -159,7 +160,7 @@ pub(crate) async fn entries(
     let rows = match scope {
         Scope::Media(media_id) => {
             sqlx::query(
-                "SELECT a.id,a.media_id,a.target_kind,a.target_id,a.side,a.pair,a.source,a.head_sha,a.attached_by,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE m.org_id=$1 AND m.project_id=$2 AND m.state='ready' AND a.removed_at IS NULL AND a.media_id=$3 ORDER BY a.attached_at,a.id",
+                "SELECT a.id,a.media_id,a.target_kind,a.target_id,a.side,a.pair,a.source,a.head_sha,a.attached_by,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE m.org_id=$1 AND m.project_id=$2 AND m.state='ready' AND a.removed_at IS NULL AND a.target_kind<>'conversation' AND a.media_id=$3 ORDER BY a.attached_at,a.id",
             )
             .bind(org)
             .bind(project)
@@ -176,7 +177,7 @@ pub(crate) async fn entries(
                 Scope::Project | Scope::Media(_) => (Vec::new(), Vec::new()),
             };
             sqlx::query(
-                "SELECT a.id,a.media_id,a.target_kind,a.target_id,a.side,a.pair,a.source,a.head_sha,a.attached_by,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE m.org_id=$1 AND m.project_id=$2 AND m.state='ready' AND a.removed_at IS NULL AND (NOT $3 OR a.media_id IN (SELECT t.media_id FROM media_attachments t JOIN unnest($4::text[],$5::text[]) AS s(kind,id) ON t.target_kind=s.kind AND t.target_id=s.id WHERE t.removed_at IS NULL)) ORDER BY a.attached_at,a.id",
+                "SELECT a.id,a.media_id,a.target_kind,a.target_id,a.side,a.pair,a.source,a.head_sha,a.attached_by,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE m.org_id=$1 AND m.project_id=$2 AND m.state='ready' AND a.removed_at IS NULL AND a.target_kind<>'conversation' AND (NOT $3 OR a.media_id IN (SELECT t.media_id FROM media_attachments t JOIN unnest($4::text[],$5::text[]) AS s(kind,id) ON t.target_kind=s.kind AND t.target_id=s.id WHERE t.removed_at IS NULL)) ORDER BY a.attached_at,a.id",
             )
             .bind(org)
             .bind(project)

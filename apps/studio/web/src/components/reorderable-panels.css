@@ -229,7 +229,8 @@
 .reorderable-panels.is-split[data-orientation="horizontal"] > [data-surface="page"][data-position="1"] > .pane-content {
   --conversation-bleed-start: var(--space-4);
 }
-.workspace-panes .messages {
+.workspace-panes .messages,
+.workspace-panes .overview-scroll {
   position: relative;
   flex: 1;
   min-height: 0;
@@ -238,6 +239,7 @@
   padding-inline: var(--conversation-bleed-start, 0px) max(0px, var(--conversation-bleed-end, 0px) - var(--scrollbar-size, 0px));
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .workspace-panes .chat-composer,
 .workspace-panes .page-header,
@@ -264,6 +266,7 @@
   /* Stacked panes scroll with the page, so a swipe at a pane's end must reach it. */
   .pane-content,
   .workspace-panes .messages,
+  .workspace-panes .overview-scroll,
   .workspace-panes .artifact-document-scroll {
     overscroll-behavior: auto;
   }

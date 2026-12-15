@@ -754,6 +754,7 @@ async fn comments(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         Some(thread),
         since,
         10,
+        None,
     )
     .await?;
     let id: Uuid = serde_json::from_value(first["entryId"].clone())?;
@@ -786,6 +787,16 @@ async fn comments(state: &AppState, issuer: &str) -> anyhow::Result<()> {
             .fetch_one(&state.pool)
             .await?;
     assert_eq!(addressed, vec![reader]);
+    assert!(entry.2.get("milestone").is_none());
+    let milestone = json!({"operationId":"outbox-milestone","body":"Two steps are working.","milestone":true,"_minionBinding":binding});
+    let posted = super::super::native(state, &context, "team.comment", milestone).await?;
+    let data: Value =
+        sqlx::query_scalar("SELECT data FROM thread_activity WHERE id=$1 AND thread_id=$2")
+            .bind(Uuid::parse_str(posted["entryId"].as_str().unwrap())?)
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
+    assert_eq!(data["milestone"], true);
     // Without a live binding, a sandbox writes nothing.
     sqlx::query("UPDATE team_delivery_bindings SET state='revoked' WHERE id=$1")
         .bind(binding)

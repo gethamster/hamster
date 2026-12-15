@@ -27,6 +27,8 @@ pub(super) mod admission;
 #[cfg(test)]
 mod admission_tests;
 #[cfg(test)]
+mod delivery_lock_smoke;
+#[cfg(test)]
 pub(crate) mod fake_harness;
 pub(crate) mod host_context;
 pub(crate) mod questions;
@@ -48,6 +50,89 @@ pub fn router() -> Router<AppState> {
             get(admission::observe),
         )
         .route("/api/v1/conversations/{id}/stream", get(stream))
+        .route("/api/v1/conversations/{id}/cancellation", post(cancel))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Cancel {
+    operation_id: String,
+}
+
+pub(crate) enum StopOutcome {
+    Requested,
+    Gone,
+}
+
+/// Asks the harness to cancel the conversation's running turn and the tasks it owns. A turn
+/// that already ended makes this a no-op on the harness side.
+pub(crate) async fn stop_turn(state: &AppState, asker: Uuid, id: Uuid) -> AppResult<StopOutcome> {
+    let conversation = load(state, asker, id, "comment").await?;
+    let Some(session) = conversation.session.clone() else {
+        // Delivered, but no session holds it: nothing runs.
+        return Ok(StopOutcome::Gone);
+    };
+    let request = Clients::configured(conversation.org)?
+        .conversation_request(
+            reqwest::Method::POST,
+            &["eve", "v1", "session", session.as_str(), "cancel"],
+            &conversation,
+            asker,
+            state.authz.external_grant_id(),
+        )?
+        .timeout(Duration::from_secs(20))
+        .json(&json!({"tasks": true}));
+    let response = request.send().await.map_err(|error| {
+        tracing::warn!(conversation_id=%id, %error, "Chief cancel did not reach the harness");
+        AppError::Unavailable("Chief's workspace did not receive the cancel. Cancel again.".into())
+    })?;
+    let status = response.status();
+    // A session the harness no longer holds runs nothing either.
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(StopOutcome::Gone);
+    }
+    if status.is_success() {
+        return Ok(StopOutcome::Requested);
+    }
+    tracing::warn!(conversation_id=%id, %status, "Chief cancel refused by the harness");
+    Err(AppError::Unavailable(
+        "Chief's workspace did not accept the cancel. Cancel again.".into(),
+    ))
+}
+
+/// Stop in the Chief view: cancels the person's running ask in their own Chief conversation,
+/// as `update discovery/<invocationId>/cancellation` does over MCP. A thread's conversation
+/// has its own stop.
+async fn cancel(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Cancel>,
+) -> AppResult<Json<Value>> {
+    let conversation = authorized(&state, user.user_id, id, "comment")
+        .await
+        .map_err(|error| match error {
+            AppError::Forbidden => AppError::NotFound,
+            other => other,
+        })?;
+    let chief: bool = sqlx::query_scalar("SELECT creator_id=$2 AND NOT isolated AND creation_operation NOT LIKE 'team:%' FROM agent_conversations WHERE id=$1")
+        .bind(id)
+        .bind(user.user_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if conversation.thread.is_some() || !chief {
+        return Err(AppError::NotFound);
+    }
+    let asker = crate::agent_access::Grant {
+        id: Uuid::nil(),
+        actor_id: user.user_id,
+        org_id: conversation.org,
+        project_id: conversation.project.unwrap_or(conversation.org),
+        client_id: "studio".into(),
+    };
+    super::external_agents::cancel_ask(&state, &asker, user.user_id, id, Some(&input.operation_id))
+        .await
+        .map(Json)
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -289,6 +374,8 @@ pub(crate) fn dream_run(isolated: bool, operation: Option<&str>) -> Option<&'sta
         Some("memory")
     } else if operation.starts_with(crate::vocabulary::dreaming::RUN_PREFIX) {
         Some("vocabulary")
+    } else if operation.starts_with(crate::knowledge_files::maintenance::RUN_PREFIX) {
+        Some("knowledge")
     } else if operation.starts_with(crate::signal_discovery::CONVERSATION_PREFIX) {
         Some("signals")
     } else {
@@ -839,7 +926,7 @@ async fn send_scoped(
         MessageOrigin::Team => "external_agent",
     };
     let conversation = authorized(state, actor, id, "comment").await?;
-    if conversation.dream_run == Some("signals") && source_kind != "system" {
+    if matches!(conversation.dream_run, Some("signals" | "knowledge")) && source_kind != "system" {
         return Err(AppError::Forbidden);
     }
     // A follow-up carries the conversation on: its ended questions leave the person's list.
@@ -1130,6 +1217,62 @@ pub(crate) fn message_body(text: &str, files: &[Value]) -> Value {
     parts.extend_from_slice(files);
     Value::Array(parts)
 }
+/// Check the same signed workspace generation that will receive the session POST.
+/// A generation change during either request goes through the usual route repair.
+async fn check_review_agent(
+    clients: &Clients,
+    conversation: &Conversation,
+    actor: Uuid,
+) -> AppResult<Option<Upstream>> {
+    enum Probe {
+        Version,
+        Review,
+        Ordinary,
+    }
+    let mut target = conversation.clone();
+    let mut probe = Probe::Version;
+    loop {
+        let path: &[&str] = match probe {
+            Probe::Version => &["version"],
+            _ => &["eve", "v1", "info"],
+        };
+        let request =
+            clients.conversation_request(reqwest::Method::GET, path, &target, actor, None)?;
+        let (status, body) = clients::receive(request.send().await).await?;
+        if status == StatusCode::UNAUTHORIZED {
+            return Ok(Some(Upstream::Unverified));
+        }
+        if matches!(probe, Probe::Review) && status == StatusCode::FORBIDDEN {
+            // A bad grant or revision also refuses the ordinary signed read.
+            // Never remove the review claim from a session request.
+            target.dream_run = None;
+            probe = Probe::Ordinary;
+            continue;
+        }
+        let reply = clients::interpret(status, &body)?;
+        match probe {
+            Probe::Version if reply["component"] == "agent" => {
+                if let Some(max) = reply["interfaces"]["agent-harness"]["serves"]["max"].as_u64() {
+                    return if max >= 6 {
+                        Ok(None)
+                    } else {
+                        Err(AppError::KnowledgeReviewUnsupported)
+                    };
+                }
+                // Shipped L4–L6 binaries return an empty interfaces map. The info
+                // route verifies the same signed dream_run as session creation.
+                // Its own version describes the info document, not agent-harness.
+                probe = Probe::Review;
+            }
+            Probe::Review if reply["kind"] == "eve-agent-info" => return Ok(None),
+            Probe::Ordinary if reply["kind"] == "eve-agent-info" => {
+                return Err(AppError::KnowledgeReviewUnsupported);
+            }
+            _ => return Err(AppError::AgentUnreachable),
+        }
+    }
+}
+
 async fn send_upstream_once(
     state: &AppState,
     actor: Uuid,
@@ -1142,16 +1285,19 @@ async fn send_upstream_once(
     dispatch: operations::Dispatch,
 ) -> AppResult<Upstream> {
     let clients = Clients::configured(conversation.org)?;
-    // Serializes creation and delivery decisions. The upstream delivery IDs are durable
-    // and remain unchanged after response loss or a Studio process restart.
+    // Serializes creation and delivery decisions for this conversation only. The upstream
+    // delivery IDs are durable and remain unchanged after response loss or a Studio process
+    // restart.
+    //
+    // This transaction stays open while the agent is reached, which can wait for a starting
+    // agent. It must not lock the organization row: revocations and model admissions lock that
+    // row `FOR UPDATE`, so one waiting delivery would hold every one of them back across the
+    // organization. Access is checked before dispatch; the agent's own reads and model calls
+    // are checked again as they happen.
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("agent-send:{}", conversation.id))
         .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
-        .bind(conversation.org)
-        .fetch_one(&mut *tx)
         .await?;
     state
         .authz
@@ -1196,6 +1342,12 @@ async fn send_upstream_once(
     let conversation = &current;
     let mut seed = None;
     let route = conversation.minion.as_ref().map(|r| r.binding);
+    if existing.is_none()
+        && conversation.dream_run == Some("knowledge")
+        && let Some(retry) = check_review_agent(&clients, conversation, actor).await?
+    {
+        return Ok(retry);
+    }
     let session = match existing {
         Some(session) => {
             transcripts::bind(&state.pool, conversation.id, &session, route).await?;
@@ -1248,8 +1400,8 @@ async fn send_upstream_once(
                 })?
                 .to_owned();
             // Commit the binding before sending a message so native tool resolvers
-            // on another Pg connection can verify it. The outer conversation and
-            // organization policy locks remain held throughout dispatch.
+            // on another Pg connection can verify it. The conversation's send lock
+            // remains held throughout dispatch.
             let updated=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(&session).execute(&state.pool).await?.rows_affected();
             if updated != 1 {
                 return Err(AppError::Conflict(
@@ -1281,11 +1433,30 @@ async fn send_upstream_once(
             thread_opening = Some((thread, opening));
         }
     }
+    let (project_directory, conversation_media) =
+        if conversation.thread.is_none() && conversation.dream_run.is_none() {
+            let projects = crate::intelligence::projects::directory_for_conversation(
+                state,
+                conversation.org,
+                actor,
+                conversation.project,
+                conversation.id,
+                state.authz.external_grant_id(),
+            )
+            .await?;
+            let media =
+                conversation_media_entries(&state.pool, conversation.org, conversation.id).await?;
+            (projects, media)
+        } else {
+            (Vec::new(), Vec::new())
+        };
     let stable = host_context::stable(
         actor,
         conversation.org,
         conversation.id,
         thread_opening.as_ref().map(|(t, o)| (*t, o.as_str())),
+        &project_directory,
+        &conversation_media,
     );
     let stable_digest = host_context::digest(&stable);
     // The session already holds this exact context unless it changed since, or this is a retry
@@ -1389,6 +1560,41 @@ async fn send_upstream_once(
     Ok(Upstream::Sent(
         json!({"conversationId":conversation.id,"agentSessionId":returned,"delivery":receipt,"authorId":actor,"operationId":operation,"provenance":provenance}),
     ))
+}
+
+pub(crate) async fn conversation_media_entries(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    conversation: Uuid,
+) -> AppResult<Vec<host_context::ConversationMediaEntry>> {
+    let rows: Vec<(Uuid, String, String, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "SELECT m.id, m.kind, a.source, m.caption, a.attached_at \
+         FROM media_attachments a \
+         JOIN media m ON m.id = a.media_id \
+         WHERE a.target_kind = 'conversation' \
+           AND a.target_id = $1 \
+           AND a.removed_at IS NULL \
+           AND m.org_id = $2 \
+           AND m.state = 'ready' \
+         ORDER BY a.attached_at ASC, a.id ASC \
+         LIMIT 20",
+    )
+    .bind(conversation.to_string())
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, kind, source, caption, attached_at)| {
+            host_context::ConversationMediaEntry {
+                id,
+                kind,
+                source,
+                caption,
+                attached_at,
+            }
+        })
+        .collect())
 }
 /// Delivers one message, waiting out a session the agent is still starting.
 ///
@@ -1989,6 +2195,8 @@ mod dream_run_tests {
             dream_run(true, Some("signals-discovery:r")),
             Some("signals")
         );
+        assert_eq!(dream_run(true, Some("knowledge-dream:r")), Some("knowledge"));
+        assert_eq!(dream_run(false, Some("knowledge-dream:r")), None);
         assert_eq!(dream_run(false, Some("signals-discovery:r")), None);
         assert_eq!(dream_run(false, Some("memory-dream:p:r")), None);
         assert_eq!(dream_run(true, Some("wl-chat")), None);

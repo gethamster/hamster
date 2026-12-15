@@ -286,10 +286,11 @@ impl Authority {
         }
     }
 
-    /// Every binding's outcome. The token minted to check is given back, best
-    /// effort; one that is not expires within the hour and never left the key holder.
-    pub(crate) async fn check(&self, grant: &Grant) -> AppResult<Vec<Outcome>> {
-        let decided = match self {
+    /// Every binding's outcome and (when served) raw GitHub collaborator permission
+    /// level. The token minted to check is given back, best effort; one that is not
+    /// expires within the hour and never left the key holder.
+    pub(crate) async fn check_decided(&self, grant: &Grant) -> AppResult<wire::Decided> {
+        match self {
             Self::Key(key) => key
                 .decide(
                     grant.installation,
@@ -298,17 +299,22 @@ impl Authority {
                     Ask::Check,
                 )
                 .await
-                .map_err(github)?,
+                .map_err(github),
             Self::Access(client) => {
                 client
                     .checks(&wire::ChecksRequest {
                         installation: grant.installation,
                         binders: grant.standings(),
                     })
-                    .await?
+                    .await
             }
-        };
-        Ok(decided.outcomes)
+        }
+    }
+
+    /// Every binding's outcome. The token minted to check is given back, best
+    /// effort; one that is not expires within the hour and never left the key holder.
+    pub(crate) async fn check(&self, grant: &Grant) -> AppResult<Vec<Outcome>> {
+        Ok(self.check_decided(grant).await?.outcomes)
     }
 
     /// Exchange a member's code, read what they reach, and store their user token
@@ -406,6 +412,15 @@ impl Authority {
         }
     }
 
+    /// Re-sync a linked member's installations and reach from GitHub using their
+    /// stored user token, when the key holder supports it.
+    pub(crate) async fn sync(&self, member: Uuid) -> AppResult<Option<wire::Linked>> {
+        match self {
+            Self::Key(_) => Ok(None),
+            Self::Access(client) => client.sync(member).await,
+        }
+    }
+
     /// Forget a member's GitHub account where the key is held. In key mode this
     /// Studio's own records are all there is.
     pub(crate) async fn unlink(&self, member: Uuid) -> AppResult<()> {
@@ -429,6 +444,22 @@ impl Authority {
         match self {
             Self::Key(_) => Ok(None),
             Self::Access(client) => client.links().await.map(Some),
+        }
+    }
+
+    /// Open a pull request on GitHub as the member via sandbox access (`POST /v1/github/pulls`).
+    /// Key mode and access mode share one path: sandbox access reads the member's stored user
+    /// token from the tenant gateway and never exposes it to Studio.
+    pub(crate) async fn open_pull_request(
+        &self,
+        request: &wire::OpenPullRequest,
+    ) -> AppResult<super::access::OpenPullOutcome> {
+        match self {
+            Self::Access(client) => client.open_pull_request(request).await,
+            Self::Key(_) => match crate::sandbox_access::SandboxAccess::from_env() {
+                Some(access) => Client::new(access).open_pull_request(request).await,
+                None => Ok(super::access::OpenPullOutcome::Unsupported),
+            },
         }
     }
 }

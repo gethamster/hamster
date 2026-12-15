@@ -179,6 +179,7 @@ const GATEWAY_CALL: std::time::Duration = std::time::Duration::from_secs(600);
 // here; reserve `class: "coding"` when they get native budgets.
 pub(crate) struct Gateway {
     model: SharedModel,
+    web_search: Option<adam::model::ToolSpec>,
 }
 
 impl Gateway {
@@ -192,13 +193,20 @@ impl Gateway {
             std::env::var("SYSTEM_AGENT_MODEL_ID").context("No hosted model is named")?;
         let model =
             crate::vertex::gateway_model(&model_id).map_err(|error| anyhow::anyhow!("{error}"))?;
-        Ok(Self { model })
+        Ok(Self {
+            model,
+            web_search: None,
+        })
     }
 
     /// The thread's Delivery model, as Studio's `model.selection` names it.
     pub(crate) fn delivery(selection: &Value) -> anyhow::Result<Self> {
         Ok(Self {
             model: crate::model_selection::coding_model(selection)?,
+            web_search: crate::web_research::native_tool(
+                selection["provider"].as_str().unwrap_or(""),
+                selection["webSearch"] == true,
+            ),
         })
     }
 }
@@ -209,7 +217,13 @@ impl Hosted for Gateway {
         self.model.model_id()
     }
 
-    async fn generate(&self, request: ModelRequest) -> Result<GenerateResult, Failure> {
+    async fn generate(&self, mut request: ModelRequest) -> Result<GenerateResult, Failure> {
+        if request.tools.iter().any(|tool| matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"))
+            && let Some(tool) = &self.web_search
+        {
+            request.tools.retain(|tool| !matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"));
+            request.tools.push(tool.clone());
+        }
         let call = async {
             let stream = self.model.stream(request).await?;
             adam::model::collect_stream(stream).await
@@ -248,5 +262,49 @@ impl Hosted for Relay {
                     CodingFailure::Failed(error) => classify(error),
                 })?;
         adam::model::collect_stream(stream).await.map_err(classify)
+    }
+}
+
+#[cfg(test)]
+mod web_search_tests {
+    use super::*;
+    use adam::model::{ToolSpec, providers::OpenAiChatModel};
+    use serde_json::json;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    #[tokio::test]
+    async fn gateway_only_swaps_search_when_requested() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                "data: {\"id\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n",
+                "text/event-stream",
+            ))
+            .expect(2)
+            .mount(&server).await;
+        let gateway = Gateway {
+            model: Arc::new(OpenAiChatModel::new("test", "unused").with_base_url(server.uri())),
+            web_search: crate::web_research::native_tool("openrouter", true),
+        };
+        gateway.generate(ModelRequest::default()).await.unwrap();
+        let mut request = ModelRequest::default();
+        request.tools.push(ToolSpec::Function {
+            name: "search_web".into(),
+            description: None,
+            strict: None,
+            input_schema: json!({"type":"object"}).as_object().unwrap().clone(),
+            provider_options: None,
+        });
+        gateway.generate(request).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let utility: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(
+            utility
+                .get("tools")
+                .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty))
+        );
+        let search: Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(search["tools"][0]["type"], "openrouter:web_search");
+        assert_eq!(search["tools"].as_array().unwrap().len(), 1);
     }
 }

@@ -16,6 +16,8 @@ pub(crate) enum TargetRef {
     Change(String),
     /// A Releases build id (64 hexadecimal characters).
     Release(String),
+    /// A Chief conversation (`conversation:<id>`). Never accepted by [`TargetRef::parse`].
+    Conversation(Uuid),
 }
 
 impl TargetRef {
@@ -27,10 +29,13 @@ impl TargetRef {
             )
         };
         let (kind, id) = target.split_once(':').ok_or_else(refused)?;
+        if kind == "conversation" {
+            return Err(refused());
+        }
         Self::from_parts(kind, id).ok_or_else(refused)
     }
 
-    fn from_parts(kind: &str, id: &str) -> Option<Self> {
+    pub(crate) fn from_parts(kind: &str, id: &str) -> Option<Self> {
         match kind {
             "thread" => id.parse().ok().map(Self::Thread),
             "change" => {
@@ -47,6 +52,7 @@ impl TargetRef {
             }
             "release" => (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
                 .then(|| Self::Release(id.to_ascii_lowercase())),
+            "conversation" => id.parse().ok().map(Self::Conversation),
             _ => None,
         }
     }
@@ -56,12 +62,13 @@ impl TargetRef {
             Self::Thread(_) => "thread",
             Self::Change(_) => "change",
             Self::Release(_) => "release",
+            Self::Conversation(_) => "conversation",
         }
     }
 
     pub(crate) fn id(&self) -> String {
         match self {
-            Self::Thread(id) => id.to_string(),
+            Self::Thread(id) | Self::Conversation(id) => id.to_string(),
             Self::Change(id) | Self::Release(id) => id.clone(),
         }
     }
@@ -106,6 +113,7 @@ pub(crate) enum Source {
     Walkthrough,
     Local,
     Composer,
+    Chief,
 }
 
 impl Source {
@@ -115,6 +123,7 @@ impl Source {
             Self::Walkthrough => "walkthrough",
             Self::Local => "local",
             Self::Composer => "composer",
+            Self::Chief => "chief",
         }
     }
 }
@@ -244,6 +253,86 @@ pub(crate) async fn allows(
             .permissions(actor, org, org, &["manage_org"])
             .await?
             .allows("manage_org")),
+        TargetRef::Conversation(conversation) => {
+            let owner: Option<(Uuid, Option<Uuid>, Uuid)> = sqlx::query_as(
+                "SELECT org_id,project_id,creator_id FROM agent_conversations WHERE id=$1",
+            )
+            .bind(conversation)
+            .fetch_optional(&state.pool)
+            .await?;
+            let Some((conv_org, conv_project, creator_id)) = owner else {
+                return Ok(false);
+            };
+            if conv_org != org || conv_project != Some(project) {
+                return Ok(false);
+            }
+            if actor != creator_id {
+                // Attaching or detaching conversation media stays strictly creator-only.
+                if access != Access::Read {
+                    return Ok(false);
+                }
+                // Only conversations proven shared in an active non-DM Slack channel for the
+                // same org may be read by teammates; private DMs (`D…`) and personal Studio
+                // Web Chief conversations (no `chat_asks` row) remain creator-only.
+                let shared_in_channel: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(
+                        SELECT 1
+                        FROM chat_asks a
+                        JOIN chat_installs i ON i.id = a.install_id
+                        WHERE a.invocation_id = $1
+                          AND i.org_id = $2
+                          AND i.revoked_at IS NULL
+                          AND i.provider = 'slack'
+                          AND LEFT(a.conversation_id, 1) <> 'D'
+                    )",
+                )
+                .bind(conversation)
+                .bind(org)
+                .fetch_one(&state.pool)
+                .await?;
+                if !shared_in_channel {
+                    return Ok(false);
+                }
+                // Fail closed unless the reader has an active, non-suspended org membership
+                // and `read` permission on the conversation's project.
+                let active_member: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(
+                        SELECT 1
+                        FROM memberships
+                        WHERE org_id = $1
+                          AND user_id = $2
+                          AND active
+                          AND suspended_at IS NULL
+                    )",
+                )
+                .bind(org)
+                .bind(actor)
+                .fetch_one(&state.pool)
+                .await?;
+                if !active_member {
+                    return Ok(false);
+                }
+                return Ok(state
+                    .authz
+                    .permissions(actor, org, project, &["read"])
+                    .await?
+                    .allows("read"));
+            }
+            let action = match access {
+                Access::Read => "read",
+                Access::Comment => "comment",
+            };
+            Ok(state
+                .authz
+                .permissions(actor, org, *conversation, &[action])
+                .await?
+                .allows(action)
+                && state
+                    .authz
+                    .permissions(actor, org, project, &["read"])
+                    .await?
+                    .allows("read"))
+        }
     }
 }
 
@@ -367,43 +456,86 @@ pub(super) async fn with_change_thread(
         ));
     }
     let mut targets = vec![];
-    if let TargetRef::Change(change) = &target.target
-        && let Some(submission) = change
+    if let TargetRef::Change(change) = &target.target {
+        if let Some(submission) = change
             .strip_prefix("submission:")
             .and_then(|id| id.parse::<Uuid>().ok())
-    {
-        let recorded: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT thread_id,head_sha FROM source_submissions WHERE id=$1 AND project_id=$2",
-        )
-        .bind(submission)
-        .bind(item.project)
-        .fetch_optional(&state.pool)
-        .await?;
-        if let Some((thread, head)) = recorded {
-            if target.head_sha.is_none() {
-                target.head_sha = kind::head_sha(&head).ok();
-            }
-            let thread = TargetRef::Thread(thread);
-            if allows(
-                state,
-                actor,
-                item.org,
-                item.project,
-                &thread,
-                Access::Comment,
+        {
+            let recorded: Option<(Uuid, String)> = sqlx::query_as(
+                "SELECT thread_id,head_sha FROM source_submissions WHERE id=$1 AND project_id=$2",
             )
-            .await?
-            {
-                targets.push(Target {
-                    target: thread,
-                    head_sha: None,
-                    ..target.clone()
-                });
+            .bind(submission)
+            .bind(item.project)
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some((thread, head)) = recorded {
+                if target.head_sha.is_none() {
+                    target.head_sha = kind::head_sha(&head).ok();
+                }
+                let thread = TargetRef::Thread(thread);
+                if allows(
+                    state,
+                    actor,
+                    item.org,
+                    item.project,
+                    &thread,
+                    Access::Comment,
+                )
+                .await?
+                {
+                    targets.push(Target {
+                        target: thread,
+                        head_sha: None,
+                        ..target.clone()
+                    });
+                }
+            }
+        } else if let Some((provider, repo_id, change_id)) = external_change_key(change) {
+            let recorded: Option<Uuid> = sqlx::query_scalar(
+                "SELECT thread_id FROM thread_external_changes WHERE project_id=$1 AND provider=$2 AND external_repository_id=$3 AND external_change_id=$4",
+            )
+            .bind(item.project)
+            .bind(provider)
+            .bind(repo_id)
+            .bind(change_id)
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some(thread) = recorded {
+                let thread = TargetRef::Thread(thread);
+                if allows(
+                    state,
+                    actor,
+                    item.org,
+                    item.project,
+                    &thread,
+                    Access::Comment,
+                )
+                .await?
+                {
+                    targets.push(Target {
+                        target: thread,
+                        head_sha: None,
+                        ..target.clone()
+                    });
+                }
             }
         }
     }
     targets.insert(0, target);
     Ok(targets)
+}
+
+/// Parses an external change id (`<provider>:<repositoryId>:<changeId>`) when its provider is
+/// an external Git host.
+fn external_change_key(change: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = change.split(':');
+    let (Some(provider), Some(repo), Some(number), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    (provider == "github" && !repo.is_empty() && !number.is_empty())
+        .then_some((provider, repo, number))
 }
 
 /// Inserts the attachment (or returns the live one) inside `conn`'s transaction. A thread
@@ -430,6 +562,24 @@ pub(super) async fn attach_in_tx(
         if items >= kind::THREAD_ITEMS || bytes + item.size > kind::THREAD_BYTES {
             return Err(AppError::Invalid(
                 "This thread holds its limit of 500 media items or 2 GiB. Remove an item from the thread first.".into(),
+            ));
+        }
+    }
+    if let TargetRef::Conversation(conversation) = &target.target {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("media-conversation:{conversation}"))
+            .execute(&mut *conn)
+            .await?;
+        let items: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='conversation' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state<>'deleted' AND m.id<>$2",
+        )
+        .bind(&id)
+        .bind(item.id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if items >= super::chief::CONVERSATION_ITEMS {
+            return Err(AppError::Invalid(
+                "This conversation holds its limit of 20 prototypes. Start a new conversation to create more.".into(),
             ));
         }
     }

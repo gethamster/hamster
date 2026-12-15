@@ -1,7 +1,7 @@
 use super::*;
 use crate::{host_update::model::ArtifactKind, native_host::Config};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use p256::{
+use p384::{
     ecdsa::{Signature, SigningKey, signature::Signer},
     pkcs8::{EncodePublicKey, LineEnding},
 };
@@ -126,7 +126,7 @@ impl Fixture {
         let image = root.join("image");
         let state = root.join("data");
         fs::create_dir_all(&image).expect("image");
-        let key = SigningKey::from_bytes((&[11u8; 32]).into()).expect("key");
+        let key = SigningKey::from_bytes((&[11u8; 48]).into()).expect("key");
         let pem = key
             .verifying_key()
             .to_public_key_pem(LineEnding::LF)

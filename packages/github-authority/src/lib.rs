@@ -17,6 +17,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub mod pulls;
 pub mod wire;
 
 #[cfg(any(test, feature = "test-util"))]
@@ -70,8 +71,14 @@ pub const DEFAULT_WEB: &str = "https://github.com";
 const MAX_PAGES: u32 = 20;
 /// Repositories outside a member's reach checked for write per listing.
 const MAX_NEW_REACH: usize = 20;
+/// Maximum concurrent collaborator permission checks while discovering new reach.
+const NEW_REACH_CONCURRENCY: usize = 8;
 /// GitHub's largest page.
 const PER_PAGE: usize = 100;
+/// Pages of one listing read at once after the first, once its `total_count`
+/// says how many there are. A 474-repository installation took five sequential
+/// page reads of about a second each.
+const PAGE_CONCURRENCY: usize = 4;
 
 /// Durable polling ownership, independent of GitHub's requested polling pace.
 pub const DEVICE_POLL_LEASE: Duration = Duration::from_secs(60);
@@ -651,7 +658,8 @@ pub enum Outcome {
 /// What GitHub's permission answer says, before it becomes an outcome.
 #[derive(Debug, PartialEq, Eq)]
 enum Access {
-    Write,
+    /// GitHub answered with a collaborator permission level (`admin`, `write`, `read`, `none`).
+    Answered(String),
     Denied,
     Unknown,
 }
@@ -703,8 +711,25 @@ pub fn within(requested: &Permissions, granted: &Permissions) -> bool {
     })
 }
 
+fn public_webhook_url(origins: &[String]) -> Option<String> {
+    origins.iter().find_map(|origin| {
+        let parsed = url::Url::parse(origin).ok()?;
+        if parsed.scheme() != "https" {
+            return None;
+        }
+        let host = parsed.host_str()?;
+        if matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+            return None;
+        }
+        Some(format!(
+            "{}/api/v1/github/webhook",
+            origin.trim_end_matches('/')
+        ))
+    })
+}
+
 /// The App System needs, as a GitHub App manifest: read and write code and pull
-/// requests, no webhooks. Its callbacks are `<origin>/api/v1/github/callback`
+/// requests, with signed events for public HTTPS origins. Its callbacks are `<origin>/api/v1/github/callback`
 /// for each of `origins`, the first is its homepage, and GitHub returns the
 /// manifest code to `redirect_url`.
 pub fn manifest(name: &str, origins: &[String], redirect_url: &str, public: bool) -> Value {
@@ -712,22 +737,36 @@ pub fn manifest(name: &str, origins: &[String], redirect_url: &str, public: bool
         .iter()
         .map(|origin| format!("{origin}/api/v1/github/callback"))
         .collect();
-    json!({
+    let mut app = json!({
         "name": name,
         "url": origins.first(),
         "redirect_url": redirect_url,
         "callback_urls": callbacks,
-        // One App may serve several Studios, so installing never redirects to
-        // one of them; each Studio connects installations through OAuth.
-        "request_oauth_on_install": false,
+        // GitHub redirects installs to the first callback URL, so only a
+        // single-origin App can safely request user authorization on install.
+        // Multi-origin Apps keep it off and connect installations through OAuth.
+        "request_oauth_on_install": origins.len() == 1,
         "public": public,
-        // No webhook: System polls nothing and receives no events. GitHub rejects a
-        // manifest whose hook URL is not on the public Internet, even an inactive one,
-        // so a local-only App (origin localhost) failed to create.
         // Approving a pull request in Studio needs its checks and commit statuses read.
         "default_permissions": {"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"},
         "default_events": [],
-    })
+    });
+    // GitHub rejects even inactive localhost hooks. Only request the extra
+    // read permissions where Studio can actually receive events.
+    if let Some(url) = public_webhook_url(origins) {
+        app["hook_attributes"] = json!({"url": url, "active": true});
+        app["default_permissions"]["issues"] = json!("read");
+        app["default_permissions"]["actions"] = json!("read");
+        app["default_events"] = json!([
+            "pull_request",
+            "pull_request_review",
+            "issues",
+            "issue_comment",
+            "workflow_run",
+            "check_run"
+        ]);
+    }
+    app
 }
 
 /// Where a browser posts [`manifest`] to create the App on GitHub at `web`,
@@ -1017,30 +1056,81 @@ impl App {
         response.json().await.map_err(|_| Error::Unavailable)
     }
 
-    /// Every item under `key` of a paged listing.
+    /// One page of a paged listing: its items under `key`, and GitHub's count of the whole listing.
+    async fn page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        key: &str,
+        bearer: &str,
+        page: u32,
+    ) -> Result<(Vec<T>, Option<u64>)> {
+        let value: Value = self
+            .send(self.request(
+                reqwest::Method::GET,
+                &format!("{path}?per_page={PER_PAGE}&page={page}"),
+                bearer,
+            ))
+            .await?;
+        let batch: Vec<T> =
+            serde_json::from_value(value[key].clone()).map_err(|_| Error::Unavailable)?;
+        Ok((batch, value["total_count"].as_u64()))
+    }
+
+    /// Every item under `key` of a paged listing. The first page's `total_count` says how
+    /// many pages follow; they are read [`PAGE_CONCURRENCY`] at a time, in order.
     async fn pages<T: DeserializeOwned>(
         &self,
         path: &str,
         key: &str,
         bearer: &str,
     ) -> Result<Listing<T>> {
-        let mut items = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let value: Value = self
-                .send(self.request(
-                    reqwest::Method::GET,
-                    &format!("{path}?per_page={PER_PAGE}&page={page}"),
-                    bearer,
-                ))
+        use futures::stream::{self, StreamExt, TryStreamExt};
+        let (first, total) = self.page::<T>(path, key, bearer, 1).await?;
+        if let Some(total) = total
+            && first.len() == PER_PAGE
+            && total > PER_PAGE as u64
+        {
+            let needed = u32::try_from(total.div_ceil(PER_PAGE as u64)).unwrap_or(u32::MAX);
+            let last = needed.min(MAX_PAGES);
+            let rest: Vec<Vec<T>> = stream::iter(2..=last)
+                .map(|page| async move {
+                    self.page::<T>(path, key, bearer, page)
+                        .await
+                        .map(|(batch, _)| batch)
+                })
+                .buffered(PAGE_CONCURRENCY)
+                .try_collect()
                 .await?;
-            let batch: Vec<T> =
-                serde_json::from_value(value[key].clone()).map_err(|_| Error::Unavailable)?;
+            let items: Vec<T> = first
+                .into_iter()
+                .chain(rest.into_iter().flatten())
+                .collect();
+            let complete = needed <= MAX_PAGES || items.len() as u64 >= total;
+            return Ok(Listing { items, complete });
+        }
+        self.pages_from(path, key, bearer, first, total).await
+    }
+
+    /// [`App::pages`] one page at a time after `first`, for a listing whose count GitHub did not give.
+    async fn pages_from<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        key: &str,
+        bearer: &str,
+        first: Vec<T>,
+        first_total: Option<u64>,
+    ) -> Result<Listing<T>> {
+        let mut items = Vec::new();
+        let mut next = Some((first, first_total));
+        for page in 1..=MAX_PAGES {
+            let (batch, total) = match next.take() {
+                Some(read) => read,
+                None => self.page::<T>(path, key, bearer, page).await?,
+            };
             let last = batch.len() < PER_PAGE;
             items.extend(batch);
             // GitHub counts the whole listing; a short page also ends it.
-            let counted = value["total_count"]
-                .as_u64()
-                .is_some_and(|total| items.len() as u64 >= total);
+            let counted = total.is_some_and(|total| items.len() as u64 >= total);
             if last || counted {
                 return Ok(Listing {
                     items,
@@ -1169,20 +1259,36 @@ impl App {
             })
             .collect();
         outside.sort_by_key(|repository| std::cmp::Reverse(repository.id));
-        let mut written = BTreeSet::new();
-        for repository in outside.into_iter().take(MAX_NEW_REACH) {
-            match self
-                .binder_access(&minted.token, &repository.full_name, account)
+        let to_check: Vec<(u64, String)> = outside
+            .into_iter()
+            .take(MAX_NEW_REACH)
+            .map(|repository| (repository.id, repository.full_name.clone()))
+            .collect();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let token = &minted.token;
+        let stop_ref = &stop;
+        let written: BTreeSet<u64> = {
+            use futures::stream::{self, StreamExt};
+            stream::iter(to_check)
+                .map(|(repo_id, full_name)| async move {
+                    if stop_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                        return None;
+                    }
+                    match self.binder_access(token, &full_name, account).await {
+                        Access::Answered(level) if grants_write(&level) => Some(repo_id),
+                        Access::Answered(_) | Access::Denied => None,
+                        // GitHub stopped answering (rate limit or outage): ask no more.
+                        Access::Unknown => {
+                            stop_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                            None
+                        }
+                    }
+                })
+                .buffer_unordered(NEW_REACH_CONCURRENCY)
+                .filter_map(|id| async move { id })
+                .collect()
                 .await
-            {
-                Access::Write => {
-                    written.insert(repository.id);
-                }
-                Access::Denied => {}
-                // GitHub stopped answering (rate limit or outage): ask no more.
-                Access::Unknown => break,
-            }
-        }
+        };
         self.revoke(&minted.token).await;
         Ok(pushable
             .into_iter()
@@ -1340,8 +1446,10 @@ impl App {
         token: UserToken,
         named: Option<u64>,
     ) -> Result<(UserToken, wire::Linked)> {
-        let user = self.user(&token.access_token).await?;
-        let (reach, installations) = self.reach(&token.access_token).await?;
+        let (user, (reach, installations)) = futures::try_join!(
+            self.user(&token.access_token),
+            self.reach(&token.access_token),
+        )?;
         let installations: Vec<Installation> = installations
             .into_iter()
             .filter(|found| named.is_none_or(|named| named == found.id))
@@ -1360,12 +1468,30 @@ impl App {
         ))
     }
 
+    /// Re-read what a linked member's existing user token reaches across all
+    /// installations of this App (for example, after adding a new organization
+    /// or repository on GitHub's installation settings page).
+    pub async fn sync(&self, user_token: &str) -> Result<wire::Linked> {
+        let (user, (reach, installations)) =
+            futures::try_join!(self.user(user_token), self.reach(user_token))?;
+        Ok(wire::Linked {
+            account: GitHubAccount {
+                github_user_id: user.id,
+                login: user.login,
+            },
+            forbidden: false,
+            installations,
+            reach,
+        })
+    }
+
     /// The member's [`Reach`], and the installations of this App in it: those
     /// where GitHub lists, for their own token, a repository they can push to.
     /// `/user/installations` also lists installations they can only read. An
     /// installation GitHub cannot answer for fails the link, since the stored
     /// reach is replaced and must not quietly shrink.
     async fn reach(&self, user_token: &str) -> Result<(Reach, Vec<Installation>)> {
+        const REACH_CONCURRENCY: usize = 8;
         #[derive(Deserialize)]
         struct Listed {
             id: u64,
@@ -1380,40 +1506,57 @@ impl App {
             .pages("/user/installations", "installations", user_token)
             .await?
             .items;
+        use futures::stream::{self, StreamExt};
+        let checked: Vec<Result<Option<(usize, u64, BTreeSet<u64>, Installation)>>> =
+            stream::iter(listed.into_iter().enumerate())
+                .map(|(index, item)| {
+                    let id = item.id;
+                    async move {
+                        let reachable: Vec<Reachable> = match self
+                            .pages(
+                                &format!("/user/installations/{id}/repositories"),
+                                "repositories",
+                                user_token,
+                            )
+                            .await
+                        {
+                            Ok(reachable) => reachable.items,
+                            Err(Error::NotFound) => return Ok(None),
+                            Err(error) => return Err(error),
+                        };
+                        let pushable: BTreeSet<u64> = reachable
+                            .iter()
+                            .filter(|repository| {
+                                repository.permissions.get("push") == Some(&true)
+                                    || repository.permissions.get("admin") == Some(&true)
+                            })
+                            .map(|repository| repository.id)
+                            .collect();
+                        if pushable.is_empty() {
+                            return Ok(None);
+                        }
+                        match self.installation(id).await {
+                            Ok(found) => Ok(Some((index, id, pushable, found))),
+                            Err(Error::NotFound) => Ok(None),
+                            Err(error) => Err(error),
+                        }
+                    }
+                })
+                .buffer_unordered(REACH_CONCURRENCY)
+                .collect()
+                .await;
+        let mut ordered = Vec::new();
+        for item in checked {
+            if let Some(found) = item? {
+                ordered.push(found);
+            }
+        }
+        ordered.sort_by_key(|(index, _, _, _)| *index);
         let mut reach = Reach::new();
         let mut installations = Vec::new();
-        for id in listed.iter().map(|listed| listed.id) {
-            let reachable: Vec<Reachable> = match self
-                .pages(
-                    &format!("/user/installations/{id}/repositories"),
-                    "repositories",
-                    user_token,
-                )
-                .await
-            {
-                Ok(reachable) => reachable.items,
-                Err(Error::NotFound) => continue,
-                Err(error) => return Err(error),
-            };
-            let pushable: BTreeSet<u64> = reachable
-                .iter()
-                .filter(|repository| {
-                    repository.permissions.get("push") == Some(&true)
-                        || repository.permissions.get("admin") == Some(&true)
-                })
-                .map(|repository| repository.id)
-                .collect();
-            if pushable.is_empty() {
-                continue;
-            }
-            match self.installation(id).await {
-                Ok(found) => {
-                    installations.push(found);
-                    reach.insert(id, pushable);
-                }
-                Err(Error::NotFound) => {}
-                Err(error) => return Err(error),
-            }
+        for (_, id, pushable, found) in ordered {
+            installations.push(found);
+            reach.insert(id, pushable);
         }
         Ok((reach, installations))
     }
@@ -1446,11 +1589,7 @@ impl App {
     async fn binder_access(&self, token: &str, full_name: &str, account: &GitHubAccount) -> Access {
         let decide = |answer: Result<(String, u64)>| match answer {
             Ok((permission, id)) if id == account.github_user_id => {
-                Some(if grants_write(&permission) {
-                    Access::Write
-                } else {
-                    Access::Denied
-                })
+                Some(Access::Answered(permission))
             }
             Ok(_) | Err(Error::NotFound) => None,
             Err(_) => Some(Access::Unknown),
@@ -1473,11 +1612,15 @@ impl App {
         decide(self.permission(token, full_name, &login).await).unwrap_or(Access::Denied)
     }
 
-    /// Each binding's outcome, checked with `minted` against GitHub's own name for
-    /// its repository id. An id the token does not cover, having left the
-    /// installation, is not covered. Any unanswered check revokes the token and
-    /// answers nothing.
-    async fn outcomes(&self, minted: &Minted, bound: &[Bound<'_>]) -> Result<Vec<Outcome>> {
+    /// Each binding's outcome and raw GitHub permission level, checked with `minted`
+    /// against GitHub's own name for its repository id. An id the token does not cover,
+    /// having left the installation, is not covered. Any unanswered check revokes the
+    /// token and answers nothing.
+    async fn outcomes(
+        &self,
+        minted: &Minted,
+        bound: &[Bound<'_>],
+    ) -> Result<(Vec<Outcome>, Vec<Option<String>>)> {
         let covered = match self.covered(minted).await {
             Ok(covered) => covered,
             Err(error) => {
@@ -1486,12 +1629,14 @@ impl App {
             }
         };
         let mut outcomes = Vec::with_capacity(bound.len());
+        let mut levels = Vec::with_capacity(bound.len());
         for binding in bound {
             let Some(repository) = covered
                 .iter()
                 .find(|repository| repository.id == binding.repository_id)
             else {
                 outcomes.push(Outcome::NotCovered);
+                levels.push(None);
                 continue;
             };
             let access = if valid_full_name(&repository.full_name) {
@@ -1501,15 +1646,25 @@ impl App {
                 Access::Denied
             };
             match access {
-                Access::Write => outcomes.push(Outcome::Write),
-                Access::Denied => outcomes.push(Outcome::Denied),
+                Access::Answered(level) => {
+                    outcomes.push(if grants_write(&level) {
+                        Outcome::Write
+                    } else {
+                        Outcome::Denied
+                    });
+                    levels.push(Some(level));
+                }
+                Access::Denied => {
+                    outcomes.push(Outcome::Denied);
+                    levels.push(None);
+                }
                 Access::Unknown => {
                     self.revoke(&minted.token).await;
                     return Err(Error::Unavailable);
                 }
             }
         }
-        Ok(outcomes)
+        Ok((outcomes, levels))
     }
 
     /// The bound repository ids, sorted. A repository has one binder.
@@ -1543,9 +1698,10 @@ impl App {
             return Ok(wire::Decided {
                 outcomes: vec![Outcome::NotCovered; bound.len()],
                 token: None,
+                levels: vec![None; bound.len()],
             });
         };
-        let outcomes = self.outcomes(&minted, bound).await?;
+        let (outcomes, levels) = self.outcomes(&minted, bound).await?;
         let mut live: Vec<u64> = bound
             .iter()
             .zip(&outcomes)
@@ -1570,12 +1726,18 @@ impl App {
                 expires_at: minted.expires_at,
                 repositories: minted.repositories.unwrap_or_default(),
             }),
+            levels,
         })
     }
 
-    /// Each binding's outcome, from one metadata-only token that never leaves
-    /// here; every binding is not covered when none is still in the installation.
-    async fn check_binders(&self, installation: u64, bound: &[Bound<'_>]) -> Result<Vec<Outcome>> {
+    /// Each binding's outcome and raw permission level, from one metadata-only token
+    /// that never leaves here; every binding is not covered when none is still in the
+    /// installation.
+    async fn check_binders(
+        &self,
+        installation: u64,
+        bound: &[Bound<'_>],
+    ) -> Result<(Vec<Outcome>, Vec<Option<String>>)> {
         let repositories = Self::requested(bound)?;
         let metadata = metadata();
         let Some((minted, _)) = (if repositories.is_empty() {
@@ -1584,11 +1746,14 @@ impl App {
             self.mint_named(installation, &repositories, Some(&metadata))
                 .await?
         }) else {
-            return Ok(vec![Outcome::NotCovered; bound.len()]);
+            return Ok((
+                vec![Outcome::NotCovered; bound.len()],
+                vec![None; bound.len()],
+            ));
         };
-        let outcomes = self.outcomes(&minted, bound).await?;
+        let (outcomes, levels) = self.outcomes(&minted, bound).await?;
         self.revoke(&minted.token).await;
-        Ok(outcomes)
+        Ok((outcomes, levels))
     }
 
     /// Decide what `binders` ask of `installation`, standing only on members in
@@ -1619,18 +1784,28 @@ impl App {
         let (indices, bound): (Vec<usize>, Vec<Bound>) = linked.into_iter().unzip();
         let decided = match ask {
             Ask::Mint(permissions) => self.mint_checked(installation, &bound, permissions).await?,
-            Ask::Check => wire::Decided {
-                outcomes: self.check_binders(installation, &bound).await?,
-                token: None,
-            },
+            Ask::Check => {
+                let (outcomes, levels) = self.check_binders(installation, &bound).await?;
+                wire::Decided {
+                    outcomes,
+                    token: None,
+                    levels,
+                }
+            }
         };
         let mut outcomes = vec![Outcome::NotLinked; binders.len()];
-        for (index, outcome) in indices.into_iter().zip(decided.outcomes) {
+        let mut levels = vec![None; binders.len()];
+        for (index, (outcome, level)) in indices
+            .into_iter()
+            .zip(decided.outcomes.into_iter().zip(decided.levels))
+        {
             outcomes[index] = outcome;
+            levels[index] = level;
         }
         Ok(wire::Decided {
             outcomes,
             token: decided.token,
+            levels,
         })
     }
 }

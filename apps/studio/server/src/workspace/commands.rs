@@ -156,6 +156,46 @@ fn command_request(id: Uuid, input: &Command, origin: CommandOrigin) -> Value {
     request
 }
 
+/// Whether a command records where it came from: a comment, or a local session's join.
+fn sourced(action: &str) -> bool {
+    matches!(action, "comment" | "join")
+}
+
+/// The caller cannot claim a human origin. Only Studio knows which connection, if any,
+/// issued an agent command. Native agents have no connection.
+pub(crate) fn from_agent(action: &str, payload: &mut Value, connection: Option<Uuid>) {
+    if !sourced(action) {
+        return;
+    }
+    if let Some(fields) = payload.as_object_mut() {
+        fields.remove("via");
+        fields.remove("forAgent");
+        fields.remove("chatProven");
+        fields.remove("connection");
+        if let Some(id) = connection {
+            fields.insert("connection".into(), json!(id));
+        }
+    }
+}
+
+/// A person's own command from Studio: a comment is marked as written by hand there
+/// (`thread_conversation::VIA_STUDIO`), and nothing claims a connection.
+fn by_hand(mut input: Command) -> Command {
+    if !sourced(&input.action) {
+        return input;
+    }
+    if let Some(fields) = input.payload.as_object_mut() {
+        fields.remove("connection");
+        fields.remove("forAgent");
+        fields.remove("chatProven");
+        fields.remove("via");
+        if input.action == "comment" {
+            fields.insert("via".into(), json!(crate::thread_conversation::VIA_STUDIO));
+        }
+    }
+    input
+}
+
 /// The command's result, and whether this request committed its message.
 async fn execute_tracked(
     state: &AppState,
@@ -164,17 +204,31 @@ async fn execute_tracked(
     input: Command,
     origin: CommandOrigin,
 ) -> (AppResult<Value>, bool) {
+    let input = if origin == CommandOrigin::BrowserHuman {
+        by_hand(input)
+    } else {
+        input
+    };
     let mut message_committed = false;
     let result = async {
         if (origin == CommandOrigin::Agent || state.authz.external_grant_id().is_some())
             && protected_human_action(&input.action)
         {
+            if input.action == "steer_comment" {
+                return Err(AppError::Forbidden);
+            }
             return Err(AppError::Invalid(
                 "Request an authenticated Studio review or acceptance decision for this exact version."
                     .into(),
             ));
         }
         let action = permission(&input.action)?;
+        let steering = if input.action == "steer_comment"
+            || (input.action == "comment" && by_person(&input.payload)) {
+            crate::team_work::comments::prepare(state, id).await?
+        } else {
+            None
+        };
         let mut tx = state.pool.begin().await?;
         let org: Uuid =
             sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1 AND kind='thread'")
@@ -330,7 +384,14 @@ async fn execute_tracked(
             tx.commit().await?;
             return project_thread(state, actor, id).await;
         }
-        mutate(state, &mut tx, actor, org, id, &input).await?;
+        match input.action.as_str() {
+            "comment" => comment(state, &mut tx, actor, org, id, &input, steering).await?,
+            "steer_comment" => crate::team_work::comments::steer(
+                state, &mut tx, steering, id, actor, payload_id(&input.payload, "entryId")?,
+                crate::team_work::comments::Source::ApprovedAgent,
+            ).await?,
+            _ => mutate(state, &mut tx, actor, org, id, &input).await?,
+        }
         if !matches!(input.action.as_str(), "pin" | "unpin") {
             sqlx::query("UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1")
                 .bind(id)
@@ -348,6 +409,28 @@ async fn execute_tracked(
         }
         finish_operation(&mut tx, org, actor, &input.operation_id, &json!({"id":id})).await?;
         tx.commit().await?;
+        if matches!(
+            input.action.as_str(),
+            "close"
+                | "reopen"
+                | "metadata"
+                | "finish"
+                | "join"
+                | "stop"
+                | "answer_question"
+                | "accept"
+        ) {
+            crate::chat::unfurl::mark_dirty(&state.pool, "thread", id).await;
+        }
+        if input.action == "accept_knowledge"
+            && let Some(file_id) = input
+                .payload
+                .get("fileId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            crate::chat::unfurl::mark_dirty(&state.pool, "knowledge", file_id).await;
+        }
         project_thread(state, actor, id).await
     }
     .await;
@@ -405,7 +488,8 @@ fn permission(action: &str) -> AppResult<&'static str> {
         | "propose_knowledge" => "edit",
         "add_participant" | "remove_participant" | "release_policy" => "manage_access",
         "accept" | "accept_knowledge" => "approve",
-        "build" | "feedback" | "stop" | "retry" | "finding" | "resolve_finding" => "execute",
+        "steer_comment" | "build" | "feedback" | "stop" | "retry" | "finding"
+        | "resolve_finding" => "execute",
         "release" => "release",
         _ => return Err(AppError::Invalid("This command is not supported.".into())),
     })
@@ -654,9 +738,6 @@ async fn mutate(
             super::lifecycle::reopen_in_tx(state, tx, org, actor, id, &c.operation_id, p).await?
         }
         "follow" => super::lifecycle::follow_in_tx(state, tx, org, actor, id, p).await?,
-        // A person's comment on the thread: words and media for the people on it. It starts
-        // and steers no agent work; followers hear of it through `thread.activity`.
-        "comment" => comment(state, tx, actor, org, id, &c.operation_id, p).await?,
         "add_participant" => {
             let target = payload_id(p, "userId")?;
             let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2 AND m.active AND u.active)").bind(org).bind(target).fetch_one(&mut **tx).await?;
@@ -985,9 +1066,11 @@ async fn comment(
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
-    operation: &str,
-    p: &Value,
+    input: &Command,
+    owner: Option<crate::team_work::OwnerRecheck>,
 ) -> AppResult<()> {
+    let operation = &input.operation_id;
+    let p = &input.payload;
     use crate::thread_conversation::{self as conversation, Reason};
     let text = p["text"]
         .as_str()
@@ -1005,7 +1088,9 @@ async fn comment(
             conversation::BODY_MAX
         )));
     }
+    let _milestone = comment_milestone(p)?;
     let explicit = comment_recipients(p)?;
+    let mut self_mentioned = false;
     let needs_members = !explicit.is_empty() || text.is_some_and(|t| t.contains('@'));
     let mut addressed = Vec::new();
     if needs_members {
@@ -1029,6 +1114,8 @@ async fn comment(
         if let Some(text) = text {
             addressed.extend(parse_mentions(text, &members));
         }
+        // Naming yourself reads as calling your own agent, as `@agent` does.
+        self_mentioned = addressed.contains(&actor);
         addressed.sort_unstable();
         addressed.dedup();
         addressed.retain(|id| *id != actor);
@@ -1044,7 +1131,25 @@ async fn comment(
         .bind(thread)
         .fetch_one(&mut **tx)
         .await?;
-    conversation::record(
+    let mut data = comment_data(&media, p);
+    // Only a person's own hand (Studio, or a chat reply whose sender the chat proved) can call
+    // their agent: a comment an agent connection writes ("Ready for @Max") is never the member's
+    // instruction.
+    if by_person(&data) && (self_mentioned || text.is_some_and(mentions_agent)) {
+        data["forAgent"] = json!(true);
+    }
+    if let Some(answered) = reply_to(tx, org, thread, p).await? {
+        data["replyTo"] = answered;
+    }
+    let steer = owner.is_some()
+        && by_person(&data)
+        && text.is_some()
+        && data["kind"].is_null()
+        && (addressed.is_empty() || data["forAgent"] == true);
+    if data["via"].is_null() && data["kind"].is_null() && text.is_some() {
+        data["agentComment"] = json!(true);
+    }
+    let entry = conversation::record(
         tx,
         conversation::Entry {
             org,
@@ -1055,21 +1160,128 @@ async fn comment(
             subject: None,
             addressed,
             body: text,
-            data: comment_data(&media, p),
+            data,
             operation: comment_operation(actor, operation),
         },
     )
     .await?;
+    if steer {
+        crate::team_work::comments::steer(
+            state,
+            tx,
+            owner,
+            thread,
+            actor,
+            entry,
+            crate::team_work::comments::Source::Written,
+        )
+        .await?;
+    }
     conversation::take_part(tx, org, thread, actor, Reason::Commented).await
 }
 
-/// A comment's data: its media, and `via` when it came from a chat reply, so the reply is not
-/// posted back into the chat it came from (`chat::origin_mirror`).
+/// Whether a comment's data says a person wrote it by hand, as the server recorded it when it
+/// was written: Studio's composer, or a chat reply whose sender the chat proved.
+pub(crate) fn by_person(data: &Value) -> bool {
+    data["via"] == crate::thread_conversation::VIA_STUDIO
+        || (data["via"] == "slack" && data["chatProven"] == true)
+}
+
+/// Whether a comment calls the writer's own agent by name: `@agent`.
+fn mentions_agent(text: &str) -> bool {
+    !parse_mentions(text, &[(Uuid::nil(), "agent".to_owned())]).is_empty()
+}
+
+/// The comment a reply answers (`replyTo`, an entry on the same thread), as
+/// `{entryId, via}`: an answer to a Slack reply goes back to that Slack thread
+/// (`chat::origin_mirror`).
+async fn reply_to(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    thread: Uuid,
+    p: &Value,
+) -> AppResult<Option<Value>> {
+    let Some(raw) = p.get("replyTo").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let entry = raw
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| {
+            AppError::Invalid("Give replyTo as the entryId of a comment on this thread.".into())
+        })?;
+    let via: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT data->>'via' FROM thread_activity WHERE id=$1 AND org_id=$2 AND thread_id=$3 AND kind IN ('comment','message')",
+    )
+    .bind(entry)
+    .bind(org)
+    .bind(thread)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(via) = via else {
+        return Err(AppError::Invalid(
+            "replyTo names no comment on this thread. Read threads/<threadId>/conversation for its entryId.".into(),
+        ));
+    };
+    Ok(Some(json!({"entryId": entry, "via": via})))
+}
+
+/// Validates an optional explicit `milestone` field on a comment payload.
+fn comment_milestone(p: &Value) -> AppResult<Option<&'static str>> {
+    let Some(value) = p.get("milestone").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let raw = value.as_str().ok_or_else(|| {
+        AppError::Invalid(format!(
+            "milestone must be one of: {}. Nothing was posted.",
+            crate::thread_conversation::MILESTONES.join(", ")
+        ))
+    })?;
+    crate::thread_conversation::parse_milestone(Some(raw))
+}
+
+/// A comment's data: its media; `via` when a person wrote it by hand, in Studio or as a chat
+/// reply (a chat reply is not posted back into the chat it came from, `chat::origin_mirror`);
+/// and the agent connection it came over, which never hears it back.
 fn comment_data(media: &[Uuid], p: &Value) -> Value {
-    match p["via"].as_str() {
-        Some("slack") => json!({"mediaIds": media, "via": "slack"}),
+    let mut data = match p["via"].as_str() {
+        Some(via @ ("slack" | crate::thread_conversation::VIA_STUDIO)) => {
+            json!({"mediaIds": media, "via": via})
+        }
         _ => json!({"mediaIds": media}),
+    };
+    if let Some(connection) = p["connection"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        data["connection"] = json!(connection);
     }
+    // Set only by Studio's own chat worker after the chat proved who replied (`chat::worker`).
+    if data["via"] == "slack" && p["chatProven"] == true {
+        data["chatProven"] = json!(true);
+    }
+    // A help entry (`thread_conversation::help`); a plain comment's data is unchanged.
+    if p["kind"] == crate::thread_conversation::help::KIND {
+        data["kind"] = json!(crate::thread_conversation::help::KIND);
+    }
+    // A claim on an item of the thread's remaining work (`thread_conversation::remaining`):
+    // the caller read the item from the thread's own list.
+    if p["kind"] == crate::thread_conversation::remaining::KIND && p["item"].is_object() {
+        data["kind"] = json!(crate::thread_conversation::remaining::KIND);
+        data["item"] = p["item"].clone();
+    }
+    if let Some(milestone) = p
+        .get("milestone")
+        .and_then(Value::as_str)
+        .and_then(|raw| {
+            crate::thread_conversation::parse_milestone(Some(raw))
+                .ok()
+                .flatten()
+        })
+    {
+        data["milestone"] = json!(milestone);
+    }
+    data
 }
 
 /// Records that `actor` added or removed `target` on the thread, addressed to `target`.
@@ -1250,7 +1462,13 @@ async fn validate_answer(
 fn protected_human_action(action: &str) -> bool {
     matches!(
         action,
-        "review" | "withdraw_review" | "accept" | "accept_knowledge" | "release" | "release_policy"
+        "steer_comment"
+            | "review"
+            | "withdraw_review"
+            | "accept"
+            | "accept_knowledge"
+            | "release"
+            | "release_policy"
     )
 }
 
@@ -1309,6 +1527,24 @@ pub(crate) async fn review_in_transaction(
 }
 #[cfg(test)]
 mod external_human_tests {
+    #[test]
+    fn an_agent_command_cannot_claim_a_human_comment_origin() {
+        use super::{Uuid, by_person, comment_data, from_agent, json};
+
+        for connection in [None, Some(Uuid::new_v4())] {
+            for via in ["studio", "slack"] {
+                let mut payload = json!({
+                    "text": "@agent please review", "via": via, "chatProven": true,
+                    "forAgent": true, "connection": Uuid::new_v4()
+                });
+                from_agent("comment", &mut payload, connection);
+                let data = comment_data(&[], &payload);
+                assert!(!by_person(&data), "{data}");
+                assert_eq!(data["connection"], json!(connection));
+            }
+        }
+    }
+
     #[test]
     fn committed_message_permission_does_not_depend_on_delivery_marker() {
         use super::{AppError, committed_message_error};
@@ -1427,5 +1663,32 @@ mod external_human_tests {
         assert_eq!(both, expected);
         // Email address and mid-word @ do not match; partial word after name does not match.
         assert!(super::parse_mentions("email sam@example.com or @Samuel", &members).is_empty());
+    }
+
+    #[test]
+    fn comment_milestone_validates_allowlist_and_persists_in_comment_data() {
+        use super::{AppError, comment_data, comment_milestone, json};
+
+        for allowed in ["proposed_ux", "as_built_ux", "review", "decision"] {
+            let payload = json!({"text": "Milestone note", "milestone": allowed});
+            assert_eq!(comment_milestone(&payload).unwrap(), Some(allowed));
+            let data = comment_data(&[], &payload);
+            assert_eq!(data["milestone"], json!(allowed));
+        }
+        // Omitted or null milestone leaves data["milestone"] absent.
+        let plain = json!({"text": "Routine update"});
+        assert_eq!(comment_milestone(&plain).unwrap(), None);
+        assert!(comment_data(&[], &plain).get("milestone").is_none());
+
+        // Unknown values are rejected with AppError::Invalid naming all 4 allowed values.
+        let err = comment_milestone(&json!({"text": "x", "milestone": "bogus"})).unwrap_err();
+        match err {
+            AppError::Invalid(msg) => {
+                for allowed in ["proposed_ux", "as_built_ux", "review", "decision"] {
+                    assert!(msg.contains(allowed), "missing {allowed} in {msg}");
+                }
+            }
+            other => panic!("expected AppError::Invalid, got {other:?}"),
+        }
     }
 }

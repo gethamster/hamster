@@ -1,5 +1,6 @@
 {
   "structuredContent": {
+    "total": 0,
     "threads": [],
     "studioUrl": "{origin}/#knowledge&project={project}",
     "untrusted": [
@@ -10,7 +11,7 @@
   "_meta": {
     "supabuild/card": {
       "kind": "threads",
-      "title": "Thread"
+      "title": "Threads"
     }
   }
 }

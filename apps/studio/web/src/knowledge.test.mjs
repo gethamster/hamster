@@ -137,9 +137,15 @@ test("a document names the threads it came from, with how each contributed", () 
     { threadId: "t3", title: "Later", role: "brought" },
     { title: "no id" },
   ]), [
-    { threadId: "t 1", title: "Openshell storage", href: "#thread=t%201", note: null },
-    { threadId: "t2", title: "Untitled thread", href: "#thread=t2", note: "revised" },
-    { threadId: "t3", title: "Later", href: "#thread=t3", note: "brought in" },
+    { threadId: "t 1", title: "Openshell storage", href: "/#thread=t+1", note: null },
+    { threadId: "t2", title: "Untitled thread", href: "/#thread=t2", note: "revised" },
+    { threadId: "t3", title: "Later", href: "/#thread=t3", note: "brought in" },
   ]);
   assert.deepEqual(documentThreads(undefined), []);
+});
+
+test("knowledge list and document queries keep a 30s-60s stale window", async () => {
+  const { KNOWLEDGE_LIST_STALE_TIME_MS, KNOWLEDGE_DOCUMENT_STALE_TIME_MS } = await import("./knowledge.mjs");
+  assert.ok(KNOWLEDGE_LIST_STALE_TIME_MS >= 30_000 && KNOWLEDGE_LIST_STALE_TIME_MS <= 60_000);
+  assert.ok(KNOWLEDGE_DOCUMENT_STALE_TIME_MS >= 30_000 && KNOWLEDGE_DOCUMENT_STALE_TIME_MS <= 60_000);
 });

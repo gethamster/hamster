@@ -124,7 +124,7 @@ impl ThreadCardState {
 
         if meta.closed || phase == "closed" {
             Self::Closed
-        } else if phase == "released" || change == Some("merged") {
+        } else if phase == "released" || meta.done {
             Self::Done
         } else if has_waiting || change == Some("question") {
             Self::Paused
@@ -825,6 +825,53 @@ mod tests {
         assert_eq!(
             ThreadCardState::resolve("discovery", &paused),
             ThreadCardState::Paused
+        );
+    }
+
+    #[test]
+    fn durable_done_flag_survives_activity_and_ignores_transient_merged_when_not_done() {
+        // Sandbox-free thread settled to Done: later thread.activity has change = None and keeps Done.
+        let settled = thread_list::ParentMeta {
+            done: true,
+            change: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            ThreadCardState::resolve("discovery", &settled),
+            ThreadCardState::Done
+        );
+
+        // Multi-change or "More coming:" thread where one change merged but status::derive is not Done.
+        let transient_merge = thread_list::ParentMeta {
+            done: false,
+            change: Some("merged".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            ThreadCardState::resolve("discovery", &transient_merge),
+            ThreadCardState::Working
+        );
+
+        // Delivery stopped by merge (meta.done = true) reads Done, not Stopped.
+        let merged_stop = thread_list::ParentMeta {
+            done: true,
+            state: Some("stopped".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            ThreadCardState::resolve("discovery", &merged_stop),
+            ThreadCardState::Done
+        );
+
+        // Closed always wins over done.
+        let closed = thread_list::ParentMeta {
+            closed: true,
+            done: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            ThreadCardState::resolve("closed", &closed),
+            ThreadCardState::Closed
         );
     }
 

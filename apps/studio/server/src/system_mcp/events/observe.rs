@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::system_mcp::tools::{DISCOVERY_UNTRUSTED, THREAD_UNTRUSTED};
 
@@ -76,6 +76,8 @@ impl InvocationKey {
             "answered" => digest(&status["answeredRequests"]),
             "completed" => digest(&status["result"]),
             "failed" => digest(&status["error"]),
+            // One event per cancel: `stopped` turning true later is not a new report.
+            "cancelled" => digest(&status["cancellation"]["cancelledAt"]),
             _ => String::new(),
         };
         let progress = match status["progress"]["summary"].as_str() {
@@ -89,7 +91,7 @@ impl InvocationKey {
         }
     }
 
-    /// `completed`, `input_required` or `failed`, once per distinct report, and `progress`
+    /// `completed`, `input_required`, `failed` or `cancelled`, once per distinct report, and `progress`
     /// when a tracked working ask reports something new.
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
         if previous == Some(now) {
@@ -100,6 +102,7 @@ impl InvocationKey {
             "completed" => vec!["completed"],
             "input_required" => vec!["input_required"],
             "failed" => vec!["failed"],
+            "cancelled" => vec!["cancelled"],
             _ if !now.progress.is_empty()
                 && previous.is_none_or(|before| before.progress != now.progress) =>
             {
@@ -209,6 +212,11 @@ pub struct ThreadKey {
     /// a member stopped it. Once set, the thread has said merged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merge_ended: bool,
+    /// Source change IDs for which this subscription has already observed a `submitted`
+    /// (`pending`) state, so an approver without another stake hears only the first
+    /// `submitted` per change and never subsequent head pushes.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub seen_submissions: BTreeSet<String>,
 }
 
 /// Where one change stands, as `ThreadKey::source` says it.
@@ -245,6 +253,65 @@ fn source_event(source: &str) -> Option<&'static str> {
         "merged" => Some("merged"),
         "held" | "conflict" => Some("held"),
         _ => None,
+    }
+}
+
+/// Whether a `thread.updated` change is a source-change step (`submitted`, `approved`,
+/// `merged`, or `held`).
+pub fn is_source_step(change: &str) -> bool {
+    matches!(change, "submitted" | "approved" | "merged" | "held")
+}
+
+/// Whether a `thread.updated` event should reach a webhook/client subscriber after stake
+/// scoping and `thread.activity` deduplication.
+///
+/// - Single-thread subscriptions (`only == true`) keep every step.
+/// - Non-source-change steps (lifecycle events, `available`, `progress`) are unaffected.
+/// - Project-wide source-change steps (`submitted`, `approved`, `merged`, `held`) are scoped
+///   by stake: the member follows the thread (`follows`), raised the change (`requestedById`),
+///   or is its named reviewer (`forReviewer`).
+/// - Exception for newly raised changes: a first `submitted` event (`first_submitted`) reaches
+///   project approvers (`canApprove`) excluding the member's own raises, while subsequent head
+///   pushes only go to members with a stake.
+/// - Own `submitted` raises (`requestedById == viewer`, unless `forReviewer`) are suppressed as
+///   echoes.
+/// - Deduplication against `thread.activity` (R2): when the connection holds a matching
+///   `thread.activity` subscription and the member is sent the matching `change` entry
+///   (`hears_entry`), drop the duplicate `thread.updated` `merged` and non-reviewer `submitted`
+///   copies so each event wakes once.
+pub fn source_step_reaches(
+    change: &str,
+    source_change: &Value,
+    viewer: uuid::Uuid,
+    only: bool,
+    follows: bool,
+    first_submitted: bool,
+    hears_entry: bool,
+) -> bool {
+    if only || !is_source_step(change) {
+        return true;
+    }
+    let for_reviewer = source_change["forReviewer"] == true;
+    let is_requester = source_change["requestedById"]
+        .as_str()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        == Some(viewer);
+    let can_approve = source_change["canApprove"] == true;
+    let has_stake = follows || is_requester || for_reviewer;
+
+    match change {
+        "submitted" => {
+            if for_reviewer {
+                return true;
+            }
+            if is_requester || hears_entry {
+                return false;
+            }
+            follows || (can_approve && first_submitted)
+        }
+        "merged" => has_stake && !hears_entry,
+        "approved" | "held" => has_stake,
+        _ => true,
     }
 }
 
@@ -299,6 +366,28 @@ impl ThreadKey {
             .filter_map(|q| q["id"].as_str().map(str::to_owned))
             .collect();
         answered_questions.sort();
+        let source = source_of(&status["sourceChange"]);
+        let sources: BTreeMap<String, String> = spanning_changes(status)
+            .iter()
+            .filter_map(|change| {
+                let source = source_of(change);
+                source_event(&source)?;
+                Some((change["id"].as_str()?.to_owned(), source))
+            })
+            .collect();
+        let mut seen_submissions = BTreeSet::new();
+        if source_event(&source) == Some("submitted")
+            && let Some(id) = status["sourceChange"]["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+        {
+            seen_submissions.insert(id.to_owned());
+        }
+        for (id, src) in &sources {
+            if source_event(src) == Some("submitted") {
+                seen_submissions.insert(id.clone());
+            }
+        }
         Self {
             state: status["state"].as_str().unwrap_or("queued").to_owned(),
             questions,
@@ -310,17 +399,47 @@ impl ThreadKey {
                 }
                 _ => String::new(),
             },
-            source: source_of(&status["sourceChange"]),
-            sources: spanning_changes(status)
-                .iter()
-                .filter_map(|change| {
-                    let source = source_of(change);
-                    source_event(&source)?;
-                    Some((change["id"].as_str()?.to_owned(), source))
-                })
-                .collect(),
+            source,
+            sources,
             merge_ended: status["state"] == "stopped" && status["activity"]["reason"] == "merged",
+            seen_submissions,
         }
+    }
+
+    /// Preserve previously seen submission IDs across sweeps so a later head push or a
+    /// `held` -> `pending` transition is not mistaken for a newly raised change.
+    pub fn carry_forward(&mut self, previous: Option<&Self>) {
+        if let Some(prev) = previous {
+            for id in &prev.seen_submissions {
+                self.seen_submissions.insert(id.clone());
+            }
+        }
+    }
+
+    /// Whether a `submitted` event for `change_id` is the first one this subscription has
+    /// observed for that change. Falls back to `source`/`sources` for keys persisted before
+    /// `seen_submissions` existed.
+    pub fn is_first_submitted(previous: Option<&Self>, change_id: &str) -> bool {
+        let Some(prev) = previous else {
+            return true;
+        };
+        if !change_id.is_empty() && prev.seen_submissions.contains(change_id) {
+            return false;
+        }
+        if prev.seen_submissions.is_empty() {
+            if !change_id.is_empty()
+                && prev
+                    .sources
+                    .get(change_id)
+                    .is_some_and(|s| source_event(s) == Some("submitted"))
+            {
+                return false;
+            }
+            if prev.sources.is_empty() && source_event(&prev.source) == Some("submitted") {
+                return false;
+            }
+        }
+        true
     }
 
     /// Changes in delivery order. A thread first seen is compared with a queued one.
@@ -334,6 +453,7 @@ impl ThreadKey {
             source: String::new(),
             sources: BTreeMap::new(),
             merge_ended: false,
+            seen_submissions: BTreeSet::new(),
         };
         let before = previous.unwrap_or(&queued);
         // A merge the thread has not said yet: neither its stopped work nor its change said it.
@@ -628,6 +748,9 @@ pub const OBSERVED_PROJECT: &str = "observedProject";
 /// A knowledge document as `read knowledge/<documentId>` reports it to one member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionKey {
+    /// A project publication may change the revision without changing this proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content: Option<String>,
     /// `proposed`, `accepted`, `historical`, `reference`, or `gone`.
     pub standing: String,
     /// Whether the member may accept or reject proposals.
@@ -654,6 +777,14 @@ impl DecisionKey {
                 .as_str()
                 .unwrap_or(GONE)
                 .to_owned(),
+            content: status["document"]["contentSha256"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| {
+                    status["document"]["content"]
+                        .as_str()
+                        .map(|body| crate::knowledge_files::digest(body.as_bytes()))
+                }),
             decider: status["decider"] == true,
             proposer: status["proposer"] == true,
             awaited: status["awaited"] == true,
@@ -661,6 +792,10 @@ impl DecisionKey {
                 .as_str()
                 .and_then(|id| uuid::Uuid::parse_str(id).ok()),
         }
+    }
+
+    pub(super) fn edited_since(&self, old: &Self) -> bool {
+        self.content.is_some() && self.content != old.content
     }
 
     pub(super) fn waiting(&self) -> bool {
@@ -672,12 +807,13 @@ impl DecisionKey {
         self.standing == "proposed" && (self.decider || self.proposer || self.awaited)
     }
 
-    /// `requested` when a proposal starts waiting for a member who may decide it; then, for
-    /// that member and for the member who proposed it, `accepted`, `rejected` (a rejected
-    /// proposal is historical) or `withdrawn` (removed, unreadable, or no longer proposed).
+    /// Request the decision when it first waits for this member, they are
+    /// newly named, or the text they are asked to decide changes.
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
         if now.waiting() {
-            return if previous.is_some_and(Self::waiting) {
+            let newly_awaited = now.awaited && !previous.is_some_and(|p| p.awaited);
+            let edited = now.awaited && previous.is_some_and(|old| now.edited_since(old));
+            return if previous.is_some_and(Self::waiting) && !newly_awaited && !edited {
                 Vec::new()
             } else {
                 vec!["requested"]
@@ -800,6 +936,10 @@ fn excerpt_text(document: &Value) -> Option<String> {
     if let Some(rationale) = rationale.filter(|r| !r.is_empty()) {
         return Some(rationale.to_owned());
     }
+    proposal_text(document)
+}
+
+pub(super) fn proposal_text(document: &Value) -> Option<String> {
     let content = document["content"].as_str()?;
     let body = crate::knowledge_files::okf::split(content)
         .map(|(_, body)| body)
@@ -840,6 +980,9 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
     data["readWith"] = call("read", read);
     if let Some((field, act)) = act {
         data[field] = act;
+    }
+    if event == super::THREAD_ACTIVITY {
+        super::activity::mark_writer(change, data, actor);
     }
 }
 
@@ -982,6 +1125,14 @@ fn calls(
             "failed" => (
                 read,
                 Some(("askAgainWith", call("create", "discovery?key=<key>".into()))),
+            ),
+            // The person stopped it: carrying on is a follow-up in the same conversation.
+            "cancelled" => (
+                read,
+                Some((
+                    "continueWith",
+                    call("message", format!("discovery/{ask}?key=<key>")),
+                )),
             ),
             _ => (read, None),
         };
@@ -1253,6 +1404,23 @@ fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
                 ),
                 None => (format!("{lead}.{check}"), false),
             }
+        }
+        "cancelled" => {
+            let saved = data["published"].as_array().map_or(0, Vec::len);
+            let threads = data["startedThreads"].as_array().map_or(0, Vec::len);
+            let kept = match (saved, threads) {
+                (0, 0) => String::new(),
+                (0, t) => format!(
+                    " The {} it started keep running.",
+                    if t == 1 { "thread" } else { "threads" }
+                ),
+                (d, 0) => format!(
+                    " The {} it saved stay.",
+                    if d == 1 { "document" } else { "documents" }
+                ),
+                _ => " What it saved and the threads it started stay.".to_owned(),
+            };
+            (format!("Your Discovery ask was cancelled.{kept}"), false)
         }
         _ => match words(&data["progress"]["summary"]) {
             Some(summary) => (
@@ -2054,6 +2222,25 @@ mod tests {
         );
     }
 
+    /// Edwin's review: `stopped` turning true after a cancel is not a second `cancelled`.
+    #[test]
+    fn a_cancel_reports_cancelled_once_however_its_stop_lands() {
+        let working = InvocationKey::of(&json!({"status":"working"}));
+        let stopping = InvocationKey::of(&json!({"status":"cancelled","cancellation":{
+            "cancelledAt":"2026-12-07T21:49:48.394Z","byAsker":true,"stopped":false}}));
+        let stopped = InvocationKey::of(&json!({"status":"cancelled","cancellation":{
+            "cancelledAt":"2026-12-07T21:49:48.394Z","byAsker":true,"stopped":true}}));
+        assert_eq!(
+            InvocationKey::changes(Some(&working), &stopping),
+            vec!["cancelled"]
+        );
+        assert!(InvocationKey::changes(Some(&stopping), &stopped).is_empty());
+        // A later cancel of a follow-up in the same conversation is news again.
+        let later = InvocationKey::of(&json!({"status":"cancelled","cancellation":{
+            "cancelledAt":"2026-12-07T22:10:00.000Z","byAsker":true,"stopped":false}}));
+        assert_eq!(InvocationKey::changes(Some(&stopped), &later), vec!["cancelled"]);
+    }
+
     #[test]
     fn an_invocation_reports_each_distinct_outcome_once() {
         let working = InvocationKey::of(&json!({"status":"working","pollAfterMs":2000}));
@@ -2731,11 +2918,24 @@ mod tests {
         let waiting = decision("proposed", true);
         assert_eq!(DecisionKey::changes(None, &waiting), vec!["requested"]);
         assert!(DecisionKey::changes(Some(&waiting), &waiting).is_empty());
-        // A listed summary and a full read of the same proposal are the same key.
-        let read = DecisionKey::of(
-            &json!({"document":{"standing":"proposed","content":"Body"},"decider":true}),
+        let version = |revision: &str, content: &str| {
+            DecisionKey::of(&json!({
+                "revision": revision, "decider": true, "awaited": true,
+                "document": {"standing":"proposed","contentSha256":content}
+            }))
+        };
+        let first = version("one", "v1");
+        let second = version("two", "v2");
+        let third = version("three", "v3");
+        assert_eq!(
+            DecisionKey::changes(Some(&first), &second),
+            vec!["requested"]
         );
-        assert_eq!(read, waiting, "a revised body alone is no change");
+        assert_eq!(
+            DecisionKey::changes(Some(&second), &third),
+            vec!["requested"]
+        );
+        assert!(DecisionKey::changes(Some(&third), &version("other", "v3")).is_empty());
         for (standing, change) in [
             ("accepted", "accepted"),
             ("historical", "rejected"),
@@ -2789,6 +2989,17 @@ mod tests {
             DecisionKey::changes(Some(&accepted), &granted),
             vec!["requested"]
         );
+        // A proposal that initially had no explicit deciders (`awaited: false`) and is later
+        // revised to name this approver (`awaited: true`) emits `requested` once so Slack DM
+        // gating on `awaited == true` delivers the card; staying `awaited: true` does not repeat.
+        let newly_awaited = DecisionKey::of(
+            &json!({"document":{"standing":"proposed"},"decider":true,"awaited":true}),
+        );
+        assert_eq!(
+            DecisionKey::changes(Some(&granted), &newly_awaited),
+            vec!["requested"]
+        );
+        assert!(DecisionKey::changes(Some(&newly_awaited), &newly_awaited).is_empty());
     }
 
     #[test]
@@ -3048,5 +3259,209 @@ mod tests {
             !summary.contains("releas"),
             "a thread change says nothing of a release: {summary}"
         );
+    }
+
+    #[test]
+    fn source_step_reaches_scopes_by_stake_approver_and_dedup() {
+        let viewer = uuid::Uuid::new_v4();
+        let other = uuid::Uuid::new_v4();
+        let plain = json!({
+            "id": "submission:1",
+            "requestedById": other.to_string(),
+            "canApprove": false,
+        });
+        let approver = json!({
+            "id": "submission:1",
+            "requestedById": other.to_string(),
+            "canApprove": true,
+        });
+        let own = json!({
+            "id": "submission:1",
+            "requestedById": viewer.to_string(),
+            "canApprove": true,
+        });
+        let reviewer = json!({
+            "id": "submission:1",
+            "requestedById": other.to_string(),
+            "canApprove": false,
+            "forReviewer": true,
+        });
+
+        // Lifecycle and progress steps are never filtered here.
+        for change in [
+            "started",
+            "ready",
+            "question",
+            "answered",
+            "blocked",
+            "completed",
+            "failed",
+            "stopped",
+            "available",
+            "progress",
+        ] {
+            assert!(!is_source_step(change));
+            assert!(source_step_reaches(
+                change, &plain, viewer, false, false, false, true
+            ));
+        }
+
+        // Single-thread subscriptions (`only = true`) keep every source step.
+        for change in ["submitted", "approved", "merged", "held"] {
+            assert!(is_source_step(change));
+            assert!(source_step_reaches(
+                change, &plain, viewer, true, false, false, true
+            ));
+            assert!(source_step_reaches(
+                change, &own, viewer, true, false, false, true
+            ));
+        }
+
+        // Pure stake: unrelated non-approver hears none of submitted/approved/merged/held.
+        for change in ["submitted", "approved", "merged", "held"] {
+            assert!(!source_step_reaches(
+                change, &plain, viewer, false, false, true, false
+            ));
+        }
+
+        // Follower without thread.activity hears all four steps.
+        for change in ["submitted", "approved", "merged", "held"] {
+            assert!(source_step_reaches(
+                change, &plain, viewer, false, true, false, false
+            ));
+        }
+
+        // Requester hears approved/merged/held, but own submitted raise is suppressed.
+        assert!(!source_step_reaches(
+            "submitted",
+            &own,
+            viewer,
+            false,
+            true,
+            true,
+            false
+        ));
+        for change in ["approved", "merged", "held"] {
+            assert!(source_step_reaches(
+                change, &own, viewer, false, false, false, false
+            ));
+        }
+
+        // Named reviewer hears submitted immediately even when hears_entry is true, plus approved/held.
+        assert!(source_step_reaches(
+            "submitted",
+            &reviewer,
+            viewer,
+            false,
+            false,
+            false,
+            true
+        ));
+        assert!(source_step_reaches(
+            "approved", &reviewer, viewer, false, false, false, false
+        ));
+        assert!(source_step_reaches(
+            "held", &reviewer, viewer, false, false, false, false
+        ));
+
+        // Approver without stake hears ONE first submitted, not subsequent head pushes or merged/approved/held.
+        assert!(source_step_reaches(
+            "submitted",
+            &approver,
+            viewer,
+            false,
+            false,
+            true,
+            false
+        ));
+        assert!(!source_step_reaches(
+            "submitted",
+            &approver,
+            viewer,
+            false,
+            false,
+            false,
+            false
+        ));
+        for change in ["approved", "merged", "held"] {
+            assert!(!source_step_reaches(
+                change, &approver, viewer, false, false, true, false
+            ));
+        }
+
+        // R2 dedup: when hears_entry is true, drop duplicate merged and non-reviewer submitted,
+        // while approved and held stay.
+        assert!(!source_step_reaches(
+            "merged", &plain, viewer, false, true, false, true
+        ));
+        assert!(!source_step_reaches(
+            "merged", &own, viewer, false, true, false, true
+        ));
+        assert!(!source_step_reaches(
+            "submitted",
+            &plain,
+            viewer,
+            false,
+            true,
+            true,
+            true
+        ));
+        assert!(source_step_reaches(
+            "approved", &plain, viewer, false, true, false, true
+        ));
+        assert!(source_step_reaches(
+            "held", &plain, viewer, false, true, false, true
+        ));
+    }
+
+    #[test]
+    fn thread_key_tracks_first_submitted_across_heads_and_states() {
+        let head1 = json!({
+            "state": "completed",
+            "sourceChange": {"id": "submission:1", "state": "pending", "headSha": "aaa"}
+        });
+        let head2 = json!({
+            "state": "completed",
+            "sourceChange": {"id": "submission:1", "state": "pending", "headSha": "bbb"}
+        });
+        let held = json!({
+            "state": "completed",
+            "sourceChange": {"id": "submission:1", "state": "held", "headSha": "bbb"}
+        });
+        let head3 = json!({
+            "state": "completed",
+            "sourceChange": {"id": "submission:1", "state": "pending", "headSha": "ccc"}
+        });
+        let second_change = json!({
+            "state": "completed",
+            "sourceChange": {"id": "submission:2", "state": "pending", "headSha": "ddd"}
+        });
+
+        let mut k1 = ThreadKey::of(&head1);
+        assert!(ThreadKey::is_first_submitted(None, "submission:1"));
+        assert!(k1.seen_submissions.contains("submission:1"));
+
+        let mut k2 = ThreadKey::of(&head2);
+        k2.carry_forward(Some(&k1));
+        assert!(!ThreadKey::is_first_submitted(Some(&k1), "submission:1"));
+
+        let mut k_held = ThreadKey::of(&held);
+        k_held.carry_forward(Some(&k2));
+        assert!(k_held.seen_submissions.contains("submission:1"));
+
+        let mut k3 = ThreadKey::of(&head3);
+        k3.carry_forward(Some(&k_held));
+        assert!(!ThreadKey::is_first_submitted(Some(&k_held), "submission:1"));
+
+        // A brand-new change on the same thread is first_submitted again.
+        assert!(ThreadKey::is_first_submitted(Some(&k3), "submission:2"));
+        let mut k4 = ThreadKey::of(&second_change);
+        k4.carry_forward(Some(&k3));
+        assert!(k4.seen_submissions.contains("submission:1"));
+        assert!(k4.seen_submissions.contains("submission:2"));
+
+        // Backward compatibility: a pre-deploy key without seen_submissions still detects repeat head.
+        k1.seen_submissions.clear();
+        assert!(!ThreadKey::is_first_submitted(Some(&k1), "submission:1"));
     }
 }

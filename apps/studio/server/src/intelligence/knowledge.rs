@@ -47,8 +47,31 @@ pub(crate) async fn guard(
     action: &str,
     audience: bool,
 ) -> AppResult<()> {
-    state
-        .authz
+    guard_with_authz(&state.authz, tx, ctx, resource, action, audience).await
+}
+
+/// Side-effect-free read guard: takes `FOR SHARE` on `organizations` instead of `FOR UPDATE`,
+/// staying linearizable with revocations while letting concurrent live callbacks run in parallel.
+pub(crate) async fn guard_read(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ExecutionContext,
+    resource: Uuid,
+    audience: bool,
+) -> AppResult<()> {
+    let authz = state.authz.for_callback_reads();
+    guard_with_authz(&authz, tx, ctx, resource, "read", audience).await
+}
+
+async fn guard_with_authz(
+    authz: &crate::authz::Authorization,
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ExecutionContext,
+    resource: Uuid,
+    action: &str,
+    audience: bool,
+) -> AppResult<()> {
+    authz
         .check_in_tx(tx, ctx.actor_id, ctx.organization_id, resource, action)
         .await?;
     let revision: i64 = sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")

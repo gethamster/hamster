@@ -27,6 +27,214 @@ fn provider_requests_reject_external_state_tools_and_uncapped_generation() {
 }
 
 #[test]
+fn native_search_is_a_separate_admission_and_never_admits_other_hosted_tools() {
+    let base = json!({"model":"gpt-test","input":"hi","stream":true,
+        "max_output_tokens":12,"store":false,"tools":[{"type":"web_search"}]});
+    let inspect = |value: &serde_json::Value| {
+        policy::inspect_web("openai.responses", &serde_json::to_vec(value).unwrap())
+    };
+    assert!(inspect(&base).unwrap().1);
+    assert!(policy::inspect("openai.responses", &serde_json::to_vec(&base).unwrap()).is_err());
+    for tool in [
+        json!({"type":"computer_use_preview"}),
+        json!({"type":"file_search","vector_store_ids":["other"]}),
+        json!({"type":"mcp","server_url":"https://private"}),
+        json!({"type":"web_search","file_url":"https://private"}),
+    ] {
+        let mut body = base.clone();
+        body["tools"] = json!([tool]);
+        assert!(inspect(&body).is_err(), "{body}");
+    }
+    let claude = json!({"model":"claude-test","messages":[],"stream":true,"max_tokens":12,
+        "tools":[{"type":"web_search_20250305","name":"web_search","max_uses":20}]});
+    assert!(
+        policy::inspect_web("anthropic.messages", &serde_json::to_vec(&claude).unwrap())
+            .unwrap()
+            .1
+    );
+    let mut no_tool = base;
+    no_tool["tools"] = json!([]);
+    no_tool["input"] = json!([{"type":"web_search_call","id":"s1","status":"completed","action":{"type":"search","query":"past question"}}]);
+    assert!(!inspect(&no_tool).unwrap().1);
+
+    let mut openrouter = json!({"model":"any/model","messages":[],"stream":true,"max_completion_tokens":12,"stream_options":{"include_usage":true},
+        "tools":[{"type":"openrouter:web_search","parameters":{"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20}}]});
+    assert!(
+        policy::inspect_web("openrouter.chat", &serde_json::to_vec(&openrouter).unwrap())
+            .unwrap()
+            .1
+    );
+    assert!(policy::inspect("openrouter.chat", &serde_json::to_vec(&openrouter).unwrap()).is_err());
+    openrouter["tools"][0]["parameters"]["engine"] = json!("auto");
+    assert!(
+        policy::inspect_web("openrouter.chat", &serde_json::to_vec(&openrouter).unwrap()).is_err()
+    );
+    openrouter["tools"][0]["type"] = json!("openrouter:web_fetch");
+    assert!(
+        policy::inspect_web("openrouter.chat", &serde_json::to_vec(&openrouter).unwrap()).is_err()
+    );
+}
+
+#[test]
+fn native_history_rejects_nested_remote_content() {
+    for (route, block) in [
+        (
+            "anthropic.messages",
+            json!({"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"text","file_url":"https://private/file"}]}),
+        ),
+        (
+            "anthropic.messages",
+            json!({"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"web_search_result","title":"Rust","url":"https://rust-lang.org","encrypted_content":{"file_url":"https://private/file"}}]}),
+        ),
+        (
+            "anthropic.messages",
+            json!({"type":"server_tool_use","id":"s1","name":"web_search","input":{"query":"Rust","image_url":"https://private/image"}}),
+        ),
+        (
+            "openai.responses",
+            json!({"type":"web_search_call","id":"s1","status":"completed","action":{"type":"search","query":"Rust","file_url":"https://private/file"}}),
+        ),
+        (
+            "openrouter.chat",
+            json!({"type":"url_citation","url_citation":{"url":"https://rust-lang.org","title":"Rust","content":{"file_url":"https://private/file"}}}),
+        ),
+    ] {
+        let body = match route {
+            "anthropic.messages" => {
+                json!({"model":"claude-test","messages":[{"role":"assistant","content":[block]}],"stream":true,"max_tokens":12})
+            }
+            "openrouter.chat" => {
+                json!({"model":"any/model","messages":[{"role":"assistant","content":"Rust","annotations":[block]}],"stream":true,"max_completion_tokens":12,"stream_options":{"include_usage":true}})
+            }
+            _ => {
+                json!({"model":"gpt-test","input":[block],"stream":true,"store":false,"max_output_tokens":12})
+            }
+        };
+        assert!(
+            policy::inspect_web(route, &serde_json::to_vec(&body).unwrap()).is_err(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn native_history_keeps_text_citations_readable_without_enabling_search() {
+    for (route, body) in [
+        (
+            "anthropic.messages",
+            json!({"model":"claude-test","stream":true,"max_tokens":12,"messages":[{"role":"assistant","content":[
+                {"type":"server_tool_use","id":"s1","name":"web_search","input":{"query":"Rust"}},
+                {"type":"web_search_tool_result","tool_use_id":"s1","content":[{"type":"web_search_result","title":"Rust","url":"https://rust-lang.org","encrypted_content":"opaque","page_age":null}]},
+                {"type":"web_search_tool_result","tool_use_id":"s2","content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}}
+            ]}]}),
+        ),
+        (
+            "openai.responses",
+            json!({"model":"gpt-test","stream":true,"store":false,"max_output_tokens":12,"input":[
+                {"type":"web_search_call","id":"s1","status":"completed","action":{"type":"search","queries":["Rust"],"sources":[{"type":"url","url":"https://rust-lang.org"}]}},
+                {"type":"web_search_call","id":"s2","status":"completed","action":{"type":"open_page","url":"https://rust-lang.org"}},
+                {"type":"web_search_call","id":"s3","status":"completed","action":{"type":"find_in_page","url":"https://rust-lang.org","pattern":"Rust"}},
+                {"type":"url_citation","url":"https://rust-lang.org","title":"Rust","start_index":0,"end_index":4}
+            ]}),
+        ),
+        (
+            "openrouter.chat",
+            json!({"model":"any/model","stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12,"messages":[{"role":"assistant","content":"Rust","annotations":[{"type":"url_citation","url_citation":{"url":"https://rust-lang.org","title":"Rust","content":"Rust","start_index":0,"end_index":4}}]}]}),
+        ),
+    ] {
+        assert!(
+            !policy::inspect_web(route, &serde_json::to_vec(&body).unwrap())
+                .unwrap()
+                .1
+        );
+    }
+}
+
+#[test]
+fn native_search_options_are_bounded_and_route_specific() {
+    let base = json!({"model":"claude-test","messages":[],"stream":true,"max_tokens":12,
+        "tools":[{"type":"web_search_20250305","name":"web_search","max_uses":20}]});
+    for uses in [
+        json!(0),
+        json!(21),
+        json!(-1),
+        json!(1.5),
+        json!("20"),
+        json!(null),
+    ] {
+        let mut body = base.clone();
+        body["tools"][0]["max_uses"] = uses;
+        assert!(
+            policy::inspect_web("anthropic.messages", &serde_json::to_vec(&body).unwrap()).is_err(),
+            "{body}"
+        );
+    }
+    for uses in [1, 20] {
+        let mut body = base.clone();
+        body["tools"][0]["max_uses"] = json!(uses);
+        assert!(
+            policy::inspect_web("anthropic.messages", &serde_json::to_vec(&body).unwrap()).is_ok()
+        );
+    }
+    for key in ["filters", "user_location", "parameters"] {
+        let mut body = base.clone();
+        body["tools"][0][key] = json!({"file_url":"https://private/file"});
+        assert!(
+            policy::inspect_web("anthropic.messages", &serde_json::to_vec(&body).unwrap()).is_err(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn openrouter_search_keeps_every_parameter_except_uses_exact() {
+    let base = json!({"model":"particle-ai/particle-1","messages":[],"stream":true,
+        "stream_options":{"include_usage":true},"max_completion_tokens":12,
+        "tools":[{"type":"openrouter:web_search","parameters":{
+            "engine":"exa","max_results":10,"max_characters":1000,"max_uses":1}}]});
+    let inspect = |body: &serde_json::Value| {
+        policy::inspect_web("openrouter.chat", &serde_json::to_vec(body).unwrap())
+    };
+    for uses in 1..=20 {
+        let mut body = base.clone();
+        body["tools"][0]["parameters"]["max_uses"] = json!(uses);
+        assert!(inspect(&body).unwrap().1);
+    }
+    for uses in [
+        json!(0),
+        json!(21),
+        json!(-1),
+        json!(1.5),
+        json!("1"),
+        json!(null),
+    ] {
+        let mut body = base.clone();
+        body["tools"][0]["parameters"]["max_uses"] = uses;
+        assert!(inspect(&body).is_err(), "{body}");
+    }
+    for (field, value) in [
+        ("engine", json!("auto")),
+        ("max_results", json!(9)),
+        ("max_results", json!(11)),
+        ("max_characters", json!(999)),
+        ("max_characters", json!(1001)),
+        ("extra", json!(true)),
+    ] {
+        let mut body = base.clone();
+        body["tools"][0]["parameters"][field] = value;
+        assert!(inspect(&body).is_err(), "{body}");
+    }
+    for field in ["engine", "max_results", "max_characters", "max_uses"] {
+        let mut body = base.clone();
+        body["tools"][0]["parameters"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(inspect(&body).is_err(), "missing {field}");
+    }
+}
+
+#[test]
 fn service_headers_reject_duplicate_and_malformed_credentials() {
     let mut headers = axum::http::HeaderMap::new();
     assert!(proxy::bearer(&headers, "authorization").is_err());
@@ -171,6 +379,268 @@ use sha2::Digest;
 pub(crate) const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
 
 #[tokio::test]
+async fn compatible_endpoint_streams_chat_and_responses_and_settles_customer_usage() {
+    for chat in [true, false] {
+        let mut f = Fixture::new().await;
+        only_tenant(&mut f.broker).binding.allow_loopback_endpoints = true;
+        let mut lease = f.lease();
+        lease["provider_credential"] = json!("endpoint-only-key");
+        lease["provider_endpoint"] = json!(format!("{}/v1", f.upstream.uri()));
+        let mut request = f.request();
+        request
+            .headers_mut()
+            .insert("x-model-endpoint-capable", "1".parse().unwrap());
+        let (path, body) = if chat {
+            lease["provider"] = json!("openai.chat");
+            *request.uri_mut() = "/openai/v1/chat/completions".parse().unwrap();
+            *request.body_mut() = Body::from(json!({"model":"gpt-test","messages":[{"role":"user","content":"hello"}],"stream":true,"max_completion_tokens":12,"stream_options":{"include_usage":true}}).to_string());
+            (
+                "/v1/chat/completions",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n",
+            )
+        } else {
+            ("/v1/responses", TERMINAL)
+        };
+        f.claim(lease).await;
+        f.completion().await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path(path))
+            .and(header("authorization", "Bearer endpoint-only-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .expect(1)
+            .mount(&f.upstream)
+            .await;
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(to_bytes(response.into_body(), 8192).await.unwrap(), body);
+        let receipt = f.receipt().await;
+        assert_eq!(receipt["outcome"], "completed");
+        assert_eq!(receipt["input_tokens"], 2);
+        assert_eq!(receipt["output_tokens"], 3);
+        let requests = f.upstream.received_requests().await.unwrap();
+        assert!(
+            requests[0]
+                .headers
+                .get("x-model-service-authorization")
+                .is_none()
+        );
+        assert!(
+            requests[0]
+                .headers
+                .get("x-model-endpoint-capable")
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn hosted_endpoint_cannot_reach_loopback_and_settles_without_sending() {
+    let f = Fixture::new().await;
+    let mut lease = f.lease();
+    lease["provider_credential"] = json!("endpoint-only-key");
+    lease["provider_endpoint"] = json!(format!("{}/v1", f.upstream.uri()));
+    f.claim(lease).await;
+    f.completion().await;
+    let mut request = f.request();
+    request
+        .headers_mut()
+        .insert("x-model-endpoint-capable", "1".parse().unwrap());
+    let response = f.broker.clone().router().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(f.receipt().await["outcome"], "failed");
+    assert!(f.upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn endpoint_capabilities_require_the_tenants_studio_authority() {
+    let f = Fixture::new().await;
+    for (token, status) in [
+        ("wrong", StatusCode::UNAUTHORIZED),
+        ("authority-only", StatusCode::OK),
+    ] {
+        let response = f
+            .broker
+            .clone()
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/capabilities")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        if status == StatusCode::OK {
+            let value: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                value["openaiCompatible"]["transports"],
+                json!(["chat", "responses"])
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn endpoint_models_are_bounded_and_redirects_never_forward_the_key() {
+    let mut f = Fixture::new().await;
+    only_tenant(&mut f.broker).binding.allow_loopback_endpoints = true;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer endpoint-key"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data":[{"id":"local/model:1"},{"id":"bad model"}]})),
+        )
+        .expect(1)
+        .mount(&f.upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/redirect/models"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/stolen", f.studio.uri())),
+        )
+        .expect(1)
+        .mount(&f.upstream)
+        .await;
+    for base in ["v1", "redirect"] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/endpoints/models")
+            .header("authorization", "Bearer authority-only")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"base_url":format!("{}/{base}", f.upstream.uri()),"api_key":"endpoint-key"})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            if base == "v1" {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_GATEWAY
+            }
+        );
+        if base == "v1" {
+            let value: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                value,
+                json!({"models":[{"id":"local/model:1","name":"local/model:1"}]})
+            );
+        }
+    }
+    assert!(f.studio.received_requests().await.unwrap().is_empty());
+}
+
+#[test]
+fn endpoint_configuration_keeps_models_and_credentials_bound_to_the_tenant() {
+    let authority = std::path::Path::new("/run/studio-authority");
+    let key = std::path::Path::new("/run/endpoint-key");
+    let mut value = config_value(authority);
+    value["tenants"][0]["connections"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("federation");
+    value["tenants"][0]["connections"][0]["endpoint"] =
+        json!({"base_url":"https://models.example/v1","api_key_file":key,"transport":"chat"});
+    value.as_object_mut().unwrap().remove("google_subject");
+    value.as_object_mut().unwrap().remove("google_email");
+    value["tenants"][0]["connections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":Uuid::new_v4(), "revision":1, "verified":true,
+            "models":["us.anthropic.claude-sonnet-4-6"], "bedrock":{"region":"us-west-2"}
+        }));
+    let config = config::Config::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(config.authority_files().contains(key));
+    let authorities = [
+        (
+            authority.to_owned(),
+            Ok(zeroize::Zeroizing::new(
+                "studio-authority-for-endpoint-tests".into(),
+            )),
+        ),
+        (
+            key.to_owned(),
+            Ok(zeroize::Zeroizing::new("endpoint-key".into())),
+        ),
+    ]
+    .into();
+    let checked = config.validate(&authorities, None).unwrap();
+    assert!(checked.skipped.is_empty());
+    assert!(checked.bindings[0].connections[1].platform_funded);
+    value["tenants"][0]["connections"][0]["bedrock"] = json!({"region":"us-west-2"});
+    let mixed = config::Config::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(
+        mixed
+            .validate(&authorities, None)
+            .unwrap()
+            .bindings
+            .is_empty()
+    );
+    let connection = &checked.bindings[0].connections[0];
+    assert!(!connection.platform_funded);
+    assert_eq!(connection.route, "openai.chat");
+    assert_eq!(connection.models, ["gpt-test"]);
+    assert_eq!(
+        connection.endpoint,
+        "https://models.example/v1/chat/completions"
+    );
+}
+
+#[tokio::test]
+async fn native_search_requires_studios_permission_before_provider_dispatch() {
+    for enabled in [false, true] {
+        let f = Fixture::new().await;
+        let mut lease = f.lease();
+        // Absent is the response from the previous Studio interface.
+        if enabled {
+            lease["web_search"] = json!(true);
+        }
+        f.claim(lease).await;
+        f.completion().await;
+        f.upstream(TERMINAL).await;
+        let mut request = f.request();
+        *request.body_mut() = Body::from(
+            json!({"model":"gpt-test","input":"Search for Rust",
+            "stream":true,"store":false,"max_output_tokens":12,"tools":[{"type":"web_search"}]})
+            .to_string(),
+        );
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            if enabled {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        let _ = to_bytes(response.into_body(), 8192).await.unwrap();
+        f.receipt().await;
+        assert_eq!(
+            f.upstream.received_requests().await.unwrap().len(),
+            usize::from(enabled)
+        );
+        let requests = f.studio.received_requests().await.unwrap();
+        let claim = requests
+            .iter()
+            .find(|request| request.url.path() == "/internal/models/claim")
+            .unwrap();
+        let claim: serde_json::Value = serde_json::from_slice(&claim.body).unwrap();
+        assert_eq!(claim["web_search_capable"], true);
+    }
+}
+
+#[tokio::test]
 async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usage() {
     let f = Fixture::new().await;
     f.claim(f.lease()).await;
@@ -193,6 +663,9 @@ async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usag
     let claim: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(claim["tenant_id"], "one");
     assert_eq!(claim["permit"], "opaque-permit");
+    // An ordinary call keeps the old claim shape for Studio releases without web support.
+    assert!(claim.get("web_search_capable").is_none());
+    assert!(claim.get("endpoint_capable").is_none());
     assert_eq!(claim["wire_sha256"].as_str().unwrap().len(), 64);
     assert_eq!(receipt["outcome"], "completed");
     assert_eq!(receipt["input_tokens"], 2);
@@ -231,6 +704,120 @@ async fn mismatched_connection_revision_denies_before_credential_or_upstream_acc
         .unwrap();
     let receipt: serde_json::Value = serde_json::from_slice(&complete.body).unwrap();
     assert_eq!(receipt["outcome"], "failed");
+}
+
+/// Studio can lease a newly published connection before the configuration watcher
+/// loads it. Only that lag may recover; a fresh binding still owns every allowance.
+#[tokio::test]
+async fn a_lease_waits_for_its_connection_before_sending_once() {
+    for case in [
+        "missing",
+        "revision",
+        "wrong_model",
+        "wrong_route",
+        "revoked",
+        "trust_changed",
+        "expired",
+    ] {
+        let missing = case != "revision";
+        let mut f = Fixture::new().await;
+        let mut lease = f.lease();
+        lease["connection_revision"] = 2.into();
+        if case == "expired" {
+            lease["deadline_unix_ms"] = (super::proxy::now_ms() + 100).into();
+        }
+        f.claim(lease).await;
+        f.completion().await;
+        f.upstream(TERMINAL).await;
+        Mock::given(path("/internal/models/authorize"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"authorized":case != "revoked"})),
+            )
+            .mount(&f.studio)
+            .await;
+        let connection = f.connection;
+        let endpoint = format!("{}/v1/responses", f.upstream.uri());
+        if missing {
+            let tenant = only_tenant(&mut f.broker);
+            tenant.binding.connections.clear();
+            tenant.sources.clear();
+        }
+        let request = f.request();
+        let broker = f.broker.clone();
+        let call = tokio::spawn(async move { broker.router().oneshot(request).await.unwrap() });
+        // Hold publication until the claim arrived, reproducing the order in production.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while f.studio.received_requests().await.unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(if case == "expired" {
+            150
+        } else {
+            50
+        }))
+        .await;
+        assert!(f.upstream.received_requests().await.unwrap().is_empty());
+        // The reload publishes a validated tenant. Authority and provider are local
+        // HTTP fixtures; this test does not call a real model or run tenant-sync.
+        let mut tenant = super::config::Tenant::fixture("one", f.studio.uri());
+        tenant
+            .binding
+            .connections
+            .push(super::config::ConnectionBinding {
+                platform_funded: false,
+                id: connection,
+                revision: 2,
+                route: if case == "wrong_route" {
+                    "anthropic.messages"
+                } else {
+                    "openai.responses"
+                },
+                models: vec![
+                    if case == "wrong_model" {
+                        "other-model"
+                    } else {
+                        "gpt-test"
+                    }
+                    .to_owned(),
+                ],
+                endpoint,
+                source: super::config::SourceBinding::Fixed,
+            });
+        tenant
+            .sources
+            .push(Arc::new(super::config::CredentialSource::Fixed));
+        if case == "trust_changed" {
+            tenant.binding.ingress_hash = "0".repeat(64);
+        }
+        *f.broker.state.write().unwrap() = Arc::new(super::reload::State {
+            table: Arc::new(super::config::Table {
+                inputs: Default::default(),
+                tenants: vec![Arc::new(tenant)],
+                skipped: Vec::new(),
+            }),
+            rejected_sha256: None,
+        });
+        let response = call.await.unwrap();
+        if !matches!(case, "missing" | "revision") {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{case}");
+            assert_eq!(f.receipt().await["outcome"], "failed", "{case}");
+            assert!(
+                f.upstream.received_requests().await.unwrap().is_empty(),
+                "{case}"
+            );
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK, "{case}");
+        assert_eq!(
+            to_bytes(response.into_body(), 8192).await.unwrap(),
+            TERMINAL
+        );
+        assert_eq!(f.receipt().await["outcome"], "completed");
+        assert_eq!(f.upstream.received_requests().await.unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -1328,6 +1915,121 @@ fn chat_requests_are_stateless_capped_and_meter_terminal_usage() {
 }
 
 #[tokio::test]
+async fn openrouter_search_with_an_instance_connection_reaches_the_provider() {
+    for enabled in [false, true] {
+        let mut fixture = Fixture::new().await;
+        let tenant = only_tenant(&mut fixture.broker);
+        let connection = &mut tenant.binding.connections[0];
+        connection.route = "openrouter.chat";
+        connection.models = vec!["particle-ai/particle-1".into()];
+        tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
+            contract::ProviderCredential("test-provider-token".into()),
+        ));
+        let mut lease = fixture.lease();
+        lease["provider"] = json!("openrouter.chat");
+        lease["model_id"] = json!("particle-ai/particle-1");
+        lease["web_search"] = json!(enabled);
+        fixture.claim(lease).await;
+        fixture.completion().await;
+        let terminal = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"server_tool_use_details\":{\"web_search_requests\":1}}}\n\ndata: [DONE]\n\n";
+        fixture.upstream(terminal).await;
+        let tool = json!({"type":"openrouter:web_search","parameters":{"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20}});
+        let body = json!({"model":"particle-ai/particle-1","messages":[{"role":"user","content":"Search the web for the latest stable Rust release"}],"tools":[tool],"stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12});
+        let request = Request::post("/openrouter/v1/chat/completions")
+            .header("authorization", "Bearer opaque-permit")
+            .header(
+                "x-model-service-authorization",
+                format!("Bearer {}", "a".repeat(64)),
+            )
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = fixture
+            .broker
+            .clone()
+            .router()
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if enabled {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        let returned = to_bytes(response.into_body(), 4096).await.unwrap();
+        let receipt = fixture.receipt().await;
+        let upstream = fixture.upstream.received_requests().await.unwrap();
+        assert_eq!(upstream.len(), usize::from(enabled));
+        if enabled {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&upstream[0].body).unwrap(),
+                body
+            );
+            assert_eq!(returned.as_ref(), terminal.as_bytes());
+            assert_eq!(receipt["outcome"], "completed");
+        }
+        let requests = fixture.studio.received_requests().await.unwrap();
+        let claim = requests
+            .iter()
+            .find(|r| r.url.path() == "/internal/models/claim")
+            .unwrap();
+        let claim: serde_json::Value = serde_json::from_slice(&claim.body).unwrap();
+        assert_eq!(claim["web_search_capable"], true);
+        println!(
+            "OpenRouter instance connection: web_search={enabled}, provider requests={}, search declaration and response preserved",
+            upstream.len()
+        );
+    }
+}
+
+#[tokio::test]
+async fn refused_search_logs_the_check_without_claiming_or_disclosing_content() {
+    let fixture = Fixture::new().await;
+    let logs = Logs::capture();
+    let body = json!({"model":"particle-ai/particle-1","messages":[{"role":"user","content":"private-query-marker"}],
+        "tools":[{"type":"openrouter:web_search","parameters":{"engine":"exa","max_results":10,"max_characters":1000,"max_uses":21}}],
+        "stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12});
+    let request = Request::post("/openrouter/v1/chat/completions")
+        .header("authorization", "Bearer private-permit-marker")
+        .header(
+            "x-model-service-authorization",
+            format!("Bearer {}", ingress("one")),
+        )
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = fixture
+        .broker
+        .clone()
+        .router()
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(fixture.studio.received_requests().await.unwrap().is_empty());
+    assert!(
+        fixture
+            .upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let lines = logs.lines("model_request_refused");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("openrouter.chat"));
+    assert!(lines[0].contains("particle-ai/particle-1"));
+    assert!(lines[0].contains("max_uses must be an integer from 1 to 20"));
+    assert!(!lines[0].contains("private-query-marker"));
+    assert!(!lines[0].contains("private-permit-marker"));
+    logs.assert_no_secret();
+    println!("{}", lines[0]);
+}
+
+#[tokio::test]
 async fn chat_route_forwards_the_host_credential_and_settles_usage() {
     let mut fixture = Fixture::new().await;
     let tenant = only_tenant(&mut fixture.broker);
@@ -1738,4 +2440,263 @@ fn anthropic_prompt_cache_markers_preserve_stateless_tool_boundaries() {
     ] {
         assert!(policy::inspect("anthropic.messages", &request(cache)).is_err());
     }
+}
+
+#[test]
+fn inline_base64_images_are_admitted_only_with_strict_mime_magic_and_structure() {
+    const PNG_B64: &str = "iVBORw0KGgo=";
+    const JPEG_B64: &str = "/9j/4AAQ";
+    const GIF_B64: &str = "R0lGODlh";
+    const WEBP_B64: &str = "UklGRgAAAABXRUJQ";
+    const SVG_B64: &str = "PHN2Zy8+";
+    const HTML_B64: &str = "PGh0bWw+";
+
+    let png_uri = format!("data:image/png;base64,{PNG_B64}");
+    let jpeg_uri = format!("data:image/jpeg;base64,{JPEG_B64}");
+    let gif_uri = format!("data:image/gif;base64,{GIF_B64}");
+    let webp_uri = format!("data:image/webp;base64,{WEBP_B64}");
+
+    // 1. Positive: Chat Completions routes (user + tool messages, all 4 safe raster MIME types, optional detail)
+    for route in ["openrouter.chat", "tuara.chat", "openai.chat"] {
+        for (uri, detail) in [
+            (&png_uri, None),
+            (&jpeg_uri, Some("low")),
+            (&gif_uri, Some("high")),
+            (&webp_uri, Some("auto")),
+        ] {
+            let mut image_url = json!({"url": uri});
+            if let Some(detail) = detail {
+                image_url["detail"] = json!(detail);
+            }
+            for role in ["user", "tool"] {
+                let body = json!({
+                    "model": "particle-ai/particle-1",
+                    "messages": [{
+                        "role": role,
+                        "content": [
+                            {"type": "text", "text": "describe this"},
+                            {"type": "image_url", "image_url": image_url}
+                        ]
+                    }],
+                    "stream": true,
+                    "stream_options": {"include_usage": true},
+                    "max_completion_tokens": 12
+                });
+                let bytes = serde_json::to_vec(&body).unwrap();
+                assert!(
+                    policy::inspect(route, &bytes).is_ok(),
+                    "expected {route} {role} to admit valid inline image"
+                );
+                assert!(
+                    policy::inspect_web(route, &bytes).is_ok(),
+                    "expected inspect_web {route} {role} to admit valid inline image"
+                );
+            }
+        }
+    }
+
+    // 2. Positive: OpenAI Responses (user message + function_call_output)
+    for input in [
+        json!([{"role":"user","content":[{"type":"input_text","text":"hi"},{"type":"input_image","image_url":png_uri,"detail":"high"}]}]),
+        json!([{"type":"message","role":"user","content":[{"type":"input_image","image_url":webp_uri}]}]),
+        json!([{"type":"function_call_output","call_id":"c1","output":[{"type":"input_image","image_url":jpeg_uri}]}]),
+    ] {
+        let body = json!({"model":"gpt-test","input":input,"stream":true,"store":false,"max_output_tokens":12});
+        assert!(
+            policy::inspect_web("openai.responses", &serde_json::to_vec(&body).unwrap()).is_ok(),
+            "{body}"
+        );
+    }
+
+    // 3. Positive: Anthropic Messages (user direct image + 1-level tool_result image)
+    for content in [
+        json!([{"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64}}]),
+        json!([{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"base64","media_type":"image/webp","data":WEBP_B64}}]}]),
+    ] {
+        let body = json!({"model":"claude-test","messages":[{"role":"user","content":content}],"stream":true,"max_tokens":12});
+        assert!(
+            policy::inspect_web("anthropic.messages", &serde_json::to_vec(&body).unwrap()).is_ok(),
+            "{body}"
+        );
+    }
+
+    // 4. Negative: Chat Completions remote URLs, bad schemes, bad MIME, magic spoofing, bad base64, bad placement
+    let chat_base = |messages: serde_json::Value| {
+        json!({
+            "model": "particle-ai/particle-1",
+            "messages": messages,
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "max_completion_tokens": 12
+        })
+    };
+    for bad_messages in [
+        // Remote URLs & non-data schemes
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://169.254.169.254/latest/meta-data/"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"file:///etc/passwd"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"javascript:alert(1)"}}]}]),
+        // Disallowed MIME / uppercase scheme / extra data-URI params / non-base64
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:text/html;base64,{HTML_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/svg+xml;base64,{SVG_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/jpg;base64,{JPEG_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;charset=utf-8;base64,{PNG_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("DATA:image/png;base64,{PNG_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png,rawbytes"}}]}]),
+        // Magic-byte spoofing
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{SVG_B64}")}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{PNG_B64}")}}]}]),
+        // Malformed / non-canonical base64
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,===="}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgp="}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0K\nGgo="}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo"}}]}]),
+        // Structural / extra-field / role smuggling
+        json!([{"role":"assistant","content":[{"type":"image_url","image_url":{"url":png_uri}}]}]),
+        json!([{"role":"system","content":[{"type":"image_url","image_url":{"url":png_uri}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":png_uri}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":png_uri,"detail":"ultra"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":png_uri,"detail":null}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":png_uri,"file_url":"https://evil"}}]}]),
+        json!([{"role":"user","content":[{"type":"image_url","image_url":{"url":png_uri},"url":"https://evil"}]}]),
+        json!([{"role":"user","content":[{"type":"text","text":"hi","url":"https://evil"}]}]),
+    ] {
+        let body = chat_base(bad_messages);
+        assert!(
+            policy::inspect_web("openrouter.chat", &serde_json::to_vec(&body).unwrap()).is_err(),
+            "expected refusal for {body}"
+        );
+    }
+
+    // 5. Negative: OpenAI Responses smuggling
+    for bad_input in [
+        json!([{"role":"user","content":[{"type":"input_image","image_url":"https://evil.com/a.png"}]}]),
+        json!([{"role":"user","content":[{"type":"input_image","file_id":"file-123"}]}]),
+        json!([{"role":"user","content":[{"type":"input_image","image_url":png_uri,"file_id":"file-123"}]}]),
+        json!([{"role":"assistant","content":[{"type":"input_image","image_url":png_uri}]}]),
+        json!([{"type":"other","role":"user","content":[{"type":"input_image","image_url":png_uri}]}]),
+        json!([{"role":"user","content":[{"type":"input_image","image_url":png_uri,"detail":"ultra"}]}]),
+    ] {
+        let body = json!({"model":"gpt-test","input":bad_input,"stream":true,"store":false,"max_output_tokens":12});
+        assert!(
+            policy::inspect_web("openai.responses", &serde_json::to_vec(&body).unwrap()).is_err(),
+            "expected refusal for {body}"
+        );
+    }
+
+    // 6. Negative: Anthropic Messages smuggling
+    for bad_messages in [
+        json!([{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://evil.com/a.png"}}]}]),
+        json!([{"role":"user","content":[{"type":"image","source":{"type":"file","file_id":"file-123"}}]}]),
+        json!([{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/svg+xml","data":SVG_B64}}]}]),
+        json!([{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64,"url":"https://evil"}}]}]),
+        json!([{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64},"cache_control":{"type":"ephemeral"}}]}]),
+        json!([{"role":"assistant","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64}}]}]),
+        // 2-level nested tool_result must not admit images
+        json!([{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_B64}}]}]}]}]),
+    ] {
+        let body =
+            json!({"model":"claude-test","messages":bad_messages,"stream":true,"max_tokens":12});
+        assert!(
+            policy::inspect_web("anthropic.messages", &serde_json::to_vec(&body).unwrap()).is_err(),
+            "expected refusal for {body}"
+        );
+    }
+
+    // 7. Negative: Duplicate JSON key smuggling (literal and unicode-escaped)
+    for raw in [
+        format!(
+            r#"{{"model":"particle-ai/particle-1","messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"https://169.254.169.254/","url":"{png_uri}"}}}}]}}],"stream":true,"stream_options":{{"include_usage":true}},"max_completion_tokens":12}}"#
+        ),
+        format!(
+            r#"{{"model":"particle-ai/particle-1","messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"\u0075rl":"https://evil.example/","url":"{png_uri}"}}}}]}}],"stream":true,"stream_options":{{"include_usage":true}},"max_completion_tokens":12}}"#
+        ),
+        r#"{"model":"particle-ai/particle-1","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://evil"}}]}],"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12}"#.to_owned(),
+    ] {
+        let err = policy::inspect_web("openrouter.chat", raw.as_bytes()).unwrap_err();
+        assert_eq!(err.to_string(), "duplicate JSON key");
+    }
+}
+
+#[tokio::test]
+async fn openrouter_inline_png_passes_proxy_while_remote_image_url_is_refused() {
+    let mut fixture = Fixture::new().await;
+    let tenant = only_tenant(&mut fixture.broker);
+    let connection = &mut tenant.binding.connections[0];
+    connection.route = "openrouter.chat";
+    connection.models = vec!["particle-ai/particle-1".into()];
+    tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
+        contract::ProviderCredential("test-provider-token".into()),
+    ));
+    let mut lease = fixture.lease();
+    lease["provider"] = json!("openrouter.chat");
+    lease["model_id"] = json!("particle-ai/particle-1");
+    fixture.claim(lease).await;
+    fixture.completion().await;
+    let terminal = "data: {\"choices\":[{\"delta\":{\"content\":\"I see a PNG\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n";
+    fixture.upstream(terminal).await;
+
+    let valid_body = json!({
+        "model": "particle-ai/particle-1",
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "What is in this image?"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+            ]
+        }],
+        "stream": true,
+        "stream_options": {"include_usage": true},
+        "max_completion_tokens": 12
+    });
+    let request = Request::post("/openrouter/v1/chat/completions")
+        .header("authorization", "Bearer opaque-permit")
+        .header(
+            "x-model-service-authorization",
+            format!("Bearer {}", "a".repeat(64)),
+        )
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&valid_body).unwrap()))
+        .unwrap();
+    let response = fixture
+        .broker
+        .clone()
+        .router()
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body =
+        String::from_utf8(to_bytes(response.into_body(), 4096).await.unwrap().to_vec()).unwrap();
+    assert!(body.contains("I see a PNG"));
+
+    let remote_body = json!({
+        "model": "particle-ai/particle-1",
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": "https://169.254.169.254/secret.png"}}
+            ]
+        }],
+        "stream": true,
+        "stream_options": {"include_usage": true},
+        "max_completion_tokens": 12
+    });
+    let refused_request = Request::post("/openrouter/v1/chat/completions")
+        .header("authorization", "Bearer opaque-permit")
+        .header(
+            "x-model-service-authorization",
+            format!("Bearer {}", "a".repeat(64)),
+        )
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&remote_body).unwrap()))
+        .unwrap();
+    let refused_response = fixture
+        .broker
+        .router()
+        .oneshot(refused_request)
+        .await
+        .unwrap();
+    assert_eq!(refused_response.status(), StatusCode::BAD_REQUEST);
 }

@@ -221,6 +221,86 @@ pub(crate) fn contains_internal_scope(value: &Value) -> bool {
     }
 }
 
+/// The GitHub producer has no read or diagnosis path. Its service bearer is
+/// bound by Signals to one caller, tenant, project and findings:create.
+pub(crate) struct GithubWriter {
+    http: reqwest::Client,
+    url: url::Url,
+    token: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GithubGrant {
+    tenant_id: String,
+    project_id: String,
+    token: String,
+}
+
+impl super::Clients {
+    pub(crate) fn github_writer(&self, project: &str, tenant: &str) -> AppResult<GithubWriter> {
+        let studio = self.signals_project.ok_or(AppError::Forbidden)?;
+        let grant = self.signals_grant(project, tenant)?;
+        let mut writers: std::collections::HashMap<uuid::Uuid, GithubGrant> = serde_json::from_str(
+            &studio_core::env::var("STUDIO_SIGNALS_GITHUB_GRANTS_JSON").unwrap_or_default(),
+        )
+        .map_err(|_| AppError::Forbidden)?;
+        let writer = writers
+            .remove(&studio)
+            .filter(|w| {
+                w.project_id == project && w.tenant_id == tenant && !w.token.trim().is_empty()
+            })
+            .ok_or(AppError::Forbidden)?;
+        let private = self.private_signals(grant);
+        if writers.values().any(|g| g.token == writer.token)
+            || [
+                grant.signals_token.as_deref(),
+                grant.signals_diagnosis_token.as_deref(),
+                private.map(|p| p.token.as_str()),
+                private.and_then(|p| p.diagnosis_token.as_deref()),
+            ]
+            .contains(&Some(writer.token.as_str()))
+        {
+            return Err(AppError::Forbidden);
+        }
+        let base = match private {
+            Some(connection) => super::base(&connection.url)?,
+            None => self.signals.clone().ok_or(AppError::Forbidden)?,
+        };
+        Ok(GithubWriter {
+            http: self.http.clone(),
+            url: super::endpoint(&base, &["v1", "findings"])?,
+            token: writer.token,
+        })
+    }
+}
+
+impl GithubWriter {
+    pub(crate) async fn create(
+        &self,
+        key: &str,
+        thread: uuid::Uuid,
+        summary: &str,
+    ) -> AppResult<()> {
+        let finding = serde_json::json!({
+            "thread_id":thread, "kind":"github", "severity":"medium", "risk":"unknown",
+            "summary":summary, "source_ref":key,
+        });
+        super::json_response(
+            self.http
+                .post(self.url.clone())
+                .timeout(std::time::Duration::from_secs(5))
+                .bearer_auth(&self.token)
+                .header("Idempotency-Key", key)
+                .json(&finding)
+                .send()
+                .await,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

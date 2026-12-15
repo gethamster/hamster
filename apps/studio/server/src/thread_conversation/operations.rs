@@ -167,6 +167,16 @@ struct CommentThread {
     body: String,
     media_ids: Option<Vec<Uuid>>,
     recipient_ids: Option<Vec<Uuid>>,
+    /// `help` for a help entry (`super::help`), `claim` for a claim on an item of the thread's
+    /// remaining work (`super::remaining`).
+    kind: Option<String>,
+    /// The item a claim names: its number on the thread's list.
+    item: Option<i64>,
+    /// The comment this one answers (its entryId): an answer to a Slack reply is posted in
+    /// that Slack thread.
+    reply_to: Option<Uuid>,
+    /// Optional explicit milestone tag (`proposed_ux`, `as_built_ux`, `review`, `decision`).
+    milestone: Option<String>,
 }
 
 /// A person's comment on a thread, as Studio's comment box posts it: words and media for the
@@ -180,6 +190,62 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         "threadId",
     )
     .await?;
+    let milestone = super::parse_milestone(input.milestone.as_deref())?;
+    let claim = input.kind.as_deref().map(str::trim) == Some(super::remaining::KIND);
+    if input.item.is_some() && !claim {
+        return Err(AppError::Invalid(
+            "item goes only with kind=claim. Nothing was posted. Leave item out, or claim the item with kind=claim&item=<n>.".into(),
+        ));
+    }
+    // A claim names an item of the thread's list. The first claim on an item is the claim:
+    // a later one records nothing and says who has it.
+    let claimed = match claim {
+        true => {
+            let Some(n) = input.item else {
+                return Err(AppError::Invalid(
+                    "Name the item you claim: kind=claim&item=<n>, its number on the thread's list of remaining work. Nothing was posted.".into(),
+                ));
+            };
+            let mut conn = state.pool.acquire().await?;
+            let item = super::remaining::item(&mut conn, grant.org_id, thread, n).await?;
+            if let Some(held) = &item.claim {
+                let yours = held.member == grant.actor_id;
+                return Ok(json!({
+                    "threadId": thread,
+                    "claimed": yours,
+                    "item": item.json(),
+                    "guidance": match yours {
+                        true => "You already claimed this item, and the thread shows it. Nothing new was recorded. Raise the change for it with &item=<n>, so the change names the item.".to_owned(),
+                        false => format!(
+                            "{} already claimed this item, so nothing was recorded. Pick another item, or add a help entry on the thread if you can help with this one.",
+                            held.name.as_deref().unwrap_or("Someone")
+                        ),
+                    },
+                }));
+            }
+            Some(item)
+        }
+        false => None,
+    };
+    let help = !claim && super::help::requested(input.kind.as_deref())?;
+    let mut payload = json!({
+        "text": input.body,
+        "mediaIds": input.media_ids.unwrap_or_default(),
+        "recipientIds": input.recipient_ids.unwrap_or_default(),
+        "replyTo": input.reply_to,
+    });
+    // The connection the comment came over never hears it back.
+    crate::workspace::from_agent("comment", &mut payload, Some(grant.id));
+    if help {
+        payload["kind"] = json!(super::help::KIND);
+    }
+    if let Some(item) = &claimed {
+        payload["kind"] = json!(super::remaining::KIND);
+        payload["item"] = json!({"n": item.n, "text": item.text});
+    }
+    if let Some(milestone) = milestone {
+        payload["milestone"] = json!(milestone);
+    }
     Box::pin(crate::workspace::execute_command(
         state,
         grant.actor_id,
@@ -188,11 +254,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
             operation_id: input.operation_id.clone(),
             expected_version: None,
             action: "comment".into(),
-            payload: json!({
-                "text": input.body,
-                "mediaIds": input.media_ids.unwrap_or_default(),
-                "recipientIds": input.recipient_ids.unwrap_or_default(),
-            }),
+            payload,
         },
     ))
     .await?;
@@ -205,6 +267,26 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
             ))
             .fetch_one(&state.pool)
             .await?;
+    // Two claims on one item at the same moment both get here: one keeps the claim, and the
+    // other's entry is a plain comment.
+    if let Some(item) = &claimed
+        && !super::remaining::settle(&state.pool, grant.org_id, thread, id, &item.text).await?
+    {
+        let mut conn = state.pool.acquire().await?;
+        let item = super::remaining::item(&mut conn, grant.org_id, thread, item.n as i64).await?;
+        let holder = item
+            .claim
+            .as_ref()
+            .and_then(|held| held.name.clone())
+            .unwrap_or_else(|| "Someone".into());
+        return Ok(json!({
+            "threadId": thread,
+            "entryId": id,
+            "claimed": false,
+            "item": item.json(),
+            "guidance": format!("{holder} claimed this item at the same moment and has it. Your words are on the thread as a plain comment, not a claim. Pick another item, or add a help entry on the thread if you can help with this one."),
+        }));
+    }
     let mut read = entry(
         state,
         grant,
@@ -214,10 +296,60 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         },
     )
     .await?;
-    read["guidance"] = json!(
-        "The comment is on the thread for everyone who reads it, and its followers hear of it. It starts no work: to steer a running delivery, message the thread."
-    );
+    if let Some(item) = &claimed {
+        read["claimed"] = json!(true);
+        read["item"] = json!({"item": item.n, "text": item.text});
+        read["guidance"] = json!(
+            "Your claim is on the thread: everyone who reads it sees who is on this item, and its followers hear of it. It blocks nothing. When you raise the change for it, add &item=<n> to the raise, so the change names the item."
+        );
+    } else if help {
+        let steered = steer_help(state, grant, thread, id, &input.body).await;
+        read["delivery"] = json!(if steered { "steered" } else { "none" });
+        read["guidance"] = json!(help_guidance(steered));
+    } else {
+        read["guidance"] = json!(
+            "The comment is on the thread for everyone who reads it, and its followers hear of it. It starts no work: to steer a running delivery, message the thread."
+        );
+    }
     Ok(read)
+}
+
+/// What a helper is told after adding help.
+fn help_guidance(steered: bool) -> String {
+    let reach = if steered {
+        "The thread's running delivery got it as a steering message."
+    } else {
+        "The thread has no running delivery, so the owner's agent gets it in the result of its next call on the thread."
+    };
+    format!(
+        "Your help is on the thread as help waiting, and its followers hear of it. {reach} The owner's agent answers it once (used, handed on or declined, with a line) and you hear the answer. It never holds a merge, publish or deploy."
+    )
+}
+
+/// Sends a help entry to the thread's running delivery. Help never fails because a delivery
+/// could not take it: a refusal is logged, and the entry stays waiting on the thread.
+async fn steer_help(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    entry: Uuid,
+    body: &str,
+) -> bool {
+    let helper: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+        .bind(grant.actor_id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    let message =
+        super::help::steering_message(helper.as_deref().unwrap_or("A teammate"), entry, body);
+    match crate::team_work::steer_with_help(state, thread, grant.actor_id, entry, &message).await {
+        Ok(steered) => steered,
+        Err(error) => {
+            tracing::warn!(%error, %thread, %entry, "help entry could not steer the thread's delivery; it stays waiting on the thread");
+            false
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -227,6 +359,11 @@ struct PickUp {
     entry_id: Uuid,
     operation_id: String,
     agent: Option<String>,
+    /// The answer to a help entry: used, handed-on or declined, with its one-line note.
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 /// An agent says it acted on a comment or a thread message: "Picked up by …" shows under the
@@ -234,6 +371,7 @@ struct PickUp {
 /// no work.
 async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Value> {
     refuse_agent_only_labels(input.agent.as_deref())?;
+    let answer = super::help::Answer::parse(input.outcome.as_deref(), input.note.as_deref())?;
     // Who acted is this connection, not what the caller says (`connection_agent`).
     let agent = connection_agent(state, grant).await?;
     let thread = external_agents::target(
@@ -260,6 +398,7 @@ async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Va
             project,
             agent,
             operation: &input.operation_id,
+            answer: answer.clone(),
         },
     )
     .await?;
@@ -273,9 +412,11 @@ async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Va
         },
     )
     .await?;
-    read["guidance"] = json!(
+    read["guidance"] = json!(if answer.is_some() {
+        "Your answer shows under the help entry for everyone who reads the thread, and its helper hears it once. It starts no work and decides nothing."
+    } else {
         "Picked up by you shows under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing."
-    );
+    });
     Ok(read)
 }
 
@@ -329,6 +470,41 @@ struct NativePickUp {
     thread_id: Option<Uuid>,
     entry_id: Uuid,
     operation_id: String,
+    /// The answer to a help entry (studio-agent-api level 31).
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    /// The intelligence relay adds the verified binding to every `team.*` call from a thread's
+    /// delivery sandbox (and strips any the model sent); the thread comes from the conversation.
+    #[serde(default, rename = "_minionBinding")]
+    _minion_binding: Option<Uuid>,
+}
+
+#[cfg(test)]
+mod native_pickup_tests {
+    use super::*;
+
+    /// A delivery sandbox's pickup arrives with the binding the relay adds to `team.*` calls;
+    /// before this it was refused, so no delivery could mark or answer a comment.
+    #[test]
+    fn a_delivery_sandbox_pickup_with_its_binding_parses() {
+        let input: NativePickUp = parse(&json!({
+            "entryId": Uuid::new_v4(),
+            "operationId": "pickup-help-1",
+            "outcome": "declined",
+            "note": "Out of scope for this thread.",
+            "_minionBinding": Uuid::new_v4(),
+        }))
+        .unwrap();
+        assert_eq!(input.outcome.as_deref(), Some("declined"));
+        assert!(
+            parse::<NativePickUp>(&json!({
+                "entryId": Uuid::new_v4(), "operationId": "o", "minionBinding": Uuid::new_v4()
+            }))
+            .is_err()
+        );
+    }
 }
 
 /// `team.pickup`, the native tool of Chief and the delivery sandbox: the same record as
@@ -341,6 +517,7 @@ pub(crate) async fn native_pickup(
     args: &Value,
 ) -> AppResult<Value> {
     let input: NativePickUp = parse(args)?;
+    let answer = super::help::Answer::parse(input.outcome.as_deref(), input.note.as_deref())?;
     let own: Option<Uuid> = match context.conversation_id {
         Some(conversation) => sqlx::query_scalar(
             "SELECT thread_id FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3",
@@ -384,6 +561,7 @@ pub(crate) async fn native_pickup(
             project,
             agent,
             operation: &input.operation_id,
+            answer,
         },
     )
     .await?;
@@ -491,6 +669,8 @@ async fn pick_up_message(
                     entry_id,
                     operation_id: input.operation_id,
                     agent: input.agent,
+                    outcome: None,
+                    note: None,
                 },
             )
             .await?;
@@ -738,6 +918,8 @@ struct CommentDocument {
     id: Uuid,
     operation_id: String,
     body: String,
+    #[serde(default)]
+    via: Option<String>,
 }
 
 /// A comment on a document (usually a proposal): it shows on the document and on the thread
@@ -769,6 +951,10 @@ async fn comment_document(
     }
     let mut tx = state.pool.begin().await?;
     let thread = super::document_thread(&mut tx, input.id).await?;
+    let mut data = json!({"title": document["title"], "revision": document["revision"]});
+    if let Some(via) = input.via.as_deref().filter(|v| *v == "slack") {
+        data["via"] = json!(via);
+    }
     let id = super::record(
         &mut tx,
         Entry {
@@ -780,7 +966,7 @@ async fn comment_document(
             subject: Some(Subject::Document(input.id)),
             addressed,
             body: Some(&input.body),
-            data: json!({"title": document["title"], "revision": document["revision"]}),
+            data,
             operation: format!("comment:{}:{}", grant.actor_id, input.operation_id),
         },
     )
@@ -938,6 +1124,8 @@ struct CommentChange {
     change_id: String,
     operation_id: String,
     body: String,
+    /// `help` for a help entry about the change (`super::help`).
+    kind: Option<String>,
 }
 
 /// A change the member can read, with its thread and whoever raised it.
@@ -973,6 +1161,13 @@ async fn readable_change(
 /// raised it. It grants nothing; merging keeps its own permission.
 async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -> AppResult<Value> {
     let (change, thread, raiser) = readable_change(state, grant, &input.change_id).await?;
+    if change["provider"].as_str() != Some("our_git") {
+        let message = match change["url"].as_str().filter(|url| !url.is_empty()) {
+            Some(url) => format!("Review comments for this change go on its pull request: {url}."),
+            None => "Review comments for this change go on its pull request.".into(),
+        };
+        return Err(AppError::Invalid(message));
+    }
     let Some(thread) = thread else {
         return Err(AppError::Invalid(
             "This change is on no thread, so it has no conversation. Comment on its pull request instead.".into(),
@@ -982,6 +1177,13 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
         .authz
         .check(grant.actor_id, grant.org_id, thread, "comment")
         .await?;
+    let help = super::help::requested(input.kind.as_deref())?;
+    // An agent's review is information even when it acts for the member who raised the change.
+    let mut data =
+        json!({"title": change["title"], "headSha": change["headSha"], "connection": grant.id});
+    if help {
+        data["kind"] = json!(super::help::KIND);
+    }
     let mut tx = state.pool.begin().await?;
     let id = super::record(
         &mut tx,
@@ -994,7 +1196,7 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
             subject: Some(Subject::Change(&input.change_id)),
             addressed: raiser.into_iter().collect(),
             body: Some(&input.body),
-            data: json!({"title": change["title"], "headSha": change["headSha"]}),
+            data,
             operation: format!("comment:{}:{}", grant.actor_id, input.operation_id),
         },
     )
@@ -1010,9 +1212,125 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
     let discussion =
         super::subject_entries(&mut tx, grant.org_id, Subject::Change(&input.change_id)).await?;
     tx.commit().await?;
-    Ok(
-        json!({"entryId": id, "changeId": input.change_id, "threadId": thread, "discussion": discussion}),
+    let mut read = json!({"entryId": id, "changeId": input.change_id, "threadId": thread, "discussion": discussion});
+    if help {
+        let steered = steer_help(state, grant, thread, id, &input.body).await;
+        read["delivery"] = json!(if steered { "steered" } else { "none" });
+        read["guidance"] = json!(help_guidance(steered));
+    }
+    Ok(read)
+}
+
+/// Chief's review comment on a Source change: enforces `git_read` on the change, `audience_read`
+/// and `comment` on its thread, and never approves or merges.
+pub(crate) async fn native_comment_change(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    project_id: Uuid,
+    change_id: &str,
+    operation_id: &str,
+    body: &str,
+) -> AppResult<Value> {
+    crate::integrations::operations::validate_operation(operation_id)?;
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 16_000 {
+        return Err(AppError::Invalid(
+            "Write a comment between 1 and 16000 characters.".into(),
+        ));
+    }
+    let change = crate::source::change_for_actor(
+        state,
+        context.actor_id,
+        context.organization_id,
+        project_id,
+        change_id,
     )
+    .await?;
+    if change["provider"].as_str() != Some("our_git") {
+        let message = match change["url"].as_str().filter(|url| !url.is_empty()) {
+            Some(url) => format!("Review comments for this change go on its pull request: {url}."),
+            None => "Review comments for this change go on its pull request.".into(),
+        };
+        return Err(AppError::Invalid(message));
+    }
+    let Some(thread) = change["threadId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Err(AppError::Invalid(
+            "This change is on no thread, so it has no conversation. Comment on its pull request instead.".into(),
+        ));
+    };
+    crate::intelligence::workspace::audience_read(state, context, thread).await?;
+    state
+        .authz
+        .check(context.actor_id, context.organization_id, thread, "comment")
+        .await?;
+    let raiser: Option<Uuid> = match change_id
+        .strip_prefix("submission:")
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        Some(id) => {
+            sqlx::query_scalar(
+                "SELECT requested_by FROM source_submissions WHERE id=$1 AND project_id=$2",
+            )
+            .bind(id)
+            .bind(project_id)
+            .fetch_optional(&state.pool)
+            .await?
+        }
+        None => None,
+    };
+    let scoped_op = match context.conversation_id {
+        Some(conversation) => {
+            format!("chief:{conversation}:comment:{}:{operation_id}", context.actor_id)
+        }
+        None => format!("comment:{}:{operation_id}", context.actor_id),
+    };
+    let mut tx = state.pool.begin().await?;
+    let id = super::record(
+        &mut tx,
+        Entry {
+            org: context.organization_id,
+            project: Some(project_id),
+            thread: Some(thread),
+            actor: Some(context.actor_id),
+            kind: "comment",
+            subject: Some(Subject::Change(change_id)),
+            addressed: raiser.into_iter().collect(),
+            body: Some(trimmed),
+            data: json!({"title": change["title"], "headSha": change["headSha"]}),
+            operation: scoped_op,
+        },
+    )
+    .await?;
+    super::take_part(
+        &mut tx,
+        context.organization_id,
+        thread,
+        context.actor_id,
+        Reason::Commented,
+    )
+    .await?;
+    let mut discussion =
+        super::subject_entries(&mut tx, context.organization_id, Subject::Change(change_id))
+            .await?;
+    tx.commit().await?;
+    const MAX_DISCUSSION: usize = 50;
+    let discussion_truncated = discussion.len() > MAX_DISCUSSION;
+    if discussion_truncated {
+        let drop_count = discussion.len() - MAX_DISCUSSION;
+        discussion.drain(..drop_count);
+    }
+    let studio_url = crate::system_mcp::links::change(state.config.origin(), project_id, change_id);
+    Ok(json!({
+        "entryId": id,
+        "changeId": change_id,
+        "threadId": thread,
+        "studioUrl": studio_url,
+        "discussion": discussion,
+        "discussionTruncated": discussion_truncated,
+    }))
 }
 
 #[derive(Deserialize)]

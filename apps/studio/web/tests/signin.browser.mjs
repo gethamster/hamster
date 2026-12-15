@@ -380,7 +380,7 @@ try {
     assert.ok(order.indexOf('Sign in') < order.indexOf('Continue with Hamster'));
     await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
     assert.equal(await hamster.count(), 1);
-    // Direct instance sign-in is primary; Hamster stays secondary.
+    // Direct instance sign-in is primary; Hamster stays secondary below the divider.
     const filled = element => element.className.split(' ').includes('bg-primary');
     assert.equal(await hamster.evaluate(filled), false);
     assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(filled), true);
@@ -394,7 +394,9 @@ try {
     await page.getByLabel('Email', { exact: true }).fill('person@example.test');
     await page.getByLabel('Password', { exact: true }).fill('wrong-password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByRole('alert').filter({ hasText: 'The email or password is incorrect.' }).waitFor();
+    const alert = page.getByRole('alert');
+    await alert.filter({ hasText: 'The email or password is incorrect.' }).waitFor();
+    await alert.filter({ hasText: 'Have a Hamster platform account? Use Continue with Hamster below.' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).count(), 1);
     assert.equal(requests.some(request => request.path === '/auth/passkeys/begin'), false);
     await context.close();
@@ -407,10 +409,9 @@ try {
     await context.close();
   }
   {
-    const { context, page, requests } = await fixture(true, true, { methods: { password: false, passkey: false } });
-    assert.equal(await page.getByLabel('Email', { exact: true }).count(), 0);
-    assert.equal(await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).count(), 0);
-    assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).count(), 1);
+    const { context, page, requests } = await fixture(true, true, { methods: { password: false, passkey: false }, ready: false });
+    await page.getByText('Complete', { exact: true }).waitFor();
+    assert.equal(requests.filter(request => request.path === '/auth/providers/upstream').length, 1);
     assert.equal(requests.some(request => request.path === '/auth/passkeys/begin'), false);
     await context.close();
   }

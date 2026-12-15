@@ -64,10 +64,17 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
         let revision:i64=sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE").bind(conversation.org).fetch_one(&mut *tx).await?;
         if revision!=scoped.policy_revision {return Err(AppError::Forbidden);}
         let version:i64=sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2 FOR SHARE").bind(conversation.org).bind(target).fetch_one(&mut *tx).await?;
-        let snapshot=super::runtime_limits::capture(state,&mut tx,&scoped,conversation,&request).await?;
+        let (snapshot,drifted)=match super::runtime_limits::capture(state,&mut tx,&scoped,conversation,&request).await? {
+            super::snapshots::CapturedSnapshot::Current(snapshot)=>(snapshot,false),
+            super::snapshots::CapturedSnapshot::Drifted(snapshot) if request["kind"]=="question"=>(snapshot,true),
+            super::snapshots::CapturedSnapshot::Drifted(_)=>return Err(AppError::Forbidden),
+        };
         sqlx::query("INSERT INTO intelligence_native_inputs(id,org_id,conversation_id,session_id,input_request_id,respondent_id,target_id,target_version,audience,policy_revision,native_request,source_snapshot,input_event_id,delivery_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT(conversation_id,session_id,input_request_id) DO NOTHING").bind(Uuid::new_v4()).bind(conversation.org).bind(id).bind(session).bind(&request_id).bind(respondent).bind(target).bind(version).bind(&scoped.audience).bind(scoped.policy_revision).bind(&request).bind(snapshot).bind(event_id).bind(deliveries).execute(&mut *tx).await?;
         let input_id:Uuid=sqlx::query_scalar("SELECT id FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(&request_id).fetch_one(&mut *tx).await?;
         crate::intelligence::outreach::attach_input_in_tx(state,&mut tx,input_id).await?;
+        if drifted {
+            sqlx::query("INSERT INTO conversation_question_endings(conversation_id,input_request_id,reason) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(id).bind(&request_id).bind(questions::Ending::SourceGone.code()).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
     }
     for request_id in resolved {
@@ -323,7 +330,8 @@ pub(super) async fn native_inputs(
         } else {
             request["action"].clone()
         };
-        result.push(json!({"id":row.get::<Uuid,_>("id"),"conversationId":id,"sessionId":row.get::<String,_>("session_id"),"inputRequestId":row.get::<String,_>("input_request_id"),"respondentId":row.get::<Uuid,_>("respondent_id"),"targetId":row.get::<Uuid,_>("target_id"),"targetVersion":row.get::<i64,_>("target_version"),"audience":row.get::<Vec<Uuid>,_>("audience"),"policyRevision":row.get::<i64,_>("policy_revision"),"expiresAt":null,"title":request["prompt"],"prompt":request["prompt"],"question":request["prompt"].as_str().map(summary::question_line),"details":request["prompt"].as_str().and_then(|prompt|summary::question_details(prompt,request["action"]["input"]["context"].as_str())),"links":summary::waiting_question(&json!({"links":request["action"]["input"]["links"]}))["links"],"kind":request["kind"],"display":request["display"],"options":request["options"],"allowFreeform":request["allowFreeform"],"action":action,"schema":response_schema(&request),"state":row.get::<String,_>("state"),"operationId":row.get::<Option<String>,_>("reply_operation_id"),"canReply":reason.is_none()||retrying,"unavailableReason":if retrying{None}else{reason}}));
+        let held = routed::is_held(state, &row).await?;
+        result.push(json!({"id":row.get::<Uuid,_>("id"),"conversationId":id,"sessionId":row.get::<String,_>("session_id"),"inputEventId":row.get::<String,_>("input_event_id"),"inputRequestId":row.get::<String,_>("input_request_id"),"respondentId":row.get::<Uuid,_>("respondent_id"),"targetId":row.get::<Uuid,_>("target_id"),"targetVersion":row.get::<i64,_>("target_version"),"audience":row.get::<Vec<Uuid>,_>("audience"),"policyRevision":row.get::<i64,_>("policy_revision"),"expiresAt":null,"title":request["prompt"],"prompt":request["prompt"],"question":request["prompt"].as_str().map(summary::question_line),"details":request["prompt"].as_str().and_then(|prompt|summary::question_details(prompt,request["action"]["input"]["context"].as_str())),"links":summary::waiting_question(&json!({"links":request["action"]["input"]["links"]}))["links"],"kind":request["kind"],"display":request["display"],"options":request["options"],"allowFreeform":request["allowFreeform"],"action":action,"schema":response_schema(&request),"state":row.get::<String,_>("state"),"operationId":row.get::<Option<String>,_>("reply_operation_id"),"held":held,"canReply":reason.is_none()||retrying,"unavailableReason":if retrying{None}else{reason}}));
     }
     Ok(result)
 }
@@ -1266,7 +1274,7 @@ pub(crate) async fn channel_requests(
     .await?;
     context.conversation_id = Some(id);
     capture_native_inputs(state, &context, &conversation).await?;
-    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state!='resolved' AND {} ORDER BY i.input_request_id",questions::open()))
+    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
 }
 
@@ -1291,7 +1299,7 @@ pub(crate) async fn channel_requests_from_history(
     .await?;
     context.conversation_id = Some(id);
     capture_native_inputs_from_history(state, &context, &conversation, history, false).await?;
-    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state!='resolved' AND {} ORDER BY i.input_request_id",questions::open()))
+    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(session).fetch_all(&state.pool).await?)
 }
 

@@ -73,10 +73,7 @@ pub fn fence_as_data(label: &str, content: &str) -> String {
 pub fn fence_file_content(label: &str, content: &str) -> String {
     let neutralized = neutralize_host_context(content);
     let safe = FORGED_FENCE_TAG.replace_all(&neutralized, |caps: &Captures<'_>| {
-        let stripped: String = caps[0]
-            .chars()
-            .filter(|c| !is_format_char(*c))
-            .collect();
+        let stripped: String = caps[0].chars().filter(|c| !is_format_char(*c)).collect();
         defuse_markers(&stripped)
     });
     format!(
@@ -260,15 +257,27 @@ mod tests {
         assert!(body.contains("// <<<<<<< HEAD"), "{body}");
         assert!(body.contains("// >>>>>>> main"), "{body}");
         // Every [HOST CONTEXT] variant is neutralized.
-        assert_eq!(body.matches("[user-quoted host context]").count(), 3, "{body}");
+        assert_eq!(
+            body.matches("[user-quoted host context]").count(),
+            3,
+            "{body}"
+        );
         assert!(!body.contains("[HOST CONTEXT]"), "{body}");
         assert!(!body.contains("［HOST CONTEXT］"), "{body}");
         assert!(!body.contains("[HOST\u{200b}CONTEXT]"), "{body}");
         // No forged fence open/close marker survives inside the body (even after stripping \p{Cf}).
         let stripped: String = body.chars().filter(|c| !is_format_char(*c)).collect();
         assert_eq!(fenced.matches(FENCE_CLOSE).count(), 1, "{fenced}");
-        assert!(!stripped.to_ascii_lowercase().contains("<<<end-untrusted-data"), "{body}");
-        assert!(!stripped.to_ascii_lowercase().contains("<<<untrusted-data"), "{body}");
+        assert!(
+            !stripped
+                .to_ascii_lowercase()
+                .contains("<<<end-untrusted-data"),
+            "{body}"
+        );
+        assert!(
+            !stripped.to_ascii_lowercase().contains("<<<untrusted-data"),
+            "{body}"
+        );
         assert!(!stripped.contains("＜＜＜end-untrusted-data"), "{body}");
     }
 

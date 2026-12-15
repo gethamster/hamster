@@ -160,6 +160,7 @@ impl FixtureConfig {
             authorization_recheck_seconds: 1,
             github_app: None,
             github: None,
+            github_api_override: None,
         };
         if let (Some(endpoint), Some(image)) = (
             &self.standard_gateway_endpoint,
@@ -223,6 +224,7 @@ async fn serve_real_gateway() -> Result<()> {
         github_apps: Default::default(),
         device_flows: Default::default(),
         drain: Default::default(),
+        provider_credentials: Default::default(),
     };
     let authority = authority::Authority::new(
         binding.tenant_id.clone(),

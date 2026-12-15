@@ -30,6 +30,33 @@ mod reviews;
 #[path = "app_tests.rs"]
 mod tests;
 
+/// Error returned when downloading a GitHub commit tarball.
+#[derive(Debug)]
+pub(crate) enum TarballError {
+    /// The archive exceeded the caller's byte limit (via `Content-Length` or streamed bytes).
+    TooLarge { max_bytes: usize },
+    /// Any other authentication, HTTP status, or transport error.
+    Other(AppError),
+}
+
+/// Branches of a GitHub repository, with `default_branch` sorted first.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RepositoryBranches {
+    pub branches: Vec<String>,
+    pub default_branch: String,
+    pub empty: bool,
+}
+
+fn sort_branches(branches: &mut Vec<String>, default_branch: &str) {
+    branches.sort();
+    branches.dedup();
+    if let Some(pos) = branches.iter().position(|b| b == default_branch) {
+        let default = branches.remove(pos);
+        branches.insert(0, default);
+    }
+}
+
 /// Who GitHub sees calling, for this Studio's own calls and its key's.
 const USER_AGENT: &str = "hamster-system-studio";
 
@@ -74,6 +101,9 @@ pub(crate) struct GitHub {
     app: RwLock<Option<Arc<GitHubApp>>>,
     lookup: Option<Lookup>,
     origin: String,
+    /// Shared secret for verifying GitHub `X-Hub-Signature-256` webhook deliveries.
+    /// Never logged or returned.
+    webhook_secret: Option<String>,
     /// The last lookup. Only one runs at a time: callers during one wait for
     /// it and share its answer.
     last: tokio::sync::Mutex<Last>,
@@ -115,8 +145,65 @@ struct Lookup {
     web: String,
 }
 
+/// Default GitHub web host when no GitHub App is configured.
+pub(crate) const DEFAULT_WEB: &str = authority::DEFAULT_WEB;
+
 /// Set once by [`super::start`]; the same pattern as `knowledge_files::Storage`.
 static GITHUB: OnceLock<GitHub> = OnceLock::new();
+
+#[cfg(test)]
+static TEST_APP: RwLock<Option<Arc<GitHubApp>>> = RwLock::new(None);
+
+/// Installs a fixture [`GitHubApp`] for [`GitHubApp::configured`] in tests until the guard drops.
+#[cfg(test)]
+pub(crate) struct TestAppGuard {
+    previous: Option<Arc<GitHubApp>>,
+}
+
+#[cfg(test)]
+impl Drop for TestAppGuard {
+    fn drop(&mut self) {
+        *TEST_APP
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.previous.take();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn install_test_app(app: Arc<GitHubApp>) -> TestAppGuard {
+    let mut slot = TEST_APP
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let previous = slot.replace(app);
+    TestAppGuard { previous }
+}
+
+#[cfg(test)]
+static TEST_WEBHOOK_SECRET: RwLock<Option<Option<String>>> = RwLock::new(None);
+
+/// Installs a fixture webhook secret (or explicit `None` for unconfigured) until dropped.
+#[cfg(test)]
+pub(crate) struct TestWebhookSecretGuard {
+    previous: Option<Option<String>>,
+}
+
+#[cfg(test)]
+impl Drop for TestWebhookSecretGuard {
+    fn drop(&mut self) {
+        *TEST_WEBHOOK_SECRET
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.previous.take();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn install_test_webhook_secret(secret: Option<String>) -> TestWebhookSecretGuard {
+    let mut slot = TEST_WEBHOOK_SECRET
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let previous = slot.replace(secret);
+    TestWebhookSecretGuard { previous }
+}
 
 impl GitHub {
     /// The App from `source`, for this Studio at `origin`.
@@ -137,8 +224,54 @@ impl GitHub {
             app: RwLock::new(app),
             lookup,
             origin: origin.trim_end_matches('/').to_owned(),
+            webhook_secret: None,
             last: tokio::sync::Mutex::default(),
         }
+    }
+
+    /// Attach the configured GitHub webhook secret, if any.
+    pub(crate) fn with_webhook_secret(mut self, secret: Option<String>) -> Self {
+        self.webhook_secret = secret.filter(|s| !s.is_empty());
+        self
+    }
+
+    /// Read `STUDIO_GITHUB_WEBHOOK_SECRET_FILE` or `STUDIO_GITHUB_WEBHOOK_SECRET`.
+    pub(crate) fn webhook_secret_from_env() -> anyhow::Result<Option<String>> {
+        Self::webhook_secret_from(var)
+    }
+
+    fn webhook_secret_from(
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Option<String>> {
+        let get = |name: &str| {
+            lookup(name)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        if let Some(path) = get("STUDIO_GITHUB_WEBHOOK_SECRET_FILE") {
+            let value = std::fs::read_to_string(&path).map_err(|_| {
+                anyhow::anyhow!("STUDIO_GITHUB_WEBHOOK_SECRET_FILE is not readable")
+            })?;
+            let trimmed = value.trim().to_owned();
+            return Ok((!trimmed.is_empty()).then_some(trimmed));
+        }
+        Ok(get("STUDIO_GITHUB_WEBHOOK_SECRET"))
+    }
+
+    /// The configured GitHub webhook secret for this process, if any.
+    pub(crate) fn configured_webhook_secret() -> Option<String> {
+        #[cfg(test)]
+        if let Some(secret) = TEST_WEBHOOK_SECRET
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return secret.filter(|s| !s.is_empty());
+        }
+        GITHUB
+            .get()
+            .and_then(|github| github.webhook_secret.clone())
+            .filter(|s| !s.is_empty())
     }
 
     /// Set up once for the process; an error when it already was.
@@ -172,7 +305,7 @@ impl GitHub {
         self.lookup.as_ref().map(|lookup| lookup.web.as_str())
     }
 
-    fn held(&self) -> Option<Arc<GitHubApp>> {
+    pub(super) fn held(&self) -> Option<Arc<GitHubApp>> {
         self.app
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -512,19 +645,65 @@ impl GitHubApp {
 
     /// The App this Studio was set up with ([`GitHub::app`]).
     pub async fn configured() -> AppResult<Arc<Self>> {
+        #[cfg(test)]
+        if let Some(app) = TEST_APP
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return Ok(app);
+        }
         GitHub::get()?.app().await
+    }
+
+    /// The configured GitHub web host (e.g. `https://github.com`).
+    pub(crate) fn web(&self) -> &str {
+        &self.web
+    }
+
+    /// The configured GitHub API host (e.g. `https://api.github.com`).
+    pub(crate) fn api(&self) -> &str {
+        &self.api
+    }
+
+    /// Open a pull request on GitHub as the member via sandbox access (`POST /v1/github/pulls`).
+    pub(crate) async fn open_pull_request(
+        &self,
+        request: &authority::wire::OpenPullRequest,
+    ) -> AppResult<super::access::OpenPullOutcome> {
+        self.authority.open_pull_request(request).await
+    }
+
+    /// Scope key isolating cache entries per GitHub API endpoint and App slug.
+    pub(crate) fn cache_scope(&self) -> (String, String) {
+        (self.api.clone(), self.slug.clone())
     }
 
     /// The App this Studio was set up with, learned again ([`GitHub::current`]).
     pub async fn current() -> AppResult<Arc<Self>> {
+        #[cfg(test)]
+        if let Some(app) = TEST_APP
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return Ok(app);
+        }
         GitHub::get()?.current().await
     }
 
-    /// Where an organization manager installs the App on GitHub. One App may
-    /// serve several Studios, so installing never returns to a particular one;
-    /// connecting happens afterwards through `authorize_url`.
+    /// Where an organization manager installs the App on GitHub. Without a flow
+    /// state, installing does not return to a particular Studio; connecting then
+    /// happens through `authorize_url`.
     pub fn install_url(&self) -> String {
         format!("{}/apps/{}/installations/new", self.web, self.slug)
+    }
+
+    /// GitHub's install page with a flow `state` attached, so an App configured
+    /// to request user authorization on install returns to this Studio in one
+    /// round trip.
+    pub fn install_connect_url(&self, state: &str) -> String {
+        format!("{}?state={}", self.install_url(), urlencode(state))
     }
 
     /// GitHub's new-repository page with `owner` chosen and the repository private.
@@ -750,8 +929,11 @@ impl GitHubApp {
         full_name: &str,
         commit: &str,
         max_bytes: usize,
-    ) -> AppResult<Vec<u8>> {
-        let token = self.token_for(grant, None).await?;
+    ) -> Result<Vec<u8>, TarballError> {
+        let token = self
+            .token_for(grant, None)
+            .await
+            .map_err(TarballError::Other)?;
         let mut response = self
             .http
             .get(format!("{}/repos/{full_name}/tarball/{commit}", self.api))
@@ -760,21 +942,91 @@ impl GitHubApp {
             .header("x-github-api-version", "2022-11-28")
             .send()
             .await
-            .map_err(|_| unavailable())?;
-        if !response.status().is_success() {
-            tracing::warn!(status = %response.status(), "GitHub archive request failed");
-            return Err(unavailable());
+            .map_err(|_| TarballError::Other(unavailable()))?;
+        let status = response.status();
+        if let Err(error) = authority::classify(status, response.headers()) {
+            if !matches!(error, authority::Error::NotFound) {
+                tracing::warn!(%status, "GitHub archive request failed");
+            }
+            return Err(TarballError::Other(super::access::from_refusal(
+                authority::wire::Refusal::of(&error),
+            )));
+        }
+        if response
+            .content_length()
+            .is_some_and(|n| n > max_bytes as u64)
+        {
+            return Err(TarballError::TooLarge { max_bytes });
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| TarballError::Other(unavailable()))?
+        {
             if bytes.len() + chunk.len() > max_bytes {
-                return Err(AppError::Unavailable(
-                    "The repository archive is larger than the inventory limit.".into(),
-                ));
+                return Err(TarballError::TooLarge { max_bytes });
             }
             bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
+    }
+
+    /// Branches of one repository (up to 100), sorted with `default_branch` first
+    /// then alphabetical. An empty repository (0 branches, 404, or 409) returns
+    /// an empty list with `empty: true`.
+    pub(crate) async fn list_branches(
+        &self,
+        grant: &Grant,
+        repository: &Repository,
+    ) -> AppResult<RepositoryBranches> {
+        if !authority::valid_full_name(&repository.full_name) {
+            return Err(AppError::Invalid("Invalid GitHub repository name.".into()));
+        }
+        let token = self.contents_token(grant).await?;
+        let response = self
+            .http
+            .get(format!(
+                "{}/repos/{}/branches?per_page=100",
+                self.api, repository.full_name
+            ))
+            .bearer_auth(&token.token)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|error| {
+                tracing::warn!(error = %error.without_url(), "GitHub request failed");
+                unavailable()
+            })?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::CONFLICT {
+            return Ok(RepositoryBranches {
+                branches: Vec::new(),
+                default_branch: repository.default_branch.clone(),
+                empty: true,
+            });
+        }
+        if let Err(error) = authority::classify(status, response.headers()) {
+            tracing::warn!(%status, "GitHub rejected a branches request");
+            return Err(super::access::from_refusal(authority::wire::Refusal::of(
+                &error,
+            )));
+        }
+        let value: Value = response.json().await.map_err(|_| unavailable())?;
+        let mut branches: Vec<String> = value
+            .as_array()
+            .ok_or_else(unavailable)?
+            .iter()
+            .filter_map(|item| item.get("name").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        sort_branches(&mut branches, &repository.default_branch);
+        let empty = branches.is_empty();
+        Ok(RepositoryBranches {
+            branches,
+            default_branch: repository.default_branch.clone(),
+            empty,
+        })
     }
 
     /// Confirm a selected base branch using a token restricted to its repository.
@@ -1049,6 +1301,8 @@ mod callback_tests {
         app.route = route(Some(SHARED), KEY_CALLBACK, "https://acme.tryhamster.dev");
         let random = crate::github::flows::random_state().expect("random");
         let state = app.flow_state(&random).expect("tenant host");
+        let connect_url = app.install_connect_url(&state);
+        assert_eq!(connect_url, format!("{}?state={state}", app.install_url()));
         let (label, rest) = state.split_once('.').expect("label");
         assert_eq!(label, "acme");
         assert_eq!(rest.len(), 64, "{state}");

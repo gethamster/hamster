@@ -14,7 +14,8 @@ use crate::{
         datamodel::v1::{ObjectMeta, Provider},
         v1::{
             ConfigureProviderRefreshRequest, CreateProviderRequest, DeleteProviderRequest,
-            ProviderCredentialRefreshStrategy, UpdateProviderRequest,
+            GetProviderCredentialsRequest, GetProviderRequest, ProviderCredentialRefreshStrategy,
+            UpdateProviderRequest,
         },
     },
     provision::{admin_client, scope},
@@ -22,7 +23,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -93,6 +94,10 @@ impl TenantApps {
 
 /// The GitHub the platform App uses, which tenants' own Apps use too.
 fn github_hosts(app: &App) -> (&str, &str) {
+    #[cfg(test)]
+    if let Some(api) = app.config.github_api_override.as_deref() {
+        return (api, authority::DEFAULT_WEB);
+    }
     app.config.github.as_ref().map_or(
         (authority::DEFAULT_API, authority::DEFAULT_WEB),
         |platform| platform.hosts(),
@@ -587,6 +592,57 @@ async fn delete_member(
     Ok(())
 }
 
+/// `POST /v1/github/links/{member}/sync`: re-read what a linked member's stored
+/// user token reaches across all installations of the tenant's App, updating the
+/// stored reach so newly granted organizations or repositories appear without
+/// another OAuth popup (interface level 4).
+pub async fn sync(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(member): Path<Uuid>,
+) -> Result<Json<wire::Linked>, ApiError> {
+    let studio = studio(&app, &headers).await?;
+    let tenant = &studio.binding.tenant_id;
+    let token = member_user_token(&app, &studio.binding, member).await?;
+    let linked = studio.github.sync(&token).await;
+    drop(token);
+    let linked = match linked {
+        Ok(linked) => linked,
+        Err(authority::Error::Reauthenticate) => {
+            return Err(refused(Refusal::MemberCredentialUnusable));
+        }
+        Err(error) => return Err(github_error(error)),
+    };
+    let link = store::GitHubLink {
+        account: linked.account.clone(),
+        reach: linked.reach.clone(),
+    };
+    let _held = app.store.mutation.lock().await;
+    let now = app.store.tenant_app(tenant).map_err(store_error)?;
+    if now.map(|own| own.app_id) != studio.own.then(|| studio.github.identity().app_id) {
+        return Err(refused(Refusal::CodeRefused));
+    }
+    let updated = app
+        .store
+        .update_github_tenant_locked(tenant, |record| {
+            if !record.links.contains_key(&member) {
+                return false;
+            }
+            record.links.insert(member, link);
+            true
+        })
+        .map_err(store_error)?;
+    if !updated {
+        return Err(refused(Refusal::MemberNotLinked));
+    }
+    tracing::info!(
+        %tenant,
+        reached = linked.reach.len(),
+        "synced a member's GitHub installations and reach"
+    );
+    Ok(Json(linked))
+}
+
 /// `GET /v1/github/links`: the linked members, and the installations they reach.
 pub async fn links(
     State(app): State<App>,
@@ -669,6 +725,13 @@ async fn decide(
         .map_err(github_refusal)
 }
 
+/// Optional query parameters on `POST /v1/github/checks`.
+#[derive(serde::Deserialize, Default)]
+pub struct ChecksQuery {
+    #[serde(default)]
+    levels: Option<String>,
+}
+
 /// `POST /v1/github/tokens`: a one-hour token standing on the named binders.
 pub async fn token(
     State(app): State<App>,
@@ -676,19 +739,159 @@ pub async fn token(
     Json(request): Json<wire::TokensRequest>,
 ) -> Result<Json<wire::Decided>, ApiError> {
     let ask = authority::Ask::Mint(request.permissions.as_ref());
-    Ok(Json(
-        decide(&app, &headers, request.installation, &request.binders, ask).await?,
-    ))
+    let mut decided = decide(&app, &headers, request.installation, &request.binders, ask).await?;
+    // Omit additive levels on /tokens so level-1 Studio callers (deny_unknown_fields) keep working.
+    decided.levels.clear();
+    Ok(Json(decided))
 }
 
 /// `POST /v1/github/checks`: the named binders' outcomes, with no token.
+///
+/// Includes additive `levels` when the caller opts in with `?levels=1` (interface level 2);
+/// omits `levels` otherwise so level-1 Studio callers with `deny_unknown_fields` keep working.
 pub async fn checks(
     State(app): State<App>,
     headers: HeaderMap,
+    Query(query): Query<ChecksQuery>,
     Json(request): Json<wire::ChecksRequest>,
 ) -> Result<Json<wire::Decided>, ApiError> {
     let ask = authority::Ask::Check;
-    Ok(Json(
-        decide(&app, &headers, request.installation, &request.binders, ask).await?,
-    ))
+    let mut decided = decide(&app, &headers, request.installation, &request.binders, ask).await?;
+    if !matches!(query.levels.as_deref(), Some("1" | "true")) {
+        decided.levels.clear();
+    }
+    Ok(Json(decided))
+}
+
+/// Minimum remaining lifetime requested from the gateway for a single pull
+/// request creation call (60 s is ample for one 20 s GitHub POST).
+const PULL_CREDENTIAL_MIN_LIFETIME_SECONDS: i64 = 60;
+
+fn same_api_host(requested: &str, configured: &str) -> bool {
+    let requested = requested.trim_end_matches('/');
+    let configured = configured.trim_end_matches('/');
+    !requested.is_empty() && requested == configured
+}
+
+/// Read the member's current GitHub user token from the calling tenant's
+/// primary gateway workspace. Never reads refresh material and never logs the
+/// token or gateway error text.
+async fn member_user_token(
+    app: &App,
+    binding: &store::Binding,
+    member: Uuid,
+) -> Result<String, ApiError> {
+    let name = authority::user_provider(member);
+    let workspace = scope(&binding.workspace_id);
+    let mut gateway = admin_client(app)
+        .await
+        .map_err(|_| refused(Refusal::GitHubUnavailable))?;
+    let provider = match gateway
+        .get_provider(GetProviderRequest {
+            name: name.clone(),
+            workspace_scope: workspace.clone(),
+        })
+        .await
+    {
+        Ok(response) => response
+            .into_inner()
+            .provider
+            .ok_or_else(|| refused(Refusal::MemberNotLinked))?,
+        Err(status) if status.code() == tonic::Code::NotFound => {
+            return Err(refused(Refusal::MemberNotLinked));
+        }
+        Err(status) if status.code() == tonic::Code::FailedPrecondition => {
+            return Err(refused(Refusal::MemberCredentialUnusable));
+        }
+        Err(status) => {
+            tracing::warn!(
+                tenant = %binding.tenant_id,
+                code = ?status.code(),
+                "reading a member's GitHub provider failed"
+            );
+            return Err(refused(Refusal::GitHubUnavailable));
+        }
+    };
+    if provider.r#type != authority::USER_PROVIDER_TYPE
+        || provider.profile_workspace != binding.workspace_id
+    {
+        return Err(refused(Refusal::MemberNotLinked));
+    }
+    let mut credentials = match gateway
+        .get_provider_credentials(GetProviderCredentialsRequest {
+            name,
+            workspace_scope: workspace,
+            credential_keys: vec![authority::USER_CREDENTIAL.into()],
+            minimum_remaining_lifetime: Some(prost_types::Duration {
+                seconds: PULL_CREDENTIAL_MIN_LIFETIME_SECONDS,
+                nanos: 0,
+            }),
+        })
+        .await
+    {
+        Ok(response) => response.into_inner().credentials,
+        Err(status) if status.code() == tonic::Code::NotFound => {
+            return Err(refused(Refusal::MemberNotLinked));
+        }
+        Err(status) if status.code() == tonic::Code::FailedPrecondition => {
+            return Err(refused(Refusal::MemberCredentialUnusable));
+        }
+        Err(status) => {
+            tracing::warn!(
+                tenant = %binding.tenant_id,
+                code = ?status.code(),
+                "reading a member's GitHub credential failed"
+            );
+            return Err(refused(Refusal::GitHubUnavailable));
+        }
+    };
+    let Some(value) = credentials
+        .remove(authority::USER_CREDENTIAL)
+        .filter(|credential| !credential.value.is_empty())
+    else {
+        return Err(refused(Refusal::MemberCredentialUnusable));
+    };
+    Ok(value.value)
+}
+
+/// `POST /v1/github/pulls`: open a pull request on GitHub as the calling
+/// member using their stored user token. Does not call `held()`, so key mode
+/// and access mode share one path.
+pub async fn open_pull_request(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<wire::OpenPullRequest>,
+) -> Result<Json<wire::OpenedPullRequest>, ApiError> {
+    let binding = caller(&app, &headers).await?;
+    let _permit = admit(&app, &binding).await?;
+    authority::pulls::validate(&request).map_err(refused)?;
+    let (api_host, _) = github_hosts(&app);
+    if !same_api_host(&request.api, api_host) {
+        return Err(refused(Refusal::InvalidRequest));
+    }
+    let token = member_user_token(&app, &binding, request.member).await?;
+    let opened =
+        authority::pulls::open(api_host, crate::config::GITHUB_USER_AGENT, &token, &request).await;
+    drop(token);
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(refusal) => {
+            if matches!(refusal, Refusal::GitHubRefused | Refusal::GitHubUnavailable) {
+                tracing::warn!(
+                    tenant = %binding.tenant_id,
+                    repository_id = request.repository_id,
+                    code = refusal.code(),
+                    "opening a GitHub pull request failed"
+                );
+            }
+            return Err(refused(refusal));
+        }
+    };
+    tracing::info!(
+        tenant = %binding.tenant_id,
+        repository_id = request.repository_id,
+        number = opened.number,
+        "opened a GitHub pull request as a member"
+    );
+    Ok(Json(opened))
 }

@@ -20,6 +20,7 @@ identify the separate Linux ARM64 node archive. Receipt validation is build
 evidence, never runtime qualification.
 """
 import argparse
+import importlib.util
 from native_catalog import retire_publishers
 import payload_privacy
 import copy
@@ -302,9 +303,17 @@ def owning_payload(name, row, root, receipt, repository, catalog):
         roles = openshell_roles(row["version"])
         acquisitions = [item for item in inputs if item.get("role") in roles]
         owners = [item for item in inputs if hexadecimal(item.get("buildId"), 64)]
+        runtime = [item for item in inputs if item.get("role") == "runtime-images"]
         require(len(acquisitions) == len(roles) and {item["role"] for item in acquisitions} == set(roles)
-                and len(owners) <= 1 and len(inputs) == len(roles) + len(owners),
+                and len(owners) <= 1 and len(runtime) <= 1 and len(inputs) == len(roles) + len(owners) + len(runtime),
                 "owning OpenShell CLI and gateway provenance required")
+        if runtime:
+            metadata = root / "runtime-images/images.json"
+            check_file(metadata, runtime[0]["sha256"], runtime[0]["bytes"])
+            spec = importlib.util.spec_from_file_location("owning_runtime_images", Path(__file__).with_name("native-runtime-images.py"))
+            verifier = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(verifier)
+            verifier.validate(metadata.parent, "darwin/arm64")
         for owner in owners:
             require(owner.get("sourceCommit") == row["source_commit"], "owning OpenShell source differs")
             source_identity(repository, row["source_commit"], owner.get("sourceTree"))

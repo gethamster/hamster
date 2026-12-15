@@ -94,8 +94,9 @@ impl Engine<'_> {
         )? {
             return Ok(None);
         }
-        let manifest =
-            Manifest::parse(&super::super::verify::verify_payload(&envelope, &self.pem)?)?;
+        let manifest = Manifest::parse(&super::super::verify::verify_active_payload(
+            &envelope, &self.pem,
+        )?)?;
         let target = self.host.release_target();
         let entry = match snapshot {
             Some(digest) => manifest.resolve_digest(digest, &target)?,
@@ -127,6 +128,7 @@ impl Engine<'_> {
                 && format!("{:x}", Sha256::digest(&bytes)) == artifact.sha256,
             "track target manifest checksum or size mismatch"
         );
+        super::super::verify::verify_active_envelope(&bytes, &self.pem)?;
         let verified = stage::verify_bytes(&artifact.uri, bytes, &self.pem)?;
         self.check_manifest_platform(&verified.release)?;
         entry.validate_native(&target, &verified.release)?;

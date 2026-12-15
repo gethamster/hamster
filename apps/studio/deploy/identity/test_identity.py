@@ -30,7 +30,7 @@ authorization=module("identity_authorization","authorization.py")
 
 
 class IdentitySigningKeys(unittest.TestCase):
-    def test_new_installation_creates_ed25519_and_reuses_pending_key(self):
+    def test_new_installation_creates_rsa4096_and_reuses_pending_key(self):
         with tempfile.TemporaryDirectory() as temp:
             state = Path(temp)
             calls = []
@@ -47,34 +47,34 @@ class IdentitySigningKeys(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "temporary activation failure"):
                     authorization.signing_key(state, request, lambda path, text: path.write_text(text), lambda path: None)
             creates = [data for operation, data in calls if operation == "CreateWebKey"]
-            self.assertEqual(creates, [{"ed25519": {}}])
+            self.assertEqual(creates, [{"rsa": {"bits": "RSA_BITS_4096", "hasher": "RSA_HASHER_SHA256"}}])
             activations = [data for operation, data in calls if operation == "ActivateWebKey"]
             self.assertEqual(activations, [{"id": "new-signing-key"}] * 2)
 
-    def test_new_installation_signs_with_ed25519_whatever_key_is_active(self):
-        # Released verifiers accept only Ed25519, so an RSA or P-384 key a fresh issuer
-        # holds (its defaults, or an earlier interrupted setup) is not kept active.
-        for key in ({"rsa": {"bits": "RSA_BITS_4096"}}, {"rsa": {"bits": 3}},
-                    {"ecdsa": {"curve": "ECDSA_CURVE_P384"}}):
+    def test_new_installation_preserves_an_active_strong_key(self):
+        for key in ({"rsa": {"bits": "RSA_BITS_3072"}}, {"rsa": {"bits": "RSA_BITS_4096"}},
+                    {"rsa": {"bits": 3}}, {"ecdsa": {"curve": "ECDSA_CURVE_P384"}},
+                    {"ecdsa": {"curve": "ECDSA_CURVE_P512"}}):
             with self.subTest(key=key), tempfile.TemporaryDirectory() as temp:
-                calls = []
-
                 def request(path, data, method):
-                    calls.append(path.rsplit("/", 1)[1])
-                    if path.endswith("ListWebKeys"):
-                        return {"webKeys": [{"state": "STATE_ACTIVE", **key}]}
-                    return {"id": "new-signing-key"}
+                    self.assertTrue(path.endswith("ListWebKeys"))
+                    return {"webKeys": [{"state": "STATE_ACTIVE", **key}]}
+                authorization.signing_key(Path(temp), request, lambda *_: self.fail("changed strong key state"), lambda _: None)
 
-                authorization.signing_key(Path(temp), request, lambda path, text: path.write_text(text), lambda _: None)
-                self.assertEqual(calls, ["ListWebKeys", "CreateWebKey", "ActivateWebKey"])
-
-    def test_new_installation_keeps_an_active_ed25519_key(self):
+    def test_new_installation_never_reactivates_a_legacy_pending_ed25519_key(self):
         with tempfile.TemporaryDirectory() as temp:
+            state=Path(temp);legacy=state / "ed25519-key.json";legacy.write_text('{"id":"old-ed25519"}')
+            calls=[]
             def request(path, data, method):
-                self.assertTrue(path.endswith("ListWebKeys"))
-                return {"webKeys": [{"state": "STATE_ACTIVE", "ed25519": {}}]}
-
-            authorization.signing_key(Path(temp), request, lambda *_: self.fail("changed key state"), lambda _: None)
+                calls.append((path.rsplit("/", 1)[1], data))
+                if path.endswith("ListWebKeys"):
+                    return {"webKeys": [{"id":"old-ed25519", "state":"STATE_ACTIVE", "ed25519":{}}]}
+                return {"id":"new-rsa4096"}
+            authorization.signing_key(state, request, lambda path,text:path.write_text(text), lambda _:None)
+            self.assertEqual(calls[1], ("CreateWebKey", {"rsa":{"bits":"RSA_BITS_4096","hasher":"RSA_HASHER_SHA256"}}))
+            self.assertEqual(calls[2], ("ActivateWebKey", {"id":"new-rsa4096"}))
+            self.assertEqual(json.loads(legacy.read_text()), {"id":"old-ed25519"})
+            self.assertEqual(json.loads((state / "signing-key.json").read_text()), {"id":"new-rsa4096"})
 
     def test_existing_installation_never_changes_its_active_key(self):
         for key in ({"ed25519": {}}, {"rsa": {"bits": "RSA_BITS_4096"}},

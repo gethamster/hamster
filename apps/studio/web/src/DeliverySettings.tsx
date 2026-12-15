@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from './components/ui/button';
 import { Switch } from './components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
@@ -41,13 +41,13 @@ function Prices({ prices, label }: { prices: NonNullable<Settings['prices']>; la
 }
 
 /** Settings > Delivery: the project's Docker setting, sandbox sizes and preview links. */
-export function DeliverySettings(props: ProjectSettingsProps) {
+export function DeliverySettings({ tabs, ...props }: ProjectSettingsProps & { tabs?: ReactNode }) {
   return <ProjectSettings {...props} title="Delivery" empty="No project available" showHeader={false}>
-    {projectId => <Delivery orgId={props.orgId} projectId={projectId} />}
+    {projectId => <Delivery orgId={props.orgId} projectId={projectId} tabs={tabs} />}
   </ProjectSettings>;
 }
 
-function Delivery({ orgId, projectId }: { orgId: string; projectId: string }) {
+function Delivery({ orgId, projectId, tabs }: { orgId: string; projectId: string; tabs?: ReactNode }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -76,7 +76,7 @@ function Delivery({ orgId, projectId }: { orgId: string; projectId: string }) {
     } finally { if (mounted.current) setBusy(false); }
   }
 
-  const header = <PanelContentHeader title="Delivery" />;
+  const header = <PanelContentHeader title="Delivery" tabs={tabs} />;
   if (!settings) return <div className="grid gap-6">
     {header}
     {error ? <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>

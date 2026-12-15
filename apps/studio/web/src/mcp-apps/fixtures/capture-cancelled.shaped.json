@@ -1,0 +1,27 @@
+{
+  "structuredContent": {
+    "invocationId": "7a2e3d4c-5b6f-4071-9b8c-0d1e2f3a4b5c",
+    "createdAt": "2026-11-04T07:30:00.000Z",
+    "status": "cancelled",
+    "studioUrl": "{origin}/#knowledge&project={project}",
+    "untrusted": [
+      "progress"
+    ],
+    "published": [],
+    "cancellation": {
+      "stopped": true,
+      "byAsker": true,
+      "cancelledAt": "2026-12-07T22:01:00Z"
+    },
+    "progress": {
+      "summary": "This ask was cancelled."
+    }
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "capture",
+      "title": "Capture"
+    }
+  }
+}

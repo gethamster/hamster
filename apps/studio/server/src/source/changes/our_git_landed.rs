@@ -32,7 +32,7 @@ pub(super) async fn record_emptied(
     record_with(tx, id, serde_json::json!({"note": note})).await
 }
 
-async fn record_with(
+pub(in crate::source) async fn record_with(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
     extra: serde_json::Value,
@@ -44,6 +44,7 @@ async fn record_with(
     let Some((project, thread, raised, approver)) = row else {
         return Ok(false);
     };
+    crate::workspace::scope::clear_changes(tx, &[id]).await?;
     crate::thread_conversation::record_change_with(tx, id, "merged", approver, extra).await?;
     if !raised {
         crate::team_work::end_merged_in_tx(
@@ -148,16 +149,22 @@ async fn settle(state: &AppState, open: &[Open]) -> AppResult<()> {
         }
         let mut tx = state.pool.begin().await?;
         let unchanged: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM source_submissions WHERE id=$1 AND head_sha=$2 FOR UPDATE",
+            "SELECT thread_id FROM source_submissions WHERE id=$1 AND head_sha=$2 FOR UPDATE",
         )
         .bind(id)
         .bind(&branch.head)
         .fetch_optional(&mut *tx)
         .await?;
-        if unchanged.is_some() {
-            record(&mut tx, id).await?;
-        }
+        let recorded = if unchanged.is_some() {
+            record(&mut tx, id).await?
+        } else {
+            false
+        };
         tx.commit().await?;
+        if recorded && let Some(thread_id) = unchanged {
+            crate::chat::unfurl::mark_dirty(&state.pool, "change", id).await;
+            crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
+        }
     }
     Ok(())
 }

@@ -13,8 +13,9 @@ export const VOCABULARY = [
   { buttons: ["Accept", "Reject"], meaning: "Decide a proposal here" },
   { buttons: ["Accepting…", "Rejecting…"], busy: true, meaning: "The decision is on its way" },
   { buttons: ["Open in Hamster"], meaning: "The card's Hamster page" },
+  { buttons: ["Connect"], meaning: "Start a sign-in outside the chat" },
   { buttons: ["Review in Hamster"], outline: true, meaning: "Decided in Hamster, not here" },
-  { buttons: ["Show more", "Show all"], outline: true, meaning: "More rows, or every row fullscreen" },
+  { buttons: ["Show more", "Show all", "Show less"], outline: true, meaning: "More rows, or every row: fullscreen, else in place" },
 ];
 
 /**
@@ -51,13 +52,6 @@ export const SURFACES = [
     ],
   },
   {
-    id: "search", name: "Find decisions", tool: "find_decisions",
-    states: [
-      { id: "results", label: "Results", result: "decisions-find.shaped", input: { query: "rollback" } },
-      { id: "empty", label: "No match", result: "decisions-find-empty.shaped", input: { query: "kubernetes autoscaling" } },
-    ],
-  },
-  {
     id: "capture", name: "Capture", tool: "capture",
     states: [
       { id: "sending", label: "Sending", input: { title: "Hold EU-Frankfurt at the 25% step" } },
@@ -67,6 +61,7 @@ export const SURFACES = [
       { id: "completed", label: "Completed", result: "capture-completed.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
       { id: "nothing-proposed", label: "Nothing proposed", result: "capture-completed-nothing.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
       { id: "failed", label: "Failed", result: "capture-failed.shaped" },
+      { id: "ask-cancelled", label: "Ask cancelled", result: "capture-cancelled.shaped" },
       { id: "failed-proposed", label: "Failed after proposing", result: "capture-failed-proposed.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
       { id: "cancelled", label: "Cancelled", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" }, cancel: true },
     ],
@@ -79,6 +74,15 @@ export const SURFACES = [
       { id: "acknowledged", label: "Got it", result: "message-acknowledged.shaped" },
       { id: "sent", label: "Sent by you", result: "message-sent.shaped" },
       { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
+    ],
+  },
+  {
+    id: "source", name: "Source", tool: "show_source",
+    states: [
+      { id: "connect-github", label: "Connect GitHub", result: "source-connect-github.shaped", input: { service: "github" } },
+      { id: "connecting", label: "Opening the sign-in", result: "source-connect-github.shaped", input: { service: "github" }, act: { click: "Connect" }, calls: { update: "hold" } },
+      { id: "connect-subscription", label: "Connect Claude", result: "source-connect-claude.shaped", input: { service: "claude" } },
+      { id: "connected", label: "Connected", result: "source-connected.shaped", input: { service: "github" } },
     ],
   },
   {
@@ -97,6 +101,7 @@ export const SURFACES = [
       { id: "held", label: "Held", result: "thread-change-held.shaped" },
       { id: "no-access", label: "No merge access", result: "thread-change-no-merge-access.shaped" },
       { id: "github-pending", label: "Pull request awaiting approval", result: "thread-change-github-pending.shaped" },
+      { id: "conversation", label: "Conversation", result: "thread-conversation.shaped", mode: "fullscreen" },
       { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
     ],
   },

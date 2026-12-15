@@ -13,13 +13,13 @@ const MAX_CITED: usize = 20;
 const MAX_JSON: usize = 16 * 1024;
 const MAX_OUTPUT: usize = 8000;
 
-/// Set VERDICT_MODE in the project's Variables settings; absence means report.
+/// Set VERDICT_MODE in the project's Variables settings; absence means off.
 /// VERDICT_FROZEN_CONTRACT in the same settings names the supplied contract path.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum VerdictMode {
-    Off,
     #[default]
+    Off,
     Report,
     Enforce,
 }
@@ -40,8 +40,17 @@ async fn verdict_mode(
     }
 }
 
+fn bounded_depth(value: &Value, depth: usize) -> bool {
+    depth <= 32
+        && match value {
+            Value::Array(items) => items.iter().all(|item| bounded_depth(item, depth + 1)),
+            Value::Object(items) => items.values().all(|item| bounded_depth(item, depth + 1)),
+            _ => true,
+        }
+}
+
 fn bounded_json(value: &Value, key: &str) -> AppResult<()> {
-    if value.to_string().len() > MAX_JSON {
+    if value.to_string().len() > MAX_JSON || !bounded_depth(value, 0) {
         return Err(AppError::Invalid(format!("{key} is too large.")));
     }
     Ok(())
@@ -148,7 +157,16 @@ pub(super) async fn record(
         .as_object()
         .map(|_| args["environment"].clone())
         .ok_or_else(|| AppError::Invalid("Provide the execution environment.".into()))?;
-    bounded_json(&environment, "environment")?;
+    if is_verdict && mode == Some(VerdictMode::Report) {
+        if !args["verdictPayload"].is_null() {
+            environment["verdictPayload"] = args["verdictPayload"].clone();
+        }
+        if environment.to_string().len() > 1024 * 1024 || !bounded_depth(&environment, 0) {
+            return Err(AppError::Invalid("Verdict report is too large.".into()));
+        }
+    } else {
+        bounded_json(&environment, "environment")?;
+    }
     let exit = match &args["exitCode"] {
         Value::Null => None,
         value => Some(
@@ -389,8 +407,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verdict_mode_defaults_to_report_and_parses_project_values() {
-        assert_eq!(VerdictMode::default(), VerdictMode::Report);
+    fn verdict_mode_defaults_to_off_and_parses_project_values() {
+        assert_eq!(VerdictMode::default(), VerdictMode::Off);
         for (value, expected) in [
             ("off", VerdictMode::Off),
             ("report", VerdictMode::Report),

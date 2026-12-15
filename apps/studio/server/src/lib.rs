@@ -6,16 +6,19 @@ pub use studio_identity::{
 };
 pub mod agent_kit;
 pub mod alerts;
+pub mod cards;
 pub mod chat;
+pub mod cli;
 #[cfg(test)]
 mod column_encryption_tests;
-pub mod cli;
 pub mod db_lock;
 pub mod db_watch;
 pub mod delivery_settings;
 pub mod dependency_preparations;
 pub mod evidence_support;
+pub(crate) mod failure_records;
 pub mod github;
+pub(crate) mod http_etag;
 pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
@@ -45,6 +48,7 @@ pub mod telemetry_investigation;
 pub(crate) mod tenant_activity;
 pub mod variables;
 pub mod vocabulary;
+pub mod web_research;
 pub mod webhooks;
 pub mod workspace;
 
@@ -466,6 +470,7 @@ pub fn router(state: AppState) -> Router {
         .merge(dependency_preparations::router())
         .merge(variables::router())
         .merge(delivery_settings::router())
+        .merge(web_research::router())
         .merge(managed_releases::router())
         .merge(telemetry::router())
         .merge(alerts::router())
@@ -483,6 +488,10 @@ pub fn router(state: AppState) -> Router {
         .merge(workspace::router())
         .merge(web_routes(&state.config.web_dir))
         .layer(compression_layer())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            failure_records::observe_http,
+        ))
         .layer(axum::middleware::from_fn(telemetry_http::observe))
         .layer(axum::middleware::from_fn(http::boundary))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))

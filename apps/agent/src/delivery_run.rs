@@ -45,13 +45,15 @@ const REPOSITORIES: &str = "/sandbox/repos";
 /// turn as hung after 45 minutes without progress (`team_work/stall.rs`). While the
 /// session runs, only its progress counts there, not this call's return.
 const CALL_LIMIT: Duration = Duration::from_secs(40 * 60);
-const SESSION_WAIT_SECS: u64 = 300;
+// Each session wake drains the outbox. A five-minute wait can hide a working
+// screenshot until the session has already finished.
+const SESSION_WAIT_SECS: u64 = 15;
 /// Times the session is asked to fix a failed check or a refused completion.
 const FIX_ROUNDS: u32 = 2;
 /// Times a session whose process stopped is asked to continue.
 const PROCESS_RETRIES: u32 = 1;
 /// Times a session that left no usable report is asked to write it.
-const REPORT_RETRIES: u32 = 1;
+const REPORT_RETRIES: u32 = 2;
 /// Times a session whose raised change conflicts with its base branch is asked to merge
 /// the base, resolve the conflicts, re-validate and push before completing anyway.
 const MERGE_RETRIES: u32 = 2;
@@ -135,6 +137,12 @@ pub(crate) struct Repository {
     /// The directory of its checkout in this thread, once it is checked out.
     #[serde(default)]
     pub directory: Option<String>,
+    /// The repository's source provider (`"our_git"` or `"github"`). Absent from older Studios.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// The repository's configured base branch. Absent from older Studios.
+    #[serde(default)]
+    pub base_branch: Option<String>,
 }
 
 /// What a repository's `push` means, for each place the model reads it: the
@@ -181,6 +189,14 @@ struct Delivered {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+struct RawCheck {
+    #[serde(default, alias = "path", alias = "cwd", alias = "dir")]
+    directory: Option<PathBuf>,
+    #[serde(alias = "command", alias = "cmd")]
+    argv: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 struct Check {
     directory: PathBuf,
     argv: Vec<String>,
@@ -219,64 +235,134 @@ fn short_id(id: &str) -> Option<&str> {
     valid.then_some(short)
 }
 
-/// What the session wrote in `/sandbox/.coding/report.json`.
+/// Actionable hint appended to report parse/check validation errors so a coding session can
+/// repair `report.json` on the next turn without guessing field names.
+const REPORT_SCHEMA_HINT: &str = " Each check needs `checks[].directory` (absolute checkout path) \
+and `checks[].argv` (non-empty string array). Minimal valid report.json: \
+{\"status\":\"delivered\",\"title\":\"<one line>\",\"summary\":\"<2-4 lines>\",\
+\"repositories\":[{\"path\":\"/sandbox/repos/<repo>\",\"branch\":\"<branch>\",\"commit\":\"<full sha>\"}],\
+\"checks\":[{\"directory\":\"/sandbox/repos/<repo>\",\"argv\":[\"<cmd>\",\"<arg>\"]}]}";
+
+/// Raw JSON shape deserialized from `/sandbox/.coding/report.json` before normalizing `RawCheck`
+/// entries into [`Check`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Report {
+struct RawReport {
     status: Standing,
-    /// One line for the thread's status card. Optional: without it Studio shows the summary.
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
     summary: String,
     #[serde(default)]
     blocked: Option<String>,
-    /// A blocked question's answers, background and links, in Chief's question shape. The
-    /// delivery agent asks them as written.
     #[serde(default)]
     options: Vec<String>,
     #[serde(default)]
     context: Option<String>,
     #[serde(default)]
     links: Vec<Link>,
-    /// What the session did not check, why, and how to finish it: one sentence each.
     #[serde(default)]
     not_checked: Vec<String>,
-    /// Set by a blocked session when what it misses is a pinned Git dependency.
     #[serde(default)]
     dependency: Option<Dependency>,
-    /// Set by a blocked session that needs a repository of the project it has no checkout
-    /// of: its address or `owner/name`. A clone made by hand has no Git login.
     #[serde(default)]
     checkout: Option<String>,
     #[serde(default)]
     repositories: Vec<Delivered>,
     #[serde(default)]
+    checks: Vec<RawCheck>,
+    #[serde(default)]
+    screenshots: Value,
+    #[serde(default)]
+    media: Value,
+    #[serde(default)]
+    preview: Value,
+    #[serde(default)]
+    lessons_applied: Vec<String>,
+}
+
+/// What the session wrote in `/sandbox/.coding/report.json`.
+#[derive(Debug, Clone)]
+pub(crate) struct Report {
+    status: Standing,
+    /// One line for the thread's status card. Optional: without it Studio shows the summary.
+    title: Option<String>,
+    summary: String,
+    blocked: Option<String>,
+    /// A blocked question's answers, background and links, in Chief's question shape. The
+    /// delivery agent asks them as written.
+    options: Vec<String>,
+    context: Option<String>,
+    links: Vec<Link>,
+    /// What the session did not check, why, and how to finish it: one sentence each.
+    not_checked: Vec<String>,
+    /// Set by a blocked session when what it misses is a pinned Git dependency.
+    dependency: Option<Dependency>,
+    /// Set by a blocked session that needs a repository of the project it has no checkout
+    /// of: its address or `owner/name`. A clone made by hand has no Git login.
+    checkout: Option<String>,
+    repositories: Vec<Delivered>,
     checks: Vec<Check>,
     /// Attached to the thread before completion, in this order. Kept as the session wrote it,
     /// so no screenshot problem rejects the report: `attach` names each one instead.
-    #[serde(default)]
     screenshots: Value,
     /// Larger images and short videos, sent to the thread in parts after the screenshots
     /// (`media::attach`). Kept as written, like `screenshots`.
-    #[serde(default)]
     media: Value,
     /// The app to open as the thread's preview, when the project asks for one. Kept as the
     /// session wrote it, so no preview problem rejects the report: [`preview`] names it.
-    #[serde(default)]
     preview: Value,
     /// The file ids of the lessons to know that this work applied. The raised change names
     /// them on a "Lessons applied" line, which Studio counts as each lesson cited
     /// (`knowledge_files::lesson_uses`).
-    #[serde(default)]
     lessons_applied: Vec<String>,
 }
 
 impl Report {
     /// The report in `text`, or what is wrong with it in words the session can act on.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
-        let report: Self = serde_json::from_str(text)
-            .map_err(|error| format!("The report is not the JSON the guide describes: {error}."))?;
+        let raw: RawReport = serde_json::from_str(text).map_err(|error| {
+            format!("The report is not the JSON the guide describes: {error}.{REPORT_SCHEMA_HINT}")
+        })?;
+        let single_repo_dir = (raw.status == Standing::Delivered && raw.repositories.len() == 1)
+            .then(|| PathBuf::from(raw.repositories[0].path.trim()))
+            .filter(|path| path.is_absolute());
+        let checks: Vec<Check> = raw
+            .checks
+            .into_iter()
+            .map(|check| {
+                let directory = check
+                    .directory
+                    .filter(|dir| {
+                        dir.to_str()
+                            .map_or(!dir.as_os_str().is_empty(), |s| !s.trim().is_empty())
+                    })
+                    .or_else(|| single_repo_dir.clone())
+                    .unwrap_or_default();
+                Check {
+                    directory,
+                    argv: check.argv,
+                }
+            })
+            .collect();
+        let report = Self {
+            status: raw.status,
+            title: raw.title,
+            summary: raw.summary,
+            blocked: raw.blocked,
+            options: raw.options,
+            context: raw.context,
+            links: raw.links,
+            not_checked: raw.not_checked,
+            dependency: raw.dependency,
+            checkout: raw.checkout,
+            repositories: raw.repositories,
+            checks,
+            screenshots: raw.screenshots,
+            media: raw.media,
+            preview: raw.preview,
+            lessons_applied: raw.lessons_applied,
+        };
         if report.status == Standing::Blocked {
             return Ok(report);
         }
@@ -308,14 +394,20 @@ impl Report {
                 .iter()
                 .any(|check| check.argv.is_empty() || !check.directory.is_absolute())
         {
-            return Err(
+            return Err(format!(
                 "The report names no check System can run: each needs an absolute directory \
-                 and the command as a list of arguments."
-                    .into(),
-            );
+                 and the command as a list of arguments.{REPORT_SCHEMA_HINT}"
+            ));
         }
         Ok(report)
     }
+}
+
+/// One intermediate capture, scoped to its checkout when a round raises several changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct WorkingImage {
+    id: String,
+    repository: Option<PathBuf>,
 }
 
 /// How far the current round got. Counters start again with a new `operationId`; the
@@ -355,6 +447,9 @@ pub(crate) struct Progress {
     /// When the session's last comment went to the thread (Unix seconds). Kept across rounds:
     /// comments keep their distance whatever round sends them (`outbox::COMMENT_GAP`).
     last_comment: Option<i64>,
+    /// One explicitly chosen milestone and one ready working image per round, across wakes.
+    shared_milestone: bool,
+    working_image: Option<WorkingImage>,
     /// Outbox items returned since the session's last turn, for its next turn to rewrite.
     returned: Vec<String>,
     /// The screenshots this turn sent to the thread, by media id: the raised change's evidence.
@@ -405,13 +500,9 @@ pub(crate) trait Effects: Send + Sync {
     async fn has_commit(&self, checkout: &Path, commit: &str) -> bool;
     /// The local application, when the thread works on one and has no repository.
     fn application(&self) -> Option<PathBuf>;
-    /// The coding harnesses the member has a subscription connected for, in the order a
+    /// Connected subscriptions and the available built-in session, in the order a
     /// new session prefers them.
     fn connected(&self) -> Vec<Harness>;
-    /// Whether the built-in coding session can run on the thread's Delivery model. On the
-    /// hosted routes it runs on the hosted model only, and Studio refuses that session's
-    /// reservations for any other; on the Delivery route it runs on whichever is chosen.
-    async fn hosted_model_selected(&self) -> bool;
     async fn session(&self, input: Session) -> anyhow::Result<Value>;
     fn report(&self) -> Result<Report, String>;
     /// Removes the report, so the next turn's result is never an earlier turn's.
@@ -460,6 +551,19 @@ pub(crate) trait Effects: Send + Sync {
     async fn submit(&self, arguments: Value) -> anyhow::Result<Value> {
         let _ = arguments;
         anyhow::bail!("this sandbox raises no change")
+    }
+    /// Fallback when Studio cannot open a GitHub pull request itself (`openUnsupported` or an
+    /// older Studio returning 400): runs `gh pr create` post-check/post-evidence and returns the
+    /// pull request URL.
+    async fn open_github_pr(
+        &self,
+        checkout: &Path,
+        base_branch: &str,
+        title: &str,
+        body: &str,
+    ) -> anyhow::Result<String> {
+        let _ = (checkout, base_branch, title, body);
+        anyhow::bail!("this sandbox cannot run gh pr create")
     }
     /// Now, in Unix seconds.
     fn now(&self) -> i64 {
@@ -538,64 +642,17 @@ fn also(harness: Harness) -> String {
 /// [`Effects::connected`] in any case; turn this on again once a thread runs Cursor end to end.
 const CURSOR_ON: bool = false;
 
-/// The harness of a new session: the one the request names, or the first the member has
+/// The harness of a new session: the connected one the request names, or the first the member has
 /// connected, the built-in coding session last (`connected` lists it last when Studio offers
 /// it). `Err` is the result when none of those can start.
-///
-/// Local stack, 12 November 2026: a request that named Codex reached the thread without
-/// that sentence, the session started with Claude, and the member had only Codex
-/// connected. It failed twice before the thread said so.
 fn harness(connected: &[Harness], asked: Option<Harness>) -> Result<Harness, Value> {
-    if asked == Some(Harness::Cursor) && !CURSOR_ON {
-        return Err(failed(
-            match connected.first() {
-                Some(other) => format!(
-                    "Cursor coding sessions are turned off for now. {} can start: call delivery_run again without harness.",
-                    sentence_start(*other)
-                ),
-                None => "Cursor coding sessions are turned off for now, and no other coding session can start.".into(),
-            },
-            "Tell the member that Cursor is turned off for now. When another session can start, use it; otherwise ask the member with team_question and waitForAnswer true to connect Claude or Codex in Studio Settings, then end the turn. Never simulate the work.",
-        ));
-    }
-    const NEXT: &str = "Ask the member with team_question and waitForAnswer true to connect it in Studio Settings, then end the turn. The thread resumes when they do. Never simulate the work.";
-    const NEXT_ANY: &str = "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Studio Settings, or an organization admin to turn on the hosted model for coding, then end the turn. The thread resumes when one is ready. Never simulate the work.";
-    match asked {
-        Some(asked) if connected.contains(&asked) => Ok(asked),
-        Some(Harness::Native) => Err(failed(
-            match connected.first() {
-                // Not offered means Studio turned the hosted model off for coding, or Settings
-                // chose another Delivery model: never because of a connected subscription.
-                Some(other) => format!(
-                    "The built-in coding session is not available in this thread. {} can start: call delivery_run again without harness.",
-                    sentence_start(*other)
-                ),
-                None => "The built-in coding session is not available in this thread, and the member has no coding subscription connected.".into(),
-            },
-            NEXT_ANY,
-        )),
-        Some(asked) => Err(failed(
-            match connected.first() {
-                Some(Harness::Native) => format!(
-                    "The member has no {} subscription connected. The built-in coding session is available.",
-                    named(asked)
-                ),
-                Some(other) => format!(
-                    "The member has no {} subscription connected. They have {} connected.",
-                    named(asked),
-                    named(*other)
-                ),
-                None => format!("The member has no {} subscription connected.", named(asked)),
-            },
-            NEXT,
-        )),
-        None => connected.first().copied().ok_or_else(|| {
-            failed(
-                "The member has no coding subscription connected and the built-in coding session is not available, so no coding session can start.",
-                NEXT_ANY,
-            )
-        }),
-    }
+    asked
+        .filter(|asked| connected.contains(asked))
+        .or_else(|| connected.first().copied())
+        .ok_or_else(|| failed(
+            "The member has no coding subscription connected and the built-in coding session is not available, so no coding session can start.",
+            "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Studio Settings, or ask the installation operator to enable built-in coding, then end the turn. The thread resumes when one is ready. Never simulate the work.",
+        ))
 }
 
 /// A coding agent a status field names. Only the three subscriptions can be chosen, and a
@@ -629,21 +686,18 @@ async fn settled<E: Effects>(
     expected: bool,
 ) -> Result<Harness, Value> {
     let deadline = tokio::time::Instant::now() + SUBSCRIPTION_SETTLE;
-    let mut native = None;
     loop {
         let mut connected = effects.connected();
-        if connected.contains(&Harness::Native) {
-            if native.is_none() {
-                native = Some(effects.hosted_model_selected().await);
-            }
-            if native == Some(false) {
-                connected.retain(|harness| *harness != Harness::Native);
-            }
-        }
         prefer(&mut connected, preferred);
         let subscribed = connected.iter().any(|harness| *harness != Harness::Native);
         let chosen = harness(&connected, asked);
-        let waiting = chosen.is_err() || (expected && asked.is_none() && !subscribed);
+        let waiting_for_subscription = expected
+            && match asked.or(preferred) {
+                Some(Harness::Native) => false,
+                Some(wanted) => !connected.contains(&wanted),
+                None => !subscribed,
+            };
+        let waiting = chosen.is_err() || waiting_for_subscription;
         if !waiting || tokio::time::Instant::now() >= deadline {
             return chosen;
         }
@@ -766,6 +820,22 @@ fn task(
     unpushable: Option<&str>,
     message: Option<&str>,
 ) -> String {
+    task_with_media_root(
+        status,
+        places,
+        unpushable,
+        message,
+        Path::new(crate::sandbox_media::ROOT),
+    )
+}
+
+fn task_with_media_root(
+    status: &Value,
+    places: &[PathBuf],
+    unpushable: Option<&str>,
+    message: Option<&str>,
+    media_root: &Path,
+) -> String {
     let binding = &status["scopeBinding"];
     let thread = status["threadId"].as_str().unwrap_or("unknown");
     let places = places
@@ -777,6 +847,8 @@ fn task(
     let asked = message.map_or_else(String::new, |message| {
         format!("\n\nWhat was asked of this thread, as written:\n{message}")
     });
+    let media = crate::sandbox_media::initial_note(media_root, status["threadId"].as_str())
+        .map_or_else(String::new, |note| format!("\n\n{note}"));
     let preview = if previews_asked(status) {
         "\n\nThis project asks for a preview link: when the change has a web app, add \
          `preview` to the report as the guide says."
@@ -790,7 +862,7 @@ fn task(
          Scope (knowledge revision {revision}):\n{scope}\n\
          Decisions the scope requires:\n{decisions}\n\
          Methods to follow:\n{methods}\n{lessons}\n\
-         The code:\n{places}{unpushable}{asked}{preview}",
+         The code:\n{places}{unpushable}{asked}{media}{preview}",
         root = crate::coding::sandbox_dirs().0.display(),
         revision = binding["revision"].as_str().unwrap_or("unknown"),
         scope = pins(&binding["scope"]),
@@ -1149,7 +1221,7 @@ async fn drain<E: Effects>(
     progress: &mut Progress,
     ending: bool,
 ) -> anyhow::Result<()> {
-    let pass = outbox::send(effects, progress, ending).await;
+    let pass = outbox::send(effects, progress, ending).await?;
     progress.returned.extend(pass.returned);
     effects.save(progress)
 }
@@ -1919,28 +1991,51 @@ struct HeldConflict {
 struct RaiseOutcome {
     changes: Result<Vec<Value>, String>,
     conflicts: Vec<HeldConflict>,
-    /// Studio's evidence check of each raised change that has fewer items than its files
-    /// need (`evidenceCheck`; absent from an older Studio, which never asks).
+    /// Studio's evidence check of each raised (or deferred) change that has fewer items than its
+    /// files need (`evidenceCheck`; absent from an older Studio, which never asks).
     short_of_evidence: Vec<Value>,
+    /// Pull request URLs opened or adopted during `raise`, paired with their index in
+    /// `report.repositories`, so `after()` merges them into the report before composing the
+    /// completion summary and status card.
+    pull_requests: Vec<(usize, String)>,
 }
 
-/// Raises each Our Git repository the session pushed as the thread's change, with the
-/// report's title, the description and the turn's screenshots as evidence. A GitHub repository
-/// has its pull request already. `Err` says why a change was not raised; the delivery is
-/// complete either way, and a member can still send it for review.
+fn is_bad_request(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<crate::client::CapabilityError>()
+        .is_some_and(|refused| refused.status == reqwest::StatusCode::BAD_REQUEST)
+}
+
+fn fallback_pr_title(report: &Report) -> String {
+    card_title(report).unwrap_or_else(|| {
+        let first = report.summary.lines().next().unwrap_or_default().trim();
+        if first.is_empty() {
+            "Delivery change".to_owned()
+        } else {
+            first.chars().take(TITLE_CHARS).collect()
+        }
+    })
+}
+
+/// Raises each repository the session pushed under `/sandbox/repos` (Our Git or GitHub) as the
+/// thread's change, with the report's title, the description and the turn's screenshots as
+/// evidence. For GitHub repositories, Studio defers opening a pull request when evidence is short
+/// and `defer_evidence` is true, or opens/adopts the pull request and returns its URL.
 async fn raise<E: Effects>(
     effects: &E,
     report: &Report,
     offered: Result<Vec<Repository>, String>,
     description: &str,
-    evidence: &[String],
+    progress: &Progress,
+    defer_evidence: bool,
 ) -> RaiseOutcome {
-    let ours = ours(report);
-    if ours.is_empty() {
+    let candidates = raisable(report);
+    if candidates.is_empty() {
         return RaiseOutcome {
             changes: Ok(Vec::new()),
             conflicts: Vec::new(),
             short_of_evidence: Vec::new(),
+            pull_requests: Vec::new(),
         };
     }
     let offered = match offered {
@@ -1950,6 +2045,7 @@ async fn raise<E: Effects>(
                 changes: Err(error),
                 conflicts: Vec::new(),
                 short_of_evidence: Vec::new(),
+                pull_requests: Vec::new(),
             };
         }
     };
@@ -1957,7 +2053,9 @@ async fn raise<E: Effects>(
     let mut problems = Vec::new();
     let mut conflicts = Vec::new();
     let mut short_of_evidence = Vec::new();
-    for delivered in ours {
+    let mut pull_requests = Vec::new();
+    let single = candidates.len() == 1;
+    for (repo_index, delivered) in candidates {
         let directory = delivered
             .path
             .trim_end_matches('/')
@@ -1974,14 +2072,92 @@ async fn raise<E: Effects>(
             ));
             continue;
         };
+        let is_github = repository.provider.as_deref() == Some("github");
         let mut arguments = json!({"headSha": delivered.commit.trim(),
             "repositoryId": repository.repository_id, "description": description,
-            "mediaIds": evidence});
+            "mediaIds": progress.evidence});
+        if let Some(image) = &progress.working_image
+            && image
+                .repository
+                .as_deref()
+                .map_or(single, |path| path == Path::new(&delivered.path))
+            && let Some(items) = arguments["mediaIds"].as_array_mut()
+        {
+            // Reserve a place inside Studio's 16-item limit, after the walkthrough.
+            items.insert(items.len().min(SCREENSHOTS), json!(image.id));
+        }
         if let Some(title) = card_title(report) {
             arguments["title"] = json!(title);
         }
-        match effects.submit(arguments).await {
+        if is_github {
+            arguments["branch"] = json!(delivered.branch.trim());
+            arguments["deferIfShortOfEvidence"] = json!(defer_evidence);
+            if let Some(base) = repository
+                .base_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                arguments["baseBranch"] = json!(base);
+            }
+            if let Some(pr) = delivered
+                .pull_request
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                arguments["pullRequest"] = json!(pr);
+            }
+        }
+        match effects.submit(arguments.clone()).await {
             Ok(change) => {
+                if change["state"].as_str() == Some("deferred") {
+                    short_of_evidence.push(change["evidenceCheck"].clone());
+                    continue;
+                }
+                if is_github && change["state"].as_str() == Some("openUnsupported") {
+                    if defer_evidence && short_of(&change["evidenceCheck"]) {
+                        short_of_evidence.push(change["evidenceCheck"].clone());
+                        continue;
+                    }
+                    let base = repository
+                        .base_branch
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("main");
+                    let pr_title = fallback_pr_title(report);
+                    match effects
+                        .open_github_pr(Path::new(&delivered.path), base, &pr_title, description)
+                        .await
+                    {
+                        Ok(pr_url) => {
+                            pull_requests.push((repo_index, pr_url.clone()));
+                            let mut adopt_args = arguments;
+                            adopt_args["pullRequest"] = json!(pr_url);
+                            adopt_args["deferIfShortOfEvidence"] = json!(false);
+                            match effects.submit(adopt_args).await {
+                                Ok(adopted) => {
+                                    raised.push(json!({
+                                        "repository": repository.full_name,
+                                        "changeId": adopted["changeId"],
+                                        "state": adopted["state"],
+                                    }));
+                                }
+                                Err(error) => problems.push(format!(
+                                    "{} was not raised: {}",
+                                    repository.full_name,
+                                    refused_because(&error, "changes")
+                                )),
+                            }
+                        }
+                        Err(error) => problems.push(format!(
+                            "{} pull request was not opened: {error:#}",
+                            repository.full_name
+                        )),
+                    }
+                    continue;
+                }
                 if change["state"].as_str() == Some("held")
                     && change["merge"]["clean"].as_bool() == Some(false)
                 {
@@ -2007,8 +2183,44 @@ async fn raise<E: Effects>(
                 if short_of(&change["evidenceCheck"]) {
                     short_of_evidence.push(change["evidenceCheck"].clone());
                 }
+                if let Some(url) = change["prUrl"]
+                    .as_str()
+                    .or_else(|| change["pullRequest"].as_str())
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                {
+                    pull_requests.push((repo_index, url.to_owned()));
+                }
                 raised.push(json!({"repository": repository.full_name,
                     "changeId": change["changeId"], "state": change["state"]}));
+            }
+            Err(error) if is_github && is_bad_request(&error) => {
+                // An older Studio rejects GitHub fields on `team.source.submit` with 400:
+                // fall back to `gh pr create` post-check/post-evidence when no PR URL is set yet.
+                if delivered
+                    .pull_request
+                    .as_deref()
+                    .map(str::trim)
+                    .is_none_or(str::is_empty)
+                {
+                    let base = repository
+                        .base_branch
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("main");
+                    let pr_title = fallback_pr_title(report);
+                    match effects
+                        .open_github_pr(Path::new(&delivered.path), base, &pr_title, description)
+                        .await
+                    {
+                        Ok(pr_url) => pull_requests.push((repo_index, pr_url)),
+                        Err(gh_error) => problems.push(format!(
+                            "{} pull request was not opened: {gh_error:#}",
+                            repository.full_name
+                        )),
+                    }
+                }
             }
             Err(error) => problems.push(format!(
                 "{} was not raised: {}",
@@ -2025,6 +2237,7 @@ async fn raise<E: Effects>(
         changes,
         conflicts,
         short_of_evidence,
+        pull_requests,
     }
 }
 
@@ -2038,10 +2251,11 @@ fn short_of(check: &Value) -> bool {
     }
 }
 
-/// The turn that asks the session for the evidence its raised changes lack.
+/// The turn that asks the session for the evidence its changes lack.
 fn evidence_turn_prompt(checks: &[Value]) -> String {
-    let mut lines =
-        vec!["Your change is raised, but it lacks the evidence its files need:".to_owned()];
+    let mut lines = vec![
+        "Your change lacks the evidence its files need before it can be completed:".to_owned(),
+    ];
     for check in checks {
         let what = check["missing"]
             .as_str()
@@ -2059,8 +2273,10 @@ fn evidence_turn_prompt(checks: &[Value]) -> String {
          capture what the change does on it: for a screen, a screenshot before the change (from \
          the base commit) and one after, saved as PNGs in /sandbox/.coding/{SCREENSHOT_DIR} and \
          listed in the report's `screenshots` with `side` before and after; for code that \
-         crosses a runtime boundary, run the changed path and save what it did (a log, a \
-         response, a terminal shot) as an image in `screenshots`. \"No live stack\" is not a \
+         crosses a runtime boundary, run the changed path and send what it did: a log or a \
+         response as a text page in `media` (one .html file that shows it as printed, as \
+         your guide says), or a screenshot in `screenshots` when it shows on a screen. \
+         \"No live stack\" is not a \
          reason when this sandbox can start one: only if starting it fails, put the command you \
          ran and its error in `notChecked`. Then write /sandbox/.coding/{REPORT_FILE} again and \
          end your turn."
@@ -2116,21 +2332,21 @@ fn conflict_turn_prompt(conflicts: &[HeldConflict]) -> String {
     lines.join("\n")
 }
 
-/// The repositories of System's own Git the session pushed: the ones the delivery raises.
-fn ours(report: &Report) -> Vec<&Delivered> {
+/// Every repository checkout under `/sandbox/repos` the session pushed (Our Git or GitHub):
+/// the ones the delivery raises via `team.source.submit`.
+fn raisable(report: &Report) -> Vec<(usize, &Delivered)> {
     report
         .repositories
         .iter()
-        .filter(|delivered| {
-            delivered.pull_request.is_none() && Path::new(&delivered.path).starts_with(REPOSITORIES)
-        })
+        .enumerate()
+        .filter(|(_, delivered)| Path::new(&delivered.path).starts_with(REPOSITORIES))
         .collect()
 }
 
 /// The project's repositories the raised change needs, listed while the work still runs:
 /// Studio lists them only to running work.
 async fn offered<E: Effects>(effects: &E, report: &Report) -> Result<Vec<Repository>, String> {
-    if ours(report).is_empty() {
+    if raisable(report).is_empty() {
         return Ok(Vec::new());
     }
     effects
@@ -2171,7 +2387,7 @@ async fn after<E: Effects>(
     // What the session wrote at the end of its turn goes out first, a proposal it is blocked
     // on included.
     drain(effects, progress, false).await?;
-    let report = match effects.report() {
+    let mut report = match effects.report() {
         Ok(report) => report,
         Err(problem) if progress.report_retries < REPORT_RETRIES => {
             progress.report_retries += 1;
@@ -2200,6 +2416,33 @@ async fn after<E: Effects>(
         Err(step) => return Ok(step),
     };
     let status = effects.status().await?;
+    if status["verdictMode"] == "report" {
+        // Report-only verdicts never participate in completion's required runs.
+        let mut directories = std::collections::BTreeSet::new();
+        for check in &report.checks {
+            if !directories.insert(check.directory.clone()) {
+                continue;
+            }
+            let verdict = Run {
+                operation_id: format!(
+                    "{}:verdict:{}:{}",
+                    input.operation_id,
+                    progress.turns,
+                    directories.len()
+                ),
+                command: vec![
+                    "/sandbox/.system-agent/bin/oss-verdict".into(),
+                    "run".into(),
+                    "--all".into(),
+                ],
+                directory: Some(check.directory.clone()),
+                frozen_contract_path: None,
+            };
+            if let Err(error) = effects.validate(verdict).await {
+                tracing::warn!(%error, "report-only verdict could not be recorded");
+            }
+        }
+    }
     if status["verdictMode"] == "enforce" {
         let scope = status["scopeBinding"]["scope"]["path"].as_str();
         let scope_text = scope.and_then(|path| {
@@ -2295,7 +2538,8 @@ async fn after<E: Effects>(
         _ => {
             let mut evidence = Vec::new();
             let mut unattached = attach(effects, input, progress, &report, &mut evidence).await;
-            unattached.extend(media::attach(effects, input, progress, &report).await);
+            unattached
+                .extend(media::attach(effects, input, progress, &report, &mut evidence).await);
             progress.evidence = evidence;
             unattached
         }
@@ -2305,7 +2549,6 @@ async fn after<E: Effects>(
     drain(effects, progress, true).await?;
     progress.unattached = Some((progress.turns, unattached.clone()));
     effects.save(progress)?;
-    let summary = summary(&report, &unattached);
     // Never holds up completion: a preview that does not open is named, not repaired.
     let preview = match previews_asked(&status) {
         true => Some(preview(effects, input, progress, &report).await),
@@ -2335,18 +2578,25 @@ async fn after<E: Effects>(
             " Some checks could not run here and are handed on: tell them which, from notChecked.",
         );
     }
-    let mut arguments = json!({"operationId": format!("{}:complete", input.operation_id),
-        "summary": summary, "validationRuns": runs,
-        "title": card_title(&report), "details": description,
-        "repositories": card_repositories(&report)});
-    if let Some(reason) = &more_coming {
-        arguments["moreComing"] = json!(reason);
-    }
     // The change is raised just before completion: Studio takes a thread's change only from
     // running work (`source::bindings::require_live_generation`). Local stack, 27 November
     // 2026: raised after completion, it was refused and the change stayed unraised.
     let offered = offered(effects, &report).await;
-    let raised = raise(effects, &report, offered, &description, &progress.evidence).await;
+    let defer_evidence = progress.evidence_retries < EVIDENCE_RETRIES;
+    let raised = raise(
+        effects,
+        &report,
+        offered,
+        &description,
+        progress,
+        defer_evidence,
+    )
+    .await;
+    for (index, url) in &raised.pull_requests {
+        if let Some(delivered) = report.repositories.get_mut(*index) {
+            delivered.pull_request = Some(url.clone());
+        }
+    }
     if !raised.conflicts.is_empty() && progress.merge_retries < MERGE_RETRIES {
         progress.merge_retries += 1;
         effects.save(progress)?;
@@ -2360,6 +2610,16 @@ async fn after<E: Effects>(
             .say("The change has no screenshots yet. Capturing them on the running app before finishing.")
             .await;
         return Ok(Step::Turn(evidence_turn_prompt(&raised.short_of_evidence)));
+    }
+    // Build summary and status-card repositories AFTER raise() merges any newly opened PR URL
+    // so summary, status["pullRequest"], and post-completion screenshot publishing all see it.
+    let summary = summary(&report, &unattached);
+    let mut arguments = json!({"operationId": format!("{}:complete", input.operation_id),
+        "summary": summary, "validationRuns": runs,
+        "title": card_title(&report), "details": description,
+        "repositories": card_repositories(&report)});
+    if let Some(reason) = &more_coming {
+        arguments["moreComing"] = json!(reason);
     }
     let raised = raised.changes;
     let completion = effects.complete(arguments).await;
@@ -2490,35 +2750,50 @@ pub(crate) async fn run<E: Effects>(
             .ok()
             .and_then(|session| serde_json::from_value(session["harness"].clone()).ok());
     }
-    // A round that names another harness than the thread's session runs on replaces the
-    // session. Foundry, 12 November 2026: rounds that named Claude and Cursor were given
-    // to the thread's Codex session, which could not connect, and failed as Codex had.
-    // A thread's Cursor session is replaced as well while Cursor is off ([`CURSOR_ON`]).
-    let replaces = progress.turns == 0
-        && progress.attempt_id.is_some()
-        && (matches!((input.harness, progress.harness), (Some(asked), Some(current)) if asked != current)
-            || (!CURSOR_ON && progress.harness == Some(Harness::Cursor)));
-    // The thread's own choice (status `codingAgent`) is as explicit as a named harness:
-    // nothing replaces it without asking the member. Foundry, 23 November 2026: requests
-    // that named Cursor or Codex started on Claude because Chief could not name one.
+    // Keep the requested choice while a newly connected subscription reaches the
+    // sandbox. Only a choice that actually becomes available replaces a working session.
     let explicit = input
         .harness
         .or_else(|| coding_agent(&status, "codingAgent"));
     let preferred = coding_agent(&status, "preferredCodingAgent");
-    let input = &Input {
-        harness: explicit,
-        ..input.clone()
+    let expected = subscription_expected(&status);
+    let requested = if progress.turns == 0
+        && progress.attempt_id.is_some()
+        && input.harness.is_some()
+        && input.harness != progress.harness
+    {
+        if expected {
+            settled(effects, input.harness, preferred, true)
+                .await
+                .ok()
+                .filter(|chosen| Some(*chosen) == input.harness)
+        } else {
+            input
+                .harness
+                .filter(|asked| effects.connected().contains(asked))
+        }
+    } else {
+        None
     };
+    let replaces = progress.turns == 0
+        && progress.attempt_id.is_some()
+        && (matches!((requested, progress.harness), (Some(asked), Some(current)) if asked != current)
+            || (!CURSOR_ON && progress.harness == Some(Harness::Cursor)));
     let mut harness = match progress
         .harness
         .filter(|_| progress.attempt_id.is_some() && !replaces)
+        .or(requested)
     {
-        // The thread's session keeps its harness.
+        // Keep the existing session, or use the replacement that just settled.
         Some(current) => current,
-        None => match settled(effects, explicit, preferred, subscription_expected(&status)).await {
+        None => match settled(effects, explicit, preferred, expected).await {
             Ok(harness) => harness,
             Err(unconnected) => return Ok(unconnected),
         },
+    };
+    let input = &Input {
+        harness: explicit.filter(|asked| *asked == harness),
+        ..input.clone()
     };
     if replaces {
         retire(effects, input, &mut progress).await;
@@ -2652,14 +2927,6 @@ fn hosted_route(read: impl Fn(&str) -> Option<String>) -> bool {
     }
 }
 
-/// Whether Studio's `model.selection` answer leaves the Delivery model on the packaged hosted
-/// model `packaged`: no Settings choice, or that same provider and model chosen.
-// ponytail: another Vertex model chosen in Settings makes the built-in session unavailable
-// on the hosted routes; pass the selected model to the session if that choice ever matters.
-fn hosted_selection(selection: &Value, provider: &str, packaged: &str) -> bool {
-    selection.is_null() || (selection["provider"] == provider && selection["modelId"] == packaged)
-}
-
 /// The sequence in this thread's sandbox.
 struct Sandbox {
     client: StudioClient,
@@ -2740,31 +3007,6 @@ impl Effects for Sandbox {
         .chain([(Harness::Native, hosted_coding())])
         .filter_map(|(harness, connected)| connected.then_some(harness))
         .collect()
-    }
-
-    async fn hosted_model_selected(&self) -> bool {
-        if crate::native_coding::route(|name| std::env::var(name).ok())
-            == crate::native_coding::Route::Delivery
-        {
-            return true;
-        }
-        let packaged = std::env::var("SYSTEM_AGENT_MODEL_ID").unwrap_or_default();
-        let provider = std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").unwrap_or_default();
-        let answer = self
-            .client
-            .execute(
-                "model.selection",
-                json!({"role":"delivery","model":{"provider":provider,"modelId":packaged}}),
-            )
-            .await;
-        match answer {
-            Ok(answer) => hosted_selection(&answer["selection"], &provider, &packaged),
-            // Unknown: offer it; a refused reservation then ends the session with a sentence.
-            Err(error) => {
-                tracing::warn!(error = %format!("{error:#}"), "the Delivery model selection could not be read");
-                true
-            }
-        }
     }
 
     async fn session(&self, input: Session) -> anyhow::Result<Value> {
@@ -2878,6 +3120,49 @@ impl Effects for Sandbox {
 
     async fn submit(&self, arguments: Value) -> anyhow::Result<Value> {
         self.client.execute("team.source.submit", arguments).await
+    }
+
+    async fn open_github_pr(
+        &self,
+        checkout: &Path,
+        base_branch: &str,
+        title: &str,
+        body: &str,
+    ) -> anyhow::Result<String> {
+        let mut command = tokio::process::Command::new("gh");
+        command.current_dir(checkout).args([
+            "pr",
+            "create",
+            "--base",
+            base_branch,
+            "--title",
+            title,
+            "--body",
+            body,
+        ]);
+        if let Ok(Some(token)) = crate::provider_environment::var("GITHUB_USER_TOKEN")
+            && !token.is_empty()
+        {
+            command.env("GH_TOKEN", token);
+        } else if let Ok(token) = std::env::var("GITHUB_USER_TOKEN")
+            && !token.is_empty()
+        {
+            command.env("GH_TOKEN", token);
+        }
+        let output = command.output().await.context("run gh pr create")?;
+        ensure!(
+            output.status.success(),
+            "gh pr create failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let url = stdout
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| line.starts_with("https://"))
+            .context("gh pr create returned no pull request URL")?;
+        Ok(url.to_owned())
     }
 
     fn load(&self) -> Progress {

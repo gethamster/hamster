@@ -303,7 +303,21 @@ pub(crate) async fn end(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    tracing::warn!(%conversation, reason, "harness session generation ended");
+    if reason == SESSION_MISSING {
+        let error_id = Uuid::new_v4().to_string();
+        tracing::warn!(%conversation, reason, %error_id, "harness session generation ended");
+        crate::failure_records::record_for_conversation(
+            pool,
+            conversation,
+            &error_id,
+            SESSION_MISSING,
+            Some("conversation_transcript"),
+            "The agent harness session was not found on the runtime and was closed so a new session can start.",
+        )
+        .await;
+    } else {
+        tracing::warn!(%conversation, reason, "harness session generation ended");
+    }
     Ok(())
 }
 
@@ -408,6 +422,7 @@ pub(crate) async fn sync(
     let copied = store(
         &state.pool,
         conversation.id,
+        conversation.dream_run,
         generation.number,
         start,
         &events,
@@ -452,6 +467,7 @@ fn stream_request(
 async fn store(
     pool: &PgPool,
     conversation: Uuid,
+    dream_run: Option<&str>,
     generation: i64,
     start: i64,
     events: &[Value],
@@ -480,9 +496,16 @@ async fn store(
         crate::team_work::workspace::touch_conversation(&mut *tx, conversation, generation, route)
             .await?;
         super::summary::record(&mut tx, conversation, events).await?;
+        if dream_run == Some("knowledge") && events.iter().any(|e| e["type"] == "step.completed") {
+            crate::knowledge_files::maintenance::record_answers(&mut tx, conversation).await?;
+        }
     }
     tx.commit().await?;
     log_failed_turns(conversation, generation, start, events, &inserted);
+    persist_failed_turns(pool, conversation, start, events, &inserted).await;
+    if copied > 0 && has_answer_signal(start, events, &inserted) {
+        crate::chat::worker::notify_invocation_updated(pool, conversation).await;
+    }
     if copied > 0
         && crate::tenant_activity::workspace_events(pool, conversation, generation, last, copied)
             .await
@@ -491,6 +514,27 @@ async fn store(
         tracing::warn!("Managed tenant workspace activity could not be recorded");
     }
     Ok(copied)
+}
+
+/// Whether any newly inserted transcript event signals that a waiting chat ask may now have an
+/// answer, failure, cancellation, or input request to deliver.
+fn has_answer_signal(start: i64, events: &[Value], inserted: &[i64]) -> bool {
+    inserted.iter().any(|&index| {
+        usize::try_from(index - start)
+            .ok()
+            .and_then(|offset| events.get(offset))
+            .and_then(|event| event["type"].as_str())
+            .is_some_and(|kind| {
+                matches!(
+                    kind,
+                    "turn.completed"
+                        | "turn.failed"
+                        | "turn.cancelled"
+                        | "input.requested"
+                        | "session.waiting"
+                )
+            })
+    })
 }
 
 /// Logs each failed turn this copy stored first, once: concurrent readers copy the same events,
@@ -527,6 +571,46 @@ fn log_failed_turns(
             error_id = failure.error_id.as_deref().unwrap_or_default(),
             "agent turn failed"
         );
+    }
+}
+
+/// Persists one compact, redacted failure record per newly stored `turn.failed` or
+/// `session.failed` event that carries an `error_id`, keyed by that `error_id`. Uses only
+/// Studio's typed [`TurnFailure::sentence`] (never raw upstream `data.message`).
+async fn persist_failed_turns(
+    pool: &PgPool,
+    conversation: Uuid,
+    start: i64,
+    events: &[Value],
+    inserted: &[i64],
+) {
+    for &index in inserted {
+        let Some(event) = usize::try_from(index - start)
+            .ok()
+            .and_then(|offset| events.get(offset))
+        else {
+            continue;
+        };
+        let Some(failure) = studio_core::turn_failure::TurnFailure::from_event(event) else {
+            continue;
+        };
+        let Some(error_id) = failure.error_id.as_deref() else {
+            continue;
+        };
+        let component = if event["type"].as_str() == Some("session.failed") {
+            Some("session")
+        } else {
+            None
+        };
+        crate::failure_records::record_for_conversation(
+            pool,
+            conversation,
+            error_id,
+            &failure.code,
+            component,
+            &failure.sentence(),
+        )
+        .await;
     }
 }
 
@@ -598,6 +682,30 @@ impl Live {
         }))
     }
 
+    /// Text the initial status read already copied before this live cursor opened. Only an
+    /// unfinished message in this generation can contribute, never an earlier turn or tool.
+    pub(crate) async fn unfinished_text(&self) -> AppResult<String> {
+        let parts: Vec<String> = sqlx::query_scalar(
+            "SELECT event->'data'->>'messageDelta' FROM conversation_events
+             WHERE conversation_id=$1 AND generation=$2 AND harness_index<$3
+               AND event->>'type'='message.appended' AND event->'data'->>'messageDelta' IS NOT NULL
+               AND harness_index > (
+                   SELECT harness_index FROM conversation_events
+                   WHERE conversation_id=$1 AND generation=$2 AND harness_index<$3
+                     AND event->>'type' IN ('message.received','message.completed','turn.started',
+                         'input.requested','turn.failed','turn.cancelled','session.waiting')
+                   ORDER BY harness_index DESC LIMIT 1
+               )
+             ORDER BY harness_index LIMIT 2048",
+        )
+        .bind(self.conversation.id)
+        .bind(self.generation)
+        .bind(self.cursor)
+        .fetch_all(&self.state.pool)
+        .await?;
+        Ok(parts.concat())
+    }
+
     /// Waits for the next events, a heartbeat or `deadline`, whichever comes first. Every harness
     /// call is bounded by `deadline`.
     pub(crate) async fn next(&mut self, deadline: tokio::time::Instant) -> AppResult<Read> {
@@ -666,6 +774,7 @@ impl Live {
             store(
                 &self.state.pool,
                 self.conversation.id,
+                self.conversation.dream_run,
                 self.generation,
                 self.cursor,
                 &events,
@@ -930,19 +1039,38 @@ pub async fn backfill(state: &AppState) -> AppResult<Backfill> {
     Ok(report)
 }
 
-/// Copies every active session in a project; a workspace sleeps only after this succeeds.
-pub(crate) async fn sync_project(state: &AppState, project: Uuid) -> AppResult<()> {
-    let conversations: Vec<Uuid> = sqlx::query_scalar("SELECT s.conversation_id FROM conversation_sessions s JOIN agent_conversations c ON c.id=s.conversation_id WHERE c.project_id=$1 AND s.state='active'")
+/// Active Chief conversations placed in a project's team workspace.
+/// Excludes `team_work` delivery conversations and non-`system-agent` conversations,
+/// sharing `workspace::workspace_conversation_predicate!` with `workspace::chief_project` 1:1.
+pub(crate) async fn active_workspace_conversations(
+    pool: &PgPool,
+    project: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    const QUERY: &str = concat!(
+        "SELECT s.conversation_id \
+         FROM conversation_sessions s \
+         JOIN agent_conversations c ON c.id = s.conversation_id \
+         WHERE c.project_id = $1 \
+           AND s.state = 'active' \
+           AND ",
+        crate::team_work::workspace::workspace_conversation_predicate!()
+    );
+    Ok(sqlx::query_scalar(QUERY)
         .bind(project)
-        .fetch_all(&state.pool)
-        .await?;
+        .fetch_all(pool)
+        .await?)
+}
+
+/// Copies every active workspace session in a project; a workspace sleeps only after this succeeds.
+pub(crate) async fn sync_project(state: &AppState, project: Uuid) -> AppResult<()> {
+    let conversations = active_workspace_conversations(&state.pool, project).await?;
     for conversation in conversations {
         sync_conversation(state, conversation).await?;
     }
     Ok(())
 }
 
-/// Copies every active conversation of a project, carrying on past a failure, and
+/// Copies every active workspace conversation of a project, carrying on past a failure, and
 /// returns each conversation that could not be copied with why (at most 200 bytes).
 /// The owner asks for this before it ends a workspace for its image (ADR 0008):
 /// the harness session store does not move with the workspace.
@@ -950,10 +1078,7 @@ pub(crate) async fn sync_project_each(
     state: &AppState,
     project: Uuid,
 ) -> AppResult<Vec<(Uuid, String)>> {
-    let conversations: Vec<Uuid> = sqlx::query_scalar("SELECT s.conversation_id FROM conversation_sessions s JOIN agent_conversations c ON c.id=s.conversation_id WHERE c.project_id=$1 AND s.state='active'")
-        .bind(project)
-        .fetch_all(&state.pool)
-        .await?;
+    let conversations = active_workspace_conversations(&state.pool, project).await?;
     let mut unsynced = Vec::new();
     for conversation in conversations {
         if let Err(error) = sync_conversation(state, conversation).await {
@@ -1048,6 +1173,88 @@ mod tests {
             .map(|e| e["n"].as_i64().unwrap())
             .collect();
         assert_eq!(kept, [3, 2, 2]);
+    }
+
+    #[test]
+    fn has_answer_signal_matches_terminal_and_waiting_types_only() {
+        let events = vec![
+            json!({"type": "turn.delta"}),
+            json!({"type": "turn.completed"}),
+            json!({"type": "turn.failed"}),
+            json!({"type": "turn.cancelled"}),
+            json!({"type": "input.requested"}),
+            json!({"type": "session.waiting"}),
+        ];
+        assert!(!has_answer_signal(10, &events, &[10]));
+        for idx in 11..=15 {
+            assert!(has_answer_signal(10, &events, &[idx]), "index {idx}");
+        }
+        assert!(!has_answer_signal(10, &events, &[]));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_store_wakes_open_chat_ask_on_terminal_event() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("transcripts_wake_chat_ask", |pool| async move {
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            let owner = crate::system_mcp::events::tests::member(&state, "Wake owner").await?;
+            let install_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UAPP','token-ref',1)")
+                .bind(install_id).bind(owner.org_id).execute(&pool).await?;
+            let link_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U1',$3,$4)")
+                .bind(link_id).bind(install_id).bind(owner.actor_id).bind(owner.id).execute(&pool).await?;
+
+            let conv_open = Uuid::new_v4();
+            let conv_answered = Uuid::new_v4();
+            for (conv, op) in [(conv_open, "op-open"), (conv_answered, "op-done")] {
+                sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                    .bind(conv).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+                sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,$5,'system-agent')")
+                    .bind(conv).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).bind(op).execute(&pool).await?;
+                sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id) VALUES($1,1,$2)")
+                    .bind(conv).bind(format!("sess-{conv}")).execute(&pool).await?;
+            }
+            sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,next_check_at) VALUES($1,'C1','1.1',$2,$3,'e1','working',now()+interval '5 minutes')")
+                .bind(install_id).bind(link_id).bind(conv_open).execute(&pool).await?;
+            sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,next_check_at) VALUES($1,'C1','2.2',$2,$3,'e2','answered',now()+interval '5 minutes')")
+                .bind(install_id).bind(link_id).bind(conv_answered).execute(&pool).await?;
+
+            // Non-terminal event must not pull next_check_at forward.
+            let copied = store(&pool, conv_open, None, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
+            assert_eq!(copied, 1);
+            let due_after_delta: bool = sqlx::query_scalar(
+                "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
+            )
+            .bind(conv_open)
+            .fetch_one(&pool)
+            .await?;
+            assert!(!due_after_delta, "non-terminal delta should not wake open ask");
+
+            // Terminal event pulls open working ask's next_check_at to now().
+            let copied = store(&pool, conv_open, None, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
+            assert_eq!(copied, 1);
+            let due_after_complete: bool = sqlx::query_scalar(
+                "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
+            )
+            .bind(conv_open)
+            .fetch_one(&pool)
+            .await?;
+            assert!(due_after_complete, "turn.completed must pull open ask next_check_at to now()");
+
+            // Already-answered ask must stay untouched.
+            let _ = store(&pool, conv_answered, None, 1, 0, &[json!({"type": "turn.completed"})], None).await?;
+            let due_answered: bool = sqlx::query_scalar(
+                "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
+            )
+            .bind(conv_answered)
+            .fetch_one(&pool)
+            .await?;
+            assert!(!due_answered, "answered ask must not be woken");
+
+            Ok(())
+        })
+        .await
     }
 
     #[test]

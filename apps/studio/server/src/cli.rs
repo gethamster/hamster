@@ -245,6 +245,7 @@ async fn backfill() -> anyhow::Result<()> {
 
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
+    let db_pool = crate::db_watch::PoolConfig::from_env()?;
     studio_core::column_seal::require_secret(config.harness_service_secret.as_deref())?;
     // The proxy also carries Studio's own token checks to the identity service, so it
     // starts before anything that makes them.
@@ -256,16 +257,32 @@ async fn serve() -> anyhow::Result<()> {
         Ok(value) => value.parse()?,
         Err(_) => MigrateMode::default(),
     };
-    let connect = crate::db_watch::connect_options(&config.database_url)?;
-    let pool = crate::db_watch::pool_options(crate::db_watch::MAX_CONNECTIONS)
+    let connect = crate::db_watch::connect_options_with(&config.database_url, &db_pool)?;
+    let pool = crate::db_watch::pool_options_with(db_pool.max_connections, &db_pool)
         .connect_with(connect.clone())
         .await?;
     studio_core::db_pool::register(&pool);
     // Model admission keeps its own few connections, so a full shared pool never fails an
     // agent's model call. Opened on first use.
     crate::model_access::admission_pool::register(
-        crate::db_watch::pool_options(crate::model_access::admission_pool::CONNECTIONS)
+        crate::db_watch::pool_options_with(db_pool.admission_max_connections, &db_pool)
             .connect_lazy_with(connect.clone()),
+    );
+    // Background dreaming and vocabulary loops run on their own small pool so sweeps and
+    // scans cannot take connections from live HTTP or Chief callback traffic, while keeping
+    // total per-pod connections under the tiny native install ceiling (12 + 4 + 2 + 1 = 19 < 20).
+    let background_pool =
+        crate::db_watch::pool_options_with(db_pool.background_max_connections, &db_pool)
+            .connect_lazy_with(connect.clone());
+    tracing::info!(
+        target: LOG_TARGET,
+        max_connections = db_pool.max_connections,
+        admission_max_connections = db_pool.admission_max_connections,
+        background_max_connections = db_pool.background_max_connections,
+        statement_cache_capacity = db_pool.statement_cache_capacity,
+        idle_timeout_secs = db_pool.idle_timeout.as_secs(),
+        max_lifetime_secs = db_pool.max_lifetime.as_secs(),
+        "Configured Studio database pools"
     );
     crate::db_watch::start(connect, pool.clone());
     studio_db::prepare(&pool, mode).await?;
@@ -303,6 +320,11 @@ async fn serve() -> anyhow::Result<()> {
         config: config.clone(),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
+    let background_state = AppState {
+        pool: background_pool.clone(),
+        config: config.clone(),
+        authz: Arc::new(state.authz.on_pool(background_pool)),
+    };
     let tenant_activity = crate::tenant_activity::start(state.clone())?;
     let hosted_feedback = crate::tenant_activity::hosted_feedback::start(state.clone())?;
     let platform_telemetry = crate::platform_telemetry::start(pool.clone());
@@ -323,10 +345,17 @@ async fn serve() -> anyhow::Result<()> {
     let chief_state = state.clone();
     let chief_dispatch = tokio::spawn(async move {
         loop {
-            if let Err(error) = crate::integrations::dispatch_chief_message(&chief_state).await {
-                tracing::warn!(target: LOG_TARGET, %error, "Chief message delivery awaits reconciliation");
+            match crate::integrations::dispatch_chief_message(&chief_state).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "Chief message delivery awaits reconciliation");
+                }
             }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+                _ = crate::integrations::chief_dispatch_wake().notified() => {}
+            }
         }
     });
     // Catch-up copies of sessions nobody is reading live (a turn that runs on after its caller
@@ -346,8 +375,10 @@ async fn serve() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
-    // Private memory dreaming claims one owner at a time on its own loop.
-    let dreaming = tokio::spawn(crate::intelligence::memory::dreaming::run(state.clone()));
+    // Private memory dreaming and vocabulary dreaming claim work on the background pool.
+    let dreaming = tokio::spawn(crate::intelligence::memory::dreaming::run(
+        background_state.clone(),
+    ));
     let signals_discovery = crate::signal_discovery::start(state.clone())?;
     let alerts = crate::alerts::start(state.clone());
     let workspace_state = state.clone();
@@ -387,6 +418,8 @@ async fn serve() -> anyhow::Result<()> {
     let event_sweep = tokio::spawn(crate::system_mcp::events::run(state.clone()));
     // Merged changes Releases has published or deployed: told on their threads.
     let release_watch = tokio::spawn(crate::telemetry::watch_releases(state.clone()));
+    // Thread holds past their backstop, or whose release check passed, end on their own.
+    let thread_holds = tokio::spawn(crate::managed_releases::thread_holds::run(state.clone()));
     // Every legacy coding sign-in becomes a provider connection before readers rely on it.
     if let Err(error) = crate::providers::import_all_legacy(&state.pool).await {
         tracing::warn!(target: LOG_TARGET, %error, "Importing legacy coding subscriptions pending");
@@ -398,7 +431,11 @@ async fn serve() -> anyhow::Result<()> {
     let source_merges = tokio::spawn(crate::source::run(state.clone()));
     let dependency_preparations = tokio::spawn(crate::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, for term anchors.
-    let vocabulary_watch = tokio::spawn(crate::vocabulary::watch(state.clone()));
+    let knowledge_maintenance = tokio::spawn(crate::knowledge_files::maintenance::run(
+        background_state.clone(),
+        state.pool.clone(),
+    ));
+    let vocabulary_watch = tokio::spawn(crate::vocabulary::watch(background_state.clone()));
     // Continuations from before migration 0117 are linked to their recovery; the task
     // stops once none is left.
     let continuation_links = tokio::spawn(crate::team_work::link_continuations(state.clone()));
@@ -435,6 +472,11 @@ async fn serve() -> anyhow::Result<()> {
     // removed once, and the real ones get the two versions a reader compares.
     let revision_lines = tokio::spawn(crate::knowledge_files::revision_lines::repair(
         state.clone(),
+    ));
+    // Teammate messages sent before Studio recorded deliveries get a delivery time once, so
+    // the session-start count does not tell an old backlog again; later runs change nothing.
+    let delivered_messages = tokio::spawn(crate::team_messages::delivery::backfill(
+        state.pool.clone(),
     ));
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
@@ -500,6 +542,7 @@ async fn serve() -> anyhow::Result<()> {
     owner_move.abort();
     event_sweep.abort();
     release_watch.abort();
+    thread_holds.abort();
     media_sweep.abort();
     fetch_sweep.abort();
     revocations.abort();
@@ -507,9 +550,11 @@ async fn serve() -> anyhow::Result<()> {
     github_devices.abort();
     source_merges.abort();
     dependency_preparations.abort();
+    knowledge_maintenance.abort();
     vocabulary_watch.abort();
     continuation_links.abort();
     cut_titles.abort();
+    delivered_messages.abort();
     revision_lines.abort();
     our_git_policies.abort();
     tier_roles.abort();

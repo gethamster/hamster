@@ -31,11 +31,7 @@
     "packages/system",
     "releases",
     "sandboxes",
-    "scripts/cache-guard.sh",
-    "scripts/dev-dependency-preparation.py",
-    "scripts/local-dependency-preparation.py",
-    "scripts/package-helper.py",
-    "scripts/preparation-python.py",
+    "scripts",
     "signals"
   ]
 }

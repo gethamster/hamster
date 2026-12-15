@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "version": "0.1.11-system.17",
+  "platforms": {
+    "linux/amd64": {
+      "project_id": "oss-openshell-gateway-image-linux-amd64",
+      "build_id": "bfa29d4594c8c37e212a1b906c6f85959c88aabcfb3481090e9eff7d6e7cac02",
+      "wrapper_source": "58d759e48f9febfebad1ffa5917ef001d4536ac0",
+      "binary_source": "ce7a82cdb43a92dc4207bfc92c6f82277bda807c",
+      "native_build": "cfedd45a7d9d7d9fde7b802d48bb6873969c88c42fe795cf81ba46886ab0ac7c",
+      "images": {
+        "openshell-sandbox": {
+          "sha256": "05c0c3cfec44d718492706d5162692833e2ca79ea1bcef1952d5a29383277e49",
+          "size": 4855296,
+          "index_reference": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/openshell-sandbox@sha256:86159446aadd2f49b189f75d51b366487829da39ffdae38595b9be1330e2f59f"
+        },
+        "openshell-supervisor": {
+          "sha256": "254d87d84f8d6fca77790b260412d8e1cc1a67ca0356f9e6e589909b2fe70c8f",
+          "size": 29159936,
+          "index_reference": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/openshell-supervisor@sha256:1f272456384169f04546a785814d8e0331dcc42fa21531eb537bb6f4a0e124cf"
+        }
+      },
+      "native_receipt_sha256": "2331417ba65406039c60cf4759291e47991cb7cf3f882f7d27aa28192e9599ac"
+    },
+    "linux/arm64": {
+      "project_id": "oss-openshell-gateway-image-linux-arm64",
+      "build_id": "f5650bbf49f06993bd781e096ba37eac061f215868299524a5e3adfcf41c075c",
+      "wrapper_source": "a0339400df5bad26fc2ecb312b0c3b57c51a8e30",
+      "binary_source": "74a34ed4587b4e734594e4752e8d51af9271b6ad",
+      "native_build": "9fb218ea87a4fcb9287835f1b9474359fead34ff37f3d4b7dadd86970c3e3bbe",
+      "images": {
+        "openshell-sandbox": {
+          "sha256": "6b0b410377d95fa574486e6e813e7b95d51b2407cd32010dcc151ba6163c9710",
+          "size": 4524544,
+          "index_reference": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/openshell-sandbox@sha256:86159446aadd2f49b189f75d51b366487829da39ffdae38595b9be1330e2f59f"
+        },
+        "openshell-supervisor": {
+          "sha256": "93e4447a411921779eb617d845ffad0d9f6ab449ac1e62bd58f80d31e30c961b",
+          "size": 27946496,
+          "index_reference": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/openshell-supervisor@sha256:1f272456384169f04546a785814d8e0331dcc42fa21531eb537bb6f4a0e124cf"
+        }
+      },
+      "native_receipt_sha256": "adcd3ffbddc4a389750c80b0cc654b15f213321250abf9a734dc30d8a78d2090"
+    }
+  }
+}
