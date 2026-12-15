@@ -1235,19 +1235,19 @@ it is set up
 or declined, no client offers it again. When the person later asks to connect Slack, even with a
 webhook or a decline already saved, `read updates`. With `slack` present, Slack direct messages from
 the {productName} app are their own opt-in: on their yes, call `update updates?to=slack` (it adds
-Slack beside any webhook; when `linked` is false, they send `/hamster updates` to the app in Slack and
-confirm its link), then run the test round trip. With `slack` null, Slack direct messages are not
-available on this instance yet. Send `slackSetupUrl` (not `settingsUrl`) to an admin: in {productName}
-Settings → Organization → Agents → Slack, click Connect if no app is connected. If an app is already
-connected, the admin needs to check its configuration instead. Once Slack direct messages are available, the person links their account with
-`/hamster updates`. Channel sync is a separate setting.
+Slack beside any webhook). The person sends `/hamster updates` to the app in Slack to link their account
+or turn DMs back on if disabled. They confirm the link if prompted. A test checks delivery, not their
+notification preferences. When `slack` is null, this check did not find a Slack app with a default
+project. Send `slackSetupUrl` (not `settingsUrl`): in {productName} Settings → Organization → Agents →
+Slack, an admin clicks Connect if no app is connected. If their workspace already has the app, they
+can try `/hamster updates` there without installing again. Channel sync is a separate setting.
 Your host's own Slack access is not the {productName} app; offer it only when the person asks for
 it. During initial onboarding, handle only this updates setup step in
 that turn and wait for the person's answer before introducing code setup or local coding agents.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `updates` | none | `setUp`, `declined`, each destination (its kind, the webhook's host only, `lastDeliveryAt`, `failing`), `lastDeliveredAt`, the Slack app's state (`workspace`, `linked`, `chosen`; null with `slackSetupUrl` when the instance has none) and, while the step is open, `suggestion`. |
+| read | `updates` | none | `setUp`, `declined`, each destination (its kind, the webhook's host only, `lastDeliveryAt`, `failing`), `lastDeliveredAt`, the Slack app's state (`workspace`, `linked`, `chosen`; null with `slackSetupUrl` when the instance has no Slack app with a default project) and, while the step is open, `suggestion`. |
 | update | `updates?to=slack` | none | Updates go to the person as Slack direct messages from the {productName} app, their own opt-in. `linked: false` means they first send `/hamster updates` to the app in Slack and confirm the link it sends. `not_configured` when the instance has no Slack app. |
 | update | `updates/declination` | none | The person does not want updates: no client offers the step again. Choosing a destination later replaces it. |
 | create | `updates/tests?key=<key>` | none | Sends a visible test to each webhook and to Slack, and returns `tests` (each `kind`, `delivered`). Ask the person to confirm it arrived; if it did not, say so plainly and offer to try again. |
