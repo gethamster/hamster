@@ -115,7 +115,7 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
 
   // MCP Card View must render a dedicated component for every native MCP kind that has its own view.
   const mcpViewSource = fs.readFileSync(mcpViewSourcePath, "utf8");
-  for (const kind of ["decisions", "decision", "thread", "threads", "guidance", "capture", "message", "source"]) {
+  for (const kind of ["decisions", "decision", "thread", "threads", "guidance", "capture", "message", "source", "question"]) {
     assert.equal(parity.kinds[kind]?.mcpCardView, "native", `parity.json should mark "${kind}" native in mcpCardView`);
     assert.match(
       mcpViewSource,
@@ -123,6 +123,8 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
       `mcp-apps/View.tsx is missing native case for "${kind}"`,
     );
   }
+  assert.equal(parity.kinds.notice?.mcpCardView, "native", 'parity.json should mark "notice" (alias "incident") native in mcpCardView');
+  assert.match(mcpViewSource, /case\s+"incident"\s*:/, 'mcp-apps/View.tsx is missing native case for "incident"');
 
   // Web Chief DecisionCard must decide through the authenticated Studio endpoint with exact revision, idempotency key, and 409 stale handling.
   const chiefCardsSource = fs.readFileSync(path.resolve(here, "./chief/cards/ChiefDescriptorCards.tsx"), "utf8");
