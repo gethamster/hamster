@@ -1976,8 +1976,7 @@ fn a_question_and_a_chief_input_card_keep_buttons_and_hint() {
         "",
     ));
     assert!(
-        all.contains(concat!(studio_core::product_name!(), " needs your input"))
-            && all.contains("Which repo?"),
+        all.contains("Input needed") && all.contains("Which repo?"),
         "{all}"
     );
     assert!(!all.contains("Chief"), "{all}");
@@ -3838,7 +3837,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     );
     let prog_all = texts(&prog_blocks);
     assert!(
-        prog_all.contains(concat!(studio_core::product_name!(), " needs your input"))
+        prog_all.contains("Input needed")
             && prog_all.contains(long_prompt)
             && prog_all.contains("Recording *All 5 at once*…"),
         "{prog_all}"
@@ -3851,7 +3850,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let (_, disc_out_blocks) = outcome_blocks(&lead(&disc_detail), &disc_detail);
     let disc_out_all = texts(&disc_out_blocks);
     assert!(
-        disc_out_all.contains(concat!(studio_core::product_name!(), " needs your input"))
+        disc_out_all.contains("Input needed")
             && disc_out_all.contains(long_prompt)
             && disc_out_all.contains("*All 5 at once* — answered by <@UEDWIN>"),
         "{disc_out_all}"
@@ -3863,7 +3862,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let (_, studio_blocks) = outcome_blocks(&lead(&disc_detail), &disc_detail);
     let studio_all = texts(&studio_blocks);
     assert!(
-        studio_all.contains(concat!(studio_core::product_name!(), " needs your input"))
+        studio_all.contains("Input needed")
             && studio_all.contains(long_prompt)
             && studio_all.contains(":white_check_mark: Answered in <https://s/#chief|Hamster>"),
         "{studio_all}"
@@ -6138,10 +6137,7 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
     });
     let item = &items(&event)[0];
     assert_eq!(item.target, conversation_id);
-    assert_eq!(
-        item.detail["card"]["context"],
-        concat!(studio_core::product_name!(), " needs your input")
-    );
+    assert_eq!(item.detail["card"]["context"], "Input needed");
     assert!(
         item.detail["text"]
             .as_str()
@@ -6155,7 +6151,7 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
         super::super::slack::prompt_card_blocks(&item.detail["card"], Uuid::nil(), opts, "");
     let in_thread_json = serde_json::to_string(&in_thread_blocks).unwrap();
     assert!(
-        in_thread_json.contains(&format!("{PRODUCT_NAME} needs your input"))
+        in_thread_json.contains("Input needed")
             && in_thread_json.contains("Staging")
             && in_thread_json.contains("Production"),
         "{in_thread_json}"
@@ -6176,7 +6172,7 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
         super::super::slack::prompt_card_blocks(&dm_card, Uuid::nil(), &[], &deep_link);
     let dm_json = serde_json::to_string(&dm_blocks).unwrap();
     assert!(
-        dm_json.contains(&format!("{PRODUCT_NAME} needs your input"))
+        dm_json.contains("Input needed")
             && dm_json.contains(&format!("Answer in {PRODUCT_NAME}"))
             && dm_json.contains(&deep_link),
         "{dm_json}"
@@ -7677,4 +7673,204 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
         Ok(())
     })
     .await
+}
+
+#[test]
+fn discovery_input_card_renders_project_thread_link_and_context_quote() {
+    let ask = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+    let thread_url =
+        "https://foundry.tryhamster.dev/threads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let event = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "input_required",
+            "invocationId": ask,
+            "project": {"id": Uuid::nil(), "slug": "system", "name": "System", "home": true},
+            "thread": {
+                "title": "Slack Settings UX cleanup: auto-save channel pickers",
+                "studioUrl": thread_url,
+            },
+            "summary": "Chief needs your input: “Keep this new record thread, or fold the work into your finished Slack routing thread?”.",
+            "answerWith": {"tool": "update"},
+            "inputRequests": {
+                "req-1": {
+                    "prompt": "Keep this new record thread, or fold the work into your finished Slack routing thread?",
+                    "context": "New local branch `chowed/slack-settings-autosave-cleanup` overlaps in topic with finished thread _“Slack Alignment / Decisions channel”_ (`635ecfdb`).",
+                    "options": [
+                        {"id": "keep", "label": "Keep new thread", "style": "primary"},
+                        {"id": "fold", "label": "Fold into finished thread"},
+                    ],
+                    "allowFreeform": true,
+                }
+            }
+        }
+    });
+
+    let item = &items(&event)[0];
+    let card = &item.detail["card"];
+    assert_eq!(card["kind"], "discovery_input");
+    assert_eq!(card["context"], "Input needed · System");
+    assert_eq!(
+        card["thread"]["title"],
+        "Slack Settings UX cleanup: auto-save channel pickers"
+    );
+    assert_eq!(card["thread"]["url"], thread_url);
+    assert!(card["body"].is_null());
+    assert_eq!(
+        card["quote"],
+        "New local branch `chowed/slack-settings-autosave-cleanup` overlaps in topic with finished thread _“Slack Alignment / Decisions channel”_ (`635ecfdb`)."
+    );
+    assert_eq!(item.detail["link"], thread_url);
+
+    let options = item.detail["options"].as_array().unwrap();
+    let open_blocks = super::super::slack::prompt_card_blocks(
+        card,
+        Uuid::nil(),
+        options,
+        item.detail["link"].as_str().unwrap(),
+    );
+    let open_json = serde_json::to_string(&open_blocks).unwrap();
+    assert!(
+        open_json.contains(&format!(
+            "Input needed · System · on <{thread_url}|Slack Settings UX cleanup: auto-save channel pickers>"
+        )),
+        "{open_json}"
+    );
+    assert!(
+        open_json.contains("*Keep this new record thread, or fold the work into your finished Slack routing thread?*"),
+        "{open_json}"
+    );
+    assert!(
+        open_json.contains("> *Context:* New local branch `chowed/slack-settings-autosave-cleanup`"),
+        "{open_json}"
+    );
+    assert!(
+        open_json.contains("Keep new thread")
+            && open_json.contains("Fold into finished thread")
+            && open_json.contains(&format!("Open in {PRODUCT_NAME}")),
+        "{open_json}"
+    );
+
+    // Settled elsewhere via `discovery.updated` (`answered`): keeps eyebrow, context quote,
+    // chosen option, and `Open thread` link.
+    let answered_event = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "answered",
+            "invocationId": ask,
+            "answeredRequests": [{
+                "requestId": "req-1",
+                "prompt": "Keep this new record thread, or fold the work into your finished Slack routing thread?",
+                "answer": {"optionId": "keep", "label": "Keep new thread"},
+            }],
+        }
+    });
+    let mut settled_detail = item.detail.clone();
+    settled_detail["outcome"] = elsewhere(&answered_event);
+    assert_eq!(settled_detail["outcome"]["answer"], "Keep new thread");
+    let (_, settled_blocks) =
+        super::super::slack::outcome_blocks(&lead(&settled_detail), &settled_detail);
+    let settled_json = serde_json::to_string(&settled_blocks).unwrap();
+    assert!(
+        settled_json.contains(&format!(
+            "Input needed · System · on <{thread_url}|Slack Settings UX cleanup: auto-save channel pickers>"
+        )),
+        "{settled_json}"
+    );
+    assert!(
+        settled_json.contains("> *Context:* New local branch `chowed/slack-settings-autosave-cleanup`"),
+        "{settled_json}"
+    );
+    assert!(
+        settled_json.contains(":white_check_mark: Answered: *Keep new thread*")
+            && settled_json.contains(&format!("<{thread_url}|Open thread>")),
+        "{settled_json}"
+    );
+    assert!(!settled_json.contains("\"type\":\"actions\""), "{settled_json}");
+
+    // Settled by Slack button click: also keeps eyebrow and `Open thread` link.
+    let mut clicked_detail = item.detail.clone();
+    clicked_detail["outcome"] =
+        json!({"answer": "Keep new thread", "by": "U123", "at": 1_795_653_908});
+    let (_, clicked_blocks) =
+        super::super::slack::outcome_blocks(&lead(&clicked_detail), &clicked_detail);
+    let clicked_json = serde_json::to_string(&clicked_blocks).unwrap();
+    assert!(
+        clicked_json.contains("*Keep new thread* — answered by <@U123>")
+            && clicked_json.contains(&format!("<{thread_url}|Open thread>")),
+        "{clicked_json}"
+    );
+}
+
+#[test]
+fn discovery_input_card_reads_action_input_links_and_degrades_gracefully_without_metadata() {
+    let ask = Uuid::new_v4();
+    let thread_url =
+        "https://foundry.tryhamster.dev/threads/186e9471-88d0-4edb-ae5d-9cc4aa4a6d71";
+    // Structured links & context from Chief's `ask_question` tool call.
+    let from_tool = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "input_required",
+            "invocationId": ask,
+            "projectName": "System",
+            "answerWith": {"tool": "update"},
+            "inputRequests": {
+                "call_1": {
+                    "prompt": "Join that thread, or open a separate record thread?",
+                    "action": {
+                        "kind": "tool-call",
+                        "input": {
+                            "context": "Context: Existing thread is already in progress on this topic.",
+                            "links": [{"url": thread_url, "label": "Slack decisions get buttons plus a typed reply"}],
+                        }
+                    },
+                    "options": [{"id": "join", "label": "Join that thread", "style": "primary"}],
+                }
+            }
+        }
+    });
+    let tool_item = &items(&from_tool)[0];
+    assert_eq!(tool_item.detail["card"]["context"], "Input needed · System");
+    assert_eq!(
+        tool_item.detail["card"]["thread"]["title"],
+        "Slack decisions get buttons plus a typed reply"
+    );
+    assert_eq!(tool_item.detail["card"]["thread"]["url"], thread_url);
+    // Leading "Context:" is stripped so the renderer never prints "*Context:* Context: ...".
+    assert_eq!(
+        tool_item.detail["card"]["quote"],
+        "Existing thread is already in progress on this topic."
+    );
+    assert_eq!(tool_item.detail["link"], thread_url);
+
+    // Sparse single-line prompt with no project, no thread, boilerplate summary, and duplicate
+    // context degrades cleanly with no empty separators or duplicated quote.
+    let sparse = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "input_required",
+            "invocationId": ask,
+            "title": "Conversation with Chief",
+            "summary": "Chief needs your input: “Which region?”.",
+            "answerWith": {"tool": "update"},
+            "inputRequests": {
+                "req-sparse": {
+                    "prompt": "Which region?",
+                    "context": "Which region?",
+                }
+            }
+        }
+    });
+    let sparse_item = &items(&sparse)[0];
+    let sparse_card = &sparse_item.detail["card"];
+    assert_eq!(sparse_card["context"], "Input needed");
+    assert!(!sparse_card["context"].as_str().unwrap().contains(" · "));
+    assert!(sparse_card.get("thread").is_none());
+    assert!(sparse_card.get("quote").is_none());
+    let blocks = super::super::slack::prompt_card_blocks(sparse_card, Uuid::nil(), &[], "");
+    let rendered = serde_json::to_string(&blocks).unwrap();
+    assert!(rendered.contains("Input needed") && rendered.contains("*Which region?*"));
+    assert!(!rendered.contains(" · "), "no empty middot separators: {rendered}");
+    assert!(!rendered.contains("*Context:*"), "no duplicate quote: {rendered}");
 }

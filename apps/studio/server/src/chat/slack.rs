@@ -1740,6 +1740,7 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
     // and kept the full text in `body`), so the full statement is shown once and never duplicated.
     let statement = words("body").or_else(|| words("title"));
     let decision = card["kind"] == "decision";
+    let discovery_input = card["kind"] == "discovery_input";
     let quote = words("quote");
     let why = words("why");
     let mut lines = Vec::new();
@@ -1759,7 +1760,28 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
         let reserve = if why.is_some() { 470 } else { 0 };
         let remaining = 3000usize.saturating_sub(used).saturating_sub(reserve);
         if remaining > 0 {
-            lines.push(markdown::truncate_mrkdwn(&body, remaining));
+            if discovery_input {
+                let prefix = "> *Context:* ";
+                let budget = remaining.min(600).saturating_sub(prefix.chars().count());
+                if budget > 0 {
+                    let snippet = markdown::truncate_mrkdwn(&body, budget);
+                    let quoted = snippet
+                        .lines()
+                        .enumerate()
+                        .map(|(idx, line)| {
+                            if idx == 0 {
+                                format!("{prefix}{line}")
+                            } else {
+                                format!("> {line}")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    lines.push(quoted);
+                }
+            } else {
+                lines.push(markdown::truncate_mrkdwn(&body, remaining));
+            }
         }
     }
     if let Some(why) = why {
@@ -2623,6 +2645,46 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         match answer {
             Some(answer) => format!(":white_check_mark: {answer}{when}"),
             None => format!(":white_check_mark: Answered in {supabuild}{when}"),
+        }
+    } else if detail["card"]["kind"] == "discovery_input" {
+        let thread_url = detail["card"]["thread"]["url"]
+            .as_str()
+            .filter(|u| !u.is_empty());
+        let open_target = match thread_url {
+            Some(url) => format!(" · <{url}|Open thread>"),
+            None => open.clone(),
+        };
+        match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+            (Some(answer), Some(user), _) => {
+                format!(":white_check_mark: {answer} — answered by <@{user}>{when}{open_target}")
+            }
+            (Some(answer), None, Some(name)) => {
+                let extra = thread_url
+                    .filter(|url| *url != link)
+                    .map(|url| format!(" · <{url}|Open thread>"))
+                    .unwrap_or_default();
+                format!(
+                    ":white_check_mark: Answered: {answer} by {} in {supabuild}{when}{extra}",
+                    escaped(name)
+                )
+            }
+            (Some(answer), None, None) => {
+                if open_target.is_empty() {
+                    format!(":white_check_mark: Answered: {answer} in {supabuild}{when}")
+                } else {
+                    format!(":white_check_mark: Answered: {answer}{when}{open_target}")
+                }
+            }
+            (None, Some(user), _) => {
+                format!(":white_check_mark: Answered by <@{user}>{when}{open_target}")
+            }
+            (None, None, _) => {
+                let extra = thread_url
+                    .filter(|url| *url != link)
+                    .map(|url| format!(" · <{url}|Open thread>"))
+                    .unwrap_or_default();
+                format!(":white_check_mark: Answered in {supabuild}{when}{extra}")
+            }
         }
     } else {
         match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
