@@ -355,6 +355,31 @@ async fn postgres_show_them_here_gives_what_waited_a_card_per_sender() -> anyhow
     .await
 }
 
+async fn while_review_read_waits<T>(
+    pool: &sqlx::PgPool,
+    read: impl std::future::Future<Output = AppResult<T>>,
+    change: &str,
+    id: Uuid,
+) -> anyhow::Result<(T, bool)> {
+    let mut barrier = pool.begin().await?;
+    sqlx::query("LOCK TABLE knowledge_file_heads IN ACCESS EXCLUSIVE MODE").execute(&mut *barrier).await?;
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *barrier).await?;
+    tokio::try_join!(
+        async { Ok::<_, anyhow::Error>(read.await?) },
+        async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
+                    .bind(blocker).fetch_one(pool).await?
+                { tokio::task::yield_now().await; }
+                Ok::<_, sqlx::Error>(())
+            }).await??;
+            let changed = sqlx::query(change).bind(id).execute(&mut *barrier).await?.rows_affected() == 1;
+            barrier.commit().await?;
+            Ok(changed)
+        }
+    )
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and loopback knowledge storage"]
 async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyhow::Result<()> {
@@ -385,23 +410,12 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         record(&state, &chat_subscription(&alex), &first.to_string()).await?;
         assert_eq!(waiting(&state, install_id, "USHARED", &alex).await?.total, 1);
         assert_eq!(manual_waiting(&state, install_id, "USHARED", alex_link, &alex).await?.total, 1);
-        let mut barrier = pool.begin().await?;
-        sqlx::query("LOCK TABLE knowledge_file_heads IN ACCESS EXCLUSIVE MODE").execute(&mut *barrier).await?;
-        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *barrier).await?;
-        let (stale, blair_link) = tokio::try_join!(
-            async { Ok::<_, anyhow::Error>(manual_waiting(&state, install_id, "USHARED", alex_link, &alex).await?) },
-            async {
-                tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                    while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
-                        .bind(blocker).fetch_one(&pool).await?
-                    { tokio::task::yield_now().await; }
-                    Ok::<_, sqlx::Error>(())
-                }).await??;
-                sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1").bind(alex_link).execute(&mut *barrier).await?;
-                barrier.commit().await?;
-                link(&pool, install_id, "USHARED", &blair).await
-            }
-        )?;
+        let (stale, blair_link) = while_review_read_waits(
+            &pool, manual_waiting(&state, install_id, "USHARED", alex_link, &alex),
+            "UPDATE chat_links SET revoked_at=now() WHERE id=$1", alex_link,
+        ).await?;
+        assert!(blair_link);
+        let blair_link = link(&pool, install_id, "USHARED", &blair).await?;
         assert_eq!(stale.text, REVIEWS_UNAVAILABLE);
         assert_eq!(stale.total, 0);
         assert!(stale.messages.is_empty());
@@ -431,6 +445,25 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         assert_eq!(unavailable.total, 0);
         assert_eq!(unavailable.text, REVIEWS_UNAVAILABLE);
         assert!(events::knowledge(&state, &sam, "knowledge.get", json!({"id": document})).await.is_err());
+        set_manifest(Some(&manifest)).await?;
+        sqlx::query("ALTER TABLE knowledge_file_heads RENAME TO unavailable_heads").execute(&pool).await?;
+        let control = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) VALUES($1,$2,'USHARED','thread_question',$1,'control','{\"quiet\":true,\"text\":\"Unrelated question\"}')")
+            .bind(control).bind(install_id).execute(&pool).await?;
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"quiet\":true}' WHERE kind='review' AND detail->>'firstRecipient'=$1")
+            .bind(blair.actor_id.to_string()).execute(&pool).await?;
+        let mixed = manual_waiting(&state, install_id, "USHARED", blair_link, &blair).await?;
+        assert_eq!(mixed.total, 1);
+        assert!(mixed.text.contains(REVIEWS_UNAVAILABLE));
+        assert!(!mixed.text.contains("BRAVO private") && !mixed.text.contains("1 review"));
+        let summary_prompt = prompt(&sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE id=$1")).bind(summary).fetch_one(&pool).await?);
+        assert_eq!(show_here(&state, &blair, &summary_prompt).await?, (1, true));
+        assert_eq!(sqlx::query_scalar::<_, bool>("SELECT detail ? 'now' FROM chat_prompts WHERE id=$1").bind(control).fetch_one(&pool).await?, true);
+        assert_eq!(sqlx::query_scalar::<_, bool>("SELECT detail ? 'quiet' FROM chat_prompts WHERE kind='review' AND detail->>'firstRecipient'=$1")
+            .bind(blair.actor_id.to_string()).fetch_one(&pool).await?, true);
+        sqlx::query("DELETE FROM chat_prompts WHERE id=$1").bind(control).execute(&pool).await?;
+        sqlx::query("UPDATE chat_prompts SET detail=detail-'quiet' WHERE kind='review' AND detail->>'firstRecipient'=$1")
+            .bind(blair.actor_id.to_string()).execute(&pool).await?;
         sqlx::query("UPDATE chat_prompts SET attempts=1 WHERE id=$1").bind(summary).execute(&pool).await?;
         for _ in 0..=MAX_POSTS {
             make_due(summary).await?;
@@ -441,6 +474,15 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         let summary_stamp = || sqlx::query_scalar::<_, Option<String>>("SELECT message_ts FROM chat_prompts WHERE id=$1").bind(summary).fetch_one(&pool);
         assert_eq!(summary_stamp().await?, None);
         assert!(calls.lock().unwrap().is_empty());
+        sqlx::query("ALTER TABLE unavailable_heads RENAME TO knowledge_file_heads").execute(&pool).await?;
+        make_due(summary).await?;
+        let revoke_connection = "UPDATE agent_connections SET revoked_at=now() WHERE id=$1";
+        let restore_connection = "UPDATE agent_connections SET revoked_at=NULL WHERE id=$1";
+        assert_eq!(while_review_read_waits(&pool, summary_next(&state), revoke_connection, blair.id).await?, (true, true));
+        assert_eq!(summary_stamp().await?, None);
+        assert!(calls.lock().unwrap().is_empty());
+        sqlx::query(restore_connection).bind(blair.id).execute(&pool).await?;
+        touch_summary(&pool, install_id, "USHARED", true).await?;
         set_manifest(Some(&manifest)).await?;
         make_due(summary).await?;
         assert!(summary_next(&state).await?);
@@ -556,6 +598,12 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
             assert_eq!(sent.last().unwrap().0, "chat.update");
             assert_eq!(sent.last().unwrap().1["ts"], reply_message.thread);
         }
+        sqlx::query("UPDATE chat_prompts SET detail=detail-'shown' WHERE id=$1").bind(posted.0).execute(&pool).await?;
+        let before_revoke = calls.lock().unwrap().len();
+        assert_eq!(while_review_read_waits(&pool, show_next(&state), revoke_connection, blair.id).await?, (true, true));
+        assert_eq!(calls.lock().unwrap().len(), before_revoke);
+        assert!(outcome_status().await?.1);
+        sqlx::query(restore_connection).bind(blair.id).execute(&pool).await?;
         let comments: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE kind='comment' AND subject_id=$1")
             .bind(document.to_string()).fetch_one(&pool).await?;
         assert_eq!(comments, 1);

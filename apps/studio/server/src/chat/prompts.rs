@@ -2272,8 +2272,8 @@ async fn review_link(pool: &sqlx::PgPool, id: Uuid, pending: bool) -> AppResult<
     )).bind(id).bind(pending).fetch_optional(pool).await?)
 }
 
-async fn review_connection(state: &AppState, link: &ReviewLink) -> AppResult<bool> {
-    match agent_access::recheck_member(state, link.connection).await {
+async fn review_connection(state: &AppState, connection: Uuid) -> AppResult<bool> {
+    match agent_access::recheck_member(state, connection).await {
         Ok(_) => Ok(true),
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(false),
         Err(error) => Err(error),
@@ -2283,7 +2283,7 @@ async fn review_connection(state: &AppState, link: &ReviewLink) -> AppResult<boo
 async fn review_delivery(state: &AppState, prompt: &Prompt) -> AppResult<Option<bool>> {
     let pool = &state.pool;
     if let Some(link) = review_link(pool, prompt.id, true).await?.filter(|link| link.owns)
-        && review_connection(state, &link).await?
+        && review_connection(state, link.connection).await?
     {
         if !link.enabled {
             if review_link(pool, prompt.id, true).await?.as_ref() == Some(&link) {
@@ -2295,7 +2295,7 @@ async fn review_delivery(state: &AppState, prompt: &Prompt) -> AppResult<Option<
             if readable.incomplete {
                 return Ok(None);
             }
-            if !readable.projects.is_empty() && review_connection(state, &link).await?
+            if !readable.projects.is_empty() && review_connection(state, link.connection).await?
                 && review_link(pool, prompt.id, true).await?.as_ref() == Some(&link)
             {
                 return Ok(Some(true));
@@ -2313,11 +2313,13 @@ async fn review_outcome_allowed(state: &AppState, prompt: &Prompt) -> AppResult<
     let Some(owner) = link.as_ref().filter(|owner| owner.owns && owner.enabled) else {
         return Ok(Some(false));
     };
-    if !review_connection(state, owner).await? {
+    if !review_connection(state, owner.connection).await? {
         return Ok(Some(false));
     }
     let readable = readable_reviews(state, prompt.install, owner.member, &[prompt.target]).await?;
-    if review_link(pool, prompt.id, false).await? != link {
+    if !review_connection(state, owner.connection).await?
+        || review_link(pool, prompt.id, false).await? != link
+    {
         return Ok(Some(false));
     }
     Ok((!readable.incomplete).then(|| readable.projects.contains_key(&prompt.target)))
@@ -2335,18 +2337,29 @@ fn posted_link(card: bool, link: &str) -> Value {
 /// The summary's button value that posts what waits as cards ([`show_here`]).
 const SHOW: &str = "show";
 
-/// "Show them here" on the summary: what it counts only in Supabuild gets a card in the DM.
-/// Items past the hourly limit lose `quiet`; messages that waited before the link get a row,
-/// read as the member (`grant`). Both skip the quiet window but keep one card per sender.
-/// Returns how many items will post.
-pub(crate) async fn show_here(state: &AppState, grant: &Grant, summary: &Prompt) -> AppResult<(u64, bool)> {
+fn pending_reviews(result: AppResult<ReadableReviews>) -> ReadableReviews {
+    result.unwrap_or_else(|error| {
+        tracing::warn!(%error, "pending review visibility check failed");
+        ReadableReviews { incomplete: true, ..Default::default() }
+    })
+}
+
+async fn show_here_reviews(state: &AppState, grant: &Grant, summary: &Prompt) -> AppResult<ReadableReviews> {
     let targets: Vec<Uuid> = if review_dm_link(&state.pool, summary.install, &summary.user, grant.actor_id).await?.is_some() {
         sqlx::query_scalar(&format!(
         "SELECT DISTINCT p.target_id FROM chat_prompts p WHERE p.install_id=$1 AND p.external_user_id=$2 \
          AND p.kind='review' AND p.state='open' AND p.message_ts IS NULL AND p.detail ? 'quiet' AND {REVIEW_RECIPIENT}"
     )).bind(summary.install).bind(&summary.user).bind(grant.actor_id).fetch_all(&state.pool).await?
     } else { Vec::new() };
-    let readable = readable_reviews(state, summary.install, grant.actor_id, &targets).await?;
+    readable_reviews(state, summary.install, grant.actor_id, &targets).await
+}
+
+/// "Show them here" on the summary: what it counts only in Supabuild gets a card in the DM.
+/// Items past the hourly limit lose `quiet`; messages that waited before the link get a row,
+/// read as the member (`grant`). Both skip the quiet window but keep one card per sender.
+/// Returns how many items will post.
+pub(crate) async fn show_here(state: &AppState, grant: &Grant, summary: &Prompt) -> AppResult<(u64, bool)> {
+    let readable = pending_reviews(show_here_reviews(state, grant, summary).await);
     let visible: Vec<Uuid> = readable.projects.into_keys().collect();
     let mut added = sqlx::query(&format!(
         "UPDATE chat_prompts p SET detail=(p.detail-'quiet')||'{{\"now\":true}}',attempts=0,updated_at=now() \
@@ -3615,7 +3628,7 @@ async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Gran
     ))
     .bind(install).bind(user).bind(grant.actor_id).bind(reviews).fetch_all(&state.pool).await?;
     let targets: Vec<_> = rows.iter().filter(|(kind, _, _)| kind == "review").map(|(_, target, _)| *target).collect();
-    let visible = readable_reviews(state, install, grant.actor_id, &targets).await?;
+    let visible = pending_reviews(readable_reviews(state, install, grant.actor_id, &targets).await);
     let rows: Vec<_> = rows.into_iter().filter(|(kind, target, _)| kind != "review" || visible.projects.contains_key(target))
         .map(|(kind, _, detail)| (kind, detail)).collect();
     let of = |kinds: &[&str]| {
@@ -3898,15 +3911,18 @@ async fn render_summary(
     };
     let enabled = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await?;
     let allow = enabled == Some((link, connection));
-    let (mut waiting, mut incomplete, _) = waiting_items(state, install.id, &prompt.user, &grant, allow).await?;
+    let (mut waiting, mut incomplete, mut has_reviews) = waiting_items(state, install.id, &prompt.user, &grant, allow).await?;
     if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
         return Ok(());
     }
     if allow && review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? != enabled {
-        (waiting, incomplete, _) = waiting_items(state, install.id, &prompt.user, &grant, false).await?;
+        (waiting, incomplete, has_reviews) = waiting_items(state, install.id, &prompt.user, &grant, false).await?;
         if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
             return Ok(());
         }
+    }
+    if has_reviews && !review_connection(state, connection).await? {
+        return Ok(());
     }
     let Waiting { text, total, messages } = waiting;
     let open = summary_open(state.config.origin(), &messages);
