@@ -238,7 +238,7 @@ async fn reserve_steps(
         .await?;
     }
     let (connection_id, provider_connection_id, revision) = if let Some(selection) = selection {
-        crate::provider_models::authorize_selected(&mut tx, &context, selection).await?;
+        crate::provider_models::authorize_selected(&mut tx, context, selection).await?;
         (
             None,
             Some(selection.connection_id),
@@ -258,7 +258,7 @@ async fn reserve_steps(
             .await?;
         }
         let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or_else(|| no_hosted_connection(provider))?;
-        connections::authorized(&scoped, &mut tx, &connection).await?;
+        connections::authorized(scoped, &mut tx, &connection).await?;
         (
             Some(connection.get::<Uuid, _>("id")),
             None,

@@ -29,7 +29,7 @@ pub(super) async fn policy(
             "comment",
         )
         .await?;
-    let connection = selected(&scoped, &mut tx, cfg, context.organization_id).await?;
+    let connection = selected(scoped, &mut tx, cfg, context.organization_id).await?;
     let policy = permits::platform_policy(
         &mut tx,
         &cfg.admission,
