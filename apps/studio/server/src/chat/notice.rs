@@ -54,6 +54,8 @@ fn stage(change: &str, data: &Value) -> (&'static str, &'static str, &'static st
         ),
         "completed" => ("Done", "🟢", "the work is finished."),
         "stopped" => ("Stopped", "⚪", "the delivery was stopped."),
+        "closed" => ("Closed", "⚪", "the thread is closed."),
+        "reopened" => ("Reopened", "🔵", "the thread was reopened."),
         "available" => (
             "Change ready",
             "🔵",
@@ -124,6 +126,8 @@ pub(crate) struct CardState {
     pub questions: Vec<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review: Option<review::Version>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lifecycle: Option<review::LifecycleState>,
     /// Even after the bounded timeline drops the first review, don't ping the asker again.
     #[serde(default)]
     announced_review: bool,
@@ -385,6 +389,13 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
                     tracing::warn!(%error, %delivery, "delivery review limited to its link")
                 }
             }
+        } else if review::has_controls(change) {
+            match review::load_controls(state, &install, &origin, delivery, change, data).await {
+                Ok(controls) => origin.controls = controls,
+                Err(error) => {
+                    tracing::warn!(%error, %delivery, "delivery lifecycle controls skipped")
+                }
+            }
         }
         let now = chrono::Utc::now().timestamp();
         if !handle(&state.pool, &install, &origin, change, &key, data, now).await? {
@@ -464,6 +475,7 @@ async fn origins(pool: &sqlx::PgPool, delivery: Uuid, key: &str) -> AppResult<Ve
             thread: row.get("origin_thread"),
             starter: row.get("starter"),
             review: None,
+            controls: None,
         })
         .collect())
 }
@@ -476,6 +488,7 @@ struct Origin {
     thread: String,
     starter: Option<String>,
     review: Option<review::Review>,
+    controls: Option<review::Controls>,
 }
 
 /// Records `key` as handled for this origin, under a row lock. `None` when it was handled
@@ -587,6 +600,10 @@ async fn show(
         review.render(&mut live, install);
         review.version.clone()
     });
+    card.lifecycle = origin.controls.as_ref().map(|controls| {
+        controls.render(&mut live, install);
+        controls.state.clone()
+    });
     let edited = match card.ts.as_deref() {
         Some(ts) => {
             provider
@@ -647,6 +664,22 @@ async fn show(
             .await?;
     }
     Ok(())
+}
+
+/// Refreshes an existing live delivery card in place after a Slack lifecycle button click.
+async fn refresh_from_action(
+    pool: &sqlx::PgPool,
+    install: &Install,
+    origin: &Origin,
+    change: &str,
+    key: &str,
+    data: &Value,
+    card: &mut CardState,
+    now: i64,
+) -> AppResult<()> {
+    card.record(change, key, data, now);
+    show(install, origin, change, data, card, now).await?;
+    save(pool, origin, card, Some(key)).await
 }
 
 #[cfg(test)]

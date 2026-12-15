@@ -569,7 +569,7 @@ async fn post_assistant_json(token: &str, method: &str, mut body: Value) -> AppR
 /// Opens a Block Kit modal inside Slack (`views.open`) in response to a `block_actions` click.
 /// Returns `Ok(false)` on non-retryable Slack refusals (such as an expired `trigger_id`).
 pub(crate) async fn views_open(token: &str, trigger_id: &str, view: Value) -> AppResult<bool> {
-    post_view_json(
+    Ok(post_view_json(
         token,
         "views.open",
         json!({
@@ -577,13 +577,41 @@ pub(crate) async fn views_open(token: &str, trigger_id: &str, view: Value) -> Ap
             "view": view,
         }),
     )
-    .await
+    .await?
+    .is_some())
+}
+
+/// Opens a Block Kit modal inside Slack (`views.open`) and returns its `view.id`, failing fast
+/// without 30s retries so transient 429s do not outlast Slack's three-second `trigger_id` window.
+/// Returns `Ok(None)` on non-retryable Slack refusals (such as an expired `trigger_id`).
+pub(crate) async fn views_open_id(
+    token: &str,
+    trigger_id: &str,
+    view: Value,
+) -> AppResult<Option<String>> {
+    let Some(answer) = post_view_json(
+        token,
+        "views.open",
+        json!({
+            "trigger_id": trigger_id,
+            "view": view,
+        }),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(answer["view"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned))
 }
 
 /// Updates an already-open Slack Block Kit modal in place (`views.update`).
 /// Returns `Ok(false)` on non-retryable Slack refusals (such as a closed modal or `not_found`).
 pub(crate) async fn views_update(token: &str, view_id: &str, view: Value) -> AppResult<bool> {
-    post_view_json(
+    Ok(post_view_json(
         token,
         "views.update",
         json!({
@@ -591,10 +619,11 @@ pub(crate) async fn views_update(token: &str, view_id: &str, view: Value) -> App
             "view": view,
         }),
     )
-    .await
+    .await?
+    .is_some())
 }
 
-async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult<bool> {
+async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult<Option<Value>> {
     redact_json_strings(&mut body);
     let sent = HTTP
         .post(format!("{}/{method}", base()))
@@ -618,7 +647,7 @@ async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult
         AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
     })?;
     if answer["ok"] == json!(true) {
-        return Ok(true);
+        return Ok(Some(answer));
     }
     let code = answer["error"].as_str().unwrap_or("unknown");
     if matches!(
@@ -638,7 +667,7 @@ async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult
             response_metadata = ?answer.get("response_metadata"),
             "slack view call skipped"
         );
-        return Ok(false);
+        return Ok(None);
     }
     tracing::warn!(
         slack_error = code,
