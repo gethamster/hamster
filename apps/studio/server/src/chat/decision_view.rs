@@ -1530,8 +1530,9 @@ fn capitalize(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::slack::api::SLACK_API_URL_LOCK;
     use axum::{Router, routing::post};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     #[test]
     fn parses_all_open_decision_value_formats() {
@@ -1673,31 +1674,20 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL"]
     async fn postgres_open_decision_modal_enforces_audience_fail_closed() -> anyhow::Result<()> {
         studio_db::test_util::isolated("chat_decision_view_audience", |pool| async move {
-            let state = super::super::thread_list::tests::test_state(pool.clone()).await?;
+            let state = super::super::thread_list::tests::test_state(pool.clone()).await;
             let owner = Uuid::new_v4();
             let outsider = Uuid::new_v4();
-            for (uid, email, name) in [
-                (owner, "owner-dv@example.com", "Owner"),
-                (outsider, "outsider-dv@example.com", "Outsider"),
-            ] {
-                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,$3)")
+            for (uid, name) in [(owner, "Owner"), (outsider, "Outsider")] {
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
                     .bind(uid)
-                    .bind(email)
                     .bind(name)
                     .execute(&pool)
                     .await?;
             }
-            let org_id = Uuid::new_v4();
+            let org_id = state.authz.bootstrap_org(owner).await?;
+            let other_org = state.authz.bootstrap_org(outsider).await?;
             let project_id = Uuid::new_v4();
-            let other_org = Uuid::new_v4();
             let other_project = Uuid::new_v4();
-            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Org','org-dv'),($2,'Other','other-dv')")
-                .bind(org_id)
-                .bind(other_org)
-                .execute(&pool)
-                .await?;
-            state.authz.bootstrap_org(org_id, owner).await?;
-            state.authz.bootstrap_org(other_org, outsider).await?;
             let mut tx = pool.begin().await?;
             for (pid, oid, name, slug, creator) in [
                 (project_id, org_id, "Proj", "proj-dv", owner),
@@ -1710,43 +1700,41 @@ mod tests {
                     .bind(slug)
                     .execute(&mut *tx)
                     .await?;
-                sqlx::query("INSERT INTO resources(id,org_id,kind,project_id,creator_id) VALUES($1,$2,'project',$1,$3)")
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
                     .bind(pid)
                     .bind(oid)
                     .bind(creator)
                     .execute(&mut *tx)
                     .await?;
-                state.authz.grant_owner_in_tx(&mut tx, creator, oid, pid).await?;
+                state.authz.grant_owner_in_tx(&mut tx, oid, pid, creator).await?;
             }
             tx.commit().await?;
 
             let install_id = Uuid::new_v4();
             sqlx::query(
-                "INSERT INTO chat_installs(id,org_id,project_id,provider,workspace_id,app_user_id,token_ciphertext,signing_secret_ciphertext,installed_by,app_version) \
-                 VALUES($1,$2,$3,'slack','T_DV','U_BOT','enc','sec',$4,14)",
+                "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) \
+                 VALUES($1,$2,'slack','T_DV','U_BOT','tok',14,$3)",
             )
             .bind(install_id)
             .bind(org_id)
             .bind(project_id)
-            .bind(owner)
             .execute(&pool)
             .await?;
 
             // Link `outsider` to Slack user `U_OUTSIDER` on this install (no access to `project_id`).
             let outsider_grant = crate::agent_access::create_internal(
                 &state,
-                other_org,
-                other_project,
                 outsider,
+                other_project,
                 "slack",
                 "Slack outsider",
-                None,
-                &[],
             )
             .await?;
             sqlx::query(
-                "INSERT INTO chat_links(install_id,external_user_id,actor_id,grant_id) VALUES($1,'U_OUTSIDER',$2,$3)",
+                "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                 VALUES($1,$2,'U_OUTSIDER',$3,$4)",
             )
+            .bind(Uuid::new_v4())
             .bind(install_id)
             .bind(outsider)
             .bind(outsider_grant.id)
@@ -1771,9 +1759,7 @@ mod tests {
                 let _ = axum::serve(listener, app).await;
             });
 
-            let _guard = super::super::channel_context::SLACK_API_URL_LOCK
-                .lock()
-                .await;
+            let _guard = SLACK_API_URL_LOCK.lock().await;
             let prior_url = std::env::var("STUDIO_SLACK_API_URL").ok();
             unsafe {
                 std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
