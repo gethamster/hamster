@@ -916,7 +916,7 @@ export function Detail({
         className="workspace-panes"
       >
         <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page">
-          <PageContent width="full" className="conversation-header shrink-0">
+          <PageContent width="conversation" className="conversation-header shrink-0">
           <PageHeader
             title={conversation.title}
             titleRef={heading}
