@@ -207,13 +207,12 @@ async fn postgres_text_html_generates_server_preview_and_respects_explicit_poste
         assert_eq!(report_slack.media_type, MediaType::Jpeg);
         assert_eq!(report_slack.size as usize, report_preview.bytes.len());
 
-        // 4. Completely empty poster-less HTML with no text and empty caption leaves preview_object as None.
+        // 4. New uploads need a caption. An empty historical page without
+        // a caption has no content from which to generate a preview.
         let mut empty_new = new(org, project, owner, EMPTY_PAGE, "text/html", None, vec![on]);
-        empty_new.caption = String::new();
-        let empty_item = create(&state, empty_new).await?;
-        let empty_item = finish(&state, empty_item.id, owner, EMPTY_PAGE.to_vec()).await?;
-        assert!(empty_item.preview_object.is_none(), "empty HTML with no caption must not auto-render");
-        assert!(matches!(read(&state, reader, empty_item.id, Rendition::Preview).await, Err(AppError::NotFound)));
+        empty_new.caption.clear();
+        assert!(matches!(create(&state, empty_new).await, Err(AppError::Invalid(_))));
+        assert!(super::text_preview::render(EMPTY_PAGE, "").is_none());
 
         // 5. Sweeper cleans up preview_object when the text-output HTML is deleted.
         let preview_ref = text_item.preview_object.clone().unwrap();
