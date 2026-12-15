@@ -205,6 +205,52 @@ test('deriveVisualAids excludes evidence.html / verification HTML and prefers pa
   });
   assert.equal(sameBurst.asBuilt?.mode, 'before_after');
   assert.equal(sameBurst.asBuilt?.after.key, 'a1');
+  assert.equal(sameBurst.asBuilt?.pairs.length, 1);
+});
+
+test('deriveVisualAids prioritizes landscape desktop pairs over later portrait phone pairs and matches active theme', () => {
+  const media = [
+    // Stale older burst (should be excluded from latest burst pairs)
+    { id: 'old-b', kind: 'image', side: 'before', pair: 'stale-desktop', caption: 'Old desktop light', at: t(1), width: 1440, height: 900 },
+    { id: 'old-a', kind: 'image', side: 'after', pair: 'stale-desktop', caption: 'Old desktop light', at: t(2), width: 1440, height: 900 },
+    // Latest burst: desktop uploaded first, portrait phone uploaded LAST
+    { id: 'dl-b', kind: 'image', side: 'before', pair: 'desktop-light', caption: 'Overview desktop light', at: t(20), width: 1440, height: 900 },
+    { id: 'dl-a', kind: 'image', side: 'after', pair: 'desktop-light', caption: 'Overview desktop light', at: t(20.1), width: 1440, height: 900 },
+    { id: 'dd-b', kind: 'image', side: 'before', pair: 'desktop-dark', caption: 'Overview desktop dark', at: t(20.2), width: 1440, height: 900 },
+    { id: 'dd-a', kind: 'image', side: 'after', pair: 'desktop-dark', caption: 'Overview desktop dark', at: t(20.3), width: 1440, height: 900 },
+    { id: 'ml-b', kind: 'image', side: 'before', pair: 'mobile-light', caption: 'Overview mobile light', at: t(20.4), width: 390, height: 844 },
+    { id: 'ml-a', kind: 'image', side: 'after', pair: 'mobile-light', caption: 'Overview mobile light', at: t(20.5), width: 390, height: 844 },
+    { id: 'md-b', kind: 'image', side: 'before', pair: 'mobile-dark', caption: 'Overview mobile dark', at: t(20.6), width: 390, height: 844 },
+    { id: 'md-a', kind: 'image', side: 'after', pair: 'mobile-dark', caption: 'Overview mobile dark', at: t(20.7), width: 390, height: 844 },
+  ];
+
+  // Light theme: desktop-light is index 0, desktop-dark is index 1, then portrait pairs.
+  const lightAids = deriveVisualAids({ media }, { theme: 'light' });
+  assert.equal(lightAids.asBuilt?.mode, 'before_after');
+  assert.deepEqual(
+    lightAids.asBuilt?.pairs.map(p => p.id),
+    ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark'],
+  );
+  assert.equal(lightAids.asBuilt?.after.key, 'dl-a');
+  assert.equal(lightAids.asBuilt?.pairs[0].orientation, 'landscape');
+  assert.equal(lightAids.asBuilt?.pairs[2].orientation, 'portrait');
+
+  // Dark theme: desktop-dark is index 0, desktop-light is index 1, then mobile-dark, mobile-light.
+  const darkAids = deriveVisualAids({ media }, { theme: 'dark' });
+  assert.equal(darkAids.asBuilt?.mode, 'before_after');
+  assert.deepEqual(
+    darkAids.asBuilt?.pairs.map(p => p.id),
+    ['desktop-dark', 'desktop-light', 'mobile-dark', 'mobile-light'],
+  );
+  assert.equal(darkAids.asBuilt?.after.key, 'dd-a');
+  assert.equal(darkAids.asBuilt?.pairs[0].theme, 'dark');
+
+  // Reversing upload order produces the exact same deterministic ordering.
+  const reversedAids = deriveVisualAids({ media: [...media].reverse() }, { theme: 'light' });
+  assert.deepEqual(
+    reversedAids.asBuilt?.pairs.map(p => p.id),
+    ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark'],
+  );
 });
 
 test('deriveMilestoneArtifacts links comment, paired media, walkthrough, and change media while excluding evidence.html', () => {

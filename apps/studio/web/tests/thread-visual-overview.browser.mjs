@@ -31,22 +31,43 @@ const t = minutes => new Date(Date.parse('2026-12-15T10:00:00Z') + minutes * 60_
 
 const THREAD_ID = 'visual-overview-thread';
 const PROTO_ID = uuid(1);
-const BEFORE_ID = uuid(2);
-const AFTER_ID = uuid(3);
+const BEFORE_DESKTOP_LIGHT_ID = uuid(2);
+const AFTER_DESKTOP_LIGHT_ID = uuid(3);
 const EVIDENCE_ID = uuid(4);
 const REVIEW_SHOT_ID = uuid(5);
+const BEFORE_DESKTOP_DARK_ID = uuid(6);
+const AFTER_DESKTOP_DARK_ID = uuid(7);
+const BEFORE_MOBILE_LIGHT_ID = uuid(8);
+const AFTER_MOBILE_LIGHT_ID = uuid(9);
+const BEFORE_MOBILE_DARK_ID = uuid(10);
+const AFTER_MOBILE_DARK_ID = uuid(11);
 
-const svgImage = (title, accent, rows) => Buffer.from(`
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400">
-  <rect width="640" height="400" fill="#fafafa"/>
-  <rect x="24" y="20" width="592" height="360" rx="12" fill="#ffffff" stroke="#e4e4e7" stroke-width="2"/>
-  <rect x="44" y="42" width="210" height="14" rx="4" fill="#18181b" opacity="0.88"/>
-  <rect x="476" y="38" width="120" height="22" rx="11" fill="${accent}" opacity="0.16"/>
-  <text x="488" y="53" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="${accent}">${title}</text>
-  <line x1="24" y1="74" x2="616" y2="74" stroke="#e4e4e7" stroke-width="1"/>
-  ${rows.map((w, i) => `<rect x="44" y="${96 + i * 38}" width="${w}" height="18" rx="6" fill="${i === 0 ? accent : '#71717a'}" opacity="${i === 0 ? '0.28' : '0.18'}"/>`).join('')}
+const svgImage = (title, accent, rows, { dark = false, width = 1440, height = 900 } = {}) => {
+  const bg = dark ? '#09090b' : '#fafafa';
+  const card = dark ? '#18181b' : '#ffffff';
+  const stroke = dark ? '#27272a' : '#e4e4e7';
+  const ink = dark ? '#f4f4f5' : '#18181b';
+  const muted = dark ? '#a1a1aa' : '#71717a';
+  const pad = width < 500 ? 18 : 40;
+  const innerW = width - pad * 2;
+  const innerH = height - pad * 2;
+  const rowGap = width < 500 ? 64 : 88;
+  const rowH = width < 500 ? 32 : 40;
+  const badgeW = width < 500 ? 150 : 260;
+  const badgeH = width < 500 ? 30 : 42;
+  const fontSize = width < 500 ? 15 : 22;
+  return Buffer.from(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
+  <rect width="${width}" height="${height}" fill="${bg}"/>
+  <rect x="${pad}" y="${pad}" width="${innerW}" height="${innerH}" rx="20" fill="${card}" stroke="${stroke}" stroke-width="3"/>
+  <rect x="${pad + 28}" y="${pad + 34}" width="${Math.round(innerW * 0.36)}" height="${width < 500 ? 18 : 26}" rx="6" fill="${ink}" opacity="0.88"/>
+  <rect x="${width - pad - badgeW - 24}" y="${pad + 24}" width="${badgeW}" height="${badgeH}" rx="${Math.round(badgeH / 2)}" fill="${accent}" opacity="0.18"/>
+  <text x="${width - pad - badgeW - 6}" y="${pad + 24 + Math.round(badgeH * 0.66)}" font-family="system-ui, sans-serif" font-size="${fontSize}" font-weight="600" fill="${accent}">${title}</text>
+  <line x1="${pad}" y1="${pad + 86}" x2="${width - pad}" y2="${pad + 86}" stroke="${stroke}" stroke-width="2"/>
+  ${rows.map((pct, i) => `<rect x="${pad + 28}" y="${pad + 120 + i * rowGap}" width="${Math.round((innerW - 56) * pct)}" height="${rowH}" rx="10" fill="${i === 0 ? accent : muted}" opacity="${i === 0 ? '0.32' : '0.2'}"/>`).join('')}
 </svg>
 `);
+};
 
 const PROTO_HTML = Buffer.from(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><style>
@@ -54,22 +75,30 @@ body{margin:0;padding:18px;font-family:system-ui,-apple-system,sans-serif;backgr
 .card{border:1px solid #e4e4e7;border-radius:10px;padding:14px;background:#fff}
 .kicker{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#71717a}
 h3{margin:6px 0 4px;font-size:15px}
-p{margin:0;font-size:13px;color:#52525b}
+p{margin:0 0 12px;font-size:13px;color:#52525b}
+.spacer{height:520px;border-radius:8px;background:#f4f4f5;display:flex;align-items:center;justify-content:center;font-size:12px;color:#71717a}
 </style></head><body>
 <div class="card">
   <div class="kicker">Proposed UX Prototype</div>
   <h3>Visual-first Thread Overview</h3>
   <p>Inline context, status with latest visual proof, borderless Remaining/Done, and inline human Discussion.</p>
+  <div class="spacer">Extended prototype body (&gt; FOLDED_HEIGHT)</div>
 </div>
-<script>window.parent.postMessage({ type: 'studio:html-media:height', height: 180 }, '*');</script>
+<script>window.parent.postMessage({ hamsterMediaHeight: 680 }, '*');</script>
 </body></html>`);
 
 const MEDIA_PAYLOADS = new Map([
   [PROTO_ID, { contentType: 'text/html; charset=utf-8', body: PROTO_HTML }],
-  [BEFORE_ID, { contentType: 'image/svg+xml', body: svgImage('Before · Timeline', '#71717a', [440, 380, 490, 320, 410, 360]) }],
-  [AFTER_ID, { contentType: 'image/svg+xml', body: svgImage('After · Overview', '#10b981', [520, 260, 260, 460, 340]) }],
+  [BEFORE_DESKTOP_LIGHT_ID, { contentType: 'image/svg+xml', body: svgImage('Before · Desktop Light', '#71717a', [0.82, 0.68, 0.9, 0.56, 0.74, 0.62], { dark: false, width: 1440, height: 900 }) }],
+  [AFTER_DESKTOP_LIGHT_ID, { contentType: 'image/svg+xml', body: svgImage('After · Desktop Light', '#10b981', [0.94, 0.48, 0.48, 0.84, 0.66], { dark: false, width: 1440, height: 900 }) }],
+  [BEFORE_DESKTOP_DARK_ID, { contentType: 'image/svg+xml', body: svgImage('Before · Desktop Dark', '#a1a1aa', [0.82, 0.68, 0.9, 0.56, 0.74, 0.62], { dark: true, width: 1440, height: 900 }) }],
+  [AFTER_DESKTOP_DARK_ID, { contentType: 'image/svg+xml', body: svgImage('After · Desktop Dark', '#34d399', [0.94, 0.48, 0.48, 0.84, 0.66], { dark: true, width: 1440, height: 900 }) }],
+  [BEFORE_MOBILE_LIGHT_ID, { contentType: 'image/svg+xml', body: svgImage('Before · Mobile', '#71717a', [0.88, 0.7, 0.92, 0.64, 0.8, 0.72, 0.6, 0.84], { dark: false, width: 390, height: 844 }) }],
+  [AFTER_MOBILE_LIGHT_ID, { contentType: 'image/svg+xml', body: svgImage('After · Mobile', '#10b981', [0.94, 0.78, 0.78, 0.86, 0.68, 0.9, 0.72, 0.64], { dark: false, width: 390, height: 844 }) }],
+  [BEFORE_MOBILE_DARK_ID, { contentType: 'image/svg+xml', body: svgImage('Before · Mobile Dark', '#a1a1aa', [0.88, 0.7, 0.92, 0.64, 0.8, 0.72, 0.6, 0.84], { dark: true, width: 390, height: 844 }) }],
+  [AFTER_MOBILE_DARK_ID, { contentType: 'image/svg+xml', body: svgImage('After · Mobile Dark', '#34d399', [0.94, 0.78, 0.78, 0.86, 0.68, 0.9, 0.72, 0.64], { dark: true, width: 390, height: 844 }) }],
   [EVIDENCE_ID, { contentType: 'text/html; charset=utf-8', body: Buffer.from('<html><body>evidence.html</body></html>') }],
-  [REVIEW_SHOT_ID, { contentType: 'image/svg+xml', body: svgImage('Dark Theme Check', '#3b82f6', [320, 480, 390, 280]) }],
+  [REVIEW_SHOT_ID, { contentType: 'image/svg+xml', body: svgImage('Dark Theme Check', '#3b82f6', [0.58, 0.84, 0.68, 0.52], { dark: true, width: 1440, height: 900 }) }],
 ]);
 
 function makeActiveThread() {
@@ -129,10 +158,16 @@ function makeActiveThread() {
     ],
     media: [
       { id: PROTO_ID, kind: 'html', mediaType: 'text/html', caption: 'Interactive prototype: Thread Visual Overview v2', by: 'Max Tuzzolino', byId: 'u-max', at: t(5) },
-      { id: BEFORE_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'before', pair: 'pair-overview', caption: 'Thread Overview layout', by: 'Jordan Lee', byId: 'u-jordan', at: t(20), width: 640, height: 400 },
-      { id: AFTER_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'after', pair: 'pair-overview', caption: 'Thread Overview layout', by: 'Jordan Lee', byId: 'u-jordan', at: t(21), width: 640, height: 400 },
+      { id: BEFORE_DESKTOP_LIGHT_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'before', pair: 'desktop-light', caption: 'Thread Overview desktop light', by: 'Jordan Lee', byId: 'u-jordan', at: t(20), width: 1440, height: 900 },
+      { id: AFTER_DESKTOP_LIGHT_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'after', pair: 'desktop-light', caption: 'Thread Overview desktop light', by: 'Jordan Lee', byId: 'u-jordan', at: t(20.1), width: 1440, height: 900 },
+      { id: BEFORE_DESKTOP_DARK_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'before', pair: 'desktop-dark', caption: 'Thread Overview desktop dark', by: 'Jordan Lee', byId: 'u-jordan', at: t(20.2), width: 1440, height: 900 },
+      { id: AFTER_DESKTOP_DARK_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'after', pair: 'desktop-dark', caption: 'Thread Overview desktop dark', by: 'Jordan Lee', byId: 'u-jordan', at: t(20.3), width: 1440, height: 900 },
+      { id: BEFORE_MOBILE_LIGHT_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'before', pair: 'mobile-light', caption: 'Thread Overview mobile light', by: 'Jordan Lee', byId: 'u-jordan', at: t(20.4), width: 390, height: 844 },
+      { id: AFTER_MOBILE_LIGHT_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'after', pair: 'mobile-light', caption: 'Thread Overview mobile light', by: 'Jordan Lee', byId: 'u-jordan', at: t(20.5), width: 390, height: 844 },
+      { id: BEFORE_MOBILE_DARK_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'before', pair: 'mobile-dark', caption: 'Thread Overview mobile dark', by: 'Jordan Lee', byId: 'u-jordan', at: t(20.6), width: 390, height: 844 },
+      { id: AFTER_MOBILE_DARK_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'after', pair: 'mobile-dark', caption: 'Thread Overview mobile dark', by: 'Jordan Lee', byId: 'u-jordan', at: t(20.7), width: 390, height: 844 },
       { id: EVIDENCE_ID, kind: 'html', mediaType: 'text/html', caption: 'evidence.html — verification report', by: 'Jordan Lee', byId: 'u-jordan', at: t(22) },
-      { id: REVIEW_SHOT_ID, kind: 'image', mediaType: 'image/svg+xml', caption: 'Dark theme contrast check', by: 'Max Tuzzolino', byId: 'u-max', at: t(25), width: 640, height: 400 },
+      { id: REVIEW_SHOT_ID, kind: 'image', mediaType: 'image/svg+xml', caption: 'Dark theme contrast check', by: 'Max Tuzzolino', byId: 'u-max', at: t(25), width: 1440, height: 900 },
     ],
     teamWork: {
       state: 'completed',
@@ -197,8 +232,8 @@ function makeHeavySettledThread() {
     ],
     conversation: extraComments,
     media: [
-      { id: BEFORE_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'before', pair: 'pair-heavy', caption: 'Heavy thread layout', by: 'Jordan Lee', byId: 'u-jordan', at: t(60), width: 640, height: 400 },
-      { id: AFTER_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'after', pair: 'pair-heavy', caption: 'Heavy thread layout', by: 'Jordan Lee', byId: 'u-jordan', at: t(61), width: 640, height: 400 },
+      { id: BEFORE_DESKTOP_LIGHT_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'before', pair: 'pair-heavy', caption: 'Heavy thread layout', by: 'Jordan Lee', byId: 'u-jordan', at: t(60), width: 1440, height: 900 },
+      { id: AFTER_DESKTOP_LIGHT_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'after', pair: 'pair-heavy', caption: 'Heavy thread layout', by: 'Jordan Lee', byId: 'u-jordan', at: t(61), width: 1440, height: 900 },
       { id: EVIDENCE_ID, kind: 'html', mediaType: 'text/html', caption: 'evidence.html — heavy verification', by: 'Jordan Lee', byId: 'u-jordan', at: t(62) },
     ],
     teamWork: {
@@ -333,7 +368,7 @@ try {
   // Header shows Overview | Full timeline tablist (active tab = Overview) and starts scrolled to top.
   assert.equal(await page.locator('[data-thread-view-tab="overview"]').getAttribute('aria-selected'), 'true');
   assert.equal(await page.locator('[data-thread-view-tab="timeline"]').getAttribute('aria-selected'), 'false');
-  assert.equal(await page.locator('.messages').evaluate(el => el.scrollTop), 0, 'Overview opens at scrollTop=0');
+  assert.equal(await page.locator('[data-messages-surface="overview"]').evaluate(el => el.scrollTop), 0, 'Overview opens at scrollTop=0');
 
   // Visual aids are folded directly inside "Where we're at" (no separate visual aids section).
   const whereSection = overview.locator('[data-overview-section="where-were-at"]');
@@ -372,24 +407,170 @@ try {
   assert.equal(await whereSection.locator('h2').count(), 0);
   assert.equal(await overview.getByText(/drag split to compare/i).count(), 0);
 
+  // Verify Row 2 underline tab bar sits cleanly below H1, Open work panel is pinned far right,
+  // and switching Overview <-> Full timeline has 0px geometry jump, preserves scroll positions, and never remounts ThreadOverview.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const measureChrome = () => page.evaluate(() => {
+    const pick = sel => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { left: Math.round(r.left * 10) / 10, top: Math.round(r.top * 10) / 10, width: Math.round(r.width * 10) / 10, bottom: Math.round(r.bottom * 10) / 10 };
+    };
+    const activeSurface = document.querySelector('[data-messages-surface="overview"]:not(.hidden), [data-messages-surface="timeline"]:not(.hidden)');
+    const contentRect = activeSurface?.querySelector(':scope > .page-content')?.getBoundingClientRect();
+    return {
+      h1: pick('.conversation-header h1'),
+      tabs: pick('[data-thread-view]'),
+      header: pick('.conversation-header'),
+      composer: pick('.conversation-composer'),
+      contentLeft: contentRect ? Math.round(contentRect.left * 10) / 10 : null,
+      contentWidth: contentRect ? Math.round(contentRect.width * 10) / 10 : null,
+    };
+  });
+  await page.evaluate(() => {
+    const ov = document.querySelector('[data-thread-overview]');
+    if (ov) ov.__overviewSentinel = 'kept-mounted';
+    const ovScroller = document.querySelector('[data-messages-surface="overview"]');
+    if (ovScroller) ovScroller.scrollTop = 180;
+  });
+  const rectBefore = await measureChrome();
+  assert.ok(rectBefore.tabs && rectBefore.h1 && rectBefore.tabs.top >= rectBefore.h1.bottom - 2, `Underline tabs sit on Row 2 below H1 (${JSON.stringify(rectBefore)})`);
+  await page.locator('[data-thread-view-tab="timeline"]').click();
+  await page.locator('[data-timeline-bar]').waitFor();
+  const rectTimeline = await measureChrome();
+  await page.evaluate(() => {
+    const tl = document.querySelector('[data-messages-surface="timeline"]');
+    if (tl) {
+      tl.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+      tl.scrollTop = Math.min(90, Math.max(0, tl.scrollHeight - tl.clientHeight));
+    }
+  });
+  const savedTimelineScroll = await page.locator('[data-messages-surface="timeline"]').evaluate(el => el.scrollTop);
+  await page.locator('[data-thread-view-tab="overview"]').click();
+  await overview.waitFor();
+  const rectAfter = await measureChrome();
+  for (const key of ['h1', 'tabs', 'header', 'composer']) {
+    assert.ok(
+      Math.abs(rectBefore[key].left - rectTimeline[key].left) <= 0.5 && Math.abs(rectBefore[key].top - rectTimeline[key].top) <= 0.5 && Math.abs(rectBefore[key].width - rectTimeline[key].width) <= 0.5,
+      `0px ${key} shift on Overview -> Timeline (${JSON.stringify({ before: rectBefore[key], timeline: rectTimeline[key] })})`,
+    );
+    assert.ok(
+      Math.abs(rectBefore[key].left - rectAfter[key].left) <= 0.5 && Math.abs(rectBefore[key].top - rectAfter[key].top) <= 0.5 && Math.abs(rectBefore[key].width - rectAfter[key].width) <= 0.5,
+      `0px ${key} shift on Timeline -> Overview (${JSON.stringify({ before: rectBefore[key], after: rectAfter[key] })})`,
+    );
+  }
+  assert.ok(
+    Math.abs(rectBefore.contentLeft - rectTimeline.contentLeft) <= 0.5 && Math.abs(rectBefore.contentWidth - rectTimeline.contentWidth) <= 0.5,
+    `0px content column shift across surfaces (${JSON.stringify({ rectBefore, rectTimeline })})`,
+  );
+  assert.equal(await page.evaluate(() => document.querySelector('[data-thread-overview]')?.__overviewSentinel), 'kept-mounted', 'ThreadOverview stays mounted across tab switches (zero remount flash)');
+  assert.equal(await page.locator('[data-messages-surface="overview"]').evaluate(el => el.scrollTop), 180, 'Overview scrollTop preserved across tab switches');
+  await page.locator('[data-thread-view-tab="timeline"]').click();
+  await page.locator('[data-timeline-bar]').waitFor();
+  assert.equal(await page.locator('[data-messages-surface="timeline"]').evaluate(el => el.scrollTop), savedTimelineScroll, 'Timeline scrollTop preserved across tab switches');
+  await page.locator('[data-thread-view-tab="overview"]').click();
+  await page.locator('[data-messages-surface="overview"]').evaluate(el => { el.scrollTop = 0; });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
   await setTheme(page, 'light');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'Active desktop: no horizontal overflow');
+
+  // Verify HTML Proposed UX card has NO "Show more" / "Show less" button, NO duplicate inner expand, and NO redundant "Inspect" button.
+  const proposedCard = whereSection.locator('[data-visual-card="proposed"]');
+  await proposedCard.locator('iframe').waitFor();
+  await page.waitForTimeout(150);
+  assert.equal(await proposedCard.locator('.html-frame-toggle').count(), 0, 'HTML card in Overview hides Show more / Show less');
+  assert.equal(await proposedCard.getByRole('button', { name: /show more|show less/i }).count(), 0, 'HTML card has no Show more button');
+  assert.equal(await proposedCard.locator('.html-frame-expand').count(), 0, 'HTML card has no duplicate inner HtmlFrame expand button');
+  assert.equal(await proposedCard.getByRole('button', { name: /^inspect$/i }).count(), 0, 'HTML card has no redundant bottom Inspect button');
+  assert.equal(await proposedCard.locator('[data-visual-inspect="proposed"]').count(), 1, 'HTML card has exactly one top-right expand button');
+
+  // Full-width Side-by-side Before/After comparator (desktop light pair prioritized over later mobile pairs).
+  const asBuiltCard = whereSection.locator('[data-visual-card="asbuilt"]');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-mode'), 'side-by-side', 'BeforeAfterCard defaults to Side-by-side');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-light', 'Light theme prioritizes desktop-light over later mobile pairs');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-orientation'), 'landscape');
+  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '1 / 4');
+
+  // Verify BeforeAfterCard spans the full width of the visual grid and both Before & After panes sit side-by-side.
+  const sbsGeometry = await whereSection.evaluate(root => {
+    const grid = root.querySelector('[data-overview-visuals]')?.getBoundingClientRect();
+    const card = root.querySelector('[data-visual-card="asbuilt"]')?.getBoundingClientRect();
+    const beforePane = root.querySelector('[data-ba-pane="before"]')?.getBoundingClientRect();
+    const afterPane = root.querySelector('[data-ba-pane="after"]')?.getBoundingClientRect();
+    if (!grid || !card || !beforePane || !afterPane) return null;
+    return {
+      gridWidth: Math.round(grid.width),
+      cardWidth: Math.round(card.width),
+      beforeWidth: Math.round(beforePane.width),
+      afterWidth: Math.round(afterPane.width),
+      sameRow: Math.abs(beforePane.top - afterPane.top) <= 2,
+      afterToRight: afterPane.left >= beforePane.right - 2,
+    };
+  });
+  assert.ok(sbsGeometry, 'Side-by-side geometry exists');
+  assert.ok(
+    Math.abs(sbsGeometry.gridWidth - sbsGeometry.cardWidth) <= 2,
+    `BeforeAfterCard spans full visual grid width (${JSON.stringify(sbsGeometry)})`,
+  );
+  assert.equal(sbsGeometry.sameRow, true, 'Before and After panes sit side by side on desktop');
+  assert.equal(sbsGeometry.afterToRight, true, 'After pane sits to the right of Before pane');
+  assert.ok(sbsGeometry.beforeWidth >= 300 && sbsGeometry.afterWidth >= 300, `Desktop side-by-side panes are generous (${JSON.stringify(sbsGeometry)})`);
+
   await capture(page, 'overview-active-light.png');
 
+  // Switching to dark theme automatically prioritizes desktop-dark as 1 / 4.
   await setTheme(page, 'dark');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-dark', 'Dark theme prioritizes desktop-dark as index 0');
+  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '1 / 4');
   await capture(page, 'overview-active-dark.png');
   await setTheme(page, 'light');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-light');
 
-  // Interactive Before / Split / After comparator + range slider.
-  const asBuiltCard = whereSection.locator('[data-visual-card="asbuilt"]');
-  assert.equal(await asBuiltCard.getAttribute('data-ba-mode'), 'split');
-  await asBuiltCard.locator('[data-ba-toggle="before"]').click();
-  assert.equal(await asBuiltCard.getAttribute('data-ba-mode'), 'before');
-  await asBuiltCard.locator('[data-ba-toggle="after"]').click();
-  assert.equal(await asBuiltCard.getAttribute('data-ba-mode'), 'after');
+  // Step < 1 / 4 > through pairs to the portrait phone pair (mobile-light at 3 / 4) and verify portrait side-by-side fills nicely without pillarbox crush.
+  await asBuiltCard.locator('[data-ba-pair-next]').click();
+  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '2 / 4');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-dark');
+  await asBuiltCard.locator('[data-ba-pair-next]').click();
+  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '3 / 4');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'mobile-light');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-orientation'), 'portrait');
+  const portraitGeometry = await asBuiltCard.evaluate(card => {
+    const beforePane = card.querySelector('[data-ba-pane="before"]')?.getBoundingClientRect();
+    const afterPane = card.querySelector('[data-ba-pane="after"]')?.getBoundingClientRect();
+    if (!beforePane || !afterPane) return null;
+    return {
+      beforeW: Math.round(beforePane.width),
+      beforeH: Math.round(beforePane.height),
+      afterH: Math.round(afterPane.height),
+      sameRow: Math.abs(beforePane.top - afterPane.top) <= 2,
+    };
+  });
+  assert.ok(portraitGeometry, 'Portrait side-by-side geometry exists');
+  assert.equal(portraitGeometry.sameRow, true, 'Portrait phone pair sits side-by-side on desktop');
+  assert.ok(portraitGeometry.beforeH >= 360, `Portrait panes give tall phone screenshots generous height (${JSON.stringify(portraitGeometry)})`);
+  await asBuiltCard.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll('[data-visual-card="asbuilt"] img')];
+    return imgs.length >= 2 && imgs.every(img => img.complete && img.naturalWidth > 0 && img.naturalHeight > img.naturalWidth);
+  });
+  await capture(page, 'overview-portrait-pair-light.png');
+
+  // Step back with previous arrow and return to 1 / 4 (desktop-light).
+  await asBuiltCard.locator('[data-ba-pair-prev]').click();
+  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '2 / 4');
+  await asBuiltCard.locator('[data-ba-pair-prev]').click();
+  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '1 / 4');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-light');
+
+  // Switch Side-by-side <-> Split and drag the split slider.
   await asBuiltCard.locator('[data-ba-toggle="split"]').click();
   assert.equal(await asBuiltCard.getAttribute('data-ba-mode'), 'split');
   await asBuiltCard.locator('[data-ba-slider]').fill('72');
+  await capture(page, 'overview-split-light.png');
+  await asBuiltCard.locator('[data-ba-toggle="side-by-side"]').click();
+  assert.equal(await asBuiltCard.getAttribute('data-ba-mode'), 'side-by-side');
 
   // Inspect buttons live in the thin card header bar above the preview stage and are always visible.
   for (const id of ['proposed', 'asbuilt']) {
@@ -542,6 +723,18 @@ try {
     return { scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, offenders };
   });
   assert.equal(narrowCheck.scrollWidth <= narrowCheck.innerWidth, true, `Active narrow 390px: no horizontal overflow (${JSON.stringify(narrowCheck)})`);
+  const narrowStack = await asBuiltCard.evaluate(card => {
+    const beforePane = card.querySelector('[data-ba-pane="before"]')?.getBoundingClientRect();
+    const afterPane = card.querySelector('[data-ba-pane="after"]')?.getBoundingClientRect();
+    if (!beforePane || !afterPane) return null;
+    return {
+      stacked: afterPane.top >= beforePane.bottom - 2,
+      beforeW: Math.round(beforePane.width),
+      afterW: Math.round(afterPane.width),
+    };
+  });
+  assert.ok(narrowStack?.stacked, `Side-by-side panes stack vertically at 390px (${JSON.stringify(narrowStack)})`);
+  await asBuiltCard.scrollIntoViewIfNeeded();
   await setTheme(page, 'light');
   await capture(page, 'overview-active-narrow-light.png');
   await setTheme(page, 'dark');

@@ -728,7 +728,7 @@ fn native_tool_definitions(
             "search",
             "projects.search",
             Research,
-            "Search knowledge (including decisions with types: [\"decision\"]), threads, and Built-in Git changes across every active project this conversation can search. Every hit carries its `[Project Name]` label, `project: {id, name}`, and `studioUrl`; cite each result with its `[Project Name]` label. Note: `kind: \"change\"` covers Built-in Git changes only — for GitHub pull requests, call `source_changes_list` with `projectId`. Use `read_hit` to read a knowledge document or thread hit in full."
+            "Search knowledge (including decisions with types: [\"decision\"]), threads, and Built-in Git changes across every active project this conversation can search. A thread or change hit needs one word of the query, and hits holding more of the words rank first, so put every topic word in one query. Every hit carries its `[Project Name]` label, `project: {id, name}`, and `studioUrl`; cite each result with its `[Project Name]` label. Note: `kind: \"change\"` covers Built-in Git changes only — for GitHub pull requests, call `source_changes_list` with `projectId`. Use `read_hit` to read a knowledge document or thread hit in full."
         );
         tool!(
             ProjectsRead,
@@ -984,7 +984,7 @@ fn native_tool_definitions(
         "context",
         "workspace.context",
         Orientation,
-        "Read an authorized project, thread, document, revision or event page. kind \"threads\" returns up to 100 newest threads (use q to search older threads; pass silent: true for internal or pre-flight overlap checks so no inline Threads card renders; cursor is only for kind \"thread_events\"). Do not infer completion from missing evidence."
+        "Read an authorized project, thread, document, revision or event page. kind \"threads\" returns up to 100 newest threads (use q to search older threads: a thread matches only when its title or brief holds every word of q, so to find threads or changes by topic use search, which ranks partial matches; pass silent: true for internal or pre-flight overlap checks so no inline Threads card renders; cursor is only for kind \"thread_events\"). Do not infer completion from missing evidence."
     );
     if !crate::minion::thread_minion() {
         tool!(
