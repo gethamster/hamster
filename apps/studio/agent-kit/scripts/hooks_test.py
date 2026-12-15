@@ -2544,6 +2544,178 @@ class CapyHooksTest(unittest.TestCase):
         ))
 
 
+class CapyWorkspaceTest(Base):
+    """Capy device workspaces: a folder of checkouts that is not one itself."""
+
+    THREAD = "11111111-1111-1111-1111-111111111111"
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.tmp.name).resolve()
+        self.ws = base / "ws"
+        self.ws.mkdir()
+        self.app = self.checkout("app", "https://foundry.tryhamster.dev/git/acme/app.git")
+        self.app2 = self.checkout("app2", "https://foundry.tryhamster.dev/git/acme/app2.git")
+        self.other = self.checkout("other", "https://github.com/acme/other.git")
+        (self.ws / "plain").mkdir()
+        (self.ws / "link").symlink_to(self.app)
+        self.outside = self.checkout("outside", "https://foundry.tryhamster.dev/git/acme/app.git",
+                                     folder=base)
+        (self.ws / "out").symlink_to(self.outside)
+        sh(self.app, "git", "checkout", "-q", "-b", "feature/capy")
+        self.now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
+        hooks.save_repositories(URL, {"provider": "our_git",
+            "studioUrl": URL.removesuffix("/mcp") + "/#settings/projects/demo/source", "repositories": [
+            {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app.git"},
+            {"fullName": "acme/app2", "repositoryId": "r2",
+             "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app2.git"},
+        ]}, self.home, self.now)
+        plugin = self.home / ".capy" / "plugins" / "hamster-oss"
+        hooks._write_json(plugin / "mcp.json", {"mcpServers": {"hamster-foundry": {"url": URL}}})
+
+    def checkout(self, name, remote, folder=None):
+        repo = (folder or self.ws) / name
+        repo.mkdir()
+        sh(repo, "git", "init", "-q", "-b", "main")
+        sh(repo, "git", "remote", "add", "origin", remote)
+        sh(repo, "git", "config", "user.email", "test@example.com")
+        sh(repo, "git", "config", "user.name", "Test")
+        (repo / "a.txt").write_text("base\n")
+        sh(repo, "git", "add", "a.txt")
+        sh(repo, "git", "commit", "-q", "-m", "init")
+        return repo
+
+    def run_capy(self, event, payload, client="capy"):
+        return hooks.main(
+            [event, "--client", client],
+            stdin=io.StringIO(json.dumps({"cwd": str(self.ws), **payload})),
+            home=self.home,
+            now=self.now,
+            fetch=lambda _url: None,
+        )
+
+    def edit(self, path):
+        return self.run_capy("pre", {"tool": "edit", "input": {"filePath": str(path)}})
+
+    def join(self, repo, thread=THREAD, joined="no"):
+        work = repo / ".hamster-oss" / "work.md"
+        work.parent.mkdir(exist_ok=True)
+        work.write_text(f"# Work\nscale: feature\nthread: https://foundry.tryhamster.dev/threads/"
+                        f"{thread}\njoined: {joined}\nchange: none\ndecision: none\n")
+        return work
+
+    def test_start_announces_connected_instance_once_despite_corrupt_work(self):
+        self.join(self.app).write_bytes(b"\xff")
+        with mock.patch.object(hooks, "update_line", side_effect=AssertionError("version check")):
+            context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
+        self.assertIn("write no work-file lines", context)
+        self.assertIn("inspect the matching open changes for that repository", context)
+        self.assertIn("read its guidance first, check for waiting help", context)
+        self.assertNotIn("repos --url", context)
+
+    def test_start_prompts_once_for_stale_repository_list(self):
+        self.now += dt.timedelta(days=2)
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(context.count("repos --url"), 1)
+
+    def test_edit_matches_cache_only_in_the_checkout_that_owns_the_file(self):
+        for root, name in ((self.app, "first"), (self.app2, "second")):
+            self.join(root, joined="yes")
+            (root / ".hamster-oss" / "lesson-index.json").write_text(json.dumps({"lessons": [{
+                "id": name, "paths": ["src"], "fix": f"Use the {name} checkout's fix."}]}))
+        context = self.edit("app2/src/a.txt")["context"]
+        self.assertIn("Use the second checkout's fix.", context)
+        self.assertNotIn("Use the first checkout's fix.", context)
+
+    def test_batched_edit_shares_one_lesson_budget(self):
+        for root, ids in ((self.app, ("first",)), (self.app2, ("second", "third"))):
+            self.join(root, joined="yes")
+            (root / ".hamster-oss" / "lesson-index.json").write_text(json.dumps({"lessons": [
+                {"id": name, "paths": ["src"], "fix": name * 800} for name in ids]}))
+        result = self.run_capy("pre", {"tool": "apply_patch", "input": {
+            "filePaths": ["app/src/a.txt", "app2/src/b.txt"]}})
+        self.assertEqual(result["context"].count("[Lesson "), 2)
+        self.assertLessEqual(len(result["context"]), 1600)
+        self.assertIn("[Lesson first", result["context"])
+        self.assertIn("[Lesson second", result["context"])
+        state = json.loads((self.app2 / ".hamster-oss" / "lessons-injected.json").read_text())
+        self.assertEqual(state["injectedIds"], ["second"])
+
+    def test_budget_deferred_lesson_matches_on_a_later_edit(self):
+        for root, name, title in ((self.app, "first", "First"), (self.app2, "second", "X" * 700)):
+            self.join(root, joined="yes")
+            (root / ".hamster-oss" / "lesson-index.json").write_text(json.dumps({"lessons": [{
+                "id": name, "paths": ["src"], "title": title, "fix": "x" * 800}]}))
+        result = self.run_capy("pre", {"tool": "apply_patch", "input": {
+            "filePaths": ["app/src/a.txt", "app2/src/b.txt"]}})
+        self.assertIn("[Lesson first", result["context"])
+        self.assertNotIn("[Lesson second", result["context"])
+        self.assertIn("[Lesson second", self.edit("app2/src/b.txt")["context"])
+
+    def test_start_skips_inaccessible_checkout(self):
+        inaccessible = self.ws / "a-inaccessible" / ".git"
+        inaccessible.parent.mkdir()
+        exists = Path.exists
+
+        def check(path):
+            if path == inaccessible:
+                raise PermissionError(path)
+            return exists(path)
+
+        with mock.patch.object(Path, "exists", check):
+            context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertIn("Hamster instance 'foundry'", context)
+
+    def test_start_names_every_github_checkout_of_one_instance(self):
+        for name in ("web", "api"):
+            self.checkout(name, f"https://github.com/acme/{name}.git")
+        hooks.save_repositories(URL, {"provider": "github", "repositories": [
+            {"provider": "github", "fullName": "acme/web"},
+            {"provider": "github", "fullName": "acme/api"}]}, self.home, self.now)
+        context = self.run_capy("start", {"source": "start"})["context"]
+        self.assertEqual(context.count("Hamster instance 'foundry'"), 1)
+        self.assertIn("openFiles=acme%2Fapi", context)
+        self.assertIn("openFiles=acme%2Fweb", context)
+
+    def test_edit_uses_contained_paths_and_allows_work_file_repair(self):
+        self.join(self.app).write_bytes(b"\xff")
+        self.assertIsNone(self.edit("app/a.txt"))
+        for order in (["app/a.txt", "app2/a.txt"], ["app2/a.txt", "app/a.txt"]):
+            result = self.run_capy("pre", {"tool": "apply_patch", "input": {"filePaths": order}})
+            self.assertIn("In app2:", result["block"])
+        self.assertIsNone(self.edit("app/.hamster-oss/work.md"))
+        (self.app / ".hamster-oss" / "work.md").unlink()
+        self.assertIsNone(self.edit("other/a.txt"))
+        self.assertIsNone(self.edit("out/a.txt"))
+        refusal = self.edit("app2/a.txt")["block"]
+        self.assertIn("In app2:", refusal)
+        self.assertIn("after a successful join, record 'joined: yes'", refusal)
+        self.join(self.app, joined="yes")
+        self.assertIsNone(self.edit("app/a.txt"))
+        result = self.run_capy("pre", {"tool": "apply_patch", "input": {
+            "filePaths": ["app/a.txt", "app2/a.txt", "out/a.txt"]}})
+        self.assertIn("In app2:", result["block"])
+
+    def test_workspace_never_records_join_receipts_or_runs_stop(self):
+        work = self.join(self.app)
+        for failed in (True, False):
+            self.assertIsNone(self.run_capy("post", {"tool": "hamster-foundry.create",
+                "input": {"path": f"threads/{self.THREAD}/participants?key=k"},
+                "summary": "{}", "isError": failed}))
+        self.assertIn("joined: no", work.read_text())
+        self.assertIn("block", self.edit("app/a.txt"))
+        self.assertIsNone(self.run_capy("stop", {"session_id": "APP-1"}))
+
+    def test_disabled_and_unrelated_workspaces_stay_quiet(self):
+        for repo in (self.app, self.app2):
+            (repo / ".hamster-oss").mkdir()
+            (repo / ".hamster-oss" / "off").touch()
+        self.assertIsNone(self.run_capy("start", {"source": "start"}))
+        self.assertIsNone(self.edit("app/a.txt"))
+        self.assertFalse((self.app / ".hamster-oss" / ".gitignore").exists())
+
+
 class OfflineCheckAndMarkerTest(unittest.TestCase):
     """Offline `hooks.py check` states and session-start active kit marker."""
 
