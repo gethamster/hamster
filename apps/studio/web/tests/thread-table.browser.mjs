@@ -24,7 +24,7 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 page.setDefaultTimeout(10000);
 try {
-  await page.goto(fixture.base);
+  await page.goto(`${fixture.base}#threads`);
   const waiting = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Waiting thread', exact: true }) });
   await waiting.waitFor();
   assert.equal(await waiting.locator('.list-row-trailing').innerText(), 'Waiting');
@@ -52,9 +52,10 @@ try {
   await page.getByRole('tooltip', { name: context, exact: true }).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await page.getByRole('button', { name: 'Thread actions', exact: true }).count(), 0);
-  const close = waiting.getByRole('button', { name: 'Close thread', exact: true });
+  const close = waiting.getByRole('button', { name: 'Thread status: Open', exact: true });
   await close.focus();
   await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: 'Mark as finished', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Close this thread' });
   await dialog.waitFor();
   for (const reason of ['Finished', 'Replaced by another thread', 'Dropped']) await dialog.getByRole('radio', { name: reason, exact: true }).waitFor();
@@ -66,8 +67,9 @@ try {
   await page.getByRole('combobox', { name: 'Filter thread status', exact: true }).click();
   await page.getByRole('option', { name: 'All statuses', exact: true }).click();
   await page.keyboard.press('Escape');
-  const reopen = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Closed thread', exact: true }) }).getByRole('button', { name: 'Reopen thread', exact: true });
+  const reopen = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Closed thread', exact: true }) }).getByRole('button', { name: 'Thread status: Closed', exact: true });
   await reopen.click();
+  await page.getByRole('menuitem', { name: 'Reopen thread', exact: true }).click();
   const reopenDialog = page.getByRole('dialog', { name: 'Reopen this thread' });
   await reopenDialog.waitFor();
   assert.equal(await reopenDialog.getByRole('button', { name: 'Reopen', exact: true }).isDisabled(), true, 'Reopening still requires a reason');

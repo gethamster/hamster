@@ -566,12 +566,6 @@ export function ThreadOverview({
   const hasAnyVisual = Boolean(visualAids.proposed || visualAids.asBuilt);
   const hasFullWidthAsBuilt = visualAids.asBuilt?.mode === "before_after";
 
-  const metaParts = [
-    context.starter ? `Started by ${context.starter}` : null,
-    context.originLabel,
-    context.updatedAt ? `Updated ${shortDate(context.updatedAt)}` : null,
-  ].filter(Boolean) as string[];
-
   function openLightbox(image: MediaTileImage, images: MediaTileImage[]) {
     setLightbox({ image, images: images.length ? images : [image] });
   }
@@ -739,26 +733,12 @@ export function ThreadOverview({
 
   return (
     <div data-thread-overview className="flex flex-col gap-6 pt-1 pb-6">
-      {/* 1. Context (omits duplicate H1 summary; uses flex gap instead of middot spans) */}
-      {(context.summary || context.projectName || metaParts.length > 0) && (
+      {/* 1. Context (omits duplicate H1 summary; project chip and metadata live in header Row 2) */}
+      {context.summary && (
         <section aria-label="Context" data-overview-section="context" className="flex flex-col gap-2">
-          {context.summary && (
-            <p className="m-0 max-w-prose text-sm leading-relaxed text-secondary-foreground">
-              {context.summary}
-            </p>
-          )}
-          {(context.projectName || metaParts.length > 0) && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              {context.projectName && (
-                <span className="inline-flex items-center rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground">
-                  {context.projectName}
-                </span>
-              )}
-              {metaParts.map(part => (
-                <span key={part}>{part}</span>
-              ))}
-            </div>
-          )}
+          <p className="m-0 max-w-prose text-sm leading-relaxed text-secondary-foreground">
+            {context.summary}
+          </p>
         </section>
       )}
 

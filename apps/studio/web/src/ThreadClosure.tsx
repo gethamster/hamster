@@ -1,6 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Ban, Check, ChevronDown, RotateCcw } from "lucide-react";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { request, type ThreadCommand } from "./api";
@@ -20,7 +23,7 @@ export function FollowsFrom({ from }: { from?: { id: string; title: string } | n
 
 /**
  * Close or Reopen: the only statuses set by hand, offered to the thread's owner or a project admin
- * (`canClose`; the server checks it again). Both take a reason. The thread page and list row share this button and dialog.
+ * (`canClose`; the server checks it again). Both take a reason. The thread page and list row share this status pill and dialog.
  */
 export function ThreadClosure({ threadId, orgId, projectId, status, canClose, command, onDone, size = "sm" }: {
   threadId: string; orgId?: string; projectId?: string | null; status?: ThreadStatus; canClose?: boolean;
@@ -28,6 +31,8 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
   /** Button size on the thread page or list row. */
   size?: "xs" | "sm";
 }) {
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState<Reason>("finished");
   const [note, setNote] = useState("");
@@ -67,12 +72,78 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
   }
 
   const ready = closed ? note.trim().length > 0 : reason !== "replaced" || replacedBy !== "";
-  const label = closed ? "Reopen thread" : "Close thread";
-  const openDialog = () => { setError(null); setOpen(true); };
+  const openCloseDialog = (nextReason: Reason) => {
+    setError(null);
+    setMenuOpen(false);
+    setOpen(true);
+    void chooseReason(nextReason);
+  };
+  const openReopenDialog = () => {
+    setError(null);
+    setMenuOpen(false);
+    setOpen(true);
+  };
   return <>
-    <Button variant="outline" size={size} onClick={openDialog}>{label}</Button>
+    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            ref={triggerRef}
+            variant="outline"
+            size={size}
+            disabled={busy}
+            className={cn("gap-1.5", size === "sm" && "h-7")}
+          />
+        }
+        aria-label={closed ? "Thread status: Closed" : "Thread status: Open"}
+      >
+        <span
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            closed ? "bg-muted-foreground/60" : "bg-success",
+          )}
+          aria-hidden="true"
+        />
+        <span>{closed ? "Closed" : "Open"}</span>
+        <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" side="bottom" className="w-auto min-w-44">
+        {closed ? (
+          <>
+            {status.detail && (
+              <>
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel className="truncate">{status.detail}</DropdownMenuLabel>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+              </>
+            )}
+            <DropdownMenuItem disabled={busy} onClick={openReopenDialog}>
+              <RotateCcw aria-hidden="true" />
+              <span>Reopen thread</span>
+            </DropdownMenuItem>
+          </>
+        ) : (
+          <>
+            <DropdownMenuItem disabled={busy} onClick={() => openCloseDialog("finished")}>
+              <Check aria-hidden="true" />
+              <span>Mark as finished</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={busy} onClick={() => openCloseDialog("replaced")}>
+              <RotateCcw aria-hidden="true" />
+              <span>Mark as replaced</span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" disabled={busy} onClick={() => openCloseDialog("dropped")}>
+              <Ban aria-hidden="true" />
+              <span>Drop thread</span>
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" finalFocus={triggerRef}>
         <DialogHeader>
           <DialogTitle>{closed ? "Reopen this thread" : "Close this thread"}</DialogTitle>
           <DialogDescription>{closed
