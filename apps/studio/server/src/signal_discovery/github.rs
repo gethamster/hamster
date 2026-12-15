@@ -312,13 +312,15 @@ async fn route(state: &AppState, org: Uuid, project: Uuid, delivery: &Delivery) 
 }
 
 async fn send(state: &AppState, writer: &GithubWriter, id: Uuid) -> AppResult<()> {
-    // Concurrent redeliveries wait only on their own row. A lost response
-    // leaves it unsent, so a redelivery repeats the exact same request.
-    let mut tx = state.pool.begin().await?;
+    // Signals deduplicates concurrent retries by the committed source key.
+    // Release the pool connection while waiting for its response.
     let row: Option<(String, Uuid, String)> = sqlx::query_as(
         "SELECT source_key,github_thread_id,summary FROM signals_discovery_jobs
-         WHERE id=$1 AND kind='github' AND dispatched_at IS NULL AND github_thread_id IS NOT NULL FOR UPDATE")
-        .bind(id).fetch_optional(&mut *tx).await?;
+         WHERE id=$1 AND kind='github' AND dispatched_at IS NULL AND github_thread_id IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
     if let Some((key, thread, summary)) = row {
         writer
             .create(&key, thread, &summary)
@@ -331,11 +333,12 @@ async fn send(state: &AppState, writer: &GithubWriter, id: Uuid) -> AppResult<()
                 ),
                 other => other,
             })?;
-        sqlx::query("UPDATE signals_discovery_jobs SET dispatched_at=now() WHERE id=$1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE signals_discovery_jobs SET dispatched_at=now() WHERE id=$1 AND dispatched_at IS NULL",
+        )
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
     }
-    tx.commit().await?;
     Ok(())
 }

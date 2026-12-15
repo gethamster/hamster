@@ -243,8 +243,9 @@ pub(crate) async fn update(
             .check_in_tx(&mut tx, actor, org, project, "create")
             .await?;
     }
+    // Saving enabled routes delegates future Threads and comments to the editor.
     let owner = previous
-        .filter(|r| r.enabled && r.installation == installation)
+        .filter(|r| !input.enabled && r.enabled && r.installation == installation)
         .map_or(actor, |r| r.actor);
     rules.insert(
         key,
