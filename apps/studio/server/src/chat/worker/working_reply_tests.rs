@@ -215,6 +215,7 @@ fn test_slack_install() -> Install {
         token: "xoxb-test-token".into(),
         project_id: None,
         app_version: crate::chat::slack::MANIFEST_VERSION_STREAMS,
+        managed: true,
     }
 }
 

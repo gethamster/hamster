@@ -664,6 +664,7 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             token: String::new(),
             project_id: None,
             app_version: 5,
+            managed: true,
         };
         let context = message_context(&state, &installed, &reply_by("UBOB"), &bob)
             .await?
@@ -3337,6 +3338,7 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let action = Click {
             user: "UBOB".into(),
@@ -3446,6 +3448,7 @@ async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> 
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let action = Click {
             user: "UOLGA".into(),
@@ -3546,6 +3549,7 @@ async fn postgres_decision_click_keeps_the_outcome_the_sweep_showed_first() -> a
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let action = Click {
             user: "UBOB".into(),
@@ -3974,6 +3978,7 @@ async fn postgres_render_outcome_rebuilds_teammate_message_card_and_falls_back_w
             app_user_id: "UBOT".into(),
             token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
 
         // 1. Single message answered in Hamster (`elsewhere: true`): body rebuilt via message_get,
@@ -4595,6 +4600,7 @@ async fn postgres_cold_start_click_preserves_pending_prompt_and_suppresses_same_
             app_user_id: "B1".into(),
             token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let click_val = Click {
             user: "UBOB".into(),
@@ -4670,6 +4676,7 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let send_card = |op: &str, body: &str, ts: &str| {
             let state = state.clone();
@@ -4836,6 +4843,7 @@ async fn postgres_message_reply_burst_retry_does_not_duplicate() -> anyhow::Resu
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let mut ids = Vec::new();
         for (op, body) in [
@@ -6882,6 +6890,7 @@ async fn postgres_decision_stale_click_without_a_new_request_shows_current_butto
             id: app_id, project_id: Some(bob.project_id), provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(), token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let old = Click {
             user: "UBOB".into(), conversation: "DUBOB".into(), message_ts: "1.0".into(),

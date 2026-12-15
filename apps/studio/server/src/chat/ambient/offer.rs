@@ -1778,6 +1778,7 @@ mod tests {
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: 9,
+                    managed: true,
                 };
 
                 // Helper to insert a decision + open offer row.
@@ -2418,6 +2419,7 @@ mod tests {
                     token: "xoxb-test-secret".into(),
                     project_id: Some(project),
                     app_version: 9,
+                    managed: true,
                 };
 
                 handle_click(
@@ -2639,6 +2641,7 @@ mod tests {
                     token: "xoxb-test-secret".into(),
                     project_id: Some(project),
                     app_version: 9,
+                    managed: true,
                 };
 
                 handle_click(

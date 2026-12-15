@@ -263,8 +263,60 @@ pub(crate) async fn allows(
             let Some((conv_org, conv_project, creator_id)) = owner else {
                 return Ok(false);
             };
-            if conv_org != org || conv_project != Some(project) || actor != creator_id {
+            if conv_org != org || conv_project != Some(project) {
                 return Ok(false);
+            }
+            if actor != creator_id {
+                // Attaching or detaching conversation media stays strictly creator-only.
+                if access != Access::Read {
+                    return Ok(false);
+                }
+                // Only conversations proven shared in an active non-DM Slack channel for the
+                // same org may be read by teammates; private DMs (`D…`) and personal Studio
+                // Web Chief conversations (no `chat_asks` row) remain creator-only.
+                let shared_in_channel: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(
+                        SELECT 1
+                        FROM chat_asks a
+                        JOIN chat_installs i ON i.id = a.install_id
+                        WHERE a.invocation_id = $1
+                          AND i.org_id = $2
+                          AND i.revoked_at IS NULL
+                          AND i.provider = 'slack'
+                          AND LEFT(a.conversation_id, 1) <> 'D'
+                    )",
+                )
+                .bind(conversation)
+                .bind(org)
+                .fetch_one(&state.pool)
+                .await?;
+                if !shared_in_channel {
+                    return Ok(false);
+                }
+                // Fail closed unless the reader has an active, non-suspended org membership
+                // and `read` permission on the conversation's project.
+                let active_member: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(
+                        SELECT 1
+                        FROM memberships
+                        WHERE org_id = $1
+                          AND user_id = $2
+                          AND active
+                          AND suspended_at IS NULL
+                    )",
+                )
+                .bind(org)
+                .bind(actor)
+                .fetch_one(&state.pool)
+                .await?;
+                if !active_member {
+                    return Ok(false);
+                }
+                return Ok(state
+                    .authz
+                    .permissions(actor, org, project, &["read"])
+                    .await?
+                    .allows("read"));
             }
             let action = match access {
                 Access::Read => "read",

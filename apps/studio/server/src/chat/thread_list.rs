@@ -6778,6 +6778,7 @@ pub(crate) mod tests {
                 token: "xoxb-test".into(),
                 project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+                managed: true,
             };
             let thread_link = "https://foundry.tryhamster.dev/#thread=1";
             let starter_meta = ParentMeta {
@@ -8657,6 +8658,7 @@ pub(crate) mod tests {
                 token: "xoxb-test".into(),
                 project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_FILES,
+                managed: true,
             };
             let thread_id = Uuid::new_v4();
             let thread_link = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
@@ -9101,6 +9103,7 @@ pub(crate) mod tests {
                 token: "xoxb-test".into(),
                 project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+                managed: true,
             };
 
             // Create 2 linked org admins, 1 unlinked org admin, and 1 linked non-admin member.
@@ -11377,6 +11380,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES,
+                    managed: true,
                 };
 
                 // --- Part A: 4-part channel check for native video uploads ---
@@ -11414,6 +11418,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES,
+                    managed: true,
                 };
                 let vid_fk = Uuid::new_v4();
                 let err = persist_or_cleanup_uploaded_video(
@@ -13806,6 +13811,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     token: "xoxb-native-img".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
+                    managed: true,
                 };
                 let thread_link = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
                 let parent_card = channel_parent_card(
@@ -13989,6 +13995,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     token: "xoxb-native-img".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE - 1,
+                    managed: true,
                 };
                 let v8_event = json!({
                     "eventId": "evt-v8-1",
@@ -14916,6 +14923,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     token: "xoxb-gif-test".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
+                    managed: true,
                 };
 
                 // 1. activity_images DB expansion returns /original/ URL (not /preview/) for image/gif.
@@ -15384,6 +15392,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
+                    managed: true,
                 };
                 let self_url = format!("https://studio.example/threads/{thread_id}");
                 let card = channel_parent_card(

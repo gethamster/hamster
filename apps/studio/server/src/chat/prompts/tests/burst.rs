@@ -553,6 +553,7 @@ async fn postgres_a_reply_under_a_grouped_card_takes_every_message_on_it() -> an
             token: String::new(),
             project_id: None,
             app_version: 5,
+            managed: true,
         };
         // Two cards from Ana, three messages and two, each already posted.
         let mut cards = Vec::new();
