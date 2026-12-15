@@ -737,6 +737,21 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$1,$2,'project',true,$3)")
             .bind(home).bind(sam.org_id).bind(sam.actor_id).execute(&pool).await?;
         sqlx::query("UPDATE agent_connections SET project_id=$2 WHERE id=$1").bind(blair.id).bind(home).execute(&pool).await?;
+        let cross_project = manual_waiting(&state, install_id, "USHARED", blair_link, &blair).await?;
+        assert_eq!(cross_project.total, 1);
+        assert!(cross_project.text.contains("Review draft"));
+        let (ended, archived) = while_review_read_waits(
+            &pool, manual_waiting(&state, install_id, "USHARED", blair_link, &blair),
+            "UPDATE projects SET archived_at=now() WHERE id=$1", home,
+        ).await?;
+        assert!(archived);
+        assert_eq!(ended.total, 0);
+        assert_eq!(ended.text, REVIEWS_UNAVAILABLE);
+        assert!(ended.messages.is_empty());
+        assert_eq!(live_link(&pool, install_id, "USHARED").await?, Some((blair_link, blair.id)));
+        assert!(readable_reviews(&state, install_id, blair.actor_id, &[document], false).await?.projects.contains_key(&document));
+        sqlx::query("UPDATE projects SET archived_at=NULL WHERE id=$1").bind(home).execute(&pool).await?;
+        assert_eq!(manual_waiting(&state, install_id, "USHARED", blair_link, &blair).await?.total, 1);
         let blair = Grant { project_id: home, ..blair };
         assert!(agent_access::home_grant(&state, blair.id).await.is_err());
         assert!(post_next(&state).await?);

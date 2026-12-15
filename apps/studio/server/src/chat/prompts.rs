@@ -3648,14 +3648,14 @@ pub(super) async fn manual_waiting(
     grant: &Grant,
 ) -> AppResult<Waiting> {
     let (waiting, _, has_reviews) = waiting_items(state, install, user, grant, true).await?;
-    if has_reviews && !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM chat_links l JOIN agent_connections c ON c.id=l.connection_id \
-         JOIN chat_installs i ON i.id=l.install_id AND i.org_id=c.org_id \
-         WHERE l.id=$1 AND l.install_id=$2 AND l.external_user_id=$3 AND c.id=$4 AND l.actor_id=$5 \
-           AND c.actor_id=$5 AND c.org_id=$6 AND c.expires_at>now() \
-           AND l.revoked_at IS NULL AND c.revoked_at IS NULL AND i.revoked_at IS NULL)"
-    ).bind(link).bind(install).bind(user).bind(grant.id).bind(grant.actor_id).bind(grant.org_id)
-        .fetch_one(&state.pool).await?
+    if has_reviews
+        && (!agent_access::connection_matches(state, grant.id, grant.actor_id, grant.org_id).await?
+            || !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+                 WHERE l.id=$1 AND l.install_id=$2 AND l.external_user_id=$3 AND l.connection_id=$4 \
+                   AND l.actor_id=$5 AND i.org_id=$6 AND l.revoked_at IS NULL AND i.revoked_at IS NULL)"
+            ).bind(link).bind(install).bind(user).bind(grant.id).bind(grant.actor_id).bind(grant.org_id)
+                .fetch_one(&state.pool).await?)
     {
         return Ok(Waiting { text: REVIEWS_UNAVAILABLE.into(), total: 0, messages: Vec::new() });
     }
