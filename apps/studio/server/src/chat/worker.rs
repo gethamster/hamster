@@ -3747,15 +3747,28 @@ async fn media_section(
     out
 }
 
-/// Clears the ephemeral working status in `thread` when a turn exits early or fails before
-/// `chat_asks` is written. Best-effort: never masks the caller's outcome.
-async fn clear_working_status(install: &Install, conversation: &str, thread: &str) {
+/// Clears the ephemeral working status in `thread` when a turn exits early, fails, or reaches a
+/// terminal or waiting state. Best-effort: never masks the caller's outcome.
+pub(super) async fn clear_working_status(install: &Install, conversation: &str, thread: &str) {
     if let Err(error) = install
         .provider
         .show_working(install, conversation, thread, "")
         .await
     {
         tracing::debug!(%error, "chat working status not cleared");
+    }
+}
+
+/// Clears the ephemeral working status whenever an ask transitions to a terminal or waiting state
+/// (`answered`, `failed`, `cancelled`, `waiting`). Best-effort: errors are swallowed.
+pub(super) async fn clear_working_status_for_transition(
+    install: &Install,
+    conversation: &str,
+    thread: &str,
+    to: &str,
+) {
+    if matches!(to, "answered" | "failed" | "cancelled" | "waiting") {
+        clear_working_status(install, conversation, thread).await;
     }
 }
 
@@ -4359,6 +4372,7 @@ impl Ask {
                                 == 1;
                             if !moved {
                                 self.set(state, "posting", "failed").await?;
+                                clear_working_status(install, &self.conversation, &thread).await;
                                 return Ok(());
                             }
                             thread = new_ts;
@@ -4389,6 +4403,7 @@ impl Ask {
                         }
                         Ok(None) => {
                             self.set(state, "posting", "failed").await?;
+                            clear_working_status(install, &self.conversation, &thread).await;
                             return Ok(());
                         }
                         Err(error) => {
@@ -4424,6 +4439,9 @@ impl Ask {
             .await?
             .rows_affected()
                 == 1;
+            if updated {
+                clear_working_status_for_transition(install, &self.conversation, &thread, to).await;
+            }
             if updated && matches!(to, "answered" | "failed" | "waiting") {
                 release_deferred_busy(&state.pool, self.install, &self.conversation, &thread).await;
             }
