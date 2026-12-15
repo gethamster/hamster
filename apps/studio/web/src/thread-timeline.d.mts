@@ -34,7 +34,7 @@ export type HelpOutcome = 'used' | 'handed-on' | 'declined';
 export type HelpState = { state: 'waiting' } | { state: HelpOutcome; note?: string | null; by?: string; at?: string };
 /** What a message is about, shown as a pill above its bubble: a change, a proposal, or the message a reply answers. */
 export type MessageAbout = { kind: 'change' | 'document' | 'message'; text: string; href: string | null; targetId: string | null; artifactId?: string | null };
-export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout; pickedUp?: Pickup[]; help?: HelpState; claim?: string };
+export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout; pickedUp?: Pickup[]; help?: HelpState; claim?: string; milestone?: string };
 
 export function entryVisibility(entry: Pick<ConversationEntry, 'kind' | 'visibility' | 'data'> | null | undefined): EntryVisibility;
 export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title' | 'viewerId'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown; conversation?: ConversationEntry[] }) | null | undefined): TimelineEvent[];

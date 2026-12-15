@@ -17,13 +17,19 @@ export function MessageBubble({
   about,
   footer,
   id,
+  messageIndex,
+  highlighted = false,
 }: {
   /** Quiet lines under the bubble, such as what agents did with it (`PickupNotes`). */
   footer?: ReactNode;
   /** What the message is about, as a pill above the bubble (`AboutPill`). */
   about?: ReactNode;
-  /** The element id a reply's pill scrolls to. */
+  /** The element id a reply's pill or milestone jump scrolls to. */
   id?: string;
+  /** Stable index in the displayed conversation list for non-virtualized jumps. */
+  messageIndex?: number;
+  /** Briefly highlight the bubble after a programmatic jump-to-milestone. */
+  highlighted?: boolean;
   actions?: ReactNode;
   showAuthor?: boolean;
   author: string;
@@ -36,11 +42,15 @@ export function MessageBubble({
   return (
     <article
       id={id}
+      data-message-id={id}
+      data-message-index={messageIndex}
+      data-highlighted={highlighted ? "true" : undefined}
       aria-label={showAuthor ? undefined : author}
       className={cn(
-        "chat-message group/message relative mb-6 flex w-fit max-w-[85%] flex-col items-start gap-1.5",
+        "chat-message group/message relative mb-6 flex w-fit max-w-[85%] flex-col items-start gap-1.5 transition-colors",
         outgoing && "chat-message-outgoing ml-auto items-end",
         assistant && "chat-message-assistant w-full max-w-[95%]",
+        highlighted && "rounded-panel bg-surface-subtle p-2 ring-1 ring-info",
       )}
     >
       {(showAuthor || actions) && (
