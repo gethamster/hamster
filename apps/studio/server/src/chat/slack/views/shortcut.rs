@@ -250,6 +250,7 @@ pub(super) async fn start(
         Some(grant.project_id),
         None,
         false,
+        crate::chat::audience::TurnChannel::new(),
     )
     .await
 }
