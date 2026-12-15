@@ -52,13 +52,34 @@ test('deriveThreadContext follows executionBrief -> human message (stripped) -> 
   assert.equal(fromMessage.originLabel, null);
   assert.equal(fromMessage.updatedAt, t(3));
 
+  const fromConversationComment = deriveThreadContext({
+    id: 'th-2b',
+    title: 'Thread title',
+    messages: [{ id: 'm1', author: 'Chief', text: 'Chief only', at: t(1), assistant: true }],
+    conversation: [
+      { entryId: 'e-auto', kind: 'comment', at: t(2), by: { name: 'Delivery sandbox' }, body: 'Checkpoint', data: { agent: 'delivery' } },
+      { entryId: 'e-human', kind: 'comment', at: t(3), by: { name: 'Edwin Chow' }, body: `Opening human context from conversation [media:${uuid(3)}]` },
+    ],
+  });
+  assert.equal(fromConversationComment.summary, 'Opening human context from conversation');
+  assert.equal(fromConversationComment.starter, 'Edwin Chow');
+
+  // When only the title is available (or summary matches title normalized), summary is null to prevent duplicate H1.
   const fromTitle = deriveThreadContext({
     id: 'th-3',
     title: 'Only title available',
     messages: [{ id: 'm1', author: 'Chief', text: 'Chief only', at: t(1), assistant: true }],
   });
-  assert.equal(fromTitle.summary, 'Only title available');
+  assert.equal(fromTitle.summary, null);
   assert.equal(fromTitle.starter, null);
+
+  const duplicateBrief = deriveThreadContext({
+    id: 'th-4',
+    title: 'Thread key events and milestones visibility',
+    executionBrief: '  Thread key events   and milestones visibility. ',
+    messages: [],
+  });
+  assert.equal(duplicateBrief.summary, null);
 });
 
 test('deriveWhereWereAt synthesizes crisp 1-sentence state across active, settled, working, and closed threads', () => {
@@ -162,6 +183,28 @@ test('deriveVisualAids excludes evidence.html / verification HTML and prefers pa
   assert.equal(fallback.asBuilt?.mode, 'single');
   assert.equal(fallback.asBuilt?.tile.key, 'img-1');
   assert.equal(fallback.asBuilt?.label, 'Latest visual');
+
+  // Newer standalone as_built_ux capture beats a stale before_after pair.
+  const newerAsBuilt = deriveVisualAids({
+    media: [
+      { id: 'old-before', kind: 'image', side: 'before', pair: 'old-pair', caption: 'Old composer', at: t(5), width: 1200, height: 800 },
+      { id: 'old-after', kind: 'image', side: 'after', pair: 'old-pair', caption: 'Old composer', at: t(6), width: 1200, height: 800 },
+      { id: 'new-asbuilt', kind: 'image', side: 'after', caption: 'As-built ThreadOverview v3 light 1440px', at: t(30), width: 1440, height: 900 },
+    ],
+  });
+  assert.equal(newerAsBuilt.asBuilt?.mode, 'single');
+  assert.equal(newerAsBuilt.asBuilt?.tile.key, 'new-asbuilt');
+
+  // Same-burst standalone as_built_ux still prefers the before_after pair.
+  const sameBurst = deriveVisualAids({
+    media: [
+      { id: 'b1', kind: 'image', side: 'before', pair: 'p1', caption: 'Overview', at: t(20), width: 1200, height: 800 },
+      { id: 'a1', kind: 'image', side: 'after', pair: 'p1', caption: 'Overview', at: t(21), width: 1200, height: 800 },
+      { id: 'extra-after', kind: 'image', side: 'after', caption: 'Overview dark', at: t(21.5), width: 1200, height: 800 },
+    ],
+  });
+  assert.equal(sameBurst.asBuilt?.mode, 'before_after');
+  assert.equal(sameBurst.asBuilt?.after.key, 'a1');
 });
 
 test('deriveMilestoneArtifacts links comment, paired media, walkthrough, and change media while excluding evidence.html', () => {
@@ -340,4 +383,31 @@ test('change milestones in Remaining and Done carry direct #releases change href
   assert.equal(visualPending?.target.type, 'change');
   assert.equal(visualPending?.target.href, '#releases?project=proj-sys&change=chg-with-art');
   assert.deepEqual(artifacts[visualPending.key]?.map(tile => tile.key), [shotId]);
+});
+
+test('deriveMilestoneArtifacts groups standalone media bursts consistently when byId is undefined', () => {
+  const s1 = uuid(41);
+  const s2 = uuid(42);
+  const s3 = uuid(43);
+  const thread = {
+    id: 'th-art-burst',
+    projectId: 'proj-sys',
+    title: 'Burst artifact matching',
+    media: [
+      { id: s1, kind: 'image', side: 'after', caption: 'As-built light', by: 'Edwin Chow', at: t(10) },
+      { id: s2, kind: 'image', side: 'after', caption: 'As-built dark', by: 'Edwin Chow', at: t(10.5) },
+      { id: s3, kind: 'image', side: 'after', caption: 'Other author shot', by: 'Jordan Lee', at: t(10.6) },
+    ],
+    conversation: [],
+    teamWork: { sourceChanges: [], questions: [] },
+    records: { artifacts: [] },
+    knowledgeProposals: [],
+    members: [],
+  };
+
+  const milestones = threadMilestones(thread);
+  const artifacts = deriveMilestoneArtifacts(thread, milestones);
+  assert.equal(milestones.length, 2);
+  assert.deepEqual(artifacts[milestones[0].key]?.map(tile => tile.key), [s1, s2]);
+  assert.deepEqual(artifacts[milestones[1].key]?.map(tile => tile.key), [s3]);
 });

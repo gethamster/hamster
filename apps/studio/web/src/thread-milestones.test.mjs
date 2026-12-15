@@ -375,3 +375,82 @@ test('messageMilestone, isKeyTimelineEvent, isKeyMediaCard, and activityItems ha
     false,
   );
 });
+
+test('superseded proposed_ux milestones become status done when a later proposed_ux, as_built_ux, or merged change exists', () => {
+  // 1. Standalone proposed_ux with only a pending change stays open.
+  const openThread = {
+    id: 'th-proto-open',
+    title: 'Prototype still active',
+    media: [
+      { id: 'p1', kind: 'html', caption: 'Interactive prototype: v1', by: 'Edwin Chow', at: t(1) },
+    ],
+    teamWork: {
+      sourceChanges: [{ id: 'chg-1', title: 'Pending build', state: 'pending', raisedAt: t(5) }],
+      questions: [],
+    },
+    conversation: [],
+    records: { artifacts: [] },
+    knowledgeProposals: [],
+    members: [],
+  };
+  const openMs = threadMilestones(openThread);
+  assert.equal(openMs.find(m => m.kind === 'proposed_ux')?.status, 'open');
+
+  // 2. Earlier proposed_ux superseded by a later proposed_ux -> earlier is done, latest stays open.
+  const twoProtos = threadMilestones({
+    ...openThread,
+    media: [
+      { id: 'p1', kind: 'html', caption: 'Interactive prototype: v1', by: 'Edwin Chow', at: t(1) },
+      { id: 'p2', kind: 'html', caption: 'Interactive prototype: v2', by: 'Edwin Chow', at: t(10) },
+    ],
+  });
+  const protoStatuses = twoProtos.filter(m => m.kind === 'proposed_ux').map(m => m.status);
+  assert.deepEqual(protoStatuses, ['done', 'open']);
+
+  // 3. Any as_built_ux on the thread settles all proposed_ux milestones to done.
+  const withAsBuilt = threadMilestones({
+    ...openThread,
+    media: [
+      { id: 'p1', kind: 'html', caption: 'Interactive prototype: v1', by: 'Edwin Chow', at: t(1) },
+      { id: 'a1', kind: 'image', side: 'after', caption: 'As-built overview', by: 'Edwin Chow', at: t(15) },
+    ],
+  });
+  assert.equal(withAsBuilt.find(m => m.kind === 'proposed_ux')?.status, 'done');
+
+  // 4. Any merged change on the thread settles all proposed_ux milestones to done.
+  const withMerged = threadMilestones({
+    ...openThread,
+    teamWork: {
+      sourceChanges: [{ id: 'chg-1', title: 'Merged build', state: 'merged', raisedAt: t(5), approvedAt: t(12) }],
+      questions: [],
+    },
+  });
+  assert.equal(withMerged.find(m => m.kind === 'proposed_ux')?.status, 'done');
+});
+
+test('standalone media bursts group consistently when byId is undefined (real Foundry media shape)', () => {
+  const thread = {
+    id: 'th-burst-undef',
+    title: 'Real Foundry media shape',
+    media: [
+      { id: 's1', kind: 'image', side: 'after', caption: 'As-built overview light 1440px', by: 'Edwin Chow', at: t(10) },
+      { id: 's2', kind: 'image', side: 'after', caption: 'As-built overview dark 1440px', by: 'Edwin Chow', at: t(10.3) },
+      { id: 's3', kind: 'image', side: 'after', caption: 'As-built overview mobile 390px', by: 'Edwin Chow', at: t(10.8) },
+      // Different author in same window stays a separate burst.
+      { id: 's4', kind: 'image', side: 'after', caption: 'As-built review check', by: 'Jordan Lee', at: t(11) },
+      // Same author 10 minutes later starts a new burst.
+      { id: 's5', kind: 'image', side: 'after', caption: 'As-built follow-up', by: 'Edwin Chow', at: t(21) },
+    ],
+    conversation: [],
+    teamWork: { sourceChanges: [], questions: [] },
+    records: { artifacts: [] },
+    knowledgeProposals: [],
+    members: [],
+  };
+
+  const asBuiltRows = threadMilestones(thread).filter(m => m.kind === 'as_built_ux');
+  assert.equal(asBuiltRows.length, 3, `expected 3 grouped bursts, got ${asBuiltRows.length}`);
+  assert.match(asBuiltRows[0].title, /\(\+2\)$/);
+  assert.equal(asBuiltRows[1].meta.startsWith('Jordan Lee'), true);
+  assert.equal(asBuiltRows[2].title, 'As-built follow-up');
+});
