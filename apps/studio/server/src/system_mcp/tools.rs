@@ -590,7 +590,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.comment",
             object(
-                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()},"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"kind":{"type":"string","enum":["help","claim"]},"item":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::remaining::ITEMS_MAX},"replyTo":uuid()}),
+                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()},"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"kind":{"type":"string","enum":["help","claim"]},"item":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::remaining::ITEMS_MAX},"replyTo":uuid(),"milestone":{"type":"string","enum":["proposed_ux","as_built_ux","review","decision"]}}),
                 &["threadId", "operationId", "body"],
             ),
         ),
@@ -1633,12 +1633,14 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 21] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 22] = [
     "title",
     // The owner's list of remaining work and the names of who claimed what.
     "moreComing",
     // Members' names and words on the thread's conversation.
     "conversation",
+    // Compact milestone summary derived from comments, changes, decisions and questions.
+    "milestones",
     "results",
     "progress",
     "pullRequest",

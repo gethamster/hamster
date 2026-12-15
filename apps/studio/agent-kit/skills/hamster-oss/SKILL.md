@@ -272,7 +272,11 @@ each one.
 end of a session. Break larger work into logical milestones: verify and `git commit` each
 milestone as it lands, and immediately post a short progress comment on the thread
 (`create threads/<threadId>/comments?key=<key>`, with `&media=<mediaId>,…` for screenshots
-already on the thread) describing what is done and what is next. The session hooks remind
+already on the thread) describing what is done and what is next. When sharing a pre-build
+prototype or mockup, pass `&milestone=proposed_ux`; when sharing verified before/after
+screenshots or walkthroughs of the finished UI, pass `&milestone=as_built_ux`. Keep routine
+intermediate progress comments untagged (existing untagged threads still classify milestones
+automatically). The session hooks remind
 you after a commit or a saved screenshot when nothing reached the thread yet, or after
 about 30 minutes of work with nothing on the thread (a long build or setup), and stop you
 once before you end if nothing reached it since the last commit. Do not raise the change

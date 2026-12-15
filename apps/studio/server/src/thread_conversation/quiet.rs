@@ -6,8 +6,10 @@
 //! people added or removed), and each run of [`FOLD_AT`] or more system entries between two
 //! full-size ones folded into one summary entry that keeps every entry it folds.
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 /// The shortest run of system entries that folds.
 pub const FOLD_AT: usize = 4;
@@ -333,6 +335,389 @@ pub fn results_by_change(changes: &Value, knowledge: &Value) -> HashMap<String, 
     out
 }
 
+static EVIDENCE_FILE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bevidence(\.html)?\b").expect("evidence regex"));
+static AS_BUILT_EXCLUSION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(evidence|verification|benchmark|before[ /-]after|as[- ]built|walkthrough|test results?|regression|perf(ormance)?)\b")
+        .expect("as-built exclusion regex")
+});
+static PROPOSED_UX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(proposed\s+ux|ux\s+proposal|prototype|mockup|wireframe|design\s+concept|layout\s+proposal)\b")
+        .expect("proposed ux regex")
+});
+static AS_BUILT_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^as[- ]built(?:\s+ux)?(?:\s*[:—–-]|\s|$)").expect("as-built heading regex")
+});
+static PROPOSED_UX_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:proposed\s+ux|ux\s+proposal|interactive\s+prototype|prototype|mockup|wireframe|design\s+concept|layout\s+proposal)(?:\s*[:—–-]|\s|$)")
+        .expect("proposed ux heading regex")
+});
+static REVIEW_CUE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(ready to merge|changes requested|review findings?|lgtm|looks good to merge|approved)\b")
+        .expect("review cue regex")
+});
+static MEDIA_MARK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[media:[0-9a-f-]{36}\]").expect("media mark regex"));
+
+fn clean_line(text: &str, fallback: &str) -> String {
+    let without_media = MEDIA_MARK_RE.replace_all(text, "");
+    let normalized = without_media.replace("\r\n", "\n");
+    let first = normalized
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty());
+    let Some(line) = first else {
+        return fallback.to_owned();
+    };
+    let stripped = line.trim_start_matches('#').trim();
+    let stripped = stripped
+        .strip_prefix("**")
+        .and_then(|s| s.strip_suffix("**"))
+        .or_else(|| stripped.strip_prefix('*').and_then(|s| s.strip_suffix('*')))
+        .unwrap_or(stripped)
+        .trim();
+    if stripped.is_empty() {
+        return fallback.to_owned();
+    }
+    if stripped.chars().count() > 96 {
+        let prefix: String = stripped.chars().take(93).collect();
+        format!("{}…", prefix.trim_end())
+    } else {
+        stripped.to_owned()
+    }
+}
+
+fn leading_heading(text: &str) -> String {
+    let without_media = MEDIA_MARK_RE.replace_all(text, "");
+    let normalized = without_media.replace("\r\n", "\n");
+    let Some(line) = normalized
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+    else {
+        return String::new();
+    };
+    let stripped = line
+        .trim_start_matches('#')
+        .trim()
+        .trim_start_matches(['*', '_']);
+    let mut out = String::with_capacity(stripped.len());
+    let chars: Vec<char> = stripped.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if matches!(chars[i], '*' | '_') {
+            let mut j = i;
+            while j < chars.len() && matches!(chars[j], '*' | '_') {
+                j += 1;
+            }
+            let at_boundary = j == chars.len()
+                || chars[j].is_whitespace()
+                || matches!(chars[j], ':' | '—' | '–' | '-');
+            if at_boundary {
+                i = j;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out.trim().to_owned()
+}
+
+fn is_excluded_visual_artifact(kind: &str, caption: &str) -> bool {
+    let caption = caption.trim();
+    if caption.is_empty() {
+        return true;
+    }
+    if EVIDENCE_FILE_RE.is_match(caption) {
+        return true;
+    }
+    if kind == "html" && AS_BUILT_EXCLUSION_RE.is_match(caption) {
+        return true;
+    }
+    false
+}
+
+fn classify_media_entry(entry: &Value) -> Option<&'static str> {
+    let kind = entry["data"]["kind"].as_str().unwrap_or_default();
+    let caption = entry["data"]["caption"].as_str().unwrap_or_default().trim();
+    if is_excluded_visual_artifact(kind, caption) {
+        return None;
+    }
+    if entry["data"]["side"].as_str() == Some("after")
+        || entry["data"]["source"].as_str() == Some("walkthrough")
+        || AS_BUILT_EXCLUSION_RE.is_match(caption)
+    {
+        return Some("as_built_ux");
+    }
+    if PROPOSED_UX_RE.is_match(caption) {
+        return Some("proposed_ux");
+    }
+    None
+}
+
+fn classify_comment(entry: &Value) -> Option<&'static str> {
+    if let Some(explicit) = entry["data"]["milestone"]
+        .as_str()
+        .and_then(|raw| super::parse_milestone(Some(raw)).ok().flatten())
+    {
+        return Some(explicit);
+    }
+    let body = entry["body"].as_str().unwrap_or_default();
+    let heading = leading_heading(body);
+    let mentions_evidence = EVIDENCE_FILE_RE.is_match(body);
+    if !heading.is_empty() && AS_BUILT_HEADING_RE.is_match(&heading) && !mentions_evidence {
+        return Some("as_built_ux");
+    }
+    if !heading.is_empty()
+        && PROPOSED_UX_HEADING_RE.is_match(&heading)
+        && !mentions_evidence
+        && !AS_BUILT_EXCLUSION_RE.is_match(body)
+    {
+        return Some("proposed_ux");
+    }
+    if entry["about"]["kind"].as_str() == Some("change") || REVIEW_CUE_RE.is_match(body) {
+        return Some("review");
+    }
+    None
+}
+
+fn milestone_badge_label(kind: &str) -> &'static str {
+    match kind {
+        "proposed_ux" => "Proposed UX",
+        "as_built_ux" => "As-built UX",
+        "change" => "Change",
+        "review" => "Review",
+        "decision" => "Decision",
+        "question" => "Pending",
+        _ => "Update",
+    }
+}
+
+/// Compact milestone summary for `read threads/<threadId>` so Chief, Slack, and local agents
+/// share the same high-signal classification as Studio Web (`thread-milestones.mjs`):
+/// explicitly tagged comments, heuristic UX/review comments and non-evidence media, key changes,
+/// decisions/proposals, waiting help entries, and open questions, ordered chronologically.
+pub fn milestones(
+    conversation: &[Value],
+    source_changes: &Value,
+    knowledge: &Value,
+    questions: &Value,
+) -> Vec<Value> {
+    let mut flat: Vec<&Value> = Vec::new();
+    for entry in conversation {
+        if entry["kind"] == "folded" {
+            if let Some(inner) = entry["entries"].as_array() {
+                flat.extend(inner.iter());
+            }
+        } else {
+            flat.push(entry);
+        }
+    }
+
+    let mut out: Vec<(Option<DateTime<Utc>>, Value)> = Vec::new();
+    let mut seen_changes: HashSet<String> = HashSet::new();
+    let mut seen_decisions: HashSet<String> = HashSet::new();
+
+    // 1. Conversation comments, waiting help, and standalone non-evidence media.
+    for entry in &flat {
+        let kind = entry["kind"].as_str().unwrap_or_default();
+        let entry_at = at(entry);
+        let at_val = entry["at"].clone();
+        let by = entry["by"]["name"].as_str();
+        let entry_id = entry["entryId"].as_str();
+
+        if kind == "comment" {
+            if entry["help"]["state"].as_str() == Some("waiting") {
+                let mut item = json!({
+                    "kind": "question",
+                    "title": clean_line(entry["body"].as_str().unwrap_or_default(), "Help waiting on owner"),
+                    "status": "open",
+                    "at": at_val,
+                });
+                if let Some(name) = by {
+                    item["by"] = json!(name);
+                }
+                if let Some(id) = entry_id {
+                    item["entryId"] = json!(id);
+                }
+                out.push((entry_at, item));
+                continue;
+            }
+            if let Some(ms_kind) = classify_comment(entry) {
+                let title = clean_line(
+                    entry["body"].as_str().unwrap_or_default(),
+                    milestone_badge_label(ms_kind),
+                );
+                let status = if ms_kind == "proposed_ux" {
+                    "open"
+                } else {
+                    "done"
+                };
+                let mut item = json!({
+                    "kind": ms_kind,
+                    "title": title,
+                    "status": status,
+                    "at": at_val,
+                });
+                if let Some(name) = by {
+                    item["by"] = json!(name);
+                }
+                if let Some(id) = entry_id {
+                    item["entryId"] = json!(id);
+                }
+                out.push((entry_at, item));
+            }
+        } else if kind == "media"
+            && let Some(ms_kind) = classify_media_entry(entry)
+        {
+            let caption = entry["data"]["caption"].as_str().unwrap_or_default();
+            let title = clean_line(caption, milestone_badge_label(ms_kind));
+            let status = if ms_kind == "proposed_ux" {
+                "open"
+            } else {
+                "done"
+            };
+            let mut item = json!({
+                "kind": ms_kind,
+                "title": title,
+                "status": status,
+                "at": at_val,
+            });
+            if let Some(name) = by {
+                item["by"] = json!(name);
+            }
+            if let Some(id) = entry_id {
+                item["entryId"] = json!(id);
+            }
+            out.push((entry_at, item));
+        }
+    }
+
+    // 2. Key changes (from sourceChanges).
+    let changes: Vec<&Value> = source_changes
+        .as_array()
+        .map(|arr| arr.iter().collect())
+        .unwrap_or_default();
+    let active_or_merged: Vec<&Value> = changes
+        .iter()
+        .copied()
+        .filter(|c| !matches!(c["state"].as_str(), Some("rejected" | "closed")))
+        .collect();
+    let included_changes = if active_or_merged.is_empty() {
+        changes
+    } else {
+        active_or_merged
+    };
+    for change in included_changes {
+        let id = change["id"].as_str().unwrap_or_default();
+        if !id.is_empty() && !seen_changes.insert(id.to_owned()) {
+            continue;
+        }
+        let state = change["state"].as_str().unwrap_or("pending");
+        let status = if state == "merged" { "done" } else { "wait" };
+        let title = change["title"]
+            .as_str()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| change["branch"].as_str().filter(|b| !b.trim().is_empty()))
+            .unwrap_or("Change");
+        let ts = change["mergedAt"]
+            .as_str()
+            .or_else(|| change["updatedAt"].as_str())
+            .or_else(|| change["raisedAt"].as_str());
+        let parsed_at = ts.and_then(|s| s.parse::<DateTime<Utc>>().ok());
+        let mut item = json!({
+            "kind": "change",
+            "title": clean_line(title, "Change"),
+            "status": status,
+            "at": ts,
+        });
+        if !id.is_empty() {
+            item["id"] = json!(id);
+        }
+        if let Some(author) = change["author"].as_str().filter(|a| !a.is_empty()) {
+            item["by"] = json!(author);
+        }
+        out.push((parsed_at, item));
+    }
+
+    // 3. Decisions & proposals (from knowledge array).
+    for doc in knowledge.as_array().into_iter().flatten() {
+        let path = doc["path"].as_str().unwrap_or_default();
+        let doc_type = doc["type"]
+            .as_str()
+            .or_else(|| doc["kind"].as_str())
+            .unwrap_or_default();
+        let standing = doc["standing"].as_str().unwrap_or_default();
+        if doc_type != "decision" && standing != "proposed" && !path.starts_with("decisions/") {
+            continue;
+        }
+        let id = doc["documentId"]
+            .as_str()
+            .or_else(|| doc["id"].as_str())
+            .unwrap_or_default();
+        if !id.is_empty() && !seen_decisions.insert(id.to_owned()) {
+            continue;
+        }
+        let accepted = standing == "accepted" || doc["acceptedAt"].is_string();
+        let ts = doc["acceptedAt"]
+            .as_str()
+            .or_else(|| doc["at"].as_str())
+            .or_else(|| doc["publishedAt"].as_str());
+        let parsed_at = ts.and_then(|s| s.parse::<DateTime<Utc>>().ok());
+        let title = doc["title"]
+            .as_str()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| path.rsplit('/').next().filter(|s| !s.is_empty()))
+            .unwrap_or("Decision");
+        let mut item = json!({
+            "kind": "decision",
+            "title": clean_line(title, "Decision"),
+            "status": if accepted { "done" } else { "wait" },
+            "at": ts,
+        });
+        if !id.is_empty() {
+            item["id"] = json!(id);
+        }
+        out.push((parsed_at, item));
+    }
+
+    // 4. Open questions.
+    for question in questions.as_array().into_iter().flatten() {
+        if !question["answer"].is_null() {
+            continue;
+        }
+        let text = question["question"].as_str().unwrap_or_default();
+        let ts = question["createdAt"]
+            .as_str()
+            .or_else(|| question["at"].as_str());
+        let parsed_at = ts.and_then(|s| s.parse::<DateTime<Utc>>().ok());
+        let mut item = json!({
+            "kind": "question",
+            "title": clean_line(text, "Open question"),
+            "status": "open",
+            "at": ts,
+        });
+        if let Some(id) = question["id"].as_str() {
+            item["id"] = json!(id);
+        }
+        out.push((parsed_at, item));
+    }
+
+    let mut dated: Vec<(DateTime<Utc>, Value)> = Vec::new();
+    let mut undated: Vec<Value> = Vec::new();
+    for (ts, item) in out {
+        match ts {
+            Some(dt) => dated.push((dt, item)),
+            None => undated.push(item),
+        }
+    }
+    dated.sort_by_key(|(dt, _)| *dt);
+    let mut result: Vec<Value> = dated.into_iter().map(|(_, item)| item).collect();
+    result.extend(undated);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -626,5 +1011,80 @@ mod tests {
         };
         assert_eq!(ids("s:a"), ["1", "2"]);
         assert_eq!(ids("s:b"), ["3"]);
+    }
+
+    #[test]
+    fn milestones_surfaces_explicit_tags_changes_decisions_questions_and_excludes_evidence_html() {
+        let mut explicit_proposed = entry(
+            "c1",
+            "comment",
+            "2026-12-10T10:00:00Z",
+            json!({"milestone": "proposed_ux"}),
+            Value::Null,
+        );
+        explicit_proposed["body"] = json!("Draft layout for the new overview header");
+
+        let mut routine = entry(
+            "c2",
+            "comment",
+            "2026-12-10T10:05:00Z",
+            json!({}),
+            Value::Null,
+        );
+        routine["body"] = json!("Still wiring up the tests, checking edge cases next.");
+
+        let evidence_media = entry(
+            "m1",
+            "media",
+            "2026-12-10T10:10:00Z",
+            json!({"kind": "html", "caption": "Verification evidence.html report"}),
+            Value::Null,
+        );
+
+        let mut explicit_as_built = entry(
+            "c3",
+            "comment",
+            "2026-12-10T10:20:00Z",
+            json!({"milestone": "as_built_ux"}),
+            Value::Null,
+        );
+        explicit_as_built["body"] = json!("Verified light and dark mode after screenshots");
+
+        let changes = json!([
+            {"id": "submission:1", "title": "Add explicit milestone tagging", "state": "pending", "raisedAt": "2026-12-10T10:15:00Z", "author": "Edwin"},
+            {"id": "submission:2", "title": "Old dropped attempt", "state": "rejected", "raisedAt": "2026-12-10T09:00:00Z", "author": "Edwin"}
+        ]);
+        let knowledge = json!([
+            {"documentId": "doc-1", "title": "Explicit milestone tags", "type": "decision", "standing": "accepted", "acceptedAt": "2026-12-10T10:25:00Z"}
+        ]);
+        let questions = json!([
+            {"id": "q-1", "question": "Should we expose review tags in Slack?", "answer": null}
+        ]);
+
+        let list = milestones(
+            &[explicit_proposed, routine, evidence_media, explicit_as_built],
+            &changes,
+            &knowledge,
+            &questions,
+        );
+        let kinds: Vec<&str> = list
+            .iter()
+            .map(|item| item["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["proposed_ux", "change", "as_built_ux", "decision", "question"],
+            "{list:?}"
+        );
+        assert_eq!(list[0]["entryId"], "c1");
+        assert_eq!(list[0]["status"], "open");
+        assert_eq!(list[1]["id"], "submission:1");
+        assert_eq!(list[1]["status"], "wait");
+        assert_eq!(list[2]["entryId"], "c3");
+        assert_eq!(list[2]["status"], "done");
+        assert_eq!(list[3]["id"], "doc-1");
+        assert_eq!(list[3]["status"], "done");
+        assert_eq!(list[4]["id"], "q-1");
+        assert_eq!(list[4]["status"], "open");
     }
 }
