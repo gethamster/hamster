@@ -149,16 +149,22 @@ async fn settle(state: &AppState, open: &[Open]) -> AppResult<()> {
         }
         let mut tx = state.pool.begin().await?;
         let unchanged: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM source_submissions WHERE id=$1 AND head_sha=$2 FOR UPDATE",
+            "SELECT thread_id FROM source_submissions WHERE id=$1 AND head_sha=$2 FOR UPDATE",
         )
         .bind(id)
         .bind(&branch.head)
         .fetch_optional(&mut *tx)
         .await?;
-        if unchanged.is_some() {
-            record(&mut tx, id).await?;
-        }
+        let recorded = if unchanged.is_some() {
+            record(&mut tx, id).await?
+        } else {
+            false
+        };
         tx.commit().await?;
+        if recorded && let Some(thread_id) = unchanged {
+            crate::chat::unfurl::mark_dirty(&state.pool, "change", id).await;
+            crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
+        }
     }
     Ok(())
 }

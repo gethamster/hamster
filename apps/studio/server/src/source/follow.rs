@@ -113,16 +113,18 @@ async fn record(
     frozen: raise::Frozen,
 ) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
-    let moved = sqlx::query("UPDATE source_submissions SET head_pushed_at=now(),base_sha=$3,head_sha=$4,tree_sha=$5,state=$6,file_stats=$7,merge_sha=NULL,approved_by=NULL,approved_at=NULL,updated_at=now() WHERE id=$1 AND head_sha=$2 AND state IN ('pending','held') AND source_branch IS NOT NULL")
+    let thread_id: Option<Uuid> = sqlx::query_scalar("UPDATE source_submissions SET head_pushed_at=now(),base_sha=$3,head_sha=$4,tree_sha=$5,state=$6,file_stats=$7,merge_sha=NULL,approved_by=NULL,approved_at=NULL,updated_at=now() WHERE id=$1 AND head_sha=$2 AND state IN ('pending','held') AND source_branch IS NOT NULL RETURNING thread_id")
         .bind(id).bind(previous).bind(&frozen.base).bind(&frozen.head).bind(&frozen.tree)
         .bind(frozen.state).bind(&frozen.file_stats)
-        .execute(&mut *tx).await?;
-    if moved.rows_affected() == 0 {
+        .fetch_optional(&mut *tx).await?;
+    let Some(thread_id) = thread_id else {
         return Ok(false);
-    }
+    };
     crate::thread_conversation::record_change_moved(&mut tx, id, previous, rewritten).await?;
     tx.commit().await?;
     super::export::wake();
+    crate::chat::unfurl::mark_dirty(&state.pool, "change", id).await;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
     Ok(true)
 }
 

@@ -901,13 +901,19 @@ async fn conflict(
         Some(latest) => latest.follows(checkout, head).await,
         None => false,
     };
+    let mut held_id = None;
     if let Some(latest) = latest.filter(|latest| accepted && latest.state == "pending") {
         sqlx::query("UPDATE source_submissions SET state='held',updated_at=now() WHERE id=$1")
             .bind(latest.id)
             .execute(&mut *tx)
             .await?;
+        held_id = Some(latest.id);
     }
     tx.commit().await?;
+    if let Some(id) = held_id {
+        crate::chat::unfurl::mark_dirty(&state.pool, "change", id).await;
+        crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
+    }
     let asked = if accepted {
         let ask = base_conflict::Conflict {
             thread,
@@ -1017,6 +1023,8 @@ pub(super) async fn record_pushed(
                 .freeze(&mut tx, head, base, commit, tree, landed)
                 .await?;
             tx.commit().await?;
+            crate::chat::unfurl::mark_dirty(&state.pool, "change", now.id).await;
+            crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
             if emptied {
                 return Ok(Pushed::Emptied(now.head.clone()));
             }
