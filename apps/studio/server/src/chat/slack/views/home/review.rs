@@ -57,6 +57,33 @@ async fn readable(
     allowed.then_some(()).ok_or(AppError::NotFound)
 }
 
+/// The thread's Our Git submissions as media targets, so evidence attached only to a change
+/// shows with its thread, as Home's evidence count counts it.
+pub(super) async fn submission_targets(state: &AppState, thread: Uuid) -> Vec<TargetRef> {
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM source_submissions WHERE thread_id=$1 ORDER BY created_at DESC LIMIT 10",
+    )
+    .bind(thread)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|id| TargetRef::Change(format!("submission:{id}")))
+    .collect()
+}
+
+/// The targets in order, each once (a change row's change is also one of its thread's
+/// submissions).
+pub(super) fn unique(targets: Vec<TargetRef>) -> Vec<TargetRef> {
+    let mut kept: Vec<TargetRef> = Vec::with_capacity(targets.len());
+    for target in targets {
+        if !kept.contains(&target) {
+            kept.push(target);
+        }
+    }
+    kept
+}
+
 /// Uploads up to [`IMAGES`] images attached to `targets`, as image blocks.
 async fn evidence(
     state: &AppState,
@@ -262,6 +289,8 @@ async fn thread_review(
     if change.is_none() && !brief.is_empty() {
         blocks.push(json!({"type":"section","text":mrkdwn(&escape(&cut(brief, 2500)))}));
     }
+    targets.extend(submission_targets(state, thread).await);
+    let targets = unique(targets);
     let pictures = evidence(state, install, org, actor, project, &targets).await;
     if !pictures.is_empty() {
         blocks.push(json!({"type":"context","elements":[mrkdwn("*EVIDENCE*")]}));
@@ -383,6 +412,26 @@ mod tests {
         assert_eq!(shown, vec!["png"]);
         let none = first_usable(vec!["html"], 1, |_| async { None::<&str> }).await;
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_change_and_its_submission_are_one_target() {
+        let thread = Uuid::new_v4();
+        let change = || TargetRef::Change("submission:1".into());
+        let kept = unique(vec![
+            TargetRef::Thread(thread),
+            change(),
+            TargetRef::Change("submission:2".into()),
+            change(),
+        ]);
+        assert_eq!(
+            kept,
+            vec![
+                TargetRef::Thread(thread),
+                change(),
+                TargetRef::Change("submission:2".into())
+            ]
+        );
     }
 
     #[test]

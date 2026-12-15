@@ -332,6 +332,8 @@ pub(super) async fn previews(
             let mut targets = vec![TargetRef::Thread(thread)];
             targets.extend(row.change.clone().map(TargetRef::Change));
             Some(async move {
+                targets.extend(super::review::submission_targets(state, thread).await);
+                let targets = super::review::unique(targets);
                 let files = super::review::evidence_files(
                     state,
                     install,
