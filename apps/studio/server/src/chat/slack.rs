@@ -2374,6 +2374,10 @@ pub(crate) fn reaction_added(envelope: &Value) -> Option<(String, String, String
 /// line with the answer, who gave it and when. No actions block, so buttons are gone.
 pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Value>) {
     let outcome = &detail["outcome"];
+    let note = outcome["note"]
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
     let answer = outcome["answer"]
         .as_str()
         .map(|a| format!("*{}*", escaped(&cut(a.trim(), 300))));
@@ -2396,7 +2400,9 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
     let said = outcome["answer"].as_str().map(str::trim);
-    let line = if detail["decide"] == true {
+    let line = if let Some(note) = note {
+        format!("{}{when}{open}", escaped(&cut(note, 300)))
+    } else if detail["decide"] == true {
         // Normalize Decision footer actor display consistently across Slack and Studio outcomes:
         // prefer the member's display name (`name`, matching Studio-settled decisions and the
         // card header's `proposed by <name>`), falling back to `<@user>` only for legacy rows

@@ -857,6 +857,20 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     .execute(&state.pool)
     .await?;
     if next == "failed"
+        && let Some(click) = AskClick::of(&envelope)
+        && let Err(failure) = &outcome
+        && let Err(error) = fail_ask_click(state, install_id, &click, failure, starting).await
+    {
+        tracing::warn!(%install_id, %event_id, %error, "chat ask click failure recovery not sent");
+    }
+    if next == "failed"
+        && let Some(click) = super::ambient::offer::OfferClick::of(&envelope)
+        && let Err(failure) = &outcome
+        && let Err(error) = fail_offer_click(state, install_id, &click, failure).await
+    {
+        tracing::warn!(%install_id, %event_id, %error, "chat offer click failure recovery not sent");
+    }
+    if next == "failed"
         && let Some(click) = super::prompts::Click::of(&envelope)
         && let Err(error) = super::prompts::fail_click(state, install_id, &click, starting).await
     {
@@ -878,9 +892,91 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     Ok(true)
 }
 
-/// Whether trying an event again can help: not when its input was refused.
+/// Whether trying an event again can help: not when its input or state was refused (4xx).
 fn retryable(error: &AppError) -> bool {
-    !matches!(error, AppError::Invalid(_))
+    !matches!(
+        error,
+        AppError::Conflict(_)
+            | AppError::ConflictWithRecovery { .. }
+            | AppError::Forbidden
+            | AppError::NotFound
+            | AppError::Invalid(_)
+    )
+}
+
+/// Replaces the transient `:hourglass_flowing_sand: Asking Hamster…` note with an error status
+/// and tells the member when an "Ask Hamster" button click fails permanently.
+async fn fail_ask_click(
+    state: &AppState,
+    install_id: Uuid,
+    click: &AskClick,
+    failure: &AppError,
+    starting: bool,
+) -> AppResult<()> {
+    let Some(install) = install(state, install_id).await? else {
+        return Ok(());
+    };
+    let note = if starting {
+        format!("{PRODUCT_NAME} took too long to wake. Send your question again in a moment.")
+    } else {
+        failed_message(failure)
+    };
+    if let (Some(conversation), Some(ts)) =
+        (click.conversation.as_deref(), click.message_ts.as_deref())
+        && install.provider.private_conversation(conversation)
+        && let Err(error) = install
+            .provider
+            .show_note_progress(
+                &install,
+                conversation,
+                ts,
+                "Did you mean to ask me?",
+                &note,
+            )
+            .await
+    {
+        tracing::warn!(%error, "chat ask action failure status not shown");
+    }
+    if let Some(reply) = ask_click_message(&install, click) {
+        tell(&install, &reply, &note).await?;
+    }
+    Ok(())
+}
+
+/// Tells the member when a brainstorm-to-thread offer button click fails permanently.
+async fn fail_offer_click(
+    state: &AppState,
+    install_id: Uuid,
+    click: &super::ambient::offer::OfferClick,
+    failure: &AppError,
+) -> AppResult<()> {
+    let Some(install) = install(state, install_id).await? else {
+        return Ok(());
+    };
+    let message = Message {
+        user: click.user.clone(),
+        conversation: click.conversation.clone(),
+        thread: click.message_ts.clone(),
+        in_thread: true,
+        text: String::new(),
+        direct: install.provider.private_conversation(&click.conversation),
+        mention: false,
+        mentions_other: false,
+        files: Vec::new(),
+    };
+    let note = match failure {
+        AppError::Invalid(reason)
+        | AppError::Conflict(reason)
+        | AppError::ConflictWithRecovery { message: reason, .. } => reason.clone(),
+        AppError::Forbidden => {
+            format!("You do not have permission to act on this {PRODUCT_NAME} thread offer.")
+        }
+        AppError::NotFound => {
+            format!("That {PRODUCT_NAME} thread offer is no longer available.")
+        }
+        _ => format!("{PRODUCT_NAME} could not update this thread offer. Try clicking again in a moment."),
+    };
+    tell(&install, &message, &note).await
 }
 
 /// Tells the sender of a message that failed for good that nothing was done with it: in a
@@ -918,6 +1014,13 @@ fn failed_message(failure: &AppError) -> String {
         AppError::Invalid(reason) => {
             format!("{PRODUCT_NAME} could not take this message. {reason}")
         }
+        AppError::Conflict(reason) | AppError::ConflictWithRecovery { message: reason, .. } => {
+            reason.clone()
+        }
+        AppError::Forbidden => {
+            format!("You do not have permission to do that in {PRODUCT_NAME}.")
+        }
+        AppError::NotFound => "That item is no longer available.".to_owned(),
         _ => format!("{PRODUCT_NAME} could not take this message. Send it again in a few minutes."),
     }
 }
@@ -2737,6 +2840,21 @@ impl AskClick {
     }
 }
 
+fn ask_click_message(install: &Install, click: &AskClick) -> Option<Message> {
+    let conversation = click.conversation.as_deref()?;
+    Some(Message {
+        user: click.user.clone(),
+        conversation: conversation.to_owned(),
+        thread: click.message_ts.clone().unwrap_or_default(),
+        in_thread: click.message_ts.is_some(),
+        text: String::new(),
+        direct: install.provider.private_conversation(conversation),
+        mention: false,
+        mentions_other: false,
+        files: Vec::new(),
+    })
+}
+
 /// Acts on "Ask Hamster": only for the person who sent the message it names, and only while
 /// that message is still kept.
 async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppResult<EventOutcome> {
@@ -2747,9 +2865,41 @@ async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppR
             .fetch_optional(&state.pool)
             .await?;
     let Some(mut message) = envelope.and_then(|e| read_message(install, &e)) else {
+        if let Some(reply) = ask_click_message(install, &click)
+            && let Err(error) = tell(
+                install,
+                &reply,
+                &format!(
+                    "That message is too old to ask {PRODUCT_NAME} now. Send your question again."
+                ),
+            )
+            .await
+        {
+            tracing::warn!(%error, "chat ask missing-event notice not sent");
+        }
         return Ok(EventOutcome::Ignored);
     };
     if message.user != click.user {
+        let reply = ask_click_message(install, &click).unwrap_or_else(|| Message {
+            user: click.user.clone(),
+            conversation: message.conversation.clone(),
+            thread: message.thread.clone(),
+            in_thread: message.in_thread,
+            text: String::new(),
+            direct: message.direct,
+            mention: false,
+            mentions_other: false,
+            files: Vec::new(),
+        });
+        if let Err(error) = tell(
+            install,
+            &reply,
+            "Only the person who sent that message can ask from this button.",
+        )
+        .await
+        {
+            tracing::warn!(%error, "chat ask wrong-user notice not sent");
+        }
         return Ok(EventOutcome::Ignored);
     }
     if let (Some(conversation), Some(ts)) =
@@ -3627,6 +3777,37 @@ impl SourceSelectClick {
     }
 }
 
+async fn update_source_card_or_tell(
+    install: &Install,
+    click: &SourceSelectClick,
+    reply_message: &Message,
+    plain: &str,
+    blocks: Vec<Value>,
+) {
+    if let Err(error) = super::slack::api::update_blocks(
+        &install.token,
+        &click.conversation,
+        &click.message_ts,
+        plain,
+        blocks,
+    )
+    .await
+    {
+        tracing::warn!(
+            project = %click.project_id,
+            %error,
+            "chat source picker card update failed"
+        );
+        if let Err(tell_error) = tell(install, reply_message, plain).await {
+            tracing::warn!(
+                project = %click.project_id,
+                error = %tell_error,
+                "chat source picker fallback notice not sent"
+            );
+        }
+    }
+}
+
 /// Handles a Slack "Save repositories" click on an inline `CardKind::Source` card.
 /// Always re-checks that the interaction is in a private DM, verifies the clicking member's
 /// active link, org-scoped project membership, `git_merge` / project source permission, and
@@ -3640,6 +3821,18 @@ async fn source_select_click(
     if !install.provider.private_conversation(&click.conversation) {
         return Ok(false);
     }
+
+    let reply_message = Message {
+        user: click.user.clone(),
+        conversation: click.conversation.clone(),
+        thread: click.message_ts.clone(),
+        in_thread: true,
+        text: String::new(),
+        direct: true,
+        mention: false,
+        mentions_other: false,
+        files: Vec::new(),
+    };
 
     let origin = state.config.origin().trim().trim_end_matches('/');
     let settings_url = crate::source::readiness::settings_url(origin, click.project_id);
@@ -3665,10 +3858,10 @@ async fn source_select_click(
             ),
             &settings_url,
         );
-        let _ = super::slack::api::update_blocks(
-            &install.token,
-            &click.conversation,
-            &click.message_ts,
+        update_source_card_or_tell(
+            install,
+            &click,
+            &reply_message,
             "Link your account to save project repositories.",
             blocks,
         )
@@ -3689,10 +3882,10 @@ async fn source_select_click(
             "You do not have permission to update repositories for this project.",
             &settings_url,
         );
-        let _ = super::slack::api::update_blocks(
-            &install.token,
-            &click.conversation,
-            &click.message_ts,
+        update_source_card_or_tell(
+            install,
+            &click,
+            &reply_message,
             "Could not save project repositories.",
             blocks,
         )
@@ -3704,15 +3897,7 @@ async fn source_select_click(
         let reason = format!(
             "Select at least one repository, or open Source settings in {PRODUCT_NAME} to clear all repositories."
         );
-        let blocks = super::card_render::source_error_blocks(&reason, &settings_url);
-        let _ = super::slack::api::update_blocks(
-            &install.token,
-            &click.conversation,
-            &click.message_ts,
-            &format!("Could not save project repositories. {reason}"),
-            blocks,
-        )
-        .await;
+        tell(install, &reply_message, &reason).await?;
         return Ok(true);
     }
 
@@ -3737,36 +3922,15 @@ async fn source_select_click(
                 "Saved project repositories: {}",
                 click.repositories.join(", ")
             );
-            let _ = super::slack::api::update_blocks(
-                &install.token,
-                &click.conversation,
-                &click.message_ts,
-                &plain,
-                blocks,
-            )
-            .await;
+            update_source_card_or_tell(install, &click, &reply_message, &plain, blocks).await;
         }
         Err(error) => {
-            let reason = match error {
-                AppError::Forbidden => {
-                    "You need Merge Git permission on this project to choose repositories."
-                        .to_owned()
-                }
-                AppError::SourceGitHubReach(_) => {
-                    format!(
-                        "Refresh your GitHub access in {PRODUCT_NAME} Source settings, then try again."
-                    )
-                }
-                AppError::Conflict(msg) | AppError::Invalid(msg) => msg,
-                _ => format!(
-                    "Open Source settings in {PRODUCT_NAME} to finish selecting repositories."
-                ),
-            };
+            let reason = source_select_error_reason(error);
             let blocks = super::card_render::source_error_blocks(&reason, &settings_url);
-            let _ = super::slack::api::update_blocks(
-                &install.token,
-                &click.conversation,
-                &click.message_ts,
+            update_source_card_or_tell(
+                install,
+                &click,
+                &reply_message,
                 &format!("Could not save project repositories. {reason}"),
                 blocks,
             )
@@ -3774,6 +3938,21 @@ async fn source_select_click(
         }
     }
     Ok(true)
+}
+
+fn source_select_error_reason(error: AppError) -> String {
+    match error {
+        AppError::Forbidden => {
+            "You need Merge Git permission on this project to choose repositories.".to_owned()
+        }
+        AppError::SourceGitHubReach(_) => format!(
+            "Refresh your GitHub access in {PRODUCT_NAME} Source settings, then try again."
+        ),
+        AppError::Conflict(msg)
+        | AppError::ConflictWithRecovery { message: msg, .. }
+        | AppError::Invalid(msg) => msg,
+        _ => format!("Open Source settings in {PRODUCT_NAME} to finish selecting repositories."),
+    }
 }
 
 /// Plain-text/markdown fallback for an ask reply when Block Kit blocks cannot be used (e.g.
@@ -7248,6 +7427,251 @@ pub(in crate::chat) mod tests {
                 );
                 Ok(())
             })
+            .await
+        })
+    }
+
+    #[test]
+    fn retryable_rejects_conflict_with_recovery_and_4xx() {
+        use super::AppError;
+        assert!(!super::retryable(&AppError::Conflict("already decided".into())));
+        assert!(!super::retryable(&AppError::ConflictWithRecovery {
+            message: "Proposal was superseded.".into(),
+            recovery: "Open the latest revision.".into(),
+        }));
+        assert!(!super::retryable(&AppError::Forbidden));
+        assert!(!super::retryable(&AppError::NotFound));
+        assert!(!super::retryable(&AppError::Invalid("bad input".into())));
+        assert!(super::retryable(&AppError::Unavailable("temporarily down".into())));
+        assert!(super::retryable(&AppError::SlackRateLimited {
+            message: "rate limited".into(),
+            seconds: 5,
+        }));
+    }
+
+    #[test]
+    fn source_select_error_reason_preserves_conflict_with_recovery_message() {
+        use super::AppError;
+        let msg = super::source_select_error_reason(AppError::ConflictWithRecovery {
+            message: "Repository list changed on another tab.".into(),
+            recovery: "Reload Source settings.".into(),
+        });
+        assert_eq!(msg, "Repository list changed on another tab.");
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack HTTP fixture and isolated PostgreSQL"]
+    fn postgres_ask_click_and_source_select_error_and_stale_recovery() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            use axum::{Router, routing::post};
+            use std::sync::{Arc, Mutex};
+
+            let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+            let c_upd = calls.clone();
+            let c_msg = calls.clone();
+            let c_eph = calls.clone();
+            let api = Router::new()
+                .route(
+                    "/chat.update",
+                    post(move |body: String| {
+                        let calls = c_upd.clone();
+                        async move {
+                            calls.lock().unwrap().push(("chat.update".into(), body));
+                            axum::Json(json!({"ok": true, "channel": "D_TEST", "ts": "1.0"}))
+                        }
+                    }),
+                )
+                .route(
+                    "/chat.postMessage",
+                    post(move |body: String| {
+                        let calls = c_msg.clone();
+                        async move {
+                            calls
+                                .lock()
+                                .unwrap()
+                                .push(("chat.postMessage".into(), body));
+                            axum::Json(json!({"ok": true, "channel": "D_TEST", "ts": "2.0"}))
+                        }
+                    }),
+                )
+                .route(
+                    "/chat.postEphemeral",
+                    post(move |body: String| {
+                        let calls = c_eph.clone();
+                        async move {
+                            calls
+                                .lock()
+                                .unwrap()
+                                .push(("chat.postEphemeral".into(), body));
+                            axum::Json(json!({"ok": true, "message_ts": "2.1"}))
+                        }
+                    }),
+                );
+
+            super::slack_fixture::with_linked_member(
+                "slack_ask_source_recovery",
+                api,
+                move |member| async move {
+                    let super::slack_fixture::Member {
+                        state,
+                        pool,
+                        project,
+                        install: install_id,
+                        ..
+                    } = member;
+                    let loaded_install = super::install(&state, install_id)
+                        .await?
+                        .expect("install");
+
+                    // 1. AskClick with missing chat_events row sends notice instead of silent ignore.
+                    let outcome = super::ask_click(
+                        &state,
+                        &loaded_install,
+                        super::AskClick {
+                            user: "U_MEMBER".into(),
+                            event: "ev-expired".into(),
+                            conversation: Some("D_TEST".into()),
+                            message_ts: Some("100.1".into()),
+                        },
+                    )
+                    .await?;
+                    assert!(matches!(outcome, super::EventOutcome::Ignored));
+                    assert!(
+                        calls
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|(m, b)| m == "chat.postMessage"
+                                && (b.contains("too old") || b.contains("too+old"))),
+                        "missing event must notify user: {:?}",
+                        *calls.lock().unwrap()
+                    );
+
+                    // 2. AskClick by wrong user sends notice instead of silent ignore.
+                    let ev_other = dm_event("ev-orig", "U_OTHER", "D_TEST", "101.1", None, "hello");
+                    sqlx::query(
+                        "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'ev-orig',$2)",
+                    )
+                    .bind(install_id)
+                    .bind(&ev_other)
+                    .execute(&pool)
+                    .await?;
+                    let outcome = super::ask_click(
+                        &state,
+                        &loaded_install,
+                        super::AskClick {
+                            user: "U_MEMBER".into(),
+                            event: "ev-orig".into(),
+                            conversation: Some("C_CHAN".into()),
+                            message_ts: Some("101.1".into()),
+                        },
+                    )
+                    .await?;
+                    assert!(matches!(outcome, super::EventOutcome::Ignored));
+                    assert!(
+                        calls.lock().unwrap().iter().any(|(m, b)| {
+                            m == "chat.postEphemeral"
+                                && (b.contains("Only the person who sent")
+                                    || b.contains("Only+the+person+who+sent"))
+                        }),
+                        "wrong user must get ephemeral notice: {:?}",
+                        *calls.lock().unwrap()
+                    );
+
+                    // 3. fail_ask_click updates the hourglass note and sends tell.
+                    super::fail_ask_click(
+                        &state,
+                        install_id,
+                        &super::AskClick {
+                            user: "U_MEMBER".into(),
+                            event: "ev-orig".into(),
+                            conversation: Some("D_TEST".into()),
+                            message_ts: Some("102.1".into()),
+                        },
+                        &super::AppError::ConflictWithRecovery {
+                            message: "Chief cannot accept that ask right now.".into(),
+                            recovery: "Try again later.".into(),
+                        },
+                        false,
+                    )
+                    .await?;
+                    assert!(
+                        calls.lock().unwrap().iter().any(|(m, b)| {
+                            m == "chat.update"
+                                && (b.contains("Chief+cannot+accept+that+ask+right+now.")
+                                    || b.contains("Chief cannot accept that ask right now."))
+                        }),
+                        "fail_ask_click must clear hourglass note: {:?}",
+                        *calls.lock().unwrap()
+                    );
+
+                    // 4. SourceSelectClick with 0 selected keeps picker intact (no chat.update) and tells user.
+                    let updates_before = calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(m, _)| m == "chat.update")
+                        .count();
+                    let acted = super::source_select_click(
+                        &state,
+                        &loaded_install,
+                        super::SourceSelectClick {
+                            user: "U_MEMBER".into(),
+                            conversation: "D_TEST".into(),
+                            message_ts: "200.1".into(),
+                            project_id: project,
+                            repositories: Vec::new(),
+                        },
+                    )
+                    .await?;
+                    assert!(acted);
+                    let updates_after = calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(m, _)| m == "chat.update")
+                        .count();
+                    assert_eq!(
+                        updates_after, updates_before,
+                        "0 selected repositories must NOT wipe the checkbox picker card"
+                    );
+                    assert!(
+                        calls.lock().unwrap().iter().any(|(m, b)| {
+                            m == "chat.postMessage"
+                                && (b.contains("Select at least one repository")
+                                    || b.contains("Select+at+least+one+repository"))
+                        }),
+                        "0 selected repositories must send guidance via tell: {:?}",
+                        *calls.lock().unwrap()
+                    );
+
+                    // 5. fail_offer_click sends tell to user.
+                    super::fail_offer_click(
+                        &state,
+                        install_id,
+                        &crate::chat::ambient::offer::OfferClick {
+                            user: "U_MEMBER".into(),
+                            conversation: "C_CHAN".into(),
+                            message_ts: "300.1".into(),
+                            offer_id: Uuid::new_v4(),
+                            action: crate::chat::ambient::offer::OfferAction::StartOnly,
+                        },
+                        &super::AppError::Unavailable("downstream timeout".into()),
+                    )
+                    .await?;
+                    assert!(
+                        calls.lock().unwrap().iter().any(|(m, b)| {
+                            m == "chat.postEphemeral"
+                                && (b.contains("could not update this thread offer")
+                                    || b.contains("could+not+update+this+thread+offer"))
+                        }),
+                        "fail_offer_click must send ephemeral notice: {:?}",
+                        *calls.lock().unwrap()
+                    );
+
+                    Ok(())
+                },
+            )
             .await
         })
     }
