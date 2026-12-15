@@ -359,7 +359,11 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   for a decision. Give each change its own reason, never appended to the rationale
   ([notes](references/notes.md#revising-a-document)).
 - **Real design choices** go up as a decision proposal for a person to accept
-  ([notes](references/notes.md#decision)), published with the thread. When the work
+  ([notes](references/notes.md#decision)), published with the thread. For team-wide
+  decisions, omit `deciders` and do not loop `shares` over the whole team — open proposals
+  route automatically to the organization or project Slack Alignment channel when
+  configured; only name specific `deciders` or call `shares` when targeting specific people.
+  When the work
   is itself the choice, propose first, then build. Tell the developer it is waiting for a
   decision and who can make it. The session hooks ask once when a commit shows such a
   change and no proposal is on the thread yet; if the choice was already settled, write

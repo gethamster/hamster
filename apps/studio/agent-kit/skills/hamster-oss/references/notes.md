@@ -117,6 +117,11 @@ Each option and why it lost or won.
 What changes for code, people and existing records.
 ```
 
+For team-wide decisions, omit `deciders` (leaving the proposal open to all approvers) and
+do not loop `shares` over the whole team — it routes automatically to the organization or
+project Slack Alignment channel when configured. Only name specific `deciders` or call
+`shares` when targeting specific people.
+
 Tell the developer it waits for a person's decision. When the result shows
 `ownProposal`, say nobody else has reviewed it and offer to ask a teammate who can
 approve (`teammates?grantors=approve`). Do not accept it for them unless they say so.
