@@ -910,6 +910,8 @@ pub(crate) async fn handle_click(
     let current_state: String = row.get("state");
     let existing_thread: Option<Uuid> = row.get("hamster_thread_id");
     let acted_event_id: Option<String> = row.get("acted_event_id");
+    let looped_in: Vec<SuggestedTeammate> =
+        serde_json::from_value(row.get("looped_in")).unwrap_or_default();
     let workspace_id: String = row.get("workspace_id");
 
     // 1. Permission check: clicking user must be a linked Hamster member (unlinked users get an
@@ -934,8 +936,47 @@ pub(crate) async fn handle_click(
         return Ok(true);
     }
 
-    // 2. Idempotency check if already settled.
+    // 2. Idempotency check if already settled: best-effort refresh the card so stale Start/Dismiss
+    //    buttons are replaced with the settled state even if the original card update failed.
     if current_state != "open" {
+        if current_state == "started" {
+            if let Some(tid) = existing_thread {
+                let thread_url = crate::system_mcp::links::thread(
+                    state.config.origin().trim_end_matches('/'),
+                    &tid.to_string(),
+                );
+                let looped_names: Vec<String> = looped_in.iter().map(|t| t.name.clone()).collect();
+                let blocks = crate::chat::slack::offer_card_started_blocks(
+                    &title,
+                    &thread_url,
+                    &looped_names,
+                );
+                if let Err(error) = crate::chat::slack::api::update_blocks(
+                    &install.token,
+                    &conversation_id,
+                    &card_ts,
+                    &format!("Started {PRODUCT_NAME} thread: {title}"),
+                    blocks,
+                )
+                .await
+                {
+                    tracing::warn!(offer_id = %click.offer_id, %error, "could not refresh started offer card");
+                }
+            }
+        } else {
+            let blocks = crate::chat::slack::offer_card_dismissed_blocks(&title);
+            if let Err(error) = crate::chat::slack::api::update_blocks(
+                &install.token,
+                &conversation_id,
+                &card_ts,
+                "Thread offer dismissed.",
+                blocks,
+            )
+            .await
+            {
+                tracing::warn!(offer_id = %click.offer_id, %error, "could not refresh dismissed offer card");
+            }
+        }
         if acted_event_id.as_deref() == Some(event_id) {
             return Ok(true);
         }
@@ -2468,6 +2509,179 @@ mod tests {
             match prev_s3_sec {
                 Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
                 None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn postgres_offer_settled_reclick_rerenders_stale_card_and_tells_user()
+    -> anyhow::Result<()> {
+        use axum::{Router, routing::post};
+        use std::sync::{Arc, Mutex};
+
+        let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let c_upd = calls.clone();
+        let c_eph = calls.clone();
+        let router = Router::new()
+            .route(
+                "/chat.update",
+                post(move |body: String| {
+                    let calls = c_upd.clone();
+                    async move {
+                        calls.lock().unwrap().push(("chat.update".into(), body));
+                        r#"{"ok":true,"channel":"C1","ts":"card-1"}"#
+                    }
+                }),
+            )
+            .route(
+                "/chat.postEphemeral",
+                post(move |body: String| {
+                    let calls = c_eph.clone();
+                    async move {
+                        calls
+                            .lock()
+                            .unwrap()
+                            .push(("chat.postEphemeral".into(), body));
+                        r#"{"ok":true,"message_ts":"2.1"}"#
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+        }
+
+        let result = studio_db::test_util::isolated("offer_settled_reclick", |pool| {
+            let calls = calls.clone();
+            async move {
+                use crate::system_mcp::events::tests as events;
+
+                let state = events::state_for(pool.clone()).await?;
+                let alice_grant = events::member(&state, "Alice Chan").await?;
+                let org = alice_grant.org_id;
+                let project = alice_grant.project_id;
+                let actor = alice_grant.actor_id;
+                let install_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,project_id,provider,workspace_id,workspace_name,app_user_id,token_reference,app_version,dm_prompts_enabled) \
+                     VALUES($1,$2,$3,'slack','T_OFFER','Offer Team','UBOT','ref',9,true)",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                     VALUES($1,$2,'UALICE',$3,$4)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(install_id)
+                .bind(actor)
+                .bind(alice_grant.id)
+                .execute(&pool)
+                .await?;
+
+                let dec_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,project_id) \
+                     VALUES($1,$2,'C1','60.1','ev-1','ambient_engagement','decided',true,'offer_thread',true,$3)",
+                )
+                .bind(dec_id)
+                .bind(install_id)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+
+                let mut tx = pool.begin().await?;
+                let started_thread_id = workspace::create_thread_in_tx(
+                    &state,
+                    &mut tx,
+                    actor,
+                    CreateThread {
+                        org_id: org,
+                        project_id: Some(project),
+                        idea: "Queue redesign".into(),
+                        operation_id: format!("test-offer-reclick-{}", Uuid::new_v4()),
+                        attachment_ids: Vec::new(),
+                    },
+                    None,
+                    Some("Queue redesign"),
+                )
+                .await?;
+                tx.commit().await?;
+                let started_offer_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO chat_thread_offers(id,install_id,org_id,project_id,decision_id,conversation_id,thread_id,message_ts,title,brief,speakers,suggestions,state,hamster_thread_id,acted_event_id,looped_in) \
+                     VALUES($1,$2,$3,$4,$5,'C1','60.1','card-60.1','Queue redesign','Brief','[]','[]','started',$6,'ev-first','[]')",
+                )
+                .bind(started_offer_id)
+                .bind(install_id)
+                .bind(org)
+                .bind(project)
+                .bind(dec_id)
+                .bind(started_thread_id)
+                .execute(&pool)
+                .await?;
+
+                let install = Install {
+                    id: install_id,
+                    provider: crate::chat::Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-test-secret".into(),
+                    project_id: Some(project),
+                    app_version: 9,
+                };
+
+                handle_click(
+                    &state,
+                    &install,
+                    OfferClick {
+                        user: "UALICE".into(),
+                        conversation: "C1".into(),
+                        message_ts: "card-60.1".into(),
+                        offer_id: started_offer_id,
+                        action: OfferAction::StartOnly,
+                    },
+                    "ev-second-reclick",
+                )
+                .await?;
+
+                let recorded = calls.lock().unwrap().clone();
+                assert!(
+                    recorded.iter().any(|(m, b)| {
+                        m == "chat.update"
+                            && (b.contains("Queue+redesign") || b.contains("Queue redesign"))
+                            && !b.contains("offer%3A")
+                            && !b.contains("offer:")
+                    }),
+                    "settled re-click must re-render started card without Start/Dismiss buttons: {recorded:?}"
+                );
+                assert!(
+                    recorded.iter().any(|(m, b)| {
+                        m == "chat.postEphemeral"
+                            && (b.contains("already+started") || b.contains("already started"))
+                    }),
+                    "settled re-click must also tell user: {recorded:?}"
+                );
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
             }
         }
         result
