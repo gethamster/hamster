@@ -13022,6 +13022,69 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 project(&state, &slack_echo).await?;
                 assert!(calls.lock().unwrap().is_empty(), "via=slack comment must not echo");
 
+                // Only a ready working image and an explicitly chosen milestone reach the
+                // origin. Replaying either entry or re-attaching the same media is quiet.
+                let mut note = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_origin, "entryId": Uuid::new_v4(),
+                        "change": "comment", "body": "The importer catches duplicate customers.",
+                        "by": {"memberId": owner, "name": "Edwin Chow"},
+                        "data": {"agent": crate::team_work::SANDBOX_AGENT, "mediaIds": []}
+                    }
+                });
+                project(&state, &note.to_string()).await?;
+                assert!(calls.lock().unwrap().is_empty());
+                let png = crate::media::tests::png(16, 16);
+                let caption = "Work in progress · 2 of 3 steps work.";
+                let pending = crate::media::create(&state, crate::media::NewMedia {
+                    org, project: project_id, uploader: owner, media_type: "image/png".into(),
+                    size: png.len() as u64, sha256: crate::knowledge_files::digest(&png),
+                    caption: caption.into(), poster: None,
+                    targets: vec![crate::media::Target::new(crate::media::TargetRef::Thread(t_origin), crate::media::Source::Upload)],
+                }).await?;
+                let activity = "SELECT id FROM thread_activity WHERE thread_id=$1 AND kind='media' AND data->'mediaIds'->>0=$2";
+                assert!(sqlx::query_scalar::<_, Uuid>(activity).bind(t_origin).bind(pending.id.to_string()).fetch_optional(&pool).await?.is_none());
+                let image = crate::media::finish(&state, pending.id, owner, png).await?;
+                let entry: Uuid = sqlx::query_scalar(activity).bind(t_origin).bind(image.id.to_string()).fetch_one(&pool).await?;
+                let mut working = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_origin, "entryId": entry, "change": "media",
+                        "by": {"memberId": owner, "name": "Edwin Chow"},
+                        "data": {"mediaIds": [image.id], "kind":"image", "caption": caption},
+                        "media": [{"id":image.id, "kind":"image", "caption":caption,
+                            "previewUrl":format!("https://studio.example/m/{}/preview",image.id)}]
+                    }
+                });
+                project(&state, &working.to_string()).await?;
+                project(&state, &working.to_string()).await?;
+                working["data"]["entryId"] = json!(Uuid::new_v4());
+                project(&state, &working.to_string()).await?;
+                note["data"]["data"]["milestone"] = json!(true);
+                note["data"]["entryId"] = json!(Uuid::new_v4());
+                project(&state, &note.to_string()).await?;
+                project(&state, &note.to_string()).await?;
+                {
+                    let mut log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 2, "{log:?}");
+                    for (method, post) in log.iter() {
+                        assert_eq!(method, "chat.postMessage");
+                        assert_eq!(post["channel"], "CSYNC");
+                        assert_eq!(post["thread_ts"], "1700.0001");
+                    }
+                    let blocks = &log[0].1["blocks"];
+                    assert!(blocks.contains(caption), "{blocks}");
+                    assert!(blocks.contains(&format!("/threads/{t_origin}")), "{blocks}");
+                    assert!(blocks.contains(&format!("/api/v1/media/{}|See the evidence>", image.id)), "{blocks}");
+                    assert_eq!(blocks.matches("See the evidence").count(), 1);
+                    let milestone = &log[1].1["text"];
+                    assert!(milestone.starts_with("Delivery update\nThe importer catches duplicate customers.\n<"), "{milestone}");
+                    assert!(milestone.ends_with(&format!("/threads/{t_origin}|Open in Hamster>")), "{milestone}");
+                    assert!(!log[1].1.contains_key("blocks"));
+                    log.clear();
+                }
+
                 // 1b. The origin conversation sees the content whoever is in it: one of our own
                 //     private channels, a channel shared with another organization (Slack
                 //     Connect), and a shared channel with an unlinked outside member all get the
