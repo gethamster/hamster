@@ -60,6 +60,27 @@ export interface DeriveVisualAidsOptions {
   theme?: 'light' | 'dark' | null;
 }
 
+export type BeforeAfterViewMode = 'side-by-side' | 'stacked' | 'split';
+
+export interface ImageDimensions {
+  width?: number | null;
+  height?: number | null;
+}
+
+export function canSplitBeforeAfterPair(
+  beforeDims: ImageDimensions | null | undefined,
+  afterDims: ImageDimensions | null | undefined,
+): boolean;
+export function defaultBeforeAfterMode(
+  beforeDims: ImageDimensions | null | undefined,
+  afterDims: ImageDimensions | null | undefined,
+): 'side-by-side' | 'stacked';
+export function resolveBeforeAfterMode(
+  currentMode: BeforeAfterViewMode | string | null | undefined,
+  beforeDims: ImageDimensions | null | undefined,
+  afterDims: ImageDimensions | null | undefined,
+): BeforeAfterViewMode;
+
 export function isExcludedVisualArtifact(item: Partial<ThreadMedia> | null | undefined): boolean;
 export function deriveThreadContext(
   thread: Partial<ThreadDetail> | null | undefined,
