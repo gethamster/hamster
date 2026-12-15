@@ -2215,16 +2215,29 @@ struct ReadableReviews {
     incomplete: bool,
 }
 
+#[derive(Default)]
+struct ReviewCandidates {
+    projects: Vec<(Uuid, Uuid, Uuid, Vec<Uuid>)>,
+    incomplete: bool,
+}
+
 async fn readable_reviews(
+    state: &AppState, install: Uuid, member: Uuid, targets: &[Uuid], allow_partial: bool,
+) -> AppResult<ReadableReviews> {
+    let candidates = stage_reviews(state, install, member, targets, allow_partial).await?;
+    finish_reviews(state, member, candidates, allow_partial).await
+}
+
+async fn stage_reviews(
     state: &AppState,
     install: Uuid,
     member: Uuid,
     targets: &[Uuid],
     allow_partial: bool,
-) -> AppResult<ReadableReviews> {
-    let mut readable = ReadableReviews::default();
+) -> AppResult<ReviewCandidates> {
+    let mut staged = ReviewCandidates::default();
     if targets.is_empty() {
-        return Ok(readable);
+        return Ok(staged);
     }
     let projects: Vec<(Uuid, Uuid, Vec<Uuid>)> = sqlx::query_as(
         "WITH candidate AS (
@@ -2246,20 +2259,26 @@ async fn readable_reviews(
          FROM candidate JOIN projects p ON p.id=candidate.project_id AND p.org_id=candidate.org_id
          GROUP BY candidate.org_id, candidate.project_id"
     ).bind(install).bind(targets).bind(member).fetch_all(&state.pool).await?;
-    let mut candidates = Vec::new();
     for (org, project, ids) in projects {
         match crate::knowledge_files::published_readable_candidates(state, org, project, member, ids).await {
-            Ok(Some((revision, ids))) if !ids.is_empty() => candidates.push((org, project, revision, ids)),
+            Ok(Some((revision, ids))) if !ids.is_empty() => staged.projects.push((org, project, revision, ids)),
             Ok(Some(_)) => {}
-            Ok(None) => readable.incomplete = true,
+            Ok(None) => staged.incomplete = true,
             Err(error) if allow_partial => {
                 tracing::warn!(%project, %error, "pending review project visibility check failed");
-                readable.incomplete = true;
+                staged.incomplete = true;
             }
             Err(error) => return Err(error),
         }
     }
-    for (org, project, revision, ids) in candidates {
+    Ok(staged)
+}
+
+async fn finish_reviews(
+    state: &AppState, member: Uuid, staged: ReviewCandidates, allow_partial: bool,
+) -> AppResult<ReadableReviews> {
+    let mut readable = ReadableReviews { incomplete: staged.incomplete, ..Default::default() };
+    for (org, project, revision, ids) in staged.projects {
         let checked = async {
             let visible = crate::knowledge_files::readable_by_all(state, org, project, &[member], ids).await?;
             if crate::knowledge_files::head(state, project).await? != Some(revision) {
@@ -2317,23 +2336,17 @@ async fn review_connection(state: &AppState, connection: Uuid) -> AppResult<bool
 
 async fn review_delivery(state: &AppState, prompt: &Prompt) -> AppResult<Option<bool>> {
     let pool = &state.pool;
-    if let Some(link) = review_link(pool, prompt.id, true).await?.filter(|link| link.owns)
-        && review_connection(state, link.connection).await?
-    {
+    if let Some(link) = review_link(pool, prompt.id, true).await?.filter(|link| link.owns) {
         if !link.enabled {
-            if review_link(pool, prompt.id, true).await?.as_ref() == Some(&link) {
+            if review_binding_live(state, &link).await?
+                && review_link(pool, prompt.id, true).await?.as_ref() == Some(&link) {
                 close(pool, prompt.id, "closed").await?;
                 return Ok(Some(false));
             }
         } else {
-            let readable = readable_reviews(state, prompt.install, link.member, &[prompt.target], false).await?;
-            if readable.incomplete {
-                return Ok(None);
-            }
-            if !readable.projects.is_empty() && review_connection(state, link.connection).await?
-                && review_link(pool, prompt.id, true).await?.as_ref() == Some(&link)
-            {
-                return Ok(Some(true));
+            let allowed = automatic_review(state, prompt, &link, true).await?;
+            if allowed != Some(false) {
+                return Ok(allowed);
             }
         }
     }
@@ -2348,12 +2361,25 @@ async fn review_outcome_allowed(state: &AppState, prompt: &Prompt) -> AppResult<
     let Some(owner) = link.as_ref().filter(|owner| owner.owns && owner.enabled) else {
         return Ok(Some(false));
     };
+    automatic_review(state, prompt, owner, false).await
+}
+
+async fn review_binding_live(state: &AppState, binding: &ReviewLink) -> AppResult<bool> {
+    match agent_access::connection(state, binding.connection).await {
+        Ok(grant) => Ok(grant.actor_id == binding.member),
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn automatic_review(state: &AppState, prompt: &Prompt, owner: &ReviewLink, pending: bool) -> AppResult<Option<bool>> {
+    let staged = stage_reviews(state, prompt.install, owner.member, &[prompt.target], false).await?;
     if !review_connection(state, owner.connection).await? {
         return Ok(Some(false));
     }
-    let readable = readable_reviews(state, prompt.install, owner.member, &[prompt.target], false).await?;
-    if !review_connection(state, owner.connection).await?
-        || review_link(pool, prompt.id, false).await? != link
+    let readable = finish_reviews(state, owner.member, staged, false).await?;
+    if !review_binding_live(state, owner).await?
+        || review_link(&state.pool, prompt.id, pending).await?.as_ref() != Some(owner)
     {
         return Ok(Some(false));
     }
@@ -2687,9 +2713,11 @@ async fn render_outcome(
     }
     // A card that holds several messages keeps its look while any of them is still open: the
     // last one to settle shows the outcome.
-    let (open, on_card): (Option<bool>, i64) = sqlx::query_as("SELECT bool_or(state='open'),count(*) FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
+    let (open, on_card): (Option<bool>, i64) = if prompt.kind == "review" { (None, 0) } else {
+        sqlx::query_as("SELECT bool_or(state='open'),count(*) FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
         .bind(prompt.install).bind(conversation).bind(ts).bind(&prompt.user)
-        .fetch_one(&state.pool).await?;
+        .fetch_one(&state.pool).await?
+    };
     if open == Some(true) {
         sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=$1")
             .bind(prompt.id)
@@ -3647,6 +3675,21 @@ async fn waiting(state: &AppState, install: Uuid, user: &str, grant: &Grant) -> 
 }
 
 async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Grant, reviews: bool) -> AppResult<(Waiting, bool, bool)> {
+    let mut prepared = prepare_waiting(state, install, user, grant, reviews).await?;
+    let visible = pending_reviews(finish_reviews(state, grant.actor_id, std::mem::take(&mut prepared.staged), true).await);
+    Ok(prepared.render(state, visible))
+}
+
+struct PreparedWaiting {
+    messages: Vec<Value>,
+    rows: Vec<(String, Uuid, Value)>,
+    more: bool,
+    previews: Vec<String>,
+    unlisted_senders: usize,
+    staged: ReviewCandidates,
+}
+
+async fn prepare_waiting(state: &AppState, install: Uuid, user: &str, grant: &Grant, reviews: bool) -> AppResult<PreparedWaiting> {
     let read = worker::run(
         state,
         grant,
@@ -3663,42 +3706,10 @@ async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Gran
     ))
     .bind(install).bind(user).bind(grant.actor_id).bind(reviews).fetch_all(&state.pool).await?;
     let targets: Vec<_> = rows.iter().filter(|(kind, _, _)| kind == "review").map(|(_, target, _)| *target).collect();
-    let visible = pending_reviews(readable_reviews(state, install, grant.actor_id, &targets, true).await);
-    let rows: Vec<_> = rows.into_iter().filter(|(kind, target, _)| kind != "review" || visible.projects.contains_key(target))
-        .map(|(kind, _, detail)| (kind, detail)).collect();
-    let of = |kinds: &[&str]| {
-        rows.iter()
-            .filter(|(kind, _)| kinds.contains(&kind.as_str()))
-            .count()
+    let staged = match stage_reviews(state, install, grant.actor_id, &targets, true).await {
+        Ok(staged) => staged,
+        Err(error) => ReviewCandidates { incomplete: pending_reviews(Err(error)).incomplete, ..Default::default() },
     };
-    let (questions, decisions, reviews, approvals, mentions) = (
-        of(&["thread_question", "discovery_input"]),
-        of(&["proposal"]),
-        of(&["review"]),
-        of(&["approval"]),
-        of(&["comment_mention"]),
-    );
-    let total = messages.len() + rows.len();
-    if total == 0 {
-        return Ok((Waiting {
-            text: if visible.incomplete { REVIEWS_UNAVAILABLE } else { CAUGHT_UP }.into(),
-            total: 0,
-            messages,
-        }, visible.incomplete, false));
-    }
-    let counts: Vec<String> = [
-        counted(messages.len(), more, "message", "messages"),
-        counted(questions, false, "question", "questions"),
-        counted(decisions, false, "decision", "decisions"),
-        counted(reviews, false, "review", "reviews"),
-        counted(approvals, false, "change to approve", "changes to approve"),
-        counted(mentions, false, "mention", "mentions"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let verb = if total == 1 { "waits" } else { "wait" };
-    let mut lines = vec![format!("**{} {verb} for you**", counts.join(" · "))];
     let now = chrono::Utc::now();
     let origin = state.config.origin().trim_end_matches('/');
     // One line per sender, newest message first (the list's order), and one per open item.
@@ -3713,7 +3724,6 @@ async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Gran
             None => senders.push((from, vec![m])),
         }
     }
-    let open = summary_open(origin, &messages);
     let sender_slots = senders.len().min(SUMMARY_LINES);
     let mut previews = Vec::new();
     for (_, theirs) in senders.iter().take(sender_slots) {
@@ -3739,59 +3749,98 @@ async fn waiting_items(state: &AppState, install: Uuid, user: &str, grant: &Gran
             &summary_quote(newest["body"].as_str().unwrap_or_default()),
         ));
     }
-    for (kind, detail) in rows.iter().take(SUMMARY_LINES - sender_slots) {
-        let what = match kind.as_str() {
-            "proposal" => "Decision",
-            "review" => "Review",
-            "approval" => "Change to approve",
-            "comment_mention" => "Mention",
-            _ => "Question",
+    let unlisted_senders = senders.iter().skip(SUMMARY_LINES).map(|(_, theirs)| theirs.len()).sum();
+    Ok(PreparedWaiting { messages, rows, more, previews, unlisted_senders, staged })
+}
+
+impl PreparedWaiting {
+    fn render(self, state: &AppState, visible: ReadableReviews) -> (Waiting, bool, bool) {
+        let Self { messages, rows, more, mut previews, unlisted_senders, .. } = self;
+        let origin = state.config.origin().trim_end_matches('/');
+        let open = summary_open(origin, &messages);
+        let sender_slots = previews.len();
+        let rows: Vec<_> = rows.into_iter().filter(|(kind, target, _)| kind != "review" || visible.projects.contains_key(target))
+            .map(|(kind, _, detail)| (kind, detail)).collect();
+        let of = |kinds: &[&str]| {
+            rows.iter()
+                .filter(|(kind, _)| kinds.contains(&kind.as_str()))
+                .count()
         };
-        let quote = summary_quote(&lead(detail));
-        previews.push(
-            match detail["link"].as_str().filter(|link| !link.is_empty()) {
-                Some(link) => format!("• [{what}]({link}): {quote}"),
-                None => format!("• {what}: {quote}"),
-            },
+        let (questions, decisions, reviews, approvals, mentions) = (
+            of(&["thread_question", "discovery_input"]),
+            of(&["proposal"]),
+            of(&["review"]),
+            of(&["approval"]),
+            of(&["comment_mention"]),
         );
-    }
-    lines.extend(previews);
-    // What is not listed, counted, and linked to the same place as Open in Hamster.
-    let unlisted: usize = senders
-        .iter()
-        .skip(SUMMARY_LINES)
-        .map(|(_, theirs)| theirs.len())
-        .sum::<usize>()
-        + rows
-            .len()
-            .saturating_sub(SUMMARY_LINES.saturating_sub(senders.len()));
-    if unlisted > 0 || more {
-        let plus = if more { "+" } else { "" };
-        let and = format!("And {unlisted}{plus} more");
-        lines.push(if open.is_empty() {
-            format!("{and}.")
+        let total = messages.len() + rows.len();
+        if total == 0 {
+            return (Waiting {
+                text: if visible.incomplete { REVIEWS_UNAVAILABLE } else { CAUGHT_UP }.into(),
+                total: 0,
+                messages,
+            }, visible.incomplete, false);
+        }
+        let counts: Vec<String> = [
+            counted(messages.len(), more, "message", "messages"),
+            counted(questions, false, "question", "questions"),
+            counted(decisions, false, "decision", "decisions"),
+            counted(reviews, false, "review", "reviews"),
+            counted(approvals, false, "change to approve", "changes to approve"),
+            counted(mentions, false, "mention", "mentions"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let verb = if total == 1 { "waits" } else { "wait" };
+        let mut lines = vec![format!("**{} {verb} for you**", counts.join(" · "))];
+        for (kind, detail) in rows.iter().take(SUMMARY_LINES - sender_slots) {
+            let what = match kind.as_str() {
+                "proposal" => "Decision",
+                "review" => "Review",
+                "approval" => "Change to approve",
+                "comment_mention" => "Mention",
+                _ => "Question",
+            };
+            let quote = summary_quote(&lead(detail));
+            previews.push(
+                match detail["link"].as_str().filter(|link| !link.is_empty()) {
+                    Some(link) => format!("• [{what}]({link}): {quote}"),
+                    None => format!("• {what}: {quote}"),
+                },
+            );
+        }
+        lines.extend(previews);
+        // What is not listed, counted, and linked to the same place as Open in Hamster.
+        let unlisted = unlisted_senders + rows.len().saturating_sub(SUMMARY_LINES.saturating_sub(sender_slots));
+        if unlisted > 0 || more {
+            let plus = if more { "+" } else { "" };
+            let and = format!("And {unlisted}{plus} more");
+            lines.push(if open.is_empty() {
+                format!("{and}.")
+            } else {
+                format!("[{and}]({open}).")
+            });
+        }
+        if visible.incomplete {
+            lines.push(REVIEWS_UNAVAILABLE.into());
+        }
+        // How to stop these, in the summary only, so cards stay short.
+        // ponytail: links Supabuild itself until the member's own Slack settings page has an address.
+        let supabuild = if origin.is_empty() {
+            PRODUCT_NAME.to_owned()
         } else {
-            format!("[{and}]({open}).")
-        });
+            format!("[{PRODUCT_NAME}]({origin})")
+        };
+        lines.push(format!(
+            "_Stop these: `/hamster dm off`, or turn off Slack direct messages in {supabuild}._"
+        ));
+        (Waiting {
+            text: lines.join("\n"),
+            total,
+            messages,
+        }, visible.incomplete, reviews > 0)
     }
-    if visible.incomplete {
-        lines.push(REVIEWS_UNAVAILABLE.into());
-    }
-    // How to stop these, in the summary only, so cards stay short.
-    // ponytail: links Supabuild itself until the member's own Slack settings page has an address.
-    let supabuild = if origin.is_empty() {
-        PRODUCT_NAME.to_owned()
-    } else {
-        format!("[{PRODUCT_NAME}]({origin})")
-    };
-    lines.push(format!(
-        "_Stop these: `/hamster dm off`, or turn off Slack direct messages in {supabuild}._"
-    ));
-    Ok((Waiting {
-        text: lines.join("\n"),
-        total,
-        messages,
-    }, visible.incomplete, reviews > 0))
 }
 
 fn hashed(text: &str) -> String {
@@ -3926,6 +3975,36 @@ pub(crate) async fn settle_messages_next(state: &AppState) -> AppResult<bool> {
     Ok(true)
 }
 
+async fn prepare_summary(
+    state: &AppState, install: &Install, user: &str, link: Uuid, grant: &Grant, allow: bool,
+) -> AppResult<(bool, AppResult<Option<(Waiting, bool, bool)>>)> {
+    let mut prepared = prepare_waiting(state, install.id, user, grant, allow).await?;
+    let review_work = !prepared.staged.projects.is_empty();
+    let check = async {
+        let connection = grant.id;
+        let binding = Some((link, connection));
+        if review_work && !review_connection(state, connection).await? {
+            return Ok(None);
+        }
+        let mut visible = pending_reviews(finish_reviews(state, grant.actor_id, std::mem::take(&mut prepared.staged), true).await);
+        if review_work {
+            match agent_access::connection(state, connection).await {
+                Ok(current) if current.actor_id == grant.actor_id && current.org_id == grant.org_id => {}
+                Ok(_) | Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        if live_link(&state.pool, install.id, user).await? != binding {
+            return Ok(None);
+        }
+        if allow && review_dm_link(&state.pool, install.id, user, grant.actor_id).await? != binding {
+            visible = ReadableReviews::default();
+        }
+        Ok(Some(prepared.render(state, visible)))
+    }.await;
+    Ok((review_work, check))
+}
+
 async fn render_summary(
     state: &AppState,
     prompt: &Prompt,
@@ -3945,28 +4024,11 @@ async fn render_summary(
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(()),
         Err(error) => return Err(error),
     };
-    let enabled = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await?;
-    let allow = enabled == Some((link, connection));
-    let (mut waiting, mut incomplete, has_reviews) = waiting_items(state, install.id, &prompt.user, &grant, allow).await?;
-    let final_binding = async {
-        if has_reviews && !review_connection(state, connection).await? {
-            return Ok(None);
-        }
-        if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
-            return Ok(None);
-        }
-        Ok(Some(!allow || review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == enabled))
-    }.await;
-    match final_binding {
+    let (review_work, prepared) = prepare_summary(state, &install, &prompt.user, link, &grant, review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection))).await?;
+    let (waiting, mut incomplete, has_reviews) = match prepared {
+        Ok(Some(waiting)) => waiting,
         Ok(None) => return Ok(()),
-        Ok(Some(true)) => {}
-        Ok(Some(false)) => {
-            (waiting, incomplete, _) = waiting_items(state, install.id, &prompt.user, &grant, false).await?;
-            if live_link(&state.pool, install.id, &prompt.user).await? != Some((link, connection)) {
-                return Ok(());
-            }
-        }
-        Err(error) if has_reviews => {
+        Err(error) if review_work => {
             tracing::warn!(prompt = %prompt.id, %error, "review summary authority check failed");
             sqlx::query(&format!("UPDATE chat_prompts SET attempts=GREATEST(attempts-1,0),detail=detail||'{{\"dirty\":true}}', \
                 updated_at=now()+make_interval(mins=>{SUMMARY_REFRESH_MINUTES},secs=>-{SUMMARY_SETTLE_SECONDS}) \
@@ -3975,17 +4037,17 @@ async fn render_summary(
             return Ok(());
         }
         Err(error) => return Err(error),
-    }
-    let Waiting { text, total, messages } = waiting;
-    let open = summary_open(state.config.origin(), &messages);
-    let ids: Vec<String> = messages
+    };
+    let Waiting { text, mut total, mut messages } = waiting;
+    let mut open = summary_open(state.config.origin(), &messages);
+    let mut ids: Vec<String> = messages
         .iter()
         .filter_map(|message| message["messageId"].as_str().map(str::to_owned))
         .collect();
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
-    let (text, button) = summary_link(text, &open, total, actions);
-    let hash = hashed(&text);
-    let button = button.then_some((
+    let (mut text, mut button) = summary_link(text, &open, total, actions);
+    let mut hash = hashed(&text);
+    let open_button = button.then_some((
         concat!("Open in ", studio_core::product_name!()),
         open.as_str(),
     ));
@@ -4007,23 +4069,40 @@ async fn render_summary(
         (SummaryStep::Edit, Some((conversation, ts))) => {
             edited = install
                 .provider
-                .update_note(&install, conversation, ts, &text, button, show)
+                .update_note(&install, conversation, ts, &text, open_button, show)
                 .await?;
             if !edited && total > 0 {
+                if has_reviews {
+                    match agent_access::connection(state, connection).await {
+                        Ok(current) if current.actor_id == grant.actor_id && current.org_id == grant.org_id => {}
+                        Ok(_) | Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(()),
+                        Err(error) => return Err(error),
+                    }
+                    let eligible = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection));
+                    let (_, fresh) = prepare_summary(state, &install, &prompt.user, link, &grant, eligible).await?;
+                    let (fresh, fresh_incomplete, _) = match fresh {
+                        Ok(Some(fresh)) if fresh.0.total > 0 => fresh,
+                        Ok(_) => return Ok(()),
+                        Err(error) => return Err(error),
+                    };
+                    total = fresh.total;
+                    messages = fresh.messages;
+                    open = summary_open(state.config.origin(), &messages);
+                    (text, button) = summary_link(fresh.text, &open, total, actions);
+                    hash = hashed(&text);
+                    ids = messages.iter().filter_map(|message| message["messageId"].as_str().map(str::to_owned)).collect();
+                    incomplete = fresh_incomplete;
+                }
+                let button = button.then_some((concat!("Open in ", studio_core::product_name!()), open.as_str()));
                 edited = true;
-                posted = Some(
-                    install
-                        .provider
-                        .post_note(&install, &prompt.user, None, &text, button, show)
-                        .await?,
-                );
+                posted = Some(install.provider.post_note(&install, &prompt.user, None, &text, button, show).await?);
             }
         }
         _ => {
             posted = Some(
                 install
                     .provider
-                    .post_note(&install, &prompt.user, None, &text, button, show)
+                    .post_note(&install, &prompt.user, None, &text, open_button, show)
                     .await?,
             );
             if let Some((conversation, ts)) = &at

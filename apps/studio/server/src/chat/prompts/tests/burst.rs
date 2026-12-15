@@ -6,16 +6,19 @@ type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
 
 /// A Slack API that answers every post and edit, and keeps what it was sent.
 async fn stub_slack() -> (String, Calls) {
-    stub_slack_with_fault(Default::default()).await
+    stub_slack_with_fault(Default::default(), Default::default()).await
 }
 
-async fn stub_slack_with_fault(fail_update: std::sync::Arc<std::sync::atomic::AtomicBool>) -> (String, Calls) {
+type RefuseUpdate = std::sync::Arc<std::sync::Mutex<Option<(sqlx::PgPool, Uuid)>>>;
+
+async fn stub_slack_with_fault(fail_update: std::sync::Arc<std::sync::atomic::AtomicBool>, refuse_update: RefuseUpdate) -> (String, Calls) {
     use std::sync::atomic::Ordering;
     let calls = Calls::default();
     let seen = calls.clone();
     let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
         let seen = seen.clone();
         let fail_update = fail_update.clone();
+        let refuse_update = refuse_update.clone();
         async move {
             let method = uri.path().trim_start_matches('/').to_owned();
             // Slack's API takes a form: each field, with `blocks` read back as JSON.
@@ -32,12 +35,19 @@ async fn stub_slack_with_fault(fail_update: std::sync::Arc<std::sync::atomic::At
                         .collect(),
                 )
             });
-            let failed = method == "chat.update" && fail_update.swap(false, Ordering::Relaxed);
+            let is_update = method == "chat.update";
+            let failed = is_update && fail_update.swap(false, Ordering::Relaxed);
             let n = {
                 let mut calls = seen.lock().unwrap();
                 calls.push((method, sent));
                 calls.len()
             };
+            let refusal = if is_update { refuse_update.lock().unwrap().take() } else { None };
+            if let Some((pool, connection)) = refusal {
+                sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+                    .bind(connection).execute(&pool).await.unwrap();
+                return axum::Json(json!({"ok": false, "error": "cant_update_message"}));
+            }
             axum::Json(if failed { json!({"ok": false, "error": "internal_error"}) }
                 else { json!({"ok": true, "channel": "D1", "ts": format!("{n}.000100")}) })
         }
@@ -385,7 +395,8 @@ async fn while_review_read_waits<T>(
 async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyhow::Result<()> {
     use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
     let fail_update = Arc::new(AtomicBool::new(false));
-    let (slack, calls) = stub_slack_with_fault(fail_update.clone()).await;
+    let refuse_update = RefuseUpdate::default();
+    let (slack, calls) = stub_slack_with_fault(fail_update.clone(), refuse_update.clone()).await;
     let cli = fake_secret_cli();
     // SAFETY: database smokes run one at a time.
     unsafe {
@@ -441,6 +452,12 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         assert_eq!(denied.text, CAUGHT_UP);
         assert_eq!(live_link(&pool, install_id, "USHARED").await?, Some((blair_link, blair.id)));
         assert!(review_connection(&state, blair.id).await?);
+        sqlx::query("UPDATE resources SET private=false WHERE id=$1").bind(document).execute(&pool).await?;
+        let staged = stage_reviews(&state, install_id, blair.actor_id, &[document], false).await?;
+        assert_eq!(staged.projects.len(), 1);
+        sqlx::query("UPDATE resources SET private=true WHERE id=$1").bind(document).execute(&pool).await?;
+        let at_dispatch = finish_reviews(&state, blair.actor_id, staged, false).await?;
+        assert!(!at_dispatch.incomplete && at_dispatch.projects.is_empty());
         sqlx::query("DELETE FROM resources WHERE id=$1").bind(document).execute(&pool).await?;
 
         let other = Uuid::new_v4();
@@ -630,6 +647,22 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
             assert!(sent[2].1.to_string().contains("1 review"));
             sent.clear();
         }
+        let display = || sqlx::query_as::<_, (Option<String>, Value)>("SELECT message_ts,detail-'dirty' FROM chat_prompts WHERE id=$1").bind(summary).fetch_one(&pool);
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"hash\":\"prior\",\"dirty\":true}' WHERE id=$1")
+            .bind(summary).execute(&pool).await?;
+        let prior = display().await?;
+        *refuse_update.lock().unwrap() = Some((pool.clone(), blair.id));
+        make_due(summary).await?;
+        assert!(summary_next(&state).await?);
+        assert_eq!(display().await?, prior);
+        assert_eq!(summary_status().await?.0, 1);
+        {
+            let mut sent = calls.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0, "chat.update");
+            sent.clear();
+        }
+        sqlx::query(restore_connection).bind(blair.id).execute(&pool).await?;
         sqlx::query("UPDATE chat_prompts SET updated_at=now()-interval '1 second' WHERE detail->>'firstRecipient'=$1")
             .bind(blair.actor_id.to_string()).execute(&pool).await?;
         let home = Uuid::new_v4();
