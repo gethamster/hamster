@@ -623,10 +623,22 @@ pub(super) mod key {
         Ok(derive_with(&secret()?, version))
     }
 
-    pub(super) fn derive_with(secret: &str, version: i64) -> [u8; 32] {
+    pub(crate) fn derive_with(secret: &str, version: i64) -> [u8; 32] {
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
             .expect("HMAC takes a key of any length");
         mac.update(format!("studio media member-link key v{version}").as_bytes());
+        mac.finalize().into_bytes().into()
+    }
+
+    /// The key for external share links at `version`, domain-separated from member links.
+    pub(crate) fn derive_share(version: i64) -> AppResult<[u8; 32]> {
+        Ok(derive_share_with(&secret()?, version))
+    }
+
+    pub(crate) fn derive_share_with(secret: &str, version: i64) -> [u8; 32] {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+            .expect("HMAC takes a key of any length");
+        mac.update(format!("studio media share-link key v{version}").as_bytes());
         mac.finalize().into_bytes().into()
     }
 

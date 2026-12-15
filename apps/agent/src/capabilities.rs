@@ -352,6 +352,22 @@ struct CreatePrototype {
     operation_id: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SharePrototype {
+    /// Media ID of the Chief HTML prototype to share or manage links for.
+    media_id: String,
+    /// Action to perform: "create" (default), "list", or "revoke".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action: Option<String>,
+    /// Lifetime in days for a new external share link (1-30, default 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ttl_days: Option<i64>,
+    /// Share link ID to revoke when action is "revoke".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link_id: Option<String>,
+}
+
 fn unavailable(name: &str, permission: &str) -> String {
     format!(
         "{name} is not available in this conversation right now: this session does not \
@@ -689,6 +705,13 @@ fn native_tool_definitions(
             "media.create",
             Artifacts,
             "Create one self-contained interactive HTML prototype (mockup, wireframe, calculator, comparison matrix, or UI flow) attached to this conversation and optionally to a project thread. Provide a clear one-line caption (1-200 chars), complete UTF-8 HTML starting with `<!doctype html>` (<= 512 KiB, inline CSS/JS/SVG, no fetch(), dark-mode aware via :root[data-theme=\"dark\"] and prefers-color-scheme, sized to content), optional threadId (required for shared Slack channels or team visibility), and optional operationId for idempotent retries. Returns lightweight metadata including mediaId, url, and previewUrl. At most 3 calls per turn and 20 live prototypes per conversation."
+        );
+        tool!(
+            SharePrototype,
+            "share_prototype",
+            "media.share",
+            Artifacts,
+            "Opt-in external share links for Chief HTML prototypes (decision ba50ac49). Call ONLY when the prototype's creator explicitly asks to share a prototype externally with stakeholders outside the workspace, list its external links, or revoke one. Never auto-mint an external link on prototype creation. Default lifetime is 7 days (1-30 days max). Requires the organization's external prototype sharing toggle to be enabled."
         );
     }
     // Chief starts threads; delivery minions never fan out work (ADR 0006).
