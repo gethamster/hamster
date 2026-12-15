@@ -659,12 +659,13 @@ impl Scope {
 }
 
 /// Why a sweep skips a project: the connection no longer covers it, or its member's live
-/// policy refuses (`forbidden`) or no longer finds (`not_found`) it.
+/// policy refuses it (`forbidden`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dropped {
+    // Reached only by a caller that does not filter by coverage first: `MESSAGE_UPDATED` reads
+    // each message through the home project, which is uncovered once it is archived.
     Uncovered,
     Forbidden,
-    NotFound,
 }
 
 impl Dropped {
@@ -672,14 +673,17 @@ impl Dropped {
         match self {
             Dropped::Uncovered => "uncovered",
             Dropped::Forbidden => "forbidden",
-            Dropped::NotFound => "not_found",
         }
     }
 }
 
 /// The reason each connection last logged for skipping a project. A sweep runs every
 /// [`INTERVAL`], so a skip that lasts logs when it starts or its reason changes, and once
-/// when the project is read again.
+/// when a change in the project is next read. A project lost, regained and lost again during
+/// a quiet stretch (no change met in between) is not logged a second time. The map lives in
+/// process memory: a restart logs each lasting skip once more, and each server instance logs
+/// its own. Entries are removed on recovery, not when a grant is revoked or a project leaves
+/// coverage; it is bounded by grants x projects and tiny.
 static DROPPED: Repeats<(Uuid, Uuid)> = Repeats::new();
 
 /// What a sweep logs about one project it resolved.
@@ -750,7 +754,6 @@ impl Scopes {
                 {
                     Ok(()) => Ok(Scope::new(&self.state, &self.home, covered)),
                     Err(AppError::Forbidden) => Err(Dropped::Forbidden),
-                    Err(AppError::NotFound) => Err(Dropped::NotFound),
                     Err(error) => return Err(error),
                 },
             };
@@ -761,7 +764,7 @@ impl Scopes {
                     "MCP Events skips a project the connection no longer covers or its member can no longer read; logged again when the reason changes")
                 }
                 DropLog::Cleared => {
-                    tracing::info!(%project, %grant, "MCP Events reads a skipped project again")
+                    tracing::info!(%project, %grant, actor = %self.home.actor_id, "MCP Events reads a skipped project again")
                 }
                 DropLog::Quiet => {}
             }
