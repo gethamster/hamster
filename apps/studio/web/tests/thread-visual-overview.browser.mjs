@@ -435,7 +435,24 @@ try {
     if (ovScroller) ovScroller.scrollTop = 180;
   });
   const rectBefore = await measureChrome();
-  assert.ok(rectBefore.tabs && rectBefore.h1 && rectBefore.tabs.top >= rectBefore.h1.bottom - 2, `Underline tabs sit on Row 2 below H1 (${JSON.stringify(rectBefore)})`);
+  assert.ok(rectBefore.tabs && rectBefore.h1 && rectBefore.tabs.top >= rectBefore.h1.bottom - 2, `Tabs sit on Row 2 below H1 (${JSON.stringify(rectBefore)})`);
+  const row2Layout = await page.evaluate(() => {
+    const tabs = document.querySelector('[data-thread-view]')?.getBoundingClientRect();
+    const chip = document.querySelector('[data-thread-project-chip]')?.getBoundingClientRect();
+    const overviewMetaCount = document.querySelectorAll('[data-thread-overview] [data-overview-section="context"] div').length;
+    if (!tabs || !chip) return null;
+    return {
+      tabsRight: Math.round(tabs.right),
+      chipLeft: Math.round(chip.left),
+      tabsCenterY: Math.round((tabs.top + tabs.bottom) / 2),
+      chipCenterY: Math.round((chip.top + chip.bottom) / 2),
+      overviewMetaCount,
+    };
+  });
+  assert.ok(row2Layout, 'Row 2 tabs and Project chip both render');
+  assert.ok(row2Layout.tabsRight < row2Layout.chipLeft, `Tabs sit directly left of Project chip (${JSON.stringify(row2Layout)})`);
+  assert.ok(Math.abs(row2Layout.tabsCenterY - row2Layout.chipCenterY) <= 2, `Tabs and Project chip share vertical center (${JSON.stringify(row2Layout)})`);
+  assert.equal(row2Layout.overviewMetaCount, 0, 'No duplicate metadata row inside ThreadOverview');
   await page.locator('[data-thread-view-tab="timeline"]').click();
   await page.locator('[data-timeline-bar]').waitFor();
   const rectTimeline = await measureChrome();
