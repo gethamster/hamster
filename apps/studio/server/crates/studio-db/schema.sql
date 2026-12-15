@@ -3615,6 +3615,9 @@ CREATE TABLE public.slack_thread_list_events (
     resource_id uuid NOT NULL,
     event_key text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    reply_ts text,
+    reply_body_hash text,
+    reply_claim_until timestamp with time zone,
     CONSTRAINT slack_thread_list_events_event_key_check CHECK (((char_length(event_key) >= 1) AND (char_length(event_key) <= 256)))
 );
 
