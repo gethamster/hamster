@@ -6854,3 +6854,569 @@ async fn postgres_decision_stale_click_without_a_new_request_shows_current_butto
         Ok(())
     }).await
 }
+
+#[test]
+fn redacted_outcome_blocks_omit_private_content_and_buttons() {
+    for note in [PROJECT_ACCESS_REVOKED_NOTE, PERMISSION_REVOKED_NOTE] {
+        let detail = json!({
+            "card": {},
+            "outcome": {
+                "note": note,
+                "at": 1_700_000_000i64,
+            }
+        });
+        let (fallback, blocks) = super::super::slack::outcome_blocks(note, &detail);
+        assert!(fallback.contains(note), "fallback must include note: {fallback}");
+        let serialized = serde_json::to_string(&blocks).unwrap();
+        assert!(serialized.contains(note), "blocks must include note: {serialized}");
+        assert!(
+            !serialized.contains("\"type\":\"actions\""),
+            "redacted card must have zero action buttons: {serialized}"
+        );
+        assert!(
+            !serialized.contains("Open in "),
+            "redacted card must not include a Studio link: {serialized}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL and knowledge storage"]
+async fn postgres_dm_prompt_redaction_and_button_removal_on_revoked_access() -> anyhow::Result<()> {
+    use axum::{
+        Router,
+        body::Bytes,
+        extract::{Path, Query},
+        http::{HeaderMap, HeaderValue, StatusCode},
+        routing::{post, put},
+    };
+    use std::collections::HashMap;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio::sync::Mutex;
+
+    studio_db::test_util::isolated("dm_prompt_revoked_access_redaction", |pool| {
+        Box::pin(async move {
+        type S3Store = Arc<Mutex<HashMap<(String, Option<String>), Bytes>>>;
+        let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let fail_updates = Arc::new(AtomicBool::new(false));
+        let s3_store: S3Store = Arc::new(Mutex::new(HashMap::new()));
+
+        let calls_u = calls.clone();
+        let fail_u = fail_updates.clone();
+        let calls_p = calls.clone();
+        let calls_e = calls.clone();
+        let s3_put = s3_store.clone();
+        let s3_get = s3_store.clone();
+        let router = Router::new()
+            .route(
+                "/chat.update",
+                post(move |body: String| {
+                    let calls = calls_u.clone();
+                    let fail = fail_u.clone();
+                    async move {
+                        calls.lock().await.push(("chat.update".into(), body));
+                        if fail.load(Ordering::SeqCst) {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                r#"{"ok":false,"error":"internal_error"}"#,
+                            )
+                        } else {
+                            (StatusCode::OK, r#"{"ok":true,"channel":"DOLGA","ts":"1.0"}"#)
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/chat.postMessage",
+                post(move |body: String| {
+                    let calls = calls_p.clone();
+                    async move {
+                        calls.lock().await.push(("chat.postMessage".into(), body));
+                        r#"{"ok":true,"channel":"DOLGA","ts":"2.0"}"#
+                    }
+                }),
+            )
+            .route(
+                "/chat.postEphemeral",
+                post(move |body: String| {
+                    let calls = calls_e.clone();
+                    async move {
+                        calls
+                            .lock()
+                            .await
+                            .push(("chat.postEphemeral".into(), body));
+                        r#"{"ok":true,"message_ts":"2.1"}"#
+                    }
+                }),
+            )
+            .route(
+                "/{*key}",
+                put(move |Path(key): Path<String>, body: Bytes| {
+                    let store = s3_put.clone();
+                    async move {
+                        let ver = Uuid::new_v4().to_string();
+                        let mut guard = store.lock().await;
+                        guard.insert((key.clone(), Some(ver.clone())), body.clone());
+                        guard.insert((key, None), body);
+                        let mut headers = HeaderMap::new();
+                        headers.insert("etag", HeaderValue::from_static("\"test-etag\""));
+                        headers.insert(
+                            "x-amz-version-id",
+                            HeaderValue::from_str(&ver).unwrap(),
+                        );
+                        (StatusCode::OK, headers, Bytes::new())
+                    }
+                })
+                .get(
+                    move |Path(key): Path<String>, Query(q): Query<HashMap<String, String>>| {
+                        let store = s3_get.clone();
+                        async move {
+                            let ver = q.get("versionId").cloned();
+                            let guard = store.lock().await;
+                            let bytes = guard
+                                .get(&(key.clone(), ver))
+                                .or_else(|| guard.get(&(key, None)))
+                                .cloned();
+                            match bytes {
+                                Some(bytes) => (StatusCode::OK, bytes),
+                                None => (StatusCode::NOT_FOUND, Bytes::new()),
+                            }
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let fake_gcloud = std::env::temp_dir().join(format!("fake-gcloud-{}", Uuid::new_v4()));
+        std::fs::write(&fake_gcloud, "#!/bin/sh\nprintf '%s' xoxb-test-token\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_gcloud, std::fs::Permissions::from_mode(0o755))?;
+        }
+        // SAFETY: isolated PG17 tests run one at a time.
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &fake_gcloud);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        sqlx::query("UPDATE chat_installs SET token_reference=$2,app_version=$3 WHERE id=$1")
+            .bind(install_id)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .execute(&pool)
+            .await?;
+        let loaded_install = install(&state, install_id).await?.expect("install");
+
+        // Link Olga (Editor: can read project, CANNOT approve proposals).
+        link(&pool, install_id, "UOLGA", &olga).await?;
+
+        let document = events::propose(
+            &state,
+            &olga,
+            "secret-phoenix",
+            "Secret Phoenix Architecture Proposal",
+        )
+        .await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let rev = read["revision"].as_str().unwrap().to_owned();
+
+        // 1. Permission revoked (AppError::Forbidden on DM prompt click):
+        //    Olga can still read the project, but lacks `approve`.
+        let perm_prompt_id = Uuid::new_v4();
+        let perm_detail = json!({
+            "decide": true,
+            "text": "Confidential proposal body for Phoenix",
+            "link": "https://studio.example.test/knowledge/secret-phoenix",
+            "card": {
+                "kind": "decision",
+                "context": "Decision for you",
+                "title": "Secret Phoenix Architecture Proposal",
+                "body": "Confidential revenue targets Q4"
+            },
+            "options": [
+                {"id": "accept", "label": "Accept", "revision": rev},
+                {"id": "reject", "label": "Reject", "revision": rev}
+            ]
+        });
+        sqlx::query(
+            "INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) \
+             VALUES($1,$2,'UOLGA','DOLGA','10.0','proposal',$3,$4,$5)",
+        )
+        .bind(perm_prompt_id)
+        .bind(install_id)
+        .bind(document)
+        .bind(&rev)
+        .bind(&perm_detail)
+        .execute(&pool)
+        .await?;
+
+        click(
+            &state,
+            &loaded_install,
+            Click {
+                user: "UOLGA".into(),
+                conversation: "DOLGA".into(),
+                message_ts: "10.0".into(),
+                prompt: perm_prompt_id,
+                option: format!("accept:{rev}"),
+            },
+            "ev-perm-revoked",
+        )
+        .await?;
+
+        let (perm_state, perm_after): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(perm_prompt_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(perm_state, "closed", "Forbidden on DM click must close prompt");
+        assert_eq!(perm_after["redacted"], true);
+        assert_eq!(perm_after["outcome"]["note"], PERMISSION_REVOKED_NOTE);
+        assert_eq!(perm_after["shown"], true);
+        {
+            let log = calls.lock().await;
+            let (_, update_body) = log
+                .iter()
+                .rev()
+                .find(|(m, _)| m == "chat.update")
+                .expect("chat.update called for Forbidden DM card");
+            let fields: HashMap<_, _> = url::form_urlencoded::parse(update_body.as_bytes()).collect();
+            let blocks = &fields["blocks"];
+            assert!(
+                blocks.contains(PERMISSION_REVOKED_NOTE),
+                "updated DM card must contain permission revoked note: {blocks}"
+            );
+            assert!(
+                !blocks.contains("Secret Phoenix") && !blocks.contains("Confidential revenue"),
+                "updated DM card must not leak private title/body: {blocks}"
+            );
+            assert!(
+                !blocks.contains("\"type\":\"actions\""),
+                "updated DM card must remove all dead buttons: {blocks}"
+            );
+            assert!(
+                log.iter().any(|(m, b)| m == "chat.postMessage"
+                    && (b.contains("no+longer+have+permission")
+                        || b.contains("no longer have permission"))),
+                "must send clear refusal notice: {:?}",
+                *log
+            );
+        }
+
+        // 2. Shared channel card (conversation starts with 'C') must NOT be closed or redacted on Forbidden.
+        let chan_prompt_id = Uuid::new_v4();
+        let chan_detail = json!({
+            "decide": true,
+            "inThread": true,
+            "cardTs": "20.0",
+            "card": {"kind": "decision", "title": "Shared channel proposal"},
+            "options": [
+                {"id": "accept", "label": "Accept", "revision": rev},
+                {"id": "reject", "label": "Reject", "revision": rev}
+            ]
+        });
+        sqlx::query(
+            "INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) \
+             VALUES($1,$2,'UOLGA','C12345','20.0','proposal',$3,'chan-req',$4)",
+        )
+        .bind(chan_prompt_id)
+        .bind(install_id)
+        .bind(document)
+        .bind(&chan_detail)
+        .execute(&pool)
+        .await?;
+        sqlx::query("UPDATE chat_prompts SET request_id=$2 WHERE id=$1")
+            .bind(chan_prompt_id)
+            .bind(&rev)
+            .execute(&pool)
+            .await
+            .ok(); // unique key may match perm_prompt_id if same (install,user,kind,target,request)
+        // Use a distinct target_id for the shared channel card so unique key never collides.
+        let chan_doc = events::propose(&state, &olga, "shared-chan-prop", "Shared channel proposal").await?;
+        let chan_read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": chan_doc})).await?;
+        let chan_rev = chan_read["revision"].as_str().unwrap().to_owned();
+        sqlx::query(
+            "UPDATE chat_prompts SET target_id=$2, request_id=$3, \
+             detail=jsonb_set(detail, '{options}', $4::jsonb) WHERE id=$1",
+        )
+        .bind(chan_prompt_id)
+        .bind(chan_doc)
+        .bind(&chan_rev)
+        .bind(json!([
+            {"id": "accept", "label": "Accept", "revision": chan_rev},
+            {"id": "reject", "label": "Reject", "revision": chan_rev}
+        ]))
+        .execute(&pool)
+        .await?;
+
+        click(
+            &state,
+            &loaded_install,
+            Click {
+                user: "UOLGA".into(),
+                conversation: "C12345".into(),
+                message_ts: "20.0".into(),
+                prompt: chan_prompt_id,
+                option: format!("accept:{chan_rev}"),
+            },
+            "ev-chan-forbidden",
+        )
+        .await?;
+
+        let (chan_state, chan_after): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(chan_prompt_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(chan_state, "open", "shared channel card must stay open on Forbidden");
+        assert!(chan_after.get("redacted").is_none());
+        assert!(chan_after.get("outcome").is_none());
+
+        // 3. Revoke Olga's project read access completely (grant_for_project returns Ok(None)).
+        sqlx::query("DELETE FROM authz_grants WHERE subject_id=$1 AND resource_id=$2")
+            .bind(olga.actor_id)
+            .bind(olga.project_id)
+            .execute(&pool)
+            .await?;
+
+        let read_revoked_id = Uuid::new_v4();
+        let read_revoked_doc = events::propose(
+            &state,
+            &bob,
+            "top-secret-merger",
+            "Top Secret Merger Plan",
+        )
+        .await?;
+        let read_revoked_detail = json!({
+            "decide": true,
+            "text": "Private acquisition price $50M",
+            "link": "https://studio.example.test/knowledge/top-secret-merger",
+            "card": {
+                "kind": "decision",
+                "context": "Decision for you",
+                "title": "Top Secret Merger Plan",
+                "body": "Private acquisition price $50M"
+            },
+            "options": [
+                {"id": "accept", "label": "Accept"},
+                {"id": "reject", "label": "Reject"}
+            ]
+        });
+        sqlx::query(
+            "INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) \
+             VALUES($1,$2,'UOLGA','DOLGA','30.0','proposal',$3,'rev-read-1',$4)",
+        )
+        .bind(read_revoked_id)
+        .bind(install_id)
+        .bind(read_revoked_doc)
+        .bind(&read_revoked_detail)
+        .execute(&pool)
+        .await?;
+
+        click(
+            &state,
+            &loaded_install,
+            Click {
+                user: "UOLGA".into(),
+                conversation: "DOLGA".into(),
+                message_ts: "30.0".into(),
+                prompt: read_revoked_id,
+                option: "accept".into(),
+            },
+            "ev-read-revoked",
+        )
+        .await?;
+
+        let (rr_state, rr_after): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(read_revoked_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(rr_state, "closed", "revoked project read must close DM prompt");
+        assert_eq!(rr_after["redacted"], true);
+        assert_eq!(rr_after["outcome"]["note"], PROJECT_ACCESS_REVOKED_NOTE);
+        assert_eq!(rr_after["shown"], true);
+        let rr_after_str = rr_after.to_string();
+        assert!(
+            !rr_after_str.contains("Top Secret Merger") && !rr_after_str.contains("$50M"),
+            "private title/body must be stripped from detail: {rr_after_str}"
+        );
+        {
+            let log = calls.lock().await;
+            let (_, update_body) = log
+                .iter()
+                .rev()
+                .find(|(m, _)| m == "chat.update")
+                .expect("chat.update called for revoked project read DM card");
+            let fields: HashMap<_, _> = url::form_urlencoded::parse(update_body.as_bytes()).collect();
+            let blocks = &fields["blocks"];
+            assert!(
+                blocks.contains(PROJECT_ACCESS_REVOKED_NOTE),
+                "redacted card must show project access revoked note: {blocks}"
+            );
+            assert!(
+                !blocks.contains("Top Secret Merger") && !blocks.contains("$50M"),
+                "redacted card must NOT leak private title or body: {blocks}"
+            );
+            assert!(
+                !blocks.contains("\"type\":\"actions\""),
+                "redacted card must have zero buttons: {blocks}"
+            );
+        }
+
+        // 4. Transient chat.update 500 failure leaves detail["shown"] unset; show_next reconciles cleanly.
+        let retry_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) \
+             VALUES($1,$2,'UOLGA','DOLGA','40.0','proposal',$3,'rev-read-retry',$4)",
+        )
+        .bind(retry_id)
+        .bind(install_id)
+        .bind(read_revoked_doc)
+        .bind(&read_revoked_detail)
+        .execute(&pool)
+        .await?;
+
+        fail_updates.store(true, Ordering::SeqCst);
+        click(
+            &state,
+            &loaded_install,
+            Click {
+                user: "UOLGA".into(),
+                conversation: "DOLGA".into(),
+                message_ts: "40.0".into(),
+                prompt: retry_id,
+                option: "accept".into(),
+            },
+            "ev-read-revoked-500",
+        )
+        .await?;
+
+        let (retry_state, retry_detail): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(retry_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(retry_state, "closed");
+        assert_eq!(retry_detail["redacted"], true);
+        assert!(
+            retry_detail.get("shown").is_none(),
+            "shown must remain unset when chat.update failed: {retry_detail}"
+        );
+
+        fail_updates.store(false, Ordering::SeqCst);
+        assert!(
+            show_next(&state).await?,
+            "show_next must reconcile redacted card after transient chat.update failure"
+        );
+        let retry_after: Value =
+            sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
+                .bind(retry_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(retry_after["shown"], true);
+        {
+            let log = calls.lock().await;
+            let (_, update_body) = log
+                .iter()
+                .rev()
+                .find(|(m, _)| m == "chat.update")
+                .expect("chat.update called by show_next");
+            let fields: HashMap<_, _> = url::form_urlencoded::parse(update_body.as_bytes()).collect();
+            let blocks = &fields["blocks"];
+            assert!(blocks.contains(PROJECT_ACCESS_REVOKED_NOTE), "{blocks}");
+            assert!(
+                !blocks.contains("Top Secret Merger") && !blocks.contains("$50M"),
+                "retried card must not leak private title/body: {blocks}"
+            );
+            assert!(!blocks.contains("\"type\":\"actions\""), "{blocks}");
+        }
+
+        // 5. DM question-set card (click_set) on revoked project read closes & redacts all rows.
+        let set_q1 = Uuid::new_v4();
+        let set_q2 = Uuid::new_v4();
+        for (qid, req, title) in [
+            (set_q1, "q1", "Confidential Q1 launch date"),
+            (set_q2, "q2", "Confidential Q2 budget cap"),
+        ] {
+            sqlx::query(
+                "INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) \
+                 VALUES($1,$2,'UOLGA','DOLGA','50.0','discovery_input',$3,$4,$5)",
+            )
+            .bind(qid)
+            .bind(install_id)
+            .bind(read_revoked_doc)
+            .bind(req)
+            .bind(json!({
+                "setCard": true,
+                "card": {"title": title},
+                "options": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]
+            }))
+            .execute(&pool)
+            .await?;
+        }
+
+        click_set(
+            &state,
+            &loaded_install,
+            SetClick {
+                user: "UOLGA".into(),
+                conversation: "DOLGA".into(),
+                message_ts: "50.0".into(),
+                answers: vec![(set_q1, "yes".into()), (set_q2, "no".into())],
+            },
+            "ev-set-read-revoked",
+        )
+        .await?;
+
+        for qid in [set_q1, set_q2] {
+            let (st, det): (String, Value) =
+                sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                    .bind(qid)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(st, "closed", "set row {qid} must be closed");
+            assert_eq!(det["redacted"], true);
+            assert_eq!(det["shown"], true);
+            assert_eq!(det["outcome"]["note"], PROJECT_ACCESS_REVOKED_NOTE);
+        }
+        {
+            let log = calls.lock().await;
+            let (_, update_body) = log
+                .iter()
+                .rev()
+                .find(|(m, _)| m == "chat.update")
+                .expect("chat.update called for revoked DM set card");
+            let fields: HashMap<_, _> = url::form_urlencoded::parse(update_body.as_bytes()).collect();
+            let blocks = &fields["blocks"];
+            assert!(blocks.contains(PROJECT_ACCESS_REVOKED_NOTE), "{blocks}");
+            assert!(
+                !blocks.contains("Confidential Q1") && !blocks.contains("Confidential Q2"),
+                "redacted set card must not leak private questions: {blocks}"
+            );
+            assert!(!blocks.contains("\"type\":\"actions\""), "{blocks}");
+            assert!(!blocks.contains("radio_buttons"), "{blocks}");
+        }
+
+        let _ = std::fs::remove_file(&fake_gcloud);
+        Ok(())
+        })
+    })
+    .await
+}
