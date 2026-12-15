@@ -4256,6 +4256,56 @@ impl ChiefCardActionClick {
 
 /// Handles an inline action click on a native Chief reply Block Kit card, verifying the clicker's
 /// link & project authorization fail-closed before executing and updating the card in place.
+/// Explicit defense-in-depth check that `project_id` belongs to the same organization as
+/// `install_id` and neither is archived/revoked.
+async fn project_in_install_org(
+    pool: &sqlx::PgPool,
+    install_id: Uuid,
+    project_id: Uuid,
+) -> AppResult<bool> {
+    let matched: bool = sqlx::query_scalar(
+        "SELECT EXISTS(\
+            SELECT 1 FROM projects p \
+            JOIN chat_installs i ON i.id = $1 AND i.revoked_at IS NULL \
+            WHERE p.id = $2 AND p.archived_at IS NULL AND p.org_id = i.org_id\
+         )",
+    )
+    .bind(install_id)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(matched)
+}
+
+/// Pure fail-closed gate for inline Chief reply card actions.
+fn chief_card_action_gate(same_org: bool, proven_member: bool) -> Result<(), String> {
+    if !same_org {
+        return Err("This project is not available in this workspace.".to_owned());
+    }
+    if !proven_member {
+        return Err(format!(
+            "Only full members of this Slack workspace can use inline card actions. Open it in {PRODUCT_NAME} instead."
+        ));
+    }
+    Ok(())
+}
+
+/// Enforces `slack_member_proven` fail-closed before any inline Chief reply card action runs,
+/// sending a private/ephemeral refusal when verification fails.
+async fn ensure_chief_card_member_proven(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    reply_message: &Message,
+) -> AppResult<bool> {
+    let proven = slack_member_proven(state, install, grant).await?;
+    if let Err(reason) = chief_card_action_gate(true, proven) {
+        tell(install, reply_message, &reason).await?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 async fn chief_card_action_click(
     state: &AppState,
     install: &Install,
@@ -4289,6 +4339,13 @@ async fn chief_card_action_click(
             ) else {
                 return Ok(true);
             };
+            if let Err(reason) = chief_card_action_gate(
+                project_in_install_org(&state.pool, install.id, project_id).await?,
+                true,
+            ) {
+                tell(install, &reply_message, &reason).await?;
+                return Ok(true);
+            }
             let grant = match flexpane_grant_for_project(state, install.id, &click.user, project_id)
                 .await?
             {
@@ -4307,6 +4364,9 @@ async fn chief_card_action_click(
                     return Ok(true);
                 }
             };
+            if !ensure_chief_card_member_proven(state, install, &grant, &reply_message).await? {
+                return Ok(true);
+            }
             // Never blindly approve a diff revision from Slack; require Studio review.
             if let Ok(graph) =
                 crate::knowledge_files::current_graph(state, grant.actor_id, project_id).await
@@ -4404,6 +4464,13 @@ async fn chief_card_action_click(
             if change_id.trim().is_empty() || head_sha.trim().is_empty() {
                 return Ok(true);
             }
+            if let Err(reason) = chief_card_action_gate(
+                project_in_install_org(&state.pool, install.id, project_id).await?,
+                true,
+            ) {
+                tell(install, &reply_message, &reason).await?;
+                return Ok(true);
+            }
             let grant = match flexpane_grant_for_project(state, install.id, &click.user, project_id)
                 .await?
             {
@@ -4422,6 +4489,9 @@ async fn chief_card_action_click(
                     return Ok(true);
                 }
             };
+            if !ensure_chief_card_member_proven(state, install, &grant, &reply_message).await? {
+                return Ok(true);
+            }
             let is_approve =
                 click.action_id == super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID;
             let op_name = if is_approve {
@@ -4507,6 +4577,9 @@ async fn chief_card_action_click(
             else {
                 return Ok(true);
             };
+            if !ensure_chief_card_member_proven(state, install, &grant, &reply_message).await? {
+                return Ok(true);
+            }
             let operation = format!("chat:chief_card_msg_ack:{event_id}");
             match run(
                 state,
@@ -8428,6 +8501,250 @@ pub(in crate::chat) mod tests {
                         }),
                         "fail_offer_click must send ephemeral notice: {:?}",
                         *calls.lock().unwrap()
+                    );
+
+                    Ok(())
+                },
+            )
+            .await
+        })
+    }
+
+    #[test]
+    fn chief_card_action_gate_fails_closed_for_unproven_member_and_cross_org() {
+        // Cross-org project must fail closed even if Slack membership would be proven.
+        let cross_org = super::chief_card_action_gate(false, true)
+            .expect_err("cross-org project must be refused");
+        assert!(cross_org.contains("not available in this workspace"), "{cross_org}");
+
+        // Unproven Slack member (guest, Slack Connect external user, deactivated, or API error)
+        // must fail closed even when project org matches install org.
+        let unproven = super::chief_card_action_gate(true, false)
+            .expect_err("unproven Slack member must be refused");
+        assert!(
+            unproven.contains("Only full members of this Slack workspace"),
+            "{unproven}"
+        );
+
+        // Both cross-org and unproven fails closed on org boundary first.
+        let both = super::chief_card_action_gate(false, false)
+            .expect_err("both failing must be refused");
+        assert!(both.contains("not available in this workspace"), "{both}");
+
+        // Only same-org AND proven full Slack member passes.
+        assert!(super::chief_card_action_gate(true, true).is_ok());
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack HTTP fixture and isolated PostgreSQL"]
+    fn postgres_chief_card_actions_fail_closed_when_unproven_or_cross_org() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            use axum::{Router, routing::{get, post}};
+            use std::sync::{Arc, Mutex};
+
+            let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+            let c_upd = calls.clone();
+            let c_eph = calls.clone();
+            let c_msg = calls.clone();
+            let api = Router::new()
+                .route(
+                    "/users.info",
+                    get(|| async {
+                        // Restricted guest user -> slack::proven_member returns false.
+                        axum::Json(json!({
+                            "ok": true,
+                            "user": {
+                                "id": "U_MEMBER",
+                                "team_id": "T_TEST",
+                                "deleted": false,
+                                "is_bot": false,
+                                "is_restricted": true,
+                                "is_ultra_restricted": false
+                            }
+                        }))
+                    }),
+                )
+                .route(
+                    "/chat.update",
+                    post(move |body: String| {
+                        let calls = c_upd.clone();
+                        async move {
+                            calls.lock().unwrap().push(("chat.update".into(), body));
+                            axum::Json(json!({"ok": true, "channel": "C_CHAN", "ts": "1.0"}))
+                        }
+                    }),
+                )
+                .route(
+                    "/chat.postEphemeral",
+                    post(move |body: String| {
+                        let calls = c_eph.clone();
+                        async move {
+                            calls
+                                .lock()
+                                .unwrap()
+                                .push(("chat.postEphemeral".into(), body));
+                            axum::Json(json!({"ok": true, "message_ts": "2.1"}))
+                        }
+                    }),
+                )
+                .route(
+                    "/chat.postMessage",
+                    post(move |body: String| {
+                        let calls = c_msg.clone();
+                        async move {
+                            calls
+                                .lock()
+                                .unwrap()
+                                .push(("chat.postMessage".into(), body));
+                            axum::Json(json!({"ok": true, "channel": "C_CHAN", "ts": "2.0"}))
+                        }
+                    }),
+                );
+
+            super::slack_fixture::with_linked_member(
+                "slack_chief_card_fail_closed",
+                api,
+                move |member| async move {
+                    let super::slack_fixture::Member {
+                        state,
+                        project,
+                        install: install_id,
+                        ..
+                    } = member;
+                    let loaded_install = super::super::install(&state, install_id)
+                        .await?
+                        .expect("install exists");
+
+                    // 1. Decision Accept from restricted guest -> fails closed via slack_member_proven.
+                    let doc_id = Uuid::new_v4();
+                    let rev_id = Uuid::new_v4();
+                    assert!(
+                        super::chief_card_action_click(
+                            &state,
+                            &loaded_install,
+                            super::ChiefCardActionClick {
+                                user: "U_MEMBER".into(),
+                                conversation: "C_CHAN".into(),
+                                message_ts: "100.1".into(),
+                                action_id: super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID.into(),
+                                value: format!("{project}:{doc_id}:{rev_id}"),
+                                title: "Decision".into(),
+                                link_url: "https://example.test/d".into(),
+                            },
+                            "ev-dec-unproven",
+                        )
+                        .await?
+                    );
+
+                    // 2. Change Approve from restricted guest -> fails closed via slack_member_proven.
+                    assert!(
+                        super::chief_card_action_click(
+                            &state,
+                            &loaded_install,
+                            super::ChiefCardActionClick {
+                                user: "U_MEMBER".into(),
+                                conversation: "C_CHAN".into(),
+                                message_ts: "100.2".into(),
+                                action_id: super::super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID.into(),
+                                value: format!("{project}:chg-1:deadbeef"),
+                                title: "Change".into(),
+                                link_url: "https://example.test/c".into(),
+                            },
+                            "ev-chg-unproven",
+                        )
+                        .await?
+                    );
+
+                    // 3. Message Got it from restricted guest -> fails closed via slack_member_proven.
+                    assert!(
+                        super::chief_card_action_click(
+                            &state,
+                            &loaded_install,
+                            super::ChiefCardActionClick {
+                                user: "U_MEMBER".into(),
+                                conversation: "C_CHAN".into(),
+                                message_ts: "100.3".into(),
+                                action_id: super::super::slack::CHIEF_CARD_MESSAGE_ACK_ACTION_ID.into(),
+                                value: Uuid::new_v4().to_string(),
+                                title: "Teammate message".into(),
+                                link_url: "https://example.test/m".into(),
+                            },
+                            "ev-msg-unproven",
+                        )
+                        .await?
+                    );
+
+                    let recorded = calls.lock().unwrap().clone();
+                    assert!(
+                        recorded.iter().all(|(m, _)| m != "chat.update"),
+                        "unproven member must never mutate or update cards: {recorded:?}"
+                    );
+                    let unproven_refusals = recorded
+                        .iter()
+                        .filter(|(m, b)| {
+                            m == "chat.postEphemeral"
+                                && (b.contains("Only full members of this Slack workspace")
+                                    || b.contains("Only+full+members+of+this+Slack+workspace"))
+                        })
+                        .count();
+                    assert_eq!(
+                        unproven_refusals, 3,
+                        "all 3 inline actions must return ephemeral refusal for unproven member: {recorded:?}"
+                    );
+
+                    // 4. Cross-org / unknown project on Decision and Change -> fails closed before grant lookup.
+                    calls.lock().unwrap().clear();
+                    let foreign_project = Uuid::new_v4();
+                    assert!(
+                        super::chief_card_action_click(
+                            &state,
+                            &loaded_install,
+                            super::ChiefCardActionClick {
+                                user: "U_MEMBER".into(),
+                                conversation: "C_CHAN".into(),
+                                message_ts: "100.4".into(),
+                                action_id: super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID.into(),
+                                value: format!("{foreign_project}:{doc_id}:{rev_id}"),
+                                title: "Foreign Decision".into(),
+                                link_url: "https://example.test/d".into(),
+                            },
+                            "ev-dec-foreign",
+                        )
+                        .await?
+                    );
+                    assert!(
+                        super::chief_card_action_click(
+                            &state,
+                            &loaded_install,
+                            super::ChiefCardActionClick {
+                                user: "U_MEMBER".into(),
+                                conversation: "C_CHAN".into(),
+                                message_ts: "100.5".into(),
+                                action_id: super::super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID.into(),
+                                value: format!("{foreign_project}:chg-1:deadbeef"),
+                                title: "Foreign Change".into(),
+                                link_url: "https://example.test/c".into(),
+                            },
+                            "ev-chg-foreign",
+                        )
+                        .await?
+                    );
+                    let foreign_recorded = calls.lock().unwrap().clone();
+                    assert!(
+                        foreign_recorded.iter().all(|(m, _)| m != "chat.update"),
+                        "cross-org project must never update cards: {foreign_recorded:?}"
+                    );
+                    let org_refusals = foreign_recorded
+                        .iter()
+                        .filter(|(m, b)| {
+                            m == "chat.postEphemeral"
+                                && (b.contains("not available in this workspace")
+                                    || b.contains("not+available+in+this+workspace"))
+                        })
+                        .count();
+                    assert_eq!(
+                        org_refusals, 2,
+                        "both Decision and Change must refuse cross-org projects ephemerally: {foreign_recorded:?}"
                     );
 
                     Ok(())
