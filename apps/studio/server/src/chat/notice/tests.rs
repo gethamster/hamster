@@ -950,17 +950,17 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         assert!(!captured[0]["payload"]["text"].as_str().unwrap().contains("Its status card follows"));
 
         let dm_card_blocks = captured[1]["payload"]["blocks"].as_array().unwrap();
-        assert_eq!(dm_card_blocks.len(), 3, "compact 3-block DM card");
+        assert_eq!(dm_card_blocks.len(), 2, "status and timeline");
         assert!(dm_card_blocks.iter().all(|b| b.get("fields").is_none()));
         let dm_card_json = serde_json::to_string(dm_card_blocks)?;
         assert!(dm_card_json.contains("Inspecting bright-piano soundfont loader"));
-        assert!(dm_card_json.contains("Open in Hamster"));
+        assert!(!dm_card_json.contains("Open in Hamster"));
         assert!(dm_card_json.contains("Started <!date^1700000000^"));
         assert!(!dm_card_json.contains("Started by"));
 
         // Verify Case 2 (Shared channel live card).
         let shared_card_blocks = captured[2]["payload"]["blocks"].as_array().unwrap();
-        assert_eq!(shared_card_blocks.len(), 3, "compact 3-block shared card");
+        assert_eq!(shared_card_blocks.len(), 2, "status and timeline");
         assert!(shared_card_blocks.iter().all(|b| b.get("fields").is_none()));
         let shared_card_json = serde_json::to_string(shared_card_blocks)?;
         assert!(shared_card_json.contains("Started by <@U01MEMBER> · <!date^1700000000^"));
@@ -973,9 +973,9 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         let update_blocks = update_call["payload"]["blocks"].as_array().unwrap();
         assert_eq!(update_blocks.len(), 3, "compact 3-block updated live card");
         let update_json = serde_json::to_string(update_blocks)?;
-        assert!(update_json.contains("Review in Hamster") || update_json.contains("Review the change"));
-        assert!(update_json.contains("\"primary\""));
-        assert!(update_json.contains("Open in Hamster"));
+        assert!(update_json.contains("Review change"));
+        assert!(!update_json.contains("\"primary\""));
+        assert!(!update_json.contains("Open in Hamster"));
         assert!(update_json.contains("abc1234 · oss-signals"));
         assert!(update_json.contains("Working <!date^1700000000^"));
         assert!(update_json.contains("In review <!date^1700000420^"));
@@ -1094,4 +1094,55 @@ async fn postgres_question_posts_lightweight_prompt_and_transitions_cleanly_to_d
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_question_edits_once_reminds_only_when_needed_and_replaces_a_deleted_card()
+-> anyhow::Result<()> {
+    let (url, calls, mode) = stub_slack().await;
+    // SAFETY: the database smokes run serially with their own Slack endpoint.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("question_card",move |pool|async move{
+        let (install,origin)=origin_row(&pool).await?;
+        let question=|who:Value|json!({"id":Uuid::new_v4(),"respondentId":who,
+            "question":"Which account?\n\nAnswers: Connected coding subscription · Built-in coding enabled"});
+        let mut data=json!({"title":"Add CSV export","studioUrl":"https://example.test","questions":[question(json!(Uuid::new_v4()))]});
+        let send=|change:&'static str, data:Value,now:i64| {
+            let (pool,install,origin)=(pool.clone(),&install,&origin);
+            async move {
+                let key=crate::chat::worker::bridge_key(change,&data);
+                handle(&pool,install,origin,route(change).unwrap(),change,&key,&data,now).await
+            }
+        };
+        assert!(send("started",data.clone(),1).await?);
+        assert!(send("question",data.clone(),60).await?);
+        assert!(!send("question",data.clone(),65).await?);
+        let blocks=|i:usize| {
+            let calls=calls.lock().unwrap();
+            let (_,body)=&calls[i];
+            url::form_urlencoded::parse(body.as_bytes()).find(|(k,_)|k=="blocks").unwrap().1.into_owned()
+        };
+        assert_eq!(calls.lock().unwrap().len(),2);
+        assert_eq!(calls.lock().unwrap()[1].0,"chat.update");
+        let live=blocks(1);
+        assert!(live.contains("Which account?")&&live.contains("Connected coding subscription")&&live.contains("Built-in coding enabled")&&live.contains("Write an answer"),"{live}");
+        assert!(!live.contains("Answers:")&&!live.contains("Open in Hamster")&&!live.contains("Reply in this thread"));
+        assert!(send("answered",data.clone(),70).await?);
+        assert!(!blocks(2).contains("Write an answer"));
+        data["questions"][0]=question(Value::Null);
+        assert!(send("question",data.clone(),80).await?);
+        assert!(blocks(4).contains("Answer the question")&&!blocks(4).contains("Which account?"));
+        data["questions"][0]=question(json!(Uuid::new_v4()));
+        assert!(send("question",data.clone(),950).await?);
+        assert!(blocks(6).contains("Answer the question"));
+        *mode.lock().unwrap()="message_not_found";
+        data["questions"][0]=question(json!(Uuid::new_v4()));
+        assert!(send("question",data.clone(),1000).await?);
+        assert_eq!(calls.lock().unwrap().len(),9);
+        assert_eq!(calls.lock().unwrap()[8].0,"chat.postMessage");
+        assert!(blocks(8).contains("Write an answer"));
+        assert_eq!(stored(&pool,&origin).await?.0.ts.as_deref(),Some("9.000100"));
+        Ok(())
+    }).await
 }
