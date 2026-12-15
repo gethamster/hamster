@@ -1588,11 +1588,13 @@ pub(crate) fn format_question_reply(
         for line in context_lines {
             let trimmed = line.trim();
             if trimmed.is_empty() {
-                out.push(">".to_owned());
+                out.push(String::new());
             } else {
-                let formatted = format_mrkdwn_with_links(trimmed, self_thread_url, thread_id);
+                let formatted = super::slack::markdown::strip_quote_indents(
+                    &format_mrkdwn_with_links(trimmed, self_thread_url, thread_id),
+                );
                 if !formatted.trim().is_empty() {
-                    out.push(format!("> {formatted}"));
+                    out.push(formatted);
                 }
             }
         }
@@ -1887,18 +1889,14 @@ pub(crate) async fn origin_in_list_channel(
     Ok(Some(origin_ts))
 }
 
-/// Slack blockquote for a body line: `> quoted words`.
-fn blockquote_body(body: &str) -> String {
-    body.lines()
-        .map(|line| format!("> {line}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Plain body text with any leading quote markers stripped (Slack never shows quote indents).
+fn plain_body(body: &str) -> String {
+    super::slack::markdown::strip_quote_indents(body)
 }
 
 /// The copy under the parent, said to the whole channel: who did what and their words. The
 /// event's `summary` is written to one follower ("on a thread you follow"), so it is not used.
-/// When both are set, attribution is one italic line and the body is blockquoted so the list
-/// reads as a transcript snippet, not a log label with a colon.
+/// When both are set, attribution is one italic line followed by the plain body text.
 pub(crate) fn transcript_line(data: &Value) -> Option<String> {
     let text = |key: &str| {
         data[key]
@@ -1907,9 +1905,9 @@ pub(crate) fn transcript_line(data: &Value) -> Option<String> {
             .filter(|text| !text.is_empty())
     };
     match (text("line"), text("body")) {
-        (Some(line), Some(body)) => Some(format!("_{line}_\n{}", blockquote_body(body))),
+        (Some(line), Some(body)) => Some(format!("_{line}_\n{}", plain_body(body))),
         (Some(line), None) => Some(line.to_owned()),
-        (None, Some(body)) => Some(blockquote_body(body)),
+        (None, Some(body)) => Some(plain_body(body)),
         (None, None) => None,
     }
 }
@@ -1955,9 +1953,9 @@ pub(crate) fn inline_transcript_line(
     };
     let line = text("line").map(|line| strip_inline_image_caption(line, images));
     match (line, text("body")) {
-        (Some(line), Some(body)) => Some(format!("_{line}_\n{}", blockquote_body(body))),
+        (Some(line), Some(body)) => Some(format!("_{line}_\n{}", plain_body(body))),
         (Some(line), None) => Some(line),
-        (None, Some(body)) => Some(blockquote_body(body)),
+        (None, Some(body)) => Some(plain_body(body)),
         (None, None) => None,
     }
 }
@@ -2015,13 +2013,13 @@ fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
 
     match body {
         Some(body) => {
-            let quoted = blockquote_body(&mrkdwn_escape_text(body));
+            let plain = plain_body(&mrkdwn_escape_text(body));
             let header = format!("_{linked}_");
             let remaining = SLACK_FIT.saturating_sub(header.chars().count() + 1);
             if remaining == 0 {
                 Some(header)
             } else {
-                Some(format!("{header}\n{}", fit_slack(&quoted, remaining)))
+                Some(format!("{header}\n{}", fit_slack(&plain, remaining)))
             }
         }
         None => Some(linked),
@@ -6436,7 +6434,7 @@ pub(crate) mod tests {
         });
         assert_eq!(
             transcript_line(&comment).as_deref(),
-            Some("_Demo teammate commented_\n> Looks good")
+            Some("_Demo teammate commented_\nLooks good")
         );
         assert_eq!(
             transcript_line(&json!({
@@ -6444,7 +6442,7 @@ pub(crate) mod tests {
                 "body": "line one\nline two"
             }))
             .as_deref(),
-            Some("_Edwin commented on the thread_\n> line one\n> line two")
+            Some("_Edwin commented on the thread_\nline one\nline two")
         );
         assert_eq!(
             transcript_line(&json!({"line": "Ann joined"})).as_deref(),
@@ -7204,7 +7202,7 @@ pub(crate) mod tests {
                 "*Question for Max Tuzzolino*\n",
                 "Should the measurement note say 'wake' or 'resume'?\n",
                 "Options: wake · resume\n",
-                "> Asked before any coding: this delivery measures how long a stopped delivery sandbox takes to wake, ",
+                "Asked before any coding: this delivery measures how long a stopped delivery sandbox takes to wake, ",
                 "and the only intended change is one line at the end of docs/authorization.md. ",
                 "Only your own answer counts; it is written into that line as your word, exactly as answered."
             )
@@ -7234,9 +7232,9 @@ pub(crate) mod tests {
                 "*Question*\n",
                 "Which Slack endpoint should we use?\n",
                 "Options: chat.update · chat.postMessage\n",
-                "> See <https://docs.slack.dev/reference/methods/chat.update|docs.slack.dev/reference/methods/chat.update> for details.\n",
-                ">\n",
-                "> Second paragraph."
+                "See <https://docs.slack.dev/reference/methods/chat.update|docs.slack.dev/reference/methods/chat.update> for details.\n",
+                "\n",
+                "Second paragraph."
             )
         );
 
@@ -7749,7 +7747,7 @@ pub(crate) mod tests {
             change_activity_mrkdwn(&with_body, origin, Some(project)).as_deref(),
             Some(
                 format!(
-                    "_Edwin Chow raised the change <{expected_url}|{title}>_\n> Ready for review"
+                    "_Edwin Chow raised the change <{expected_url}|{title}>_\nReady for review"
                 )
                 .as_str()
             )
@@ -7933,7 +7931,7 @@ pub(crate) mod tests {
                 "decision",
                 format!("Max Tuzzolino rejected the proposal “{title}”"),
                 format!(
-                    "_Max Tuzzolino rejected the proposal <{expected_url}|{title}>_\n> Keep one card per sender only for open prompts."
+                    "_Max Tuzzolino rejected the proposal <{expected_url}|{title}>_\nKeep one card per sender only for open prompts."
                 ),
                 Some("Keep one card per sender only for open prompts."),
             ),
@@ -8026,7 +8024,7 @@ pub(crate) mod tests {
         assert_eq!(
             rendered,
             format!(
-                "_A &amp; B &lt;\u{200b}dev&gt; @\u{200b}here accepted the proposal <{expected_url}|Use &lt;\u{200b}foo&gt; &amp; bar ¦ baz @\u{200b}channel>_\n> Reason: &lt;\u{200b}ok&gt; &amp; @\u{200b}everyone"
+                "_A &amp; B &lt;\u{200b}dev&gt; @\u{200b}here accepted the proposal <{expected_url}|Use &lt;\u{200b}foo&gt; &amp; bar ¦ baz @\u{200b}channel>_\nReason: &lt;\u{200b}ok&gt; &amp; @\u{200b}everyone"
             )
         );
 

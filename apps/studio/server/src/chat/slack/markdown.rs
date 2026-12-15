@@ -25,7 +25,7 @@ pub(crate) const MAX_TABLE_CHARS: usize = 9_500;
 /// Maximum characters in a Slack Block Kit `section` `mrkdwn` text field.
 const MAX_SECTION_CHARS: usize = 3_000;
 /// Maximum Block Kit blocks Slack accepts in one message.
-const MAX_BLOCKS: usize = 50;
+pub(crate) const MAX_BLOCKS: usize = 50;
 
 /// Column alignment parsed from a GFM table delimiter row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,8 +77,9 @@ pub(crate) struct RenderedComment {
 /// Preserves fenced code blocks (` ```...``` `), inline code spans (`` `...` ``), and
 /// already-formatted Slack entities/links without double-escaping.
 pub(crate) fn gfm_to_slack_mrkdwn(input: &str) -> String {
-    let segments = parse_gfm_segments(input);
-    let mut out = String::with_capacity(input.len());
+    let cleaned = strip_quote_indents(input);
+    let segments = parse_gfm_segments(&cleaned);
+    let mut out = String::with_capacity(cleaned.len());
     for (idx, segment) in segments.iter().enumerate() {
         if idx > 0 && !out.ends_with('\n') {
             out.push('\n');
@@ -100,8 +101,9 @@ pub(crate) fn gfm_to_slack_mrkdwn(input: &str) -> String {
 /// Markdown links, while converting `**bold**`, `__bold__`, `~~strike~~`, `[label](url)`, and GFM
 /// pipe tables cleanly.
 pub(crate) fn gfm_to_slack_mrkdwn_untrusted(input: &str) -> String {
-    let segments = parse_gfm_segments(input);
-    let mut out = String::with_capacity(input.len());
+    let cleaned = strip_quote_indents(input);
+    let segments = parse_gfm_segments(&cleaned);
+    let mut out = String::with_capacity(cleaned.len());
     for (idx, segment) in segments.iter().enumerate() {
         if idx > 0 && !out.ends_with('\n') {
             out.push('\n');
@@ -981,6 +983,142 @@ pub(crate) fn truncate_markdown_utf16(text: &str, max_utf16: usize) -> String {
     out
 }
 
+/// Renders GFM Markdown into native Slack Block Kit `markdown` and `table` blocks.
+///
+/// Prose segments become `{"type": "markdown", "text": ...}` blocks (preserving headings, lists,
+/// links, code blocks, and inline formatting natively). The first eligible GFM pipe table
+/// becomes a native `{"type": "table", ...}` block; any additional or oversized tables become
+/// standard Markdown bullet rows inside prose so no data is lost.
+///
+/// Returns `None` when total UTF-16 length across all `markdown` blocks exceeds
+/// `max_markdown_utf16` (Slack's 12,000-char limit across all `markdown` blocks in one payload).
+pub(crate) fn render_native_markdown_and_table_blocks(
+    input: &str,
+    max_markdown_utf16: usize,
+) -> Option<Vec<Value>> {
+    if input.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    let cleaned = strip_quote_indents(input);
+    let segments = parse_gfm_segments(&cleaned);
+    let has_table = segments
+        .iter()
+        .any(|seg| matches!(seg, MdSegment::Table(_)));
+    if !has_table {
+        if adam_channel_slack::limits::js_length(&cleaned) > max_markdown_utf16 {
+            return None;
+        }
+        return Some(vec![json!({"type": "markdown", "text": cleaned})]);
+    }
+
+    let mut blocks: Vec<Value> = Vec::new();
+    let mut pending = String::new();
+    let mut used_table_block = false;
+    let mut total_md_utf16 = 0usize;
+
+    let flush_markdown = |blocks: &mut Vec<Value>,
+                          pending: &mut String,
+                          total_md_utf16: &mut usize|
+     -> bool {
+        let chunk = std::mem::take(pending);
+        let trimmed = chunk.trim_matches('\n');
+        if trimmed.trim().is_empty() {
+            return true;
+        }
+        let len = adam_channel_slack::limits::js_length(trimmed);
+        *total_md_utf16 += len;
+        if *total_md_utf16 > max_markdown_utf16 {
+            return false;
+        }
+        blocks.push(json!({"type": "markdown", "text": trimmed}));
+        true
+    };
+
+    for segment in &segments {
+        match segment {
+            MdSegment::Prose(prose) => {
+                if !pending.is_empty() && !pending.ends_with('\n') {
+                    pending.push('\n');
+                }
+                pending.push_str(prose);
+            }
+            MdSegment::Table(table) => {
+                if !used_table_block && can_render_as_slack_table(table) {
+                    if !flush_markdown(&mut blocks, &mut pending, &mut total_md_utf16) {
+                        return None;
+                    }
+                    blocks.push(build_slack_table_block(table));
+                    used_table_block = true;
+                } else {
+                    let bullets = format_table_as_markdown_bullets(table);
+                    if !bullets.is_empty() {
+                        if !pending.is_empty() {
+                            if !pending.ends_with('\n') {
+                                pending.push('\n');
+                            }
+                            pending.push('\n');
+                        }
+                        pending.push_str(&bullets);
+                    }
+                }
+            }
+        }
+    }
+    if !flush_markdown(&mut blocks, &mut pending, &mut total_md_utf16) {
+        return None;
+    }
+    Some(blocks)
+}
+
+/// Formats a GFM table as standard Markdown bullet rows for inclusion inside a Slack `markdown`
+/// block (used for second/subsequent or oversized tables that exceed Slack's single-table or
+/// row/column/character limits).
+fn format_table_as_markdown_bullets(table: &GfmTable) -> String {
+    let headers: Vec<String> = table.headers.iter().map(|h| plain_cell_text(h)).collect();
+    let mut lines = Vec::with_capacity(table.rows.len());
+    for row in &table.rows {
+        let cells: Vec<&str> = row.iter().map(|c| c.trim()).collect();
+        if cells.is_empty() {
+            continue;
+        }
+        if cells.len() == 1 {
+            if !cells[0].is_empty() {
+                lines.push(format!("- {}", cells[0]));
+            }
+            continue;
+        }
+        let first = cells[0];
+        let mut pairs = Vec::new();
+        for (idx, val) in cells.iter().enumerate().skip(1) {
+            if val.is_empty() {
+                continue;
+            }
+            let header = headers.get(idx).map(String::as_str).unwrap_or("");
+            if header.is_empty() {
+                pairs.push((*val).to_owned());
+            } else {
+                pairs.push(format!("{header}: {val}"));
+            }
+        }
+        if !first.is_empty() {
+            let lead = if first.starts_with("**") || first.starts_with('`') || first.starts_with('[')
+            {
+                first.to_owned()
+            } else {
+                format!("**{first}**")
+            };
+            if pairs.is_empty() {
+                lines.push(format!("- {lead}"));
+            } else {
+                lines.push(format!("- {lead} — {}", pairs.join(" · ")));
+            }
+        } else if !pairs.is_empty() {
+            lines.push(format!("- {}", pairs.join(" · ")));
+        }
+    }
+    lines.join("\n")
+}
+
 /// Formats a Hamster thread comment (optional italic attribution line, Markdown `body`,
 /// optional inline `images`, and optional `other` attachment Markdown links) into Slack
 /// Block Kit blocks (using native `table` blocks where eligible) plus a clean Slack `mrkdwn`
@@ -996,14 +1134,15 @@ pub(crate) fn format_comment_for_slack(
         .filter(|s| !s.is_empty())
         .map(|s| format!("_{}_", thread_list::mrkdwn_escape_text(s)));
 
-    let segments = parse_gfm_segments(body);
+    let cleaned_body = strip_quote_indents(body);
+    let segments = parse_gfm_segments(&cleaned_body);
     let other_mrkdwn = if other.is_empty() {
         String::new()
     } else {
         gfm_to_slack_mrkdwn(other)
     };
 
-    // Build fallback mrkdwn (all tables rendered as bulleted rows).
+    // Build fallback mrkdwn (all tables rendered as bulleted rows, plain text without quote indents).
     let mut fallback_body_parts: Vec<String> = Vec::new();
     for segment in &segments {
         match segment {
@@ -1011,18 +1150,18 @@ pub(crate) fn format_comment_for_slack(
                 let converted = convert_comment_prose(text);
                 let trimmed = converted.trim_matches('\n');
                 if !trimmed.is_empty() {
-                    fallback_body_parts.push(blockquote_lines(trimmed));
+                    fallback_body_parts.push(trimmed.to_owned());
                 }
             }
             MdSegment::Table(table) => {
                 let bullets = format_table_as_bullets(table, true);
                 if !bullets.is_empty() {
-                    fallback_body_parts.push(blockquote_lines(&bullets));
+                    fallback_body_parts.push(bullets);
                 }
             }
         }
     }
-    let fallback_body = fallback_body_parts.join("\n>\n");
+    let fallback_body = fallback_body_parts.join("\n\n");
     let mut fallback_mrkdwn = match (&safe_attr, fallback_body.is_empty()) {
         (Some(attr), false) => format!("{attr}\n{fallback_body}"),
         (Some(attr), true) => attr.clone(),
@@ -1060,11 +1199,10 @@ pub(crate) fn format_comment_for_slack(
                 if trimmed.is_empty() {
                     continue;
                 }
-                let quoted = blockquote_lines(trimmed);
                 if !pending_text.is_empty() {
                     pending_text.push('\n');
                 }
-                pending_text.push_str(&quoted);
+                pending_text.push_str(trimmed);
             }
             MdSegment::Table(table) => {
                 if !used_table_block && can_render_as_slack_table(table) {
@@ -1074,11 +1212,10 @@ pub(crate) fn format_comment_for_slack(
                 } else {
                     let bullets = format_table_as_bullets(table, true);
                     if !bullets.is_empty() {
-                        let quoted = blockquote_lines(&bullets);
                         if !pending_text.is_empty() {
-                            pending_text.push_str("\n>\n");
+                            pending_text.push_str("\n\n");
                         }
-                        pending_text.push_str(&quoted);
+                        pending_text.push_str(&bullets);
                     }
                 }
             }
@@ -1176,17 +1313,157 @@ fn split_section_chunks(text: &str, max_chars: usize) -> Vec<String> {
     chunks
 }
 
-fn blockquote_lines(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            if line.is_empty() {
-                ">".to_owned()
-            } else {
-                format!("> {line}")
+fn detect_fence_open(line: &str) -> Option<(u8, usize)> {
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return None;
+    }
+    let after_indent = &line[leading_spaces..];
+    if after_indent.starts_with("```") {
+        let run = after_indent.bytes().take_while(|&b| b == b'`').count();
+        let info = after_indent[run..]
+            .strip_suffix('\r')
+            .unwrap_or(&after_indent[run..]);
+        if !info.contains('`') {
+            return Some((b'`', run));
+        }
+    }
+    if after_indent.starts_with("~~~") {
+        let run = after_indent.bytes().take_while(|&b| b == b'~').count();
+        return Some((b'~', run));
+    }
+    None
+}
+
+/// Strips leading Slack/Markdown blockquote markers (`>`, `> `, nested `> > `) from every line
+/// outside fenced code blocks (` ``` ` / `~~~`), keeping fenced code blocks and inline `>` intact.
+pub(crate) fn strip_quote_indents(input: &str) -> String {
+    if !input.contains('>') {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut in_fence = false;
+    let mut fence_byte = b'`';
+    let mut fence_len = 3usize;
+    for (idx, line) in input.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if !in_fence {
+            if let Some((fb, fl)) = detect_fence_open(line) {
+                in_fence = true;
+                fence_byte = fb;
+                fence_len = fl;
+                out.push_str(line);
+                continue;
             }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+            let trimmed = line.trim_start_matches([' ', '\t']);
+            if trimmed.starts_with('>') {
+                let mut rest = trimmed;
+                while let Some(after) = rest.strip_prefix('>') {
+                    rest = after
+                        .strip_prefix(' ')
+                        .or_else(|| after.strip_prefix('\t'))
+                        .unwrap_or(after);
+                    rest = rest.trim_start_matches([' ', '\t']);
+                }
+                out.push_str(rest);
+            } else {
+                out.push_str(line);
+            }
+        } else {
+            if is_closing_fence_line(line, fence_byte, fence_len) {
+                in_fence = false;
+            }
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Checks whether `text` contains a non-fenced line starting with `>` (after optional spaces/tabs),
+/// which Slack renders as a vertical quote indent.
+fn first_leading_quote_line(text: &str) -> Option<String> {
+    if !text.contains('>') {
+        return None;
+    }
+    let mut in_fence = false;
+    let mut fence_byte = b'`';
+    let mut fence_len = 3usize;
+    for line in text.split('\n') {
+        if !in_fence {
+            if let Some((fb, fl)) = detect_fence_open(line) {
+                in_fence = true;
+                fence_byte = fb;
+                fence_len = fl;
+                continue;
+            }
+            if line.trim_start_matches([' ', '\t']).starts_with('>') {
+                return Some(line.to_owned());
+            }
+        } else if is_closing_fence_line(line, fence_byte, fence_len) {
+            in_fence = false;
+        }
+    }
+    None
+}
+
+/// Inspects any outgoing Slack API payload (`chat.postMessage`, `chat.update`, `views.open`,
+/// `views.update`, `chat.unfurl`, or a Block Kit array) and returns a diagnostic string if it
+/// contains a `rich_text_quote` block or a non-fenced leading `>` quote line.
+pub(crate) fn find_quote_indent(payload: &Value) -> Option<String> {
+    find_quote_indent_at(payload, "$")
+}
+
+fn find_quote_indent_at(value: &Value, path: &str) -> Option<String> {
+    match value {
+        Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                if let Some(found) = find_quote_indent_at(item, &format!("{path}[{idx}]")) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Object(map) => {
+            let block_type = map.get("type").and_then(Value::as_str);
+            if block_type == Some("rich_text_quote") {
+                return Some(format!("{path}: rich_text_quote block"));
+            }
+            // Check formatted Slack text fields: top-level `markdown_text`/`text` on messages
+            // and attachments, `markdown` blocks, and `mrkdwn` text objects.
+            let check_text_field = matches!(block_type, Some("markdown" | "mrkdwn"))
+                || (block_type.is_none()
+                    && (map.contains_key("channel")
+                        || map.contains_key("channel_id")
+                        || map.contains_key("blocks")
+                        || map.contains_key("markdown_text")
+                        || map.contains_key("initial_comment")
+                        || map.contains_key("fallback")
+                        || path == "$"));
+            if check_text_field {
+                for key in ["markdown_text", "text", "initial_comment"] {
+                    if let Some(text) = map.get(key).and_then(Value::as_str)
+                        && let Some(line) = first_leading_quote_line(text)
+                    {
+                        return Some(format!("{path}.{key}: leading quote line {line:?}"));
+                    }
+                }
+            }
+            for (key, child) in map {
+                if matches!(key.as_str(), "text" | "markdown_text" | "initial_comment")
+                    && child.is_string()
+                {
+                    continue;
+                }
+                if let Some(found) = find_quote_indent_at(child, &format!("{path}.{key}")) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2479,10 +2756,11 @@ Full trace in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e09
         let blocks = rendered.blocks.expect("must emit blocks for native table");
         assert_eq!(blocks.len(), 3, "section + table + trailing section: {blocks:?}");
 
-        // Block 0: attribution + leading prose
+        // Block 0: attribution + leading prose (plain text, no quote indent)
         assert_eq!(blocks[0]["type"], "section");
         let lead_text = blocks[0]["text"]["text"].as_str().unwrap();
-        assert!(lead_text.starts_with("_Edwin Chow commented on the thread_\n> "));
+        assert!(lead_text.starts_with("_Edwin Chow commented on the thread_\n"));
+        assert!(!lead_text.contains("\n> "));
         assert!(lead_text.contains("<https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>"));
         assert!(lead_text.contains("`48.2` / `37.5` ms (`-86%` / `-89%`)"));
         assert!(!lead_text.contains("**"), "no raw **: {lead_text}");
@@ -2508,12 +2786,17 @@ Full trace in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e09
         assert_eq!(col_settings[1]["align"], "right");
         assert_eq!(col_settings[0]["is_wrapped"], true);
 
-        // Block 2: trailing prose
+        // Block 2: trailing prose (plain text, no quote indent)
         assert_eq!(blocks[2]["type"], "section");
         let tail_text = blocks[2]["text"]["text"].as_str().unwrap();
         assert_eq!(
             tail_text,
-            "> Full trace in <https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>."
+            "Full trace in <https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>."
+        );
+        assert_eq!(find_quote_indent(&json!({"blocks": blocks})), None);
+        assert_eq!(
+            find_quote_indent(&json!({"text": rendered.fallback_mrkdwn})),
+            None
         );
 
         // Fallback mrkdwn uses bulleted rows and has no raw pipes or stray asterisks.
@@ -2821,5 +3104,101 @@ Second table:
         let cut_inline_bt = truncate_markdown_utf16(inline_bt, 11);
         assert_eq!(cut_inline_bt, "```foo```…");
         assert!(cut_inline_bt.encode_utf16().count() <= 11);
+    }
+
+    #[test]
+    fn strip_quote_indents_removes_leading_quotes_and_preserves_fenced_code_and_inline_gt() {
+        let input = "\
+Demo teammate wrote:
+> Please add a delay.
+>> Nested quote
+>
+```sh
+> prompt inside code block
+```
+Latency: 10 > 5 and a -> b";
+        let stripped = strip_quote_indents(input);
+        assert_eq!(
+            stripped,
+            "\
+Demo teammate wrote:
+Please add a delay.
+Nested quote
+
+```sh
+> prompt inside code block
+```
+Latency: 10 > 5 and a -> b"
+        );
+        assert_eq!(find_quote_indent(&json!({"markdown_text": stripped})), None);
+    }
+
+    #[test]
+    fn find_quote_indent_detects_quote_blocks_and_leading_gt_lines() {
+        assert!(
+            find_quote_indent(&json!({
+                "blocks": [{
+                    "type": "rich_text",
+                    "elements": [{"type": "rich_text_quote", "elements": [{"type": "text", "text": "Quoted"}]}]
+                }]
+            }))
+            .is_some()
+        );
+        assert!(
+            find_quote_indent(&json!({
+                "channel": "C1",
+                "text": "Header\n> Quoted line"
+            }))
+            .is_some()
+        );
+        assert!(
+            find_quote_indent(&json!({
+                "channel": "C1",
+                "markdown_text": "  > Indented quote"
+            }))
+            .is_some()
+        );
+        assert!(
+            find_quote_indent(&json!({
+                "view": {
+                    "type": "modal",
+                    "blocks": [{"type": "markdown", "text": "> Modal quote"}]
+                }
+            }))
+            .is_some()
+        );
+        assert!(
+            find_quote_indent(&json!({
+                "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "> Section quote"}}]
+            }))
+            .is_some()
+        );
+        // Clean payloads including inline `>` and fenced code `>` pass.
+        assert_eq!(
+            find_quote_indent(&json!({
+                "channel": "C1",
+                "blocks": [
+                    {"type": "markdown", "text": "Demo teammate wrote: Please add a delay.\n\n```\n> code\n```\n\n10 > 5"}
+                ]
+            })),
+            None
+        );
+    }
+
+    #[test]
+    fn native_markdown_and_table_blocks_never_emit_quote_indents() {
+        let input = "\
+Summary:
+> Quoted requirement from teammate.
+
+| Metric | Value |
+| --- | ---: |
+| P95 | 120ms |";
+        let blocks = render_native_markdown_and_table_blocks(input, 12_000).expect("blocks");
+        assert_eq!(find_quote_indent(&json!({"blocks": blocks})), None);
+        assert_eq!(blocks[0]["type"], "markdown");
+        assert!(blocks[0]["text"].as_str().unwrap().contains("Quoted requirement from teammate."));
+        assert!(!blocks[0]["text"].as_str().unwrap().contains("\n> "));
+        assert_eq!(blocks[1]["type"], "table");
     }
 }
