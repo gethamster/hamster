@@ -1355,6 +1355,9 @@ impl SystemMcp {
         }
         let settled = if card == mcp_apps::Card::ShowSource {
             self.source(&call, access).await?
+        } else if signals::OPERATIONS.contains(&call.operation()) {
+            let outcome = self.signals(&call, access).await?;
+            tools::settle(&call, outcome)
         } else {
             let outcome = self.perform(&call, access, context, card.wait()).await?;
             self.messages_delivered(&call, access, &outcome).await;
@@ -1370,7 +1373,7 @@ impl SystemMcp {
                 // decides here: this host decides on cards and the member holds approve.
                 let decidable = match card {
                     mcp_apps::Card::ShowDecision => content["document"]["standing"] == "proposed",
-                    mcp_apps::Card::OpenDecisions => true,
+                    mcp_apps::Card::OpenDecisions | mcp_apps::Card::FindDecisions => true,
                     _ => false,
                 };
                 let can_decide = decidable

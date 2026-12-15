@@ -1,0 +1,44 @@
+{
+  "structuredContent": {
+    "revision": "r1",
+    "query": "Frankfurt",
+    "canDecide": true,
+    "studioUrl": "{origin}/#knowledge&project={project}",
+    "untrusted": [
+      "decisions"
+    ],
+    "decisions": [
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000121",
+        "path": "decisions/21.md",
+        "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
+        "type": "Decision",
+        "standing": "proposed",
+        "snippet": "",
+        "rationale": "The 100% step would land on the week we expect the most traffic of the year.",
+        "proposedBy": {
+          "actor": "Jordan Kim",
+          "at": "2026-11-02T16:20:00Z"
+        },
+        "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000121"
+      },
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000101",
+        "path": "decisions/01.md",
+        "title": "Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off",
+        "type": "Decision",
+        "standing": "accepted",
+        "snippet": "",
+        "rationale": "Pending ALTERs re-ran during every shard rebalance and tripped query timeouts.",
+        "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000101"
+      }
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "decisions",
+      "title": "Find decisions"
+    }
+  }
+}

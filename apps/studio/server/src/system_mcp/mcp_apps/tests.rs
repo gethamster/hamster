@@ -65,18 +65,14 @@ fn card_tools_are_complete_and_explicit() {
             "show_thread",
             "get_guidance",
             "show_message",
-            "show_source"
+            "show_source",
+            "show_question",
+            "show_incident"
         ]
     );
-    // Each says what it returns, then when to use it, then that card hosts show a card. The three
-    // that draw none say to answer in words: find_decisions names show_decision for opening a
-    // match, show_message names the update that replies or, with no body, acknowledges, and
-    // capture says what to tell the person when it saved, is still saving, or Chief asks.
+    // Every card tool draws natively on card hosts.
     let wordless: Vec<Card> = Card::ALL.into_iter().filter(|card| !card.draws()).collect();
-    assert_eq!(
-        wordless,
-        [Card::FindDecisions, Card::Capture, Card::ShowMessage]
-    );
+    assert!(wordless.is_empty(), "all cards draw natively: {wordless:?}");
     let returns = [
         "Returns your team's decisions",
         "Returns the decision records that match",
@@ -86,6 +82,8 @@ fn card_tools_are_complete_and_explicit() {
         "Returns the guidance a feature or change must follow",
         "Returns one message a teammate sent the person",
         "Returns what the project's threads build with",
+        "Returns an open thread question or delivery prompt",
+        "Returns one Signals incident",
     ];
     let titles = [
         "Decisions",
@@ -96,6 +94,8 @@ fn card_tools_are_complete_and_explicit() {
         "Get guidance",
         "Open message",
         "Show source",
+        "Show question",
+        "Show incident",
     ];
     for (((card, tool), start), title) in Card::ALL
         .into_iter()
@@ -726,11 +726,11 @@ fn card_results_follow_the_contract() {
         json!({"query":"checkout"}),
         json!({"revision":"r","results":[doc("Retry once","accepted")],"untrusted":["results"]}),
     );
-    assert!(found.get("_meta").is_none(), "no card: {found}");
-    assert!(
-        found["structuredContent"].get("canDecide").is_none(),
-        "{found}"
+    assert_eq!(
+        found["_meta"][CARD_META],
+        json!({"kind":"decisions","title":"Find decisions"})
     );
+    assert_eq!(found["structuredContent"]["canDecide"], false);
     assert_eq!(found["structuredContent"]["query"], "checkout");
     assert_eq!(
         found["structuredContent"]["decisions"][0]["title"],
@@ -783,6 +783,69 @@ fn card_results_follow_the_contract() {
     assert_eq!(
         saved["structuredContent"]["studioUrl"],
         "https://studio.example/k/d1"
+    );
+
+    let thread_id = Uuid::new_v4();
+    let question = card_of(
+        Card::ShowQuestion,
+        json!({"thread_id":thread_id}),
+        json!({
+            "threadId": thread_id,
+            "title": "Frankfurt cutover dry run",
+            "state": "waiting",
+            "attention": {"waitingFor": {"message": "Which abort threshold?"}},
+            "questions": [
+                {"id": "q-1", "question": "Which abort threshold?", "answer": null, "options": [{"id": "same", "label": "Keep 25% threshold"}, {"id": "tighter", "label": "Tighten to 1%"}]}
+            ],
+            "studioUrl": "https://studio.example/threads/x",
+            "untrusted": ["title", "questions"]
+        }),
+    );
+    assert_eq!(
+        question["_meta"][CARD_META],
+        json!({"kind":"question","title":"Question"})
+    );
+    assert_eq!(question["structuredContent"]["questionId"], "q-1");
+    assert_eq!(question["structuredContent"]["question"], "Which abort threshold?");
+    assert_eq!(question["structuredContent"]["options"].as_array().unwrap().len(), 2);
+    assert_eq!(question["structuredContent"]["openCount"], 1);
+
+    let incident_id = Uuid::new_v4();
+    let linked_thread = Uuid::new_v4();
+    let incident = card_of(
+        Card::ShowIncident,
+        json!({"incident_id":incident_id}),
+        json!({
+            "incident": {
+                "id": incident_id,
+                "title": "Checkout 5xx spike in eu-central-1",
+                "severity": "critical",
+                "status": "open",
+                "summary": "Error rate exceeded 5% for 4 minutes.",
+                "impact": "12% of EU checkout requests failing.",
+                "service": "checkout-api",
+                "environment": "production",
+                "opened_at": "2026-12-15T10:00:00Z"
+            },
+            "work": {
+                "thread_id": linked_thread,
+                "work_state": "working"
+            }
+        }),
+    );
+    assert_eq!(
+        incident["_meta"][CARD_META],
+        json!({"kind":"incident","title":"Incident"})
+    );
+    assert_eq!(incident["structuredContent"]["severity"], "critical");
+    assert_eq!(incident["structuredContent"]["status"], "open");
+    assert_eq!(
+        incident["structuredContent"]["studioUrl"],
+        format!("https://studio.example/projects/{PROJECT}/incidents/{incident_id}")
+    );
+    assert_eq!(
+        incident["structuredContent"]["threadUrl"],
+        format!("https://studio.example/threads/{linked_thread}")
     );
 
     let status = json!({"threadId":id,"title":null,"attention":null,"questions":[],"deliveries":[],"recovery":null,"studioUrl":"https://studio.example/#thread=x","untrusted":["questions"]});
@@ -1384,16 +1447,16 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let listed = listed["result"]["tools"].as_array().unwrap().clone();
     assert_eq!(
         listed.len(),
-        17,
+        19,
         "a new capability is a path route, not a tool (.agents/skills/system-mcp-routes)"
     );
     assert_eq!(
-        listed[5..13],
+        listed[5..15],
         tools_json()[..],
         "the SDK passes every card field through"
     );
-    assert_eq!(listed[13], serde_json::to_value(decide_definition())?);
-    for (listed, action) in listed[14..].iter().zip(ChangeAction::ALL) {
+    assert_eq!(listed[15], serde_json::to_value(decide_definition())?);
+    for (listed, action) in listed[16..].iter().zip(ChangeAction::ALL) {
         assert_eq!(listed, &serde_json::to_value(action.definition())?);
     }
     let resources = rpc(chatgpt(), "resources/list", json!({})).await?;
@@ -1443,7 +1506,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 17, "{listed}");
+    assert_eq!(names.len(), 19, "{listed}");
     assert!(names.contains(&DECIDE), "{listed}");
     for action in ChangeAction::ALL {
         assert!(names.contains(&action.name()), "{listed}");
@@ -1463,7 +1526,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     for (client, kind) in [("claude-unpinned", "Claude"), ("codex-fixture", "Codex")] {
         let listed = rpc(grant_for(client), "tools/list", json!({})).await?;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13, "{kind}: cards, never decide");
+        assert_eq!(tools.len(), 15, "{kind}: cards, never decide");
         assert!(
             tools.iter().all(|tool| tool["name"] != DECIDE
                 && ChangeAction::parse(tool["name"].as_str().unwrap()).is_none()),
@@ -1886,7 +1949,11 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         [&json!(decision)],
         "only decisions, though goals match better: {found}"
     );
-    assert!(found.get("_meta").is_none(), "no card: {found}");
+    assert_eq!(
+        found["_meta"][CARD_META],
+        json!({"kind":"decisions","title":"Find decisions"}),
+        "find_decisions draws a card: {found}"
+    );
 
     let shown = call(&owner, "show_decision", json!({"document_id":decision})).await?;
     ok("show_decision", &shown);

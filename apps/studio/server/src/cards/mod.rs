@@ -93,7 +93,7 @@ impl CardKind {
             "question" => Some(CardKind::Question),
             "source" | "github" => Some(CardKind::Source),
             "change" => Some(CardKind::Change),
-            "notice" => Some(CardKind::Notice),
+            "notice" | "incident" => Some(CardKind::Notice),
             _ => None,
         }
     }
@@ -123,6 +123,8 @@ impl From<mcp_apps::Kind> for CardKind {
             mcp_apps::Kind::Guidance => CardKind::Guidance,
             mcp_apps::Kind::Message => CardKind::Message,
             mcp_apps::Kind::Source => CardKind::Source,
+            mcp_apps::Kind::Question => CardKind::Question,
+            mcp_apps::Kind::Incident => CardKind::Notice,
         }
     }
 }
@@ -587,10 +589,12 @@ mod tests {
             mcp_apps::Kind::Guidance,
             mcp_apps::Kind::Message,
             mcp_apps::Kind::Source,
+            mcp_apps::Kind::Question,
+            mcp_apps::Kind::Incident,
         ];
         for mcp_kind in mcp_kinds {
             let unified = CardKind::from(mcp_kind);
-            assert_eq!(unified.name(), mcp_kind.name());
+            assert_eq!(CardKind::parse(mcp_kind.name()), Some(unified));
             assert_eq!(
                 table.kinds[unified.name()].mcp_card_view,
                 SurfaceMode::Native,
