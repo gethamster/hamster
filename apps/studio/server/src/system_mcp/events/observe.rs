@@ -792,12 +792,14 @@ impl DecisionKey {
         self.standing == "proposed" && (self.decider || self.proposer || self.awaited)
     }
 
-    /// `requested` when a proposal starts waiting for a member who may decide it; then, for
-    /// that member and for the member who proposed it, `accepted`, `rejected` (a rejected
-    /// proposal is historical) or `withdrawn` (removed, unreadable, or no longer proposed).
+    /// `requested` when a proposal starts waiting for a member who may decide it (or transitions
+    /// from unawaited to explicitly awaited by name); then, for that member and for the member
+    /// who proposed it, `accepted`, `rejected` (a rejected proposal is historical) or `withdrawn`
+    /// (removed, unreadable, or no longer proposed).
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
         if now.waiting() {
-            return if previous.is_some_and(Self::waiting) {
+            let newly_awaited = now.awaited && !previous.is_some_and(|p| p.awaited);
+            return if previous.is_some_and(Self::waiting) && !newly_awaited {
                 Vec::new()
             } else {
                 vec!["requested"]
@@ -2956,6 +2958,17 @@ mod tests {
             DecisionKey::changes(Some(&accepted), &granted),
             vec!["requested"]
         );
+        // A proposal that initially had no explicit deciders (`awaited: false`) and is later
+        // revised to name this approver (`awaited: true`) emits `requested` once so Slack DM
+        // gating on `awaited == true` delivers the card; staying `awaited: true` does not repeat.
+        let newly_awaited = DecisionKey::of(
+            &json!({"document":{"standing":"proposed"},"decider":true,"awaited":true}),
+        );
+        assert_eq!(
+            DecisionKey::changes(Some(&granted), &newly_awaited),
+            vec!["requested"]
+        );
+        assert!(DecisionKey::changes(Some(&newly_awaited), &newly_awaited).is_empty());
     }
 
     #[test]

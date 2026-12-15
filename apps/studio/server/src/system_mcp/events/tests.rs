@@ -3512,10 +3512,18 @@ async fn postgres_missing_profiles_default_to_all_for_a_connection_and_balanced_
 
 #[test]
 fn balanced_delivery_sends_a_decision_and_a_message_and_not_progress() {
-    let decision = json!({"name": "decision.requested", "data": {"change": "requested"}});
+    let decision =
+        json!({"name": "decision.requested", "data": {"change": "requested", "awaited": true}});
+    let unawaited_decision =
+        json!({"name": "decision.requested", "data": {"change": "requested", "awaited": false}});
     let message = json!({"name": "message.updated", "data": {"change": "received"}});
     let progress = json!({"name": "thread.updated", "data": {"change": "progress"}});
     assert!(super::updates::allows_event("balanced", &decision, None));
+    assert!(!super::updates::allows_event(
+        "balanced",
+        &unawaited_decision,
+        None
+    ));
     assert!(super::updates::allows_event("balanced", &message, None));
     assert!(!super::updates::allows_event("balanced", &progress, None));
     assert!(super::updates::allows_event("all", &progress, None));

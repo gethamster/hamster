@@ -28,6 +28,7 @@ function encodeChangeSegment(changeId) {
 
 /** Parses canonical Studio path URLs:
  * - `/threads/<uuid>[?doc=<uuid>]`
+ * - `/projects/<uuid>/threads/<uuid>[?doc=<uuid>]`
  * - `/projects/<uuid>/changes/<changeId>[?file=...]`
  * - `/projects/<uuid>/knowledge/<docUuid>[?version=<uuid>&q=...&standing=...&type=...&system=true]`
  * - `/projects/<uuid>/incidents/<incidentUuid>[?...]`
@@ -49,6 +50,15 @@ export function parseCanonicalPath(pathname, search = "") {
 
   if (segments.length === 4 && segments[0] === "projects" && UUID.test(segments[1])) {
     const project = segments[1];
+    if (segments[2] === "threads" && UUID.test(segments[3])) {
+      const rawDoc = query.get("doc");
+      return {
+        kind: /** @type {const} */ ("thread"),
+        project,
+        thread: segments[3],
+        doc: rawDoc && UUID.test(rawDoc) ? rawDoc : null,
+      };
+    }
     if (segments[2] === "changes") {
       let decoded = segments[3];
       try { decoded = decodeURIComponent(segments[3]); } catch { return null; }
@@ -239,10 +249,16 @@ export function canonicalUrlForLegacyHash(loc = typeof window !== "undefined" ? 
   return null;
 }
 
-/** Normalizes a legacy `#fragment` URL to its canonical path URL via `history.replaceState`, without adding a history entry. */
+/** Normalizes a legacy `#fragment` URL (or `/projects/<uuid>/threads/<uuid>`) to its canonical path URL via `history.replaceState`, without adding a history entry. */
 export function normalizeLegacyHashInPlace() {
   if (typeof window === "undefined") return false;
-  const canonical = canonicalUrlForLegacyHash(window.location);
+  let canonical = canonicalUrlForLegacyHash(window.location);
+  if (!canonical && (!window.location.hash || window.location.hash === "#")) {
+    const parsed = parseCanonicalPath(window.location.pathname, window.location.search);
+    if (parsed?.kind === "thread" && "project" in parsed) {
+      canonical = threadUrl({ thread: parsed.thread, doc: parsed.doc }, window.location);
+    }
+  }
   if (!canonical) return false;
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   if (current === canonical) return false;

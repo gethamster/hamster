@@ -15,6 +15,7 @@ const changeUuid = '44444444-4444-4444-8444-444444444444';
 const changeId = `submission:${changeUuid}`;
 const docId = '55555555-5555-4555-8555-555555555555';
 const incidentId = '66666666-6666-4666-8666-666666666666';
+const inaccessibleConversationId = '99999999-9999-4999-8999-999999999999';
 const at = '2026-12-05T06:00:00.000Z';
 
 const session = {
@@ -114,7 +115,16 @@ const apiPlugin = {
       const p = url.pathname;
       if (p === '/auth/session') return json(res, session);
       if (!p.startsWith('/api/')) return next();
-      if (p === '/api/v1/intelligence/presentation') return json(res, {});
+      if (p === '/api/v1/intelligence/presentation') {
+        if (url.searchParams.get('conversationId') === inaccessibleConversationId || url.searchParams.get('conversation') === inaccessibleConversationId) {
+          return json(res, { error: 'You do not have access to this action.' }, 403);
+        }
+        return json(res, {});
+      }
+      if (p === `/api/v1/conversations/${inaccessibleConversationId}`) {
+        return json(res, { error: 'You do not have access to this action.' }, 403);
+      }
+      if (p === '/api/v1/conversations') return json(res, []);
       if (p.endsWith('/outbound-connections')) return json(res, { requests: [] });
       if (p === '/api/v1/projects') return json(res, session.projects);
       if (p === '/api/v1/threads') return json(res, [{ ...threadDetail, lastMessage: null }]);
@@ -175,7 +185,7 @@ try {
   });
 
   // (a1) Clicking a thread updates browser address bar to /threads/<uuid>
-  await page.goto(base, { waitUntil: 'networkidle' });
+  await page.goto(`${base}/#threads`, { waitUntil: 'networkidle' });
   await page.getByText('Canonical path-based URLs for Studio').first().click();
   await page.getByText('Copy-pasting a Studio thread URL into Slack').waitFor();
   assert.equal(new URL(page.url()).pathname, `/threads/${threadId}`);
@@ -186,6 +196,13 @@ try {
   assert.equal(threadReload.status(), 200);
   await page.getByText('Copy-pasting a Studio thread URL into Slack').waitFor();
   assert.equal(new URL(page.url()).pathname, `/threads/${threadId}`);
+
+  // (b1b) Direct navigation to nested /projects/<project>/threads/<uuid> opens the thread view and normalizes to /threads/<uuid>
+  const nestedThreadResp = await page.goto(`${base}/projects/${projectId}/threads/${threadId}`, { waitUntil: 'networkidle' });
+  assert.equal(nestedThreadResp.status(), 200);
+  await page.getByText('Copy-pasting a Studio thread URL into Slack').waitFor();
+  assert.equal(new URL(page.url()).pathname, `/threads/${threadId}`);
+  assert.equal(new URL(page.url()).hash, '');
 
   // (b2) Hard-reloading nested /projects/<project>/changes/submission:<id> loads the change review with intact assets
   const changeResp = await page.goto(`${base}/projects/${projectId}/changes/${changeId}`, { waitUntil: 'networkidle' });
@@ -216,6 +233,18 @@ try {
   await page.getByText('Canonical path URLs survive Slack unfurling').first().waitFor();
   assert.equal(new URL(page.url()).pathname, `/projects/${projectId}/knowledge/${docId}`);
   assert.equal(new URL(page.url()).hash, '');
+
+  // (d) Inaccessible Chief conversation shows a single 403 alert, hides the composer, and recovers via Start new conversation
+  await page.goto(`${base}/#system&conversation=${inaccessibleConversationId}`, { waitUntil: 'networkidle' });
+  await page.getByText("You don't have access to this conversation.").waitFor();
+  const alerts = await page.locator('[role="alert"]').allInnerTexts();
+  assert.deepEqual(alerts.map(text => text.trim()), ["You don't have access to this conversation."]);
+  assert.equal(await page.locator('#system-message').count(), 0);
+  await page.getByRole('button', { name: 'Start new conversation', exact: true }).click();
+  await page.locator('#system-message').waitFor({ state: 'visible' });
+  assert.equal(new URL(page.url()).hash, '#system');
+  assert.equal(await page.locator('#system-message').isEnabled(), true);
+  assert.equal(await page.locator('[role="alert"]').count(), 0);
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
   assert.deepEqual(failedAssets, [], `Failed static asset loads: ${failedAssets.join('; ')}`);
