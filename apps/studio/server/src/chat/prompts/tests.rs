@@ -6312,6 +6312,15 @@ async fn check_edited_proposal(pool: sqlx::PgPool) -> anyhow::Result<()> {
         prompt: id,
         option: format!("build:{rev}"),
     };
+    // A temporary Slack outage during an immediate restore must retry as an
+    // edit of the current card, without settling it or sending another DM.
+    let current = clicked(&pool, app_id, &click_at(&first)).await?.unwrap();
+    // SAFETY: database smokes run one at a time. Restore before any assertions.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", "http://127.0.0.1:1") };
+    restore_prompt_card(&state, &install, &current, "DUBOB", "1.0").await;
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    assert!(refresh_next(&state).await?);
+    assert!(!refresh_next(&state).await?);
     let before_click = calls.lock().await.len();
     click(&state, &install, click_at(&first), "old").await?;
     let log = calls.lock().await;

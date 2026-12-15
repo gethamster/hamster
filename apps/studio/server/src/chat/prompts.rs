@@ -3515,18 +3515,6 @@ pub(crate) async fn answer(
                 RECORDED.into()
             })
         }
-        Err(AppError::ConflictWithRecovery { .. }) if prompt.kind == "proposal" => {
-            refresh_changed(state, grant, prompt, via_reply).await?;
-            Ok(CHANGED.into())
-        }
-        Err(AppError::Conflict(_)) => {
-            settle(&state.pool, prompt.id, "closed", json!({"elsewhere": true})).await?;
-            Ok(already(&prompt.detail))
-        }
-        Err(AppError::NotFound | AppError::Forbidden) => Ok(format!(
-            "You cannot answer this as yourself. {}",
-            in_supabuild("Open it", &link)
-        )),
         Err(AppError::Invalid(reason)) if reason == build::DISCONNECTED => {
             // The receiver disconnected between rendering the card and the click.
             // The click handler restores this still-open version without the dead button.
@@ -3547,6 +3535,18 @@ pub(crate) async fn answer(
             .await?;
             Ok(reason)
         }
+        Err(AppError::ConflictWithRecovery { .. }) if prompt.kind == "proposal" => {
+            refresh_changed(state, grant, prompt, via_reply).await?;
+            Ok(CHANGED.into())
+        }
+        Err(AppError::Conflict(_)) => {
+            settle(&state.pool, prompt.id, "closed", json!({"elsewhere": true})).await?;
+            Ok(already(&prompt.detail))
+        }
+        Err(AppError::NotFound | AppError::Forbidden) => Ok(format!(
+            "You cannot answer this as yourself. {}",
+            in_supabuild("Open it", &link)
+        )),
         Err(AppError::Invalid(reason)) => Ok(format!("I could not record that answer. {reason}")),
         Err(error) => Err(error),
     }
@@ -4511,6 +4511,22 @@ async fn restore_prompt_card(
         .await
     {
         tracing::warn!(prompt = %prompt.id, %error, "chat prompt buttons not restored");
+        // A failed edit must not strand the transient progress message. Let the
+        // normal bounded refresh worker retry only this still-open revision.
+        if prompt.kind == "proposal" {
+            if let Err(error) = sqlx::query(
+                "UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}'::jsonb,attempts=0,updated_at=now()
+                 WHERE id=$1 AND request_id=$2 AND state='open'",
+            )
+            .bind(prompt.id)
+            .bind(&prompt.request)
+            .execute(&state.pool)
+            .await
+            {
+                tracing::warn!(prompt = %prompt.id, %error, "chat prompt refresh not queued");
+            }
+            worker::wake_prompts();
+        }
     }
 }
 
@@ -4684,8 +4700,14 @@ pub(crate) async fn click(
             // The sweep may already have saved the newer buttons while Slack
             // still shows the previous message. Repair that same card now.
             if prompt.detail.get("pending").is_none() {
-                restore_prompt_card(state, install, &prompt, &click.conversation, &click.message_ts)
-                    .await;
+                if revision.is_empty() {
+                    // A pre-versioned Slack client cannot tell us which text it saw.
+                    refresh_changed(state, &grant, &prompt, true).await?;
+                    worker::wake_prompts();
+                } else {
+                    restore_prompt_card(state, install, &prompt, &click.conversation, &click.message_ts)
+                        .await;
+                }
             }
             worker::tell(install, &message, CHANGED).await?;
             return Ok(true);
