@@ -1419,7 +1419,7 @@ async fn review_share(
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_a_decision_only_suppresses_the_same_members_review() -> anyhow::Result<()> {
+async fn postgres_decision_hides_own_review() -> anyhow::Result<()> {
     studio_db::test_util::isolated("chat_prompt_review_after_relink", |pool| async move {
         let state = events::state_for(pool.clone()).await?;
         let sam = events::member(&state, "Sam").await?;

@@ -2167,16 +2167,15 @@ async fn post(state: &AppState, prompt: &Prompt, claimed: Option<chrono::DateTim
         }
     };
     if prompt.kind == "review" {
-        match review_delivery(state, prompt).await {
-            Ok(Some(true)) => {}
-            Ok(Some(false)) => return Ok(()),
-            pending => {
-                if let Some(claimed) = claimed {
-                    sqlx::query("UPDATE chat_prompts SET attempts=GREATEST(attempts-1,0),updated_at=now()+interval '3 minutes' WHERE id=$1 AND state='open' AND message_ts IS NULL AND updated_at=$2")
-                        .bind(prompt.id).bind(claimed).execute(&state.pool).await?;
-                }
+        match (review_delivery(state, prompt).await, claimed) {
+            (Ok(Some(true)), _) => {}
+            (Ok(Some(false)), _) => return Ok(()),
+            (pending, Some(claimed)) => {
+                sqlx::query("UPDATE chat_prompts SET attempts=GREATEST(attempts-1,0),updated_at=now()+interval '3 minutes' WHERE id=$1 AND state='open' AND message_ts IS NULL AND updated_at=$2")
+                    .bind(prompt.id).bind(claimed).execute(&state.pool).await?;
                 return pending.map(|_| ());
             }
+            (pending, None) => return pending.map(|_| ()),
         }
     }
     let (conversation, ts) = install
@@ -2317,13 +2316,14 @@ async fn review_dm_link(pool: &sqlx::PgPool, install: Uuid, user: &str, member: 
 
 async fn review_link(pool: &sqlx::PgPool, id: Uuid, pending: bool) -> AppResult<Option<ReviewLink>> {
     let recipient = REVIEW_RECIPIENT.replace("$3", "l.actor_id");
+    let slack_none = SLACK_NONE.replace("i.org_id", "install.org_id");
     Ok(sqlx::query_as(&format!(
-        "SELECT l.id AS link,l.connection_id AS connection,l.actor_id AS member,i.org_id AS org, \
-         {recipient} AS owns,(l.dm_prompts AND NOT {SLACK_NONE}) AS enabled FROM chat_prompts p \
+        "SELECT l.id AS link,l.connection_id AS connection,l.actor_id AS member,install.org_id AS org, \
+         {recipient} AS owns,(l.dm_prompts AND NOT {slack_none}) AS enabled FROM chat_prompts p \
          JOIN chat_links l ON l.install_id=p.install_id AND l.external_user_id=p.external_user_id AND l.revoked_at IS NULL \
-         JOIN chat_installs i ON i.id=p.install_id \
-         JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id AND c.org_id=i.org_id \
-         WHERE p.id=$1 AND p.kind='review' AND (NOT $2 OR (p.state='open' AND p.message_ts IS NULL)) AND i.revoked_at IS NULL"
+         JOIN chat_installs install ON install.id=p.install_id \
+         JOIN agent_connections connection ON connection.id=l.connection_id AND connection.actor_id=l.actor_id AND connection.org_id=install.org_id \
+         WHERE p.id=$1 AND p.kind='review' AND (NOT $2 OR (p.state='open' AND p.message_ts IS NULL)) AND install.revoked_at IS NULL"
     )).bind(id).bind(pending).fetch_optional(pool).await?)
 }
 
@@ -4021,7 +4021,8 @@ async fn render_summary(
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(()),
         Err(error) => return Err(error),
     };
-    let (review_work, prepared) = prepare_summary(state, &install, &prompt.user, link, &grant, review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection)), false).await?;
+    let eligible = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection));
+    let (review_work, prepared) = prepare_summary(state, &install, &prompt.user, link, &grant, eligible, false).await?;
     let (waiting, mut incomplete, _) = match prepared {
         Ok(Some(waiting)) => waiting,
         Ok(None) => return Ok(()),
@@ -4068,33 +4069,7 @@ async fn render_summary(
                 .provider
                 .update_note(&install, conversation, ts, &text, open_button, show)
                 .await?;
-            if !edited && total > 0 {
-                if !agent_access::connection_matches(state, connection, grant.actor_id, grant.org_id).await? {
-                    return Ok(());
-                }
-                let eligible = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection));
-                let (_, fresh) = prepare_summary(state, &install, &prompt.user, link, &grant, eligible, true).await?;
-                let Some((fresh, fresh_incomplete, _)) = fresh? else { return Ok(()) };
-                if fresh.total == 0 {
-                    if fresh_incomplete && prompt.detail["total"].as_u64() == Some(0) {
-                        sqlx::query(&format!("UPDATE chat_prompts SET detail=detail||'{{\"dirty\":true}}', \
-                            updated_at=now()+make_interval(mins=>{SUMMARY_REFRESH_MINUTES},secs=>-{SUMMARY_SETTLE_SECONDS}) \
-                            WHERE id=$1 AND attempts=$2 AND updated_at=$3 AND NOT detail ? 'dirty'"))
-                            .bind(prompt.id).bind(claim.0).bind(claim.1).execute(&state.pool).await?;
-                    }
-                    return Ok(());
-                }
-                total = fresh.total;
-                messages = fresh.messages;
-                open = summary_open(state.config.origin(), &messages);
-                (text, button) = summary_link(fresh.text, &open, total, actions);
-                hash = hashed(&text);
-                ids = messages.iter().filter_map(|message| message["messageId"].as_str().map(str::to_owned)).collect();
-                incomplete = fresh_incomplete;
-                let button = button.then_some((concat!("Open in ", studio_core::product_name!()), open.as_str()));
-                edited = true;
-                posted = Some(install.provider.post_note(&install, &prompt.user, None, &text, button, show).await?);
-            }
+
         }
         _ => {
             posted = Some(
@@ -4112,6 +4087,33 @@ async fn render_summary(
                 tracing::debug!(prompt = %prompt.id, %error, "old chat summary not removed");
             }
         }
+    }
+    if !kept && !edited && total > 0 {
+        if !agent_access::connection_matches(state, connection, grant.actor_id, grant.org_id).await? {
+            return Ok(());
+        }
+        let eligible = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection));
+        let (_, fresh) = prepare_summary(state, &install, &prompt.user, link, &grant, eligible, true).await?;
+        let Some((fresh, fresh_incomplete, _)) = fresh? else { return Ok(()) };
+        if fresh.total == 0 && fresh_incomplete && prompt.detail["total"].as_u64() == Some(0) {
+            sqlx::query(&format!("UPDATE chat_prompts SET detail=detail||'{{\"dirty\":true}}', \
+                updated_at=now()+make_interval(mins=>{SUMMARY_REFRESH_MINUTES},secs=>-{SUMMARY_SETTLE_SECONDS}) \
+                WHERE id=$1 AND attempts=$2 AND updated_at=$3 AND NOT detail ? 'dirty'"))
+                .bind(prompt.id).bind(claim.0).bind(claim.1).execute(&state.pool).await?;
+        }
+        if fresh.total == 0 {
+            return Ok(());
+        }
+        total = fresh.total;
+        messages = fresh.messages;
+        open = summary_open(state.config.origin(), &messages);
+        (text, button) = summary_link(fresh.text, &open, total, actions);
+        hash = hashed(&text);
+        ids = messages.iter().filter_map(|message| message["messageId"].as_str().map(str::to_owned)).collect();
+        incomplete = fresh_incomplete;
+        let button = button.then_some((concat!("Open in ", studio_core::product_name!()), open.as_str()));
+        edited = true;
+        posted = Some(install.provider.post_note(&install, &prompt.user, None, &text, button, show).await?);
     }
     let (conversation, ts) = posted.or(at).unzip();
     sqlx::query(&format!("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3, \
@@ -5120,10 +5122,8 @@ pub(crate) async fn reply(
     } else {
         None
     };
-    let scoped_grant = if let Some(project) = review_project {
-        if project == grant.project_id {
-            grant.clone()
-        } else {
+    let scoped_grant = match review_project {
+        Some(project) if project != grant.project_id => {
             match worker::linked(state, install, message, project, None, false).await? {
                 Some((_, scoped)) if scoped.id == grant.id && scoped.actor_id == grant.actor_id
                     && scoped.org_id == grant.org_id && scoped.project_id == project => scoped,
@@ -5131,7 +5131,8 @@ pub(crate) async fn reply(
                 None => return Ok(Some(String::new())),
             }
         }
-    } else { match &prompt {
+        Some(_) => grant.clone(),
+        None => match &prompt {
         Some(p) if p.state == "open" && p.user == message.user => {
             if let Some(prompt_project) = target_project(&state.pool, p.target).await?
                 && prompt_project != grant.project_id
@@ -5146,7 +5147,8 @@ pub(crate) async fn reply(
             }
         }
         _ => grant.clone(),
-    }};
+        },
+    };
     if review.is_some() && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND actor_id=$3 AND connection_id=$4 AND revoked_at IS NULL)")
         .bind(install.id).bind(&message.user).bind(grant.actor_id).bind(grant.id).fetch_one(&state.pool).await?
     {

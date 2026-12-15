@@ -365,6 +365,16 @@ async fn postgres_show_them_here_gives_what_waited_a_card_per_sender() -> anyhow
     .await
 }
 
+async fn wait_until_blocked(pool: &sqlx::PgPool, blocker: i32) -> anyhow::Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
+            .bind(blocker).fetch_one(pool).await?
+        { tokio::task::yield_now().await; }
+        Ok::<_, sqlx::Error>(())
+    }).await??;
+    Ok(())
+}
+
 async fn while_review_read_waits<T>(
     pool: &sqlx::PgPool,
     read: impl std::future::Future<Output = AppResult<T>>,
@@ -377,12 +387,7 @@ async fn while_review_read_waits<T>(
     tokio::try_join!(
         async { Ok::<_, anyhow::Error>(read.await?) },
         async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
-                    .bind(blocker).fetch_one(pool).await?
-                { tokio::task::yield_now().await; }
-                Ok::<_, sqlx::Error>(())
-            }).await??;
+            wait_until_blocked(pool, blocker).await?;
             let changed = sqlx::query(change).bind(id).execute(&mut *barrier).await?.rows_affected() == 1;
             barrier.commit().await?;
             Ok(changed)
@@ -392,7 +397,7 @@ async fn while_review_read_waits<T>(
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and loopback knowledge storage"]
-async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyhow::Result<()> {
+async fn postgres_review_recovers_after_relink() -> anyhow::Result<()> {
     use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
     let fail_update = Arc::new(AtomicBool::new(false));
     let refuse_update = RefuseUpdate::default();
@@ -498,11 +503,7 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         let (drifted, moved_project) = tokio::try_join!(
             async { Ok::<_, anyhow::Error>(readable_reviews(&state, install_id, blair.actor_id, &mixed_targets, true).await?) },
             async {
-                tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                    while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
-                        .bind(blocker).fetch_one(&pool).await? { tokio::task::yield_now().await; }
-                    Ok::<_, sqlx::Error>(())
-                }).await??;
+                wait_until_blocked(&pool, blocker).await?;
                 let first: Uuid = sqlx::query_scalar("SELECT project_id FROM test_review_read_projects").fetch_one(&mut *hold).await?;
                 let revision = original_revisions.iter().find(|(project, _)| *project!=first).unwrap().1;
                 sqlx::query("UPDATE knowledge_file_heads SET revision=$2 WHERE project_id=$1").bind(first).bind(revision).execute(&mut *hold).await?;
@@ -737,11 +738,12 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$1,$2,'project',true,$3)")
             .bind(home).bind(sam.org_id).bind(sam.actor_id).execute(&pool).await?;
         sqlx::query("UPDATE agent_connections SET project_id=$2 WHERE id=$1").bind(blair.id).bind(home).execute(&pool).await?;
-        let cross_project = manual_waiting(&state, install_id, "USHARED", blair_link, &blair).await?;
+        let cross_project_pending = || manual_waiting(&state, install_id, "USHARED", blair_link, &blair);
+        let cross_project = cross_project_pending().await?;
         assert_eq!(cross_project.total, 1);
         assert!(cross_project.text.contains("Review draft"));
         let (ended, archived) = while_review_read_waits(
-            &pool, manual_waiting(&state, install_id, "USHARED", blair_link, &blair),
+            &pool, cross_project_pending(),
             "UPDATE projects SET archived_at=now() WHERE id=$1", home,
         ).await?;
         assert!(archived);
@@ -751,7 +753,7 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         assert_eq!(live_link(&pool, install_id, "USHARED").await?, Some((blair_link, blair.id)));
         assert!(readable_reviews(&state, install_id, blair.actor_id, &[document], false).await?.projects.contains_key(&document));
         sqlx::query("UPDATE projects SET archived_at=NULL WHERE id=$1").bind(home).execute(&pool).await?;
-        assert_eq!(manual_waiting(&state, install_id, "USHARED", blair_link, &blair).await?.total, 1);
+        assert_eq!(cross_project_pending().await?.total, 1);
         let blair = Grant { project_id: home, ..blair };
         assert!(agent_access::home_grant(&state, blair.id).await.is_err());
         assert!(post_next(&state).await?);
