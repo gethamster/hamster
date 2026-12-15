@@ -45,6 +45,8 @@ const NOT_FOUND = {
   decision: "This decision isn't in this project, or you can't see it.",
   thread: "This thread isn't in this project, or you can't see it.",
   message: "This message isn't in this project, or you can't see it.",
+  question: "This question isn't in this project, or you can't see it.",
+  incident: "This incident isn't in this project, or you can't see it.",
 };
 
 export function refusal(result, kind) {
@@ -254,10 +256,27 @@ export const CARD_WORDS = {
   recipientStates: { pending: "Waiting", replied: "Replied", acknowledged: "Got it" },
   gotIt: "Got it",
   gettingIt: "Sending…",
+  reply: "Reply",
+  replying: "Sending…",
+  replyPlaceholder: "Write a reply…",
+  sendReply: "Send",
   replyInChat: "Reply in chat.",
   replies: "Replies",
   recipients: "Sent to",
   notRecorded: "Couldn’t record that: ",
+  /** The question card: status, inline reply box, and answer confirmation. */
+  questionWaiting: "Needs answer",
+  questionAnswered: "Answered",
+  answerPlaceholder: "Type your answer…",
+  sendAnswer: "Send answer",
+  sendingAnswer: "Sending…",
+  answerRecorded: "Answer recorded.",
+  /** The incident card: severity/status labels, impact section, and actions. */
+  openIncident: "Open incident",
+  openThread: "Open thread",
+  impact: "Impact",
+  incidentStatusLabels: { open: "Open", investigating: "Investigating", mitigated: "Mitigated", resolved: "Resolved", closed: "Closed" },
+  severityLabels: { critical: "Critical", high: "High", medium: "Medium", low: "Low", info: "Info" },
   /** The source card's connect row; a connected row names the service alone. */
   connect: name => `Connect ${name}`,
   connectAction: "Connect",
@@ -446,12 +465,87 @@ export function ackPath(card) {
   return `messages/${id}?key=mcp-app:ack-${id}`;
 }
 
+/** The `update` path that sends a direct reply to a teammate message. */
+export function messageReplyPath(card, operationId) {
+  const id = encodeURIComponent(card.messageId);
+  return `messages/${id}?key=mcp-app:reply-${encodeURIComponent(operationId)}`;
+}
+
 /** An acknowledgement's result: done, or failed with what to tell the person; a changed or missing message re-reads. */
 export function ackOutcome(result) {
   if (!result.isError) return { done: true, message: "", retry: false, refresh: false };
   const error = object(object(result.structuredContent).error);
   const { code, message } = refusal(result, "message");
   return { done: false, message: `${CARD_WORDS.notRecorded}${message}`, retry: retries(error), refresh: stale(code) };
+}
+
+/** An open thread question or delivery prompt (`show_question`). */
+export function questionCard(data) {
+  const source = object(data);
+  const options = list(source.options).map(item => {
+    if (typeof item === "string") {
+      const label = text(item);
+      return label ? { id: label, label } : null;
+    }
+    const row = object(item);
+    const id = text(row.id) || text(row.label);
+    const label = text(row.label) || id;
+    return id ? { id, label } : null;
+  }).filter(Boolean);
+  const projectObj = object(source.project);
+  return {
+    kind: "question",
+    threadId: text(source.threadId),
+    threadTitle: text(source.threadTitle) || "Thread",
+    threadState: text(source.threadState),
+    projectName: text(projectObj.name) || text(projectObj.slug),
+    questionId: text(source.questionId),
+    question: text(source.question),
+    answer: text(source.answer),
+    options,
+    openCount: typeof source.openCount === "number" ? source.openCount : 0,
+    studioUrl: text(source.studioUrl),
+  };
+}
+
+/** The `update` path that answers a thread question directly from the Question card. */
+export function questionAnswerPath(card, operationId) {
+  return `threads/${encodeURIComponent(card.threadId)}/questions/${encodeURIComponent(card.questionId)}?key=mcp-app:answer-${encodeURIComponent(operationId)}`;
+}
+
+/** A question answer's result: done, or failed with what to tell the person and whether to retry or refresh. */
+export function questionAnswerOutcome(result) {
+  if (!result.isError) return { done: true, message: "", retry: false, refresh: false };
+  const error = object(object(result.structuredContent).error);
+  const { code, message } = refusal(result, "question");
+  return { done: false, message: `${CARD_WORDS.notRecorded}${message}`, retry: retries(error), refresh: stale(code) };
+}
+
+/** A Signals incident (`show_incident`). */
+export function incidentCard(data) {
+  const source = object(data);
+  const severity = text(source.severity).toLowerCase();
+  const status = text(source.status).toLowerCase() || "open";
+  const severityLabel = CARD_WORDS.severityLabels[severity] || (severity ? capitalize(severity) : "");
+  const statusLabel = CARD_WORDS.incidentStatusLabels[status] || capitalize(status);
+  return {
+    kind: "incident",
+    incidentId: text(source.incidentId),
+    title: text(source.title) || "Incident",
+    severity,
+    severityLabel,
+    status,
+    statusLabel,
+    summary: text(source.summary),
+    impact: text(source.impact),
+    service: text(source.service),
+    environment: text(source.environment),
+    openedAt: text(source.openedAt),
+    threadId: text(source.threadId),
+    threadUrl: text(source.threadUrl),
+    workState: text(source.workState),
+    studioUrl: text(source.studioUrl),
+  };
 }
 
 // Stages that only restate the state beside them; the card then shows the state alone.
@@ -857,7 +951,7 @@ export function guidanceCard(data) {
 // Before a result arrives (and on a refusal, which declares no kind) the tool that opened the view decides. A retired card
 // keeps its entry while hosts can hold the tool list that still binds it to this view: find_decisions draws no card now,
 // and its result declares no kind. Drop the entry with the next view version (AGENTS.md).
-const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", show_message: "message", get_guidance: "guidance", show_source: "source" };
+const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", show_message: "message", get_guidance: "guidance", show_source: "source", show_question: "question", show_incident: "incident" };
 
 /** Which card to draw: the kind the result declares, else the tool the host names. Either may be absent. */
 export function cardKind(result, tool) {
@@ -1081,6 +1175,8 @@ export function cardModel(kind, result, input) {
     case "guidance": return guidanceCard(data);
     case "source":
     case "github": return sourceCard(data);
+    case "question": return questionCard(data);
+    case "incident": return incidentCard(data);
     default: return { kind: "error", code: "unknown_card", message: "This card can't show that result.", hint: "" };
   }
 }

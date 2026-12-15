@@ -72,10 +72,11 @@
       "draw": "act"
     },
     "notice": {
-      "mcpCardView": "link_only",
+      "mcpCardView": "native",
       "studioWebChief": "link_only",
       "slack": "native",
-      "draw": "live"
+      "draw": "live",
+      "aliases": ["incident"]
     }
   }
 }
