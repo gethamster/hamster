@@ -1,6 +1,7 @@
 //! The Slack adapter: Slack's conventions for each stage the chat core runs (see `chat`).
 //! Each organization uses its own internal Slack app, made from the manifest below.
 pub mod api;
+pub mod assistant;
 pub mod files;
 pub mod markdown;
 pub mod verify;
@@ -253,11 +254,15 @@ pub(crate) fn invalidate_private_channels(install_id: Uuid) {
 pub(crate) fn invalidate_install_caches(install_id: Uuid) {
     PRIVATE_CHANNELS_CACHE.invalidate(&install_id);
     BOT_LOOKUP_CACHE.invalidate_where(|(id, _)| *id == install_id);
+    assistant::invalidate_install(install_id);
 }
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 15;
+pub(crate) const MANIFEST_VERSION: i64 = 16;
+/// The first manifest that enables Slack's native agent split pane (`features.assistant_view`,
+/// `assistant:write`, `assistant_thread_started`, and `assistant_thread_context_changed`).
+pub(crate) const MANIFEST_VERSION_ASSISTANT: i64 = 16;
 const MANIFEST_VERSION_HOME: i64 = 15;
 /// The first app subscribed to the native Stop button.
 pub(crate) const MANIFEST_VERSION_STREAMS: i64 = 14;
@@ -280,7 +285,7 @@ pub(crate) const MANIFEST_VERSION_FILES: i64 = 8;
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
 
-const BOT_SCOPES: [&str; 18] = [
+const BOT_SCOPES: [&str; 19] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -306,6 +311,8 @@ const BOT_SCOPES: [&str; 18] = [
     // Since version 11: unfurl Hamster links pasted in Slack (`link_shared` + `chat.unfurl`).
     "links:read",
     "links:write",
+    // Since version 14: Slack's native agent split pane status, titles, and suggested prompts.
+    "assistant:write",
 ];
 
 /// Whether this install's app was made from a manifest that includes `files:read`.
@@ -351,6 +358,9 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
     if installed < MANIFEST_VERSION_HOME && latest >= MANIFEST_VERSION_HOME {
         notes.push("See your work in Slack Home and send requests from shortcuts or messages.");
     }
+    if installed < MANIFEST_VERSION_ASSISTANT && latest >= MANIFEST_VERSION_ASSISTANT {
+        notes.push("Chief works in Slack's agent split pane with suggested prompts and live thinking status.");
+    }
     if notes.is_empty() {
         notes.push("Slack scopes and event settings stay in sync with Hamster.");
     }
@@ -378,6 +388,10 @@ fn manifest(app: &AppAddress) -> Value {
             {"type":"message","name":"Send to Hamster","callback_id":views::MESSAGE,"description":"Use this message to ask Chief, start a thread or propose a change"}
         ],
         "app_home": {"home_tab_enabled":true,"messages_tab_enabled": true, "messages_tab_read_only_enabled": false},
+        "assistant_view": {
+            "assistant_description": concat!("Ask Chief about your team's decisions, threads, and code in ", studio_core::product_name!(), "."),
+            "suggested_prompts": assistant::default_manifest_prompts(),
+        },
         "slash_commands": [{
             "command": "/hamster",
             "url": command_url,
@@ -394,6 +408,8 @@ fn manifest(app: &AppAddress) -> Value {
         "reaction_added",
         "agent_session_stopped",
         "app_home_opened",
+        "assistant_thread_started",
+        "assistant_thread_context_changed",
     ];
     if let Some(host) = app.public_host.as_deref().filter(|h| !h.is_empty()) {
         features["unfurl_domains"] = json!([host]);
@@ -887,39 +903,59 @@ pub(crate) struct AskActionButton {
     pub(crate) url: String,
 }
 
-/// Builds Block Kit blocks for a Chief ask reply: the markdown body, optional inline `images`,
-/// an optional primary URL `action` button (e.g. GitHub Source setup), and an optional subtle
-/// `context` footer naming the project in multi-project organizations.
-/// Returns `None` when there are no images, no action button, and no project cue, or when `text`
-/// exceeds Slack's `markdown` block limit (in which case callers post plain text with a safe
-/// fallback link and cue).
+/// Builds Block Kit blocks for a Chief ask reply: native `markdown` and `table` blocks for the
+/// GFM body, optional inline `images`, an optional primary URL `action` button (e.g. GitHub
+/// Source setup), an optional subtle `context` footer naming the project in multi-project
+/// organizations, and optional quiet thumbs-up/down `feedback_buttons` (`context_actions`).
+///
+/// Returns `None` when the combined markdown blocks exceed Slack's 12,000-char limit or the
+/// resulting payload is empty or exceeds Slack's 50-block cap (in which case callers post plain
+/// `mrkdwn` fallback text).
 pub(crate) fn ask_reply_blocks(
     text: &str,
     images: &[super::media::Image],
     action: Option<&AskActionButton>,
     project_cue: Option<&str>,
+    feedback: Option<super::feedback::FeedbackTarget>,
 ) -> Option<Vec<Value>> {
     let cue = project_cue.map(str::trim).filter(|s| !s.is_empty());
     let action = action.filter(|button| {
         !button.label.trim().is_empty() && !button.url.trim().is_empty()
     });
-    if (images.is_empty() && action.is_none() && cue.is_none())
-        || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX
-    {
-        return None;
-    }
-    let mut blocks = vec![json!({"type": "markdown", "text": text})];
+    let mut blocks = markdown::render_native_markdown_and_table_blocks(text, api::MARKDOWN_TEXT_MAX)?;
     blocks.extend(images.iter().map(image_block));
+    let mut action_elements: Vec<Value> = Vec::new();
     if let Some(button) = action {
+        action_elements.push(json!({
+            "type": "button",
+            "action_id": button.action_id,
+            "style": "primary",
+            "text": {"type": "plain_text", "text": cut(button.label.trim(), LABEL_MAX)},
+            "url": button.url.trim(),
+        }));
+    }
+    for (idx, (doc_label, doc_ref)) in super::decision_view::extract_knowledge_links(text)
+        .into_iter()
+        .enumerate()
+    {
+        if action_elements.len() >= 5 {
+            break;
+        }
+        let btn_action_id = if idx == 0 {
+            super::decision_view::OPEN_DOCUMENT_ACTION_ID.to_owned()
+        } else {
+            format!("{}:{idx}", super::decision_view::OPEN_DOCUMENT_ACTION_ID)
+        };
+        action_elements.push(super::decision_view::read_document_button(
+            &doc_ref,
+            &doc_label,
+            &btn_action_id,
+        ));
+    }
+    if !action_elements.is_empty() && blocks.len() + 1 < markdown::MAX_BLOCKS {
         blocks.push(json!({
             "type": "actions",
-            "elements": [{
-                "type": "button",
-                "action_id": button.action_id,
-                "style": "primary",
-                "text": {"type": "plain_text", "text": cut(button.label.trim(), LABEL_MAX)},
-                "url": button.url.trim(),
-            }],
+            "elements": action_elements,
         }));
     }
     if let Some(cue) = cue {
@@ -930,7 +966,26 @@ pub(crate) fn ask_reply_blocks(
         };
         blocks.push(context(label));
     }
+    if let Some(target) = feedback {
+        blocks.push(super::feedback::feedback_buttons_block(target));
+    }
+    if blocks.is_empty() || blocks.len() > markdown::MAX_BLOCKS {
+        return None;
+    }
     Some(blocks)
+}
+
+/// Builds Block Kit blocks for an ambient channel citation note: native `markdown`/`table`
+/// blocks plus optional quiet thumbs-up/down `feedback_buttons` for ambient calibration.
+pub(crate) fn ambient_note_blocks(
+    text: &str,
+    decision_id: Uuid,
+    with_feedback: bool,
+) -> Option<Vec<Value>> {
+    let feedback = with_feedback.then_some(super::feedback::FeedbackTarget::AmbientDecision(
+        decision_id,
+    ));
+    ask_reply_blocks(text, &[], None, None, feedback)
 }
 
 /// Like [`image_blocks`], but the text is a section `mrkdwn` block so `>` lines quote correctly.
@@ -1333,6 +1388,93 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             }),
         ));
     }
+    // `open_decision`, `open_document`, and `open_document:<n>` open any knowledge document
+    // inside Slack from a channel card, DM, Chief answer, unfurl card, split pane, or App Home.
+    if super::decision_view::is_open_document_action_id(action_id) {
+        let team = click
+            .team_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                click
+                    .raw
+                    .get("user")
+                    .and_then(|u| u.get("team_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })?;
+        let trigger_id = click
+            .raw
+            .get("trigger_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let raw_value = action
+            .value
+            .as_deref()
+            .or_else(|| raw_action.get("url").and_then(Value::as_str))?;
+        let target = super::decision_view::parse_open_decision_value(raw_value)?;
+        let id = format!("open_decision:{clicked_at}:{}", click.user_id);
+        if id.len() > 128 {
+            return None;
+        }
+        return Some((
+            id,
+            super::decision_view::OpenDecisionClick::to_envelope(
+                &click.user_id,
+                trigger_id,
+                &target,
+                team,
+            ),
+        ));
+    }
+    // In-modal decision actions (`Accept`, `Accept & build`, `Reject`) arrive without `channel`
+    // or `message`, carrying `view.id` instead.
+    if let Some(modal_action) = super::decision_view::DecisionModalAction::from_action_id(action_id)
+    {
+        let team = click
+            .team_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                click
+                    .raw
+                    .get("user")
+                    .and_then(|u| u.get("team_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })?;
+        let view_id = click
+            .raw
+            .get("view")
+            .and_then(|v| v.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let (project_id, doc_id, revision, thread_id) =
+            super::decision_view::parse_modal_action_value(action.value.as_deref()?)?;
+        let id = format!("decision_view:{doc_id}:{clicked_at}:{}", click.user_id);
+        if id.len() > 128 {
+            return None;
+        }
+        return Some((
+            id,
+            super::decision_view::DecisionViewActionClick::to_envelope(
+                &click.user_id,
+                view_id,
+                modal_action,
+                project_id,
+                doc_id,
+                revision,
+                thread_id,
+                team,
+            ),
+        ));
+    }
     let conversation = click.channel_id.as_deref()?;
     let message_ts = click.message_ts.as_deref()?;
     let id = format!("action:{message_ts}:{clicked_at}:{}", click.user_id);
@@ -1389,6 +1531,30 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 "action": decision_action,
                 "team": click.team_id,
             }),
+        ));
+    }
+    if action_id == super::feedback::CHIEF_FEEDBACK_ACTION_ID
+        || action_id == super::feedback::AMBIENT_FEEDBACK_ACTION_ID
+    {
+        let value = action.value.as_deref()?;
+        let (target, vote) = super::feedback::parse_action(action_id, value)?;
+        let message_blocks = if private_conversation(conversation) {
+            click.message_blocks
+        } else {
+            Vec::new()
+        };
+        return Some((
+            id,
+            super::feedback::FeedbackClick::to_envelope(
+                &click.user_id,
+                conversation,
+                message_ts,
+                click.thread_ts.as_deref(),
+                target,
+                vote,
+                click.team_id.as_deref(),
+                message_blocks,
+            ),
         ));
     }
     if action_id == PROMPT_SET_SUBMIT_ACTION_ID {
@@ -1537,7 +1703,7 @@ const VALUE_MAX: usize = 150;
 /// Maximum characters for a single option description line in a question card's mrkdwn section.
 const DESCRIPTION_MAX: usize = 250;
 
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }
@@ -1795,11 +1961,8 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
     if let Some(why) = why {
         let why_text = why.split_whitespace().collect::<Vec<_>>().join(" ");
         let converted = markdown::gfm_to_slack_mrkdwn_untrusted(&why_text);
-        lines.push(if decision {
-            markdown::truncate_mrkdwn(&converted, 200)
-        } else {
-            format!("Why: {}", markdown::truncate_mrkdwn(&converted, 450))
-        });
+        let why_cap = if decision { 200 } else { 450 };
+        lines.push(markdown::truncate_mrkdwn(&converted, why_cap));
     }
     if !lines.is_empty() {
         blocks
@@ -1833,8 +1996,14 @@ pub(crate) fn prompt_card_blocks(
             "text": {"type": "mrkdwn", "text": api::bounded_section(&descriptions)},
         }));
     }
-    if card["kind"] == "decision"
-        && let Some(revision) = options.first().and_then(|o| o["revision"].as_str())
+    let has_review_modal = card["kind"] == "decision"
+        && options
+            .first()
+            .and_then(|o| o["revision"].as_str())
+            .is_some();
+    if let Some(revision) = has_review_modal
+        .then(|| options.first().and_then(|o| o["revision"].as_str()))
+        .flatten()
     {
         elements.push(views::button(
             "Review & decide",
@@ -1842,23 +2011,49 @@ pub(crate) fn prompt_card_blocks(
             &format!("{prompt}:{revision}"),
         ));
     }
+    let mut secondary_open: Option<String> = None;
     if !link.is_empty() {
-        let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
-        let action = if card["kind"] == "decision" {
-            OPEN_DECISION_ACTION_ID
+        let parsed_doc = super::decision_view::parse_open_decision_value(link);
+        if has_review_modal {
+            // DM decision cards use the single merged "Review & decide" form button; keep
+            // "Open in Hamster" only as a small secondary footer link.
+            secondary_open = Some(format!("<{link}|Open in {PRODUCT_NAME}>"));
+        } else if card["kind"] == "decision" || parsed_doc.is_some() {
+            let value = match parsed_doc {
+                Some(ref doc_ref) => super::decision_view::encode_target_value(doc_ref),
+                None => prompt.to_string(),
+            };
+            let (btn_action, btn_label) = if card["kind"] == "decision" {
+                (OPEN_DECISION_ACTION_ID, "Read proposal")
+            } else {
+                (
+                    super::decision_view::OPEN_DOCUMENT_ACTION_ID,
+                    "Read document",
+                )
+            };
+            elements.push(json!({
+                "type": "button",
+                "action_id": btn_action,
+                "text": {"type": "plain_text", "text": btn_label},
+                "value": value,
+            }));
+            secondary_open = Some(format!("<{link}|Open in {PRODUCT_NAME}>"));
         } else {
-            "open_link"
-        };
-        elements.push(json!({
-            "type": "button", "action_id": action,
-            "text": {"type": "plain_text", "text": label}, "url": link,
-        }));
+            let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
+            elements.push(json!({
+                "type": "button", "action_id": "open_link",
+                "text": {"type": "plain_text", "text": label}, "url": link,
+            }));
+        }
     }
     if !elements.is_empty() {
         blocks.push(json!({"type": "actions", "elements": elements}));
     }
-    if let Some(hint) = words("hint") {
-        blocks.push(context(escaped(hint)));
+    match (words("hint"), secondary_open) {
+        (Some(hint), Some(open)) => blocks.push(context(format!("{} · {open}", escaped(hint)))),
+        (Some(hint), None) => blocks.push(context(escaped(hint))),
+        (None, Some(open)) => blocks.push(context(open)),
+        (None, None) => {}
     }
     blocks
 }
@@ -1890,18 +2085,28 @@ pub(crate) fn alignment_card_blocks(
             "value": format!("{card_id}:reject"),
         }));
     }
+    let mut secondary_open: Option<String> = None;
     if !link.is_empty() {
-        let label = if revises {
-            concat!("Review diff in ", studio_core::product_name!())
+        if !revises && let Some(doc_ref) = super::decision_view::parse_open_decision_value(link) {
+            elements.push(super::decision_view::read_document_button(
+                &doc_ref,
+                "Read proposal",
+                OPEN_DECISION_ACTION_ID,
+            ));
+            secondary_open = Some(format!("<{link}|Open in {PRODUCT_NAME}>"));
         } else {
-            concat!("Open in ", studio_core::product_name!())
-        };
-        elements.push(json!({
-            "type": "button",
-            "action_id": "open_link",
-            "text": {"type": "plain_text", "text": label},
-            "url": link,
-        }));
+            let label = if revises {
+                concat!("Review diff in ", studio_core::product_name!())
+            } else {
+                concat!("Open in ", studio_core::product_name!())
+            };
+            elements.push(json!({
+                "type": "button",
+                "action_id": "open_link",
+                "text": {"type": "plain_text", "text": label},
+                "url": link,
+            }));
+        }
     }
     if let Some(url) = thread_url.filter(|u| !u.is_empty()) {
         elements.push(json!({
@@ -1918,7 +2123,10 @@ pub(crate) fn alignment_card_blocks(
         .as_str()
         .filter(|t| !t.trim().is_empty())
         .unwrap_or("Reply in thread to discuss · mention @Hamster to ask");
-    blocks.push(context(escaped(hint)));
+    match secondary_open {
+        Some(open) => blocks.push(context(format!("{} · {open}", escaped(hint)))),
+        None => blocks.push(context(escaped(hint))),
+    }
     blocks
 }
 
@@ -2200,7 +2408,7 @@ pub(crate) fn prompt_set_outcome_blocks(
 }
 
 /// `<`, `>` and `&` as Slack's mrkdwn needs them, so typed words cannot mention or link.
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -2219,11 +2427,7 @@ fn card_fallback_text(question: &str, card: &Value) -> String {
     }
     if let Some(why) = words("why") {
         let why_text = why.replace('\n', " ");
-        lines.push(if card["kind"] == "decision" {
-            cut(&why_text, 450)
-        } else {
-            format!("Why: {}", cut(&why_text, 450))
-        });
+        lines.push(cut(&why_text, 450));
     }
     if lines.is_empty() {
         question.to_owned()
@@ -3460,9 +3664,18 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        // Home reuses the streaming subscription and adds two shortcuts.
-        assert_eq!(MANIFEST_VERSION, 15);
+        // Version 16 enables Slack's native agent split pane (`assistant_view` + `assistant:write`
+        // + `assistant_thread_started` / `assistant_thread_context_changed`) atop v15 Home + shortcuts.
+        assert_eq!(MANIFEST_VERSION, 16);
         assert_eq!(m["features"]["app_home"]["home_tab_enabled"], true);
+        assert!(m["features"]["assistant_view"]["assistant_description"].is_string());
+        assert_eq!(
+            m["features"]["assistant_view"]["suggested_prompts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
         let events = m["settings"]["event_subscriptions"]["bot_events"]
             .as_array()
             .unwrap();
@@ -3488,7 +3701,25 @@ mod tests {
                 .contains(&json!("slack#/entities/task"))
         );
         assert!(local_m["features"].get("rich_previews").is_none());
-        assert_eq!(BOT_SCOPES.len(), 18);
+        assert_eq!(BOT_SCOPES.len(), 19);
+        assert!(
+            m["oauth_config"]["scopes"]["bot"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("assistant:write"))
+        );
+        assert!(
+            m["settings"]["event_subscriptions"]["bot_events"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("assistant_thread_started"))
+        );
+        assert!(
+            m["settings"]["event_subscriptions"]["bot_events"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("assistant_thread_context_changed"))
+        );
         assert!(
             m["oauth_config"]["scopes"]["bot"]
                 .as_array()
@@ -3551,10 +3782,14 @@ mod tests {
         assert!(v7_to_v12.iter().any(|n| n.contains("Hamster links")));
         assert!(v7_to_v12.iter().any(|n| n.contains("side panel")));
         let from_v11 = super::update_notes(11, MANIFEST_VERSION);
-        assert_eq!(from_v11.len(), 3);
+        assert_eq!(from_v11.len(), 4);
+        assert!(from_v11[0].contains("side panel"));
         assert!(from_v11[1].contains("Stop"));
         assert!(from_v11[2].contains("Slack Home"));
-        assert!(from_v11[0].contains("side panel"));
+        assert!(from_v11[3].contains("split pane"));
+        let v15_to_v16 = super::update_notes(15, MANIFEST_VERSION);
+        assert_eq!(v15_to_v16.len(), 1);
+        assert!(v15_to_v16[0].contains("split pane"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
@@ -3872,11 +4107,12 @@ mod tests {
     }
 
     #[test]
-    fn ask_reply_blocks_renders_primary_url_button_only_when_action_present() {
-        assert!(
-            ask_reply_blocks("No card here.", &[], None, None).is_none(),
-            "plain reply without images, action, or project cue stays text-only"
-        );
+    fn ask_reply_blocks_renders_native_markdown_tables_action_and_feedback() {
+        let plain_blocks = ask_reply_blocks("No card here.", &[], None, None, None)
+            .expect("plain prose renders as native markdown block");
+        assert_eq!(plain_blocks.len(), 1);
+        assert_eq!(plain_blocks[0]["type"], "markdown");
+        assert_eq!(plain_blocks[0]["text"], "No card here.");
 
         let url = "https://foundry.tryhamster.dev/#settings/projects/11111111-1111-1111-1111-111111111111/source";
         let action = AskActionButton {
@@ -3884,15 +4120,17 @@ mod tests {
             label: format!("Connect GitHub in {PRODUCT_NAME}"),
             url: url.to_owned(),
         };
+        let invocation = uuid::Uuid::new_v4();
         let blocks = ask_reply_blocks(
             "Connect GitHub to choose repositories for this project.",
             &[],
             Some(&action),
             Some("System"),
+            Some(super::super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
         )
-        .expect("reply with action builds Block Kit payload");
+        .expect("reply with action and feedback builds Block Kit payload");
 
-        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks.len(), 4);
         assert_eq!(blocks[0]["type"], "markdown");
         assert_eq!(
             blocks[0]["text"],
@@ -3911,6 +4149,12 @@ mod tests {
         );
         assert_eq!(blocks[2]["type"], "context");
         assert_eq!(blocks[2]["elements"][0]["text"], "Project: System");
+        assert_eq!(blocks[3]["type"], "context_actions");
+        assert_eq!(blocks[3]["elements"][0]["type"], "feedback_buttons");
+        assert_eq!(
+            blocks[3]["elements"][0]["action_id"],
+            super::super::feedback::CHIEF_FEEDBACK_ACTION_ID
+        );
 
         // Blank action fields do not emit an invalid empty button block.
         let blank = AskActionButton {
@@ -3918,11 +4162,71 @@ mod tests {
             label: "   ".into(),
             url: url.to_owned(),
         };
-        assert!(ask_reply_blocks("Plain.", &[], Some(&blank), None).is_none());
+        let blank_blocks = ask_reply_blocks("Plain.", &[], Some(&blank), None, None)
+            .expect("markdown block still renders without invalid empty button");
+        assert_eq!(blank_blocks.len(), 1);
+        assert_eq!(blank_blocks[0]["type"], "markdown");
+
+        // GFM pipe tables split into native markdown + table + markdown blocks; a second table
+        // falls back cleanly to Markdown bullets inside prose (Slack allows max 1 table block).
+        let with_tables = "## Summary\n\n| Check | Result |\n| :--- | ---: |\n| Build | **Pass** |\n| Smoke | `OK` |\n\nSecond table:\n\n| A | B |\n|---|---|\n| x | y |";
+        let table_blocks = ask_reply_blocks(
+            with_tables,
+            &[],
+            None,
+            None,
+            Some(super::super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
+        )
+        .expect("reply with GFM tables builds native table block");
+        assert_eq!(table_blocks[0]["type"], "markdown");
+        assert_eq!(table_blocks[0]["text"], "## Summary");
+        assert_eq!(table_blocks[1]["type"], "table");
+        assert_eq!(table_blocks[1]["rows"].as_array().unwrap().len(), 3);
+        assert_eq!(table_blocks[2]["type"], "markdown");
+        assert!(
+            table_blocks[2]["text"]
+                .as_str()
+                .unwrap()
+                .contains("- **x** — B: y")
+        );
+        assert_eq!(table_blocks[3]["type"], "context_actions");
 
         // Oversized markdown falls back to None so the caller sends plain fallback text.
         let huge = "x".repeat(api::MARKDOWN_TEXT_MAX + 1);
-        assert!(ask_reply_blocks(&huge, &[], Some(&action), None).is_none());
+        assert!(ask_reply_blocks(&huge, &[], Some(&action), None, None).is_none());
+    }
+
+    #[test]
+    fn action_parses_feedback_buttons_clicks() {
+        let invocation = uuid::Uuid::new_v4();
+        let payload = json!({
+            "type": "block_actions",
+            "user": {"id": "U1"},
+            "team": {"id": "T1"},
+            "channel": {"id": "D1"},
+            "message": {"ts": "1700.2", "thread_ts": "1700.1"},
+            "actions": [{
+                "type": "feedback_buttons",
+                "action_id": super::super::feedback::CHIEF_FEEDBACK_ACTION_ID,
+                "value": format!("down:{invocation}"),
+                "action_ts": "1700.3"
+            }]
+        });
+        let encoded = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &payload.to_string())
+            .finish();
+        let (id, env) = action(encoded.as_bytes()).expect("feedback click parses");
+        assert_eq!(id, "action:1700.2:1700.3:U1");
+        let parsed = super::super::feedback::FeedbackClick::of(&env).expect("envelope parses");
+        assert_eq!(parsed.user, "U1");
+        assert_eq!(parsed.conversation, "D1");
+        assert_eq!(parsed.message_ts, "1700.2");
+        assert_eq!(parsed.thread_ts.as_deref(), Some("1700.1"));
+        assert_eq!(
+            parsed.target,
+            super::super::feedback::FeedbackTarget::ChiefAnswer(invocation)
+        );
+        assert_eq!(parsed.vote, super::super::feedback::FeedbackVote::Down);
     }
 
     #[test]
@@ -4517,5 +4821,259 @@ mod tests {
                 && !wake_rendered.contains(&format!("Open in {PRODUCT_NAME}")),
             "{wake_rendered}"
         );
+    }
+
+    #[test]
+    fn action_parses_open_decision_and_modal_decision_buttons() {
+        let project_id = Uuid::new_v4();
+        let doc_id = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let thread_id = Uuid::new_v4();
+
+        let open_payload = json!({
+            "type": "block_actions",
+            "team": {"id": "T123"},
+            "user": {"id": "U999"},
+            "trigger_id": "12345.trig",
+            "actions": [{
+                "type": "button",
+                "action_id": OPEN_DECISION_ACTION_ID,
+                "value": format!("{project_id}:{doc_id}"),
+                "action_ts": "1700000001.000100",
+            }],
+        });
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &open_payload.to_string())
+            .finish();
+        let (id, env) = action(form.as_bytes()).expect("open_decision parsed");
+        assert!(id.starts_with("open_decision:"));
+        let parsed = super::super::decision_view::OpenDecisionClick::of(&env).expect("click");
+        assert_eq!(parsed.user, "U999");
+        assert_eq!(parsed.trigger_id, "12345.trig");
+        assert_eq!(
+            parsed.target,
+            super::super::decision_view::DecisionRef::ProjectDoc { project_id, doc_id }
+        );
+
+        let open_url_payload = json!({
+            "type": "block_actions",
+            "team": {"id": "T123"},
+            "user": {"id": "U999"},
+            "trigger_id": "12345.trig.url",
+            "actions": [{
+                "type": "button",
+                "action_id": OPEN_DECISION_ACTION_ID,
+                "url": format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{doc_id}"),
+                "action_ts": "1700000001.000150",
+            }],
+        });
+        let form_url = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &open_url_payload.to_string())
+            .finish();
+        let (_, env_url) = action(form_url.as_bytes()).expect("url-based open_decision parsed");
+        let parsed_url =
+            super::super::decision_view::OpenDecisionClick::of(&env_url).expect("url click");
+        assert_eq!(
+            parsed_url.target,
+            super::super::decision_view::DecisionRef::ProjectDoc { project_id, doc_id }
+        );
+
+        let open_doc_payload = json!({
+            "type": "block_actions",
+            "team": {"id": "T123"},
+            "user": {"id": "U999"},
+            "trigger_id": "12345.trig.doc",
+            "actions": [{
+                "type": "button",
+                "action_id": "open_document:1",
+                "value": format!("{project_id}:{doc_id}"),
+                "action_ts": "1700000001.000180",
+            }],
+        });
+        let form_doc = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &open_doc_payload.to_string())
+            .finish();
+        let (_, env_doc) = action(form_doc.as_bytes()).expect("open_document parsed");
+        let parsed_doc =
+            super::super::decision_view::OpenDecisionClick::of(&env_doc).expect("doc click");
+        assert_eq!(
+            parsed_doc.target,
+            super::super::decision_view::DecisionRef::ProjectDoc { project_id, doc_id }
+        );
+
+        let modal_payload = json!({
+            "type": "block_actions",
+            "team": {"id": "T123"},
+            "user": {"id": "U999"},
+            "view": {"id": "V_MODAL_1"},
+            "actions": [{
+                "type": "button",
+                "action_id": super::super::decision_view::DECISION_VIEW_ACCEPT_BUILD_ACTION_ID,
+                "value": format!("{project_id}:{doc_id}:{revision}:{thread_id}"),
+                "action_ts": "1700000002.000200",
+            }],
+        });
+        let form2 = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &modal_payload.to_string())
+            .finish();
+        let (id2, env2) = action(form2.as_bytes()).expect("modal action parsed");
+        assert!(id2.starts_with("decision_view:"));
+        let modal_click =
+            super::super::decision_view::DecisionViewActionClick::of(&env2).expect("modal click");
+        assert_eq!(modal_click.view_id, "V_MODAL_1");
+        assert_eq!(
+            modal_click.action,
+            super::super::decision_view::DecisionModalAction::AcceptAndBuild
+        );
+        assert_eq!(modal_click.thread_id, Some(thread_id));
+    }
+
+    #[test]
+    fn all_hamster_slack_payloads_have_no_quote_indents() {
+        let invocation = Uuid::new_v4();
+        let decision_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        let thread_id = Uuid::new_v4();
+
+        // 1. Chief native markdown/table reply containing a quoted requirement and two knowledge doc links.
+        let doc_url_1 = format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{decision_id}");
+        let doc_url_2 = format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{thread_id}");
+        let chief_blocks = ask_reply_blocks(
+            &format!("Demo teammate wrote:\n> Please add a delay.\n\nSee [Latency guide]({doc_url_1}) and [Rollout notes]({doc_url_2}).\n\n| Step | Status |\n| --- | --- |\n| Build | Ready |"),
+            &[],
+            None,
+            Some("oss-system"),
+            Some(super::super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
+        )
+        .expect("chief blocks");
+        let actions_block = chief_blocks
+            .iter()
+            .find(|b| b["type"] == "actions")
+            .expect("Chief answer citing knowledge documents must attach in-Slack Read buttons");
+        let els = actions_block["elements"].as_array().unwrap();
+        assert_eq!(els.len(), 2);
+        assert_eq!(els[0]["action_id"], "open_document");
+        assert_eq!(els[0]["text"]["text"], "Read: Latency guide");
+        assert_eq!(els[1]["action_id"], "open_document:1");
+        assert_eq!(els[1]["text"]["text"], "Read: Rollout notes");
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"channel": "C1", "blocks": chief_blocks})),
+            None
+        );
+
+        // 2. Ambient channel citation note with feedback buttons.
+        let ambient_blocks = ambient_note_blocks(
+            "Earlier decision:\n> Keep Slack payloads free of quote indents.",
+            decision_id,
+            true,
+        )
+        .expect("ambient blocks");
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"channel": "C1", "blocks": ambient_blocks})),
+            None
+        );
+
+        // 3. Mirrored thread comment with table & quoted input.
+        let comment = markdown::format_comment_for_slack(
+            Some("Demo teammate commented on the thread"),
+            "> Please add a delay.\n\n| Metric | Value |\n| --- | --- |\n| Delay | 500ms |",
+            &[],
+            "",
+        );
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"channel": "C1", "text": comment.fallback_mrkdwn})),
+            None
+        );
+        if let Some(blocks) = comment.blocks {
+            assert_eq!(
+                markdown::find_quote_indent(&json!({"channel": "C1", "blocks": blocks})),
+                None
+            );
+        }
+
+        // 4. Origin media comment.
+        let media = super::super::origin_mirror::media_text(
+            &json!({"by": {"name": "Demo teammate"}, "body": "> Please add a delay."}),
+            1,
+            "",
+        );
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"channel": "C1", "text": media})),
+            None
+        );
+
+        // 5. Delivery question notice card & lightweight thread prompt.
+        let question_data = json!({"change": "question", "questions": [{"id": "q1", "question": "> Keep the old export?"}]});
+        let notice_card = super::super::notice::card(
+            super::super::Provider::Slack,
+            "question",
+            &question_data,
+            &super::super::notice::CardState::default(),
+            None,
+            false,
+        );
+        let notice_blocks = card_blocks(&notice_card, MANIFEST_VERSION);
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"channel": "C1", "blocks": notice_blocks})),
+            None
+        );
+        let prompt_card = super::super::notice::question_prompt(
+            super::super::Provider::Slack,
+            &question_data,
+        );
+        let prompt_blocks = card_blocks(&prompt_card, MANIFEST_VERSION);
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"channel": "C1", "blocks": prompt_blocks})),
+            None
+        );
+
+        // 6. Thread list transcript line & question reply.
+        let tr_line = super::super::thread_list::transcript_line(&json!({
+            "line": "Demo teammate wrote",
+            "body": "> Please add a delay."
+        }))
+        .expect("transcript line");
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"channel": "C1", "text": tr_line})),
+            None
+        );
+        let q_reply = super::super::thread_list::format_question_reply(
+            "Add delay?\n\n> Context line",
+            &["Yes".into(), "No".into()],
+            Some("Max"),
+            "https://foundry.tryhamster.dev/threads/1",
+            thread_id,
+        )
+        .expect("question reply");
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"channel": "C1", "text": q_reply})),
+            None
+        );
+
+        // 7. In-Slack Decision Read Modal.
+        let modal = super::super::decision_view::render_decision_modal(
+            &super::super::decision_view::DecisionModalData {
+                project_id,
+                doc_id: decision_id,
+                revision: Uuid::new_v4(),
+                project_name: "oss-system".into(),
+                title: "No quote indents".into(),
+                kind_label: "Decision".into(),
+                state_label: "Proposed".into(),
+                is_proposed: true,
+                is_revision: false,
+                applies_to: Vec::new(),
+                summary: Some("> Summary quote".into()),
+                body: "> Body quote".into(),
+                versions: vec!["v1 · 2026-12-15".into()],
+                reviewers: vec!["Max".into()],
+                receipts: vec!["Accepted by Max — > ok".into()],
+                can_approve: true,
+                build_thread: None,
+                canonical_url: "https://foundry.tryhamster.dev/projects/p/knowledge/d".into(),
+                status_note: Some("> Settled".into()),
+            },
+        );
+        assert_eq!(markdown::find_quote_indent(&json!({"view": modal})), None);
     }
 }
