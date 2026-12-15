@@ -249,7 +249,7 @@ fn holds(operation: &str, arguments: &Value) -> bool {
 }
 
 /// The application state an operation runs under: authorization scoped to the grant's project.
-fn scoped_state(state: &AppState, grant: &Grant) -> AppState {
+pub(crate) fn scoped_state(state: &AppState, grant: &Grant) -> AppState {
     AppState {
         authz: std::sync::Arc::new(state.authz.within_project(
             grant.org_id,
