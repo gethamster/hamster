@@ -2804,6 +2804,27 @@ CREATE TABLE public.media_links (
 );
 
 --
+-- Name: media_share_links; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.media_share_links (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    media_id uuid NOT NULL,
+    created_by uuid NOT NULL,
+    grant_id uuid,
+    key_version bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    revoked_at timestamp with time zone,
+    revoked_by uuid,
+    CONSTRAINT media_share_links_check CHECK (((expires_at >= (created_at + '1 day'::interval)) AND (expires_at <= (created_at + '30 days'::interval)))),
+    CONSTRAINT media_share_links_check1 CHECK (((revoked_at IS NULL) = (revoked_by IS NULL))),
+    CONSTRAINT media_share_links_key_version_check CHECK ((key_version >= 1))
+);
+
+--
 -- Name: member_coding_subscriptions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3167,7 +3188,8 @@ CREATE TABLE public.organizations (
     name text NOT NULL,
     slug text NOT NULL,
     auth_revision bigint DEFAULT 1 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    external_prototype_sharing_enabled boolean DEFAULT false NOT NULL
 );
 
 --
@@ -6394,6 +6416,13 @@ ALTER TABLE ONLY public.media
     ADD CONSTRAINT media_pkey PRIMARY KEY (id);
 
 --
+-- Name: media_share_links media_share_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_share_links
+    ADD CONSTRAINT media_share_links_pkey PRIMARY KEY (id);
+
+--
 -- Name: member_coding_subscriptions member_coding_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8191,6 +8220,24 @@ CREATE INDEX media_links_expiry ON public.media_links USING btree (expires_at);
 --
 
 CREATE INDEX media_poster ON public.media USING btree (poster_id) WHERE (poster_id IS NOT NULL);
+
+--
+-- Name: media_share_links_expiry_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_share_links_expiry_idx ON public.media_share_links USING btree (expires_at);
+
+--
+-- Name: media_share_links_media_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_share_links_media_idx ON public.media_share_links USING btree (media_id, created_at DESC);
+
+--
+-- Name: media_share_links_org_active_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_share_links_org_active_idx ON public.media_share_links USING btree (org_id, expires_at) WHERE (revoked_at IS NULL);
 
 --
 -- Name: media_unswept; Type: INDEX; Schema: public; Owner: -
@@ -10577,6 +10624,48 @@ ALTER TABLE ONLY public.media
 
 ALTER TABLE ONLY public.media
     ADD CONSTRAINT media_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: media_share_links media_share_links_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_share_links
+    ADD CONSTRAINT media_share_links_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: media_share_links media_share_links_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_share_links
+    ADD CONSTRAINT media_share_links_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: media_share_links media_share_links_media_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_share_links
+    ADD CONSTRAINT media_share_links_media_id_fkey FOREIGN KEY (media_id) REFERENCES public.media(id) ON DELETE CASCADE;
+
+--
+-- Name: media_share_links media_share_links_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_share_links
+    ADD CONSTRAINT media_share_links_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: media_share_links media_share_links_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_share_links
+    ADD CONSTRAINT media_share_links_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: media_share_links media_share_links_revoked_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_share_links
+    ADD CONSTRAINT media_share_links_revoked_by_fkey FOREIGN KEY (revoked_by) REFERENCES public.users(id) ON DELETE SET NULL;
 
 --
 -- Name: media media_uploader_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

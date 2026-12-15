@@ -45,6 +45,7 @@ export function mediaTile(item) {
       ...(item.kind === 'image' && item.width > 0 && item.height > 0
         ? { width: item.width, height: item.height } : {}),
       ...(item.kind !== 'image' && item.posterId ? { poster: mediaUrl(item.id, true) } : {}),
+      ...(item.kind === 'html' && item.source === 'chief' ? { shareable: true } : {}),
     },
   };
 }

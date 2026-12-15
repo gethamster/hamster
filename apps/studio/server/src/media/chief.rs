@@ -377,3 +377,73 @@ pub(crate) async fn execute_native(
         .collect();
     Ok(prototype_response(state, &ready, live_targets))
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SharePrototypeInput {
+    media_id: Uuid,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    ttl_days: Option<i64>,
+    #[serde(default)]
+    link_id: Option<Uuid>,
+}
+
+/// Native `media.share` capability for Chief (`share_prototype` tool).
+///
+/// Explicitly opt-in only (decision ba50ac49): mints, lists, or revokes a 1–30 day
+/// unauthenticated external share link for a Chief HTML prototype when requested by the
+/// prototype's creator (or revoked by an org admin).
+pub(crate) async fn execute_share_native(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: Value,
+) -> AppResult<Value> {
+    let input: SharePrototypeInput = serde_json::from_value(args).map_err(|_| {
+        AppError::Invalid(
+            "Provide mediaId and optional action (create, list, revoke), ttlDays (1-30, default 7), and linkId (for revoke).".into(),
+        )
+    })?;
+    let action = input.action.as_deref().unwrap_or("create");
+    match action {
+        "create" => {
+            let link = super::share_link::mint(
+                state,
+                context.actor_id,
+                input.media_id,
+                input.ttl_days,
+                context.external_grant_id,
+            )
+            .await?;
+            Ok(serde_json::to_value(link).map_err(anyhow::Error::from)?)
+        }
+        "revoke" => {
+            let link_id = input.link_id.ok_or_else(|| {
+                AppError::Invalid("Provide linkId to revoke an external share link.".into())
+            })?;
+            let link = super::share_link::revoke(
+                state,
+                context.actor_id,
+                input.media_id,
+                link_id,
+            )
+            .await?;
+            Ok(serde_json::to_value(link).map_err(anyhow::Error::from)?)
+        }
+        "list" => {
+            let (org_enabled, can_create, can_revoke, links) =
+                super::share_link::list_for_media(state, context.actor_id, input.media_id).await?;
+            Ok(json!({
+                "mediaId": input.media_id,
+                "orgEnabled": org_enabled,
+                "canCreate": can_create,
+                "canRevoke": can_revoke,
+                "links": links,
+            }))
+        }
+        _ => Err(AppError::Invalid(
+            "Set action to create, list, or revoke.".into(),
+        )),
+    }
+}
