@@ -539,6 +539,101 @@ mod tests {
         assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
     }
 
+    /// Live proof, run by hand: a Delivery model on an OpenAI-compatible endpoint, the
+    /// `openai.chat` route, sent as a sandbox sends it. The model client posts to the guest's
+    /// system relay (the router the sandbox serves), the owner's [`forward`] carries the
+    /// relayed call to a running model broker, and the broker's lease names the endpoint.
+    /// Needs `RELAY_PROOF_BROKER` (the broker's URL) and `RELAY_PROOF_SERVICE` (its ingress
+    /// token); prints what the model client received.
+    #[tokio::test]
+    #[ignore = "live: needs a running model broker and a real model endpoint"]
+    async fn live_compatible_endpoint_chat_call_through_the_sandbox_relay() {
+        use adam::model::model_auth::transport::ModelAuth;
+        use adam::model::{
+            LanguageModel, ModelRequest, ModelStreamPart, providers::OpenAiChatModel,
+        };
+        use adam_protocol::ModelMessage;
+        use futures::StreamExt;
+        let broker = std::env::var("RELAY_PROOF_BROKER").expect("RELAY_PROOF_BROKER");
+        let service = std::env::var("RELAY_PROOF_SERVICE").expect("RELAY_PROOF_SERVICE");
+        let model_id =
+            std::env::var("RELAY_PROOF_MODEL").unwrap_or_else(|_| "particle-ai/particle-1".into());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let guest = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, crate::system_relay::router())
+                .await
+                .unwrap()
+        });
+        // As the hosted transport builds an `openai.chat` call (`reserve_and_send_with`).
+        let model = OpenAiChatModel::new(&model_id, ModelAuth::ApiKey("p".repeat(64)))
+            .with_provider("openai.chat", "openai")
+            .with_base_url(format!("{guest}/openai/v1"));
+        let consumer = tokio::spawn(async move {
+            let request = ModelRequest {
+                messages: vec![ModelMessage::user_text(
+                    "Reply with exactly these three words: relay carries chat",
+                )],
+                max_output_tokens: Some(512),
+                ..ModelRequest::default()
+            };
+            let mut text = String::new();
+            match model.stream(request).await {
+                Ok(mut stream) => {
+                    while let Some(part) = stream.next().await {
+                        match part {
+                            Ok(ModelStreamPart::TextDelta { delta, .. }) => text.push_str(&delta),
+                            Ok(_) => {}
+                            Err(error) => return Err(format!("stream failed: {error}")),
+                        }
+                    }
+                    Ok(text)
+                }
+                Err(error) => Err(format!(
+                    "call failed with status {:?}: {error}",
+                    error.status_code()
+                )),
+            }
+        });
+        // The owner's side: take the relayed call from the guest and forward it.
+        let owner = reqwest::Client::new();
+        let next = owner
+            .get(format!("{guest}/_model/next"))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .unwrap();
+        let relayed = if next.status() == reqwest::StatusCode::OK {
+            let request: Request = next.json().await.unwrap();
+            println!("relay-proof: guest relayed {} to the owner", request.path);
+            forward(
+                &owner,
+                &reqwest::Client::new(),
+                &guest,
+                &Config::plain(broker, service),
+                request,
+            )
+            .await
+            .map_err(|_| "the owner could not forward the call")
+            .unwrap();
+            true
+        } else {
+            println!("relay-proof: nothing reached the owner ({})", next.status());
+            false
+        };
+        let received = consumer.await.unwrap();
+        println!("relay-proof: model client received {received:?}");
+        assert!(
+            relayed,
+            "the guest relay did not pass the call to the owner"
+        );
+        let text = received.expect("the model answered through the relay");
+        assert!(
+            text.to_lowercase().contains("relay carries chat"),
+            "unexpected answer {text:?}"
+        );
+    }
+
     /// A real guest model relay with one consumer request pending on it. The consumer
     /// task resolves to the status and error type the guest's model client receives.
     struct Guest {
