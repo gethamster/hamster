@@ -535,6 +535,10 @@ export function Detail({
       openDocument(target.artifactId);
       return;
     }
+    if (target.type === "change" && target.href) {
+      navigateUrl(target.href);
+      return;
+    }
     if (surfaceMode === "overview") {
       pendingJumpRef.current = target;
       if (effectiveFilter === "key") setFilterMode("all");
