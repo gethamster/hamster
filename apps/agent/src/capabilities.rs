@@ -352,7 +352,7 @@ struct CreatePrototype {
     operation_id: Option<String>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SharePrototype {
     /// Media ID of the Chief HTML prototype to share or manage links for.
