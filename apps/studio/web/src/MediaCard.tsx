@@ -5,6 +5,7 @@ import { videoPreviewSrc, type MediaCardModel, type MediaTileImage } from "./med
 import { cn } from "cn";
 import { TimelineRow } from "./components/TimelineRail";
 import { HtmlFrame } from "./components/HtmlFrame";
+import { PrototypeShareControl } from "./components/PrototypeShareControl";
 
 /** The live views a card's label names by caption: all of them, or only the first of more than two. */
 function namedViews(tiles: MediaTileImage[]) {
@@ -58,9 +59,14 @@ export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?:
   const rows = runs.map(run => run[0].kind === "html"
     ? <figure key={run[0].key} className="m-0 flex min-w-0 flex-col gap-1.5">
       <HtmlFrame src={run[0].src} title={run[0].name} onExpand={() => setOpen(run[0])} />
-      {!inLabel.includes(run[0]) && <figcaption className="text-xs text-secondary-foreground wrap-anywhere" dir="auto">
-        {run[0].name}
-      </figcaption>}
+      {(!inLabel.includes(run[0]) || run[0].shareable) && <div className="flex items-center justify-between gap-2">
+        {!inLabel.includes(run[0]) && <figcaption className="min-w-0 text-xs text-secondary-foreground wrap-anywhere" dir="auto">
+          {run[0].name}
+        </figcaption>}
+        {run[0].shareable && <div className="ml-auto shrink-0">
+          <PrototypeShareControl mediaId={run[0].key} caption={run[0].name} />
+        </div>}
+      </div>}
     </figure>
     : run[0].kind === "video"
     ? <div key={run[0].key} className="grid grid-cols-[minmax(0,43rem)]">
