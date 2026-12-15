@@ -15,7 +15,7 @@ const reply = (route, value, status = 200) => route.fulfill({ status, contentTyp
 const painted = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 const submitted = [], approvals = [], imports = [], rejections = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
-const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
+const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[{name:'Verdict',state:'failed',reportOnly:true,output:'unique failing log tail',verdictId:7,evidenceLinks:['/api/raw#/checks/0/evidence/0'],evidence:[{id:12,observation:{result:'failed',output_tail:'unique failing log tail'}}]}],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
 let change = {...available, id:'submission:stale', state:'pending', headSha:'c'.repeat(40), canReview:false,
   latestChangeId:available.id, blockers:['Source changed since this review was submitted. Review the new revision.']};
 const heldPatch = '@@ -1 +1 @@\n-Native default pronoun\n+Native default pronoun: they';
@@ -80,6 +80,11 @@ try {
   await page.getByRole('button',{name:'Accept',exact:true}).waitFor();
   assert.match(await page.getByRole('link',{name:'View thread',exact:true}).getAttribute('href'),/#thread=thread-1$/,'The source thread remains reachable when its title is omitted');
   assert.match(page.url(),/change=thread%3Athread-1/);
+  await page.getByRole('button',{name:'Overview',exact:true}).click();
+  assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),1);
+  await page.getByRole('link',{name:'Evidence #12'}).click();
+  assert.equal(await page.locator('#verdict-evidence-7-12').count(),1);
+  if (process.env.VERDICT_SCREENSHOT) await page.screenshot({path:process.env.VERDICT_SCREENSHOT,fullPage:true,animations:'disabled'});
   assert.equal(submitted.length,0,'opening the current diff does not submit a moving branch');
   assert.equal(await page.getByLabel('Commit to review',{exact:true}).count(),0,'normal review requires no copied SHA');
   await page.getByRole('button',{name:'Accept',exact:true}).click();

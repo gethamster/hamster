@@ -781,7 +781,7 @@ async fn detail_as(
     let id = ChangeId::parse(id)?;
     require_change(state, actor, org, project, &id).await?;
     let mut value = load(state, org, project, id, true).await?;
-    attach_verdict(state, project, &mut value).await?;
+    attach_verdict(state, org, project, &mut value).await?;
     let permissions = authorize(state, actor, org, project).await?;
     let access = visible_change(state, actor, org, project, &value, permissions).await?;
     let mut value = access.apply(value);
@@ -837,17 +837,29 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str) -> Value {
     });
     let mut check = json!({"name":"oss-verdict", "state":"pending", "reportOnly":true});
     if let Some(run) = run {
-        check["state"] = match run["exitCode"].as_i64() {
-            Some(0) => json!("passed"),
-            Some(_) => json!("failed"),
-            None => json!("pending"),
+        let has_verdict = run["environment"]["verdictPayload"]["verdicts"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty());
+        check["state"] = match (has_verdict, run["exitCode"].as_i64()) {
+            (true, Some(0)) => json!("passed"),
+            (true, Some(1)) => json!("failed"),
+            _ => json!("pending"),
         };
         check["output"] = run["outputTail"].clone();
+        check["verdictPayload"] = run["environment"]["verdictPayload"].clone();
+        check["missingToolchain"] = run["missingToolchain"].clone();
+        check["model"] = run["environment"]["model"].clone();
+        check["harness"] = run["environment"]["harness"].clone();
     }
     check
 }
 
-async fn attach_verdict(state: &AppState, project: Uuid, change: &mut Change) -> AppResult<()> {
+async fn attach_verdict(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    change: &mut Change,
+) -> AppResult<()> {
     if change.provider != "our_git" || project_verdict_mode(state, project).await? == "off" {
         return Ok(());
     }
@@ -871,13 +883,25 @@ async fn attach_verdict(state: &AppState, project: Uuid, change: &mut Change) ->
                     .flatten()
             })
     });
-    let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'revisions',revisions,'environment',environment,'outputTail',output_tail) FROM team_validation_runs WHERE thread_id=$1 ORDER BY recorded_at DESC,operation_id DESC")
+    let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'missingToolchain',missing_toolchain,'revisions',revisions,'environment',environment,'outputTail',output_tail) FROM team_validation_runs WHERE thread_id=$1 ORDER BY recorded_at DESC,operation_id DESC")
         .bind(thread).fetch_all(&state.pool).await?;
-    change.checks.push(verdict_check(
-        &runs,
-        checkout.unwrap_or(""),
-        &change.head_sha,
-    ));
+    let check = verdict_check(&runs, checkout.unwrap_or(""), &change.head_sha);
+    let reports = check["verdictPayload"]["reports"].as_array();
+    if let Some(reports) = reports.filter(|reports| !reports.is_empty()) {
+        let mut checks = studio_core::verdict::checks(reports);
+        for obligation in &mut checks {
+            obligation["model"] = check["model"].clone();
+            obligation["harness"] = check["harness"].clone();
+            obligation["threadId"] = json!(thread);
+        }
+        let id: String = url::form_urlencoded::byte_serialize(change.id.as_bytes()).collect();
+        let detail =
+            format!("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}");
+        studio_core::verdict::link_evidence(&mut checks, &detail, change.checks.len());
+        change.checks.extend(checks);
+    } else {
+        change.checks.push(check);
+    }
     Ok(())
 }
 
@@ -1736,7 +1760,15 @@ pub(crate) async fn changes_as_member(
         let member = crate::member_state(state).await?;
         return github::open_files(&member, grant, repository, states, limit).await;
     }
-    changes_for_actor(state, grant.actor_id, grant.org_id, grant.project_id, states, limit).await
+    changes_for_actor(
+        state,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        states,
+        limit,
+    )
+    .await
 }
 
 /// One change as `actor` sees it on their own policy, with its files and patch.
@@ -1759,7 +1791,14 @@ pub(crate) async fn change_as_member(
     grant: &Grant,
     change: &str,
 ) -> AppResult<Value> {
-    change_for_actor(state, grant.actor_id, grant.org_id, grant.project_id, change).await
+    change_for_actor(
+        state,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        change,
+    )
+    .await
 }
 
 /// The submission a thread's head names: the same thread, repository and head always give
@@ -2421,13 +2460,14 @@ mod verdict_tests {
     #[test]
     fn verdict_matches_only_the_clean_head_and_checkout() {
         let run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--all"],
-            "exitCode":1,"environment":{"workingDirectory":"/sandbox/repos/repo"},
+            "exitCode":1,"environment":{"workingDirectory":"/sandbox/repos/repo","verdictPayload":{"verdicts":[{"decision":"reject"}]}},
             "revisions":{"/sandbox/repos/repo":{"commit":"abc","dirty":false}},
             "outputTail":"first line\n  failure\n"});
         let check = verdict_check(std::slice::from_ref(&run), "repo", "abc");
         assert_eq!(check["state"], "failed");
         assert_eq!(check["output"], "first line\n  failure\n");
         assert_eq!(check["reportOnly"], true);
+        assert_eq!(check["verdictPayload"]["verdicts"][0]["decision"], "reject");
         assert_eq!(
             verdict_check(std::slice::from_ref(&run), "other", "abc")["state"],
             "pending"
@@ -2439,9 +2479,16 @@ mod verdict_tests {
         let mut dirty = run.clone();
         dirty["revisions"]["/sandbox/repos/repo"]["dirty"] = json!(true);
         assert_eq!(verdict_check(&[dirty], "repo", "abc")["state"], "pending");
-        let mut passed = run;
+        let mut passed = run.clone();
         passed["exitCode"] = json!(0);
         assert_eq!(verdict_check(&[passed], "repo", "abc")["state"], "passed");
+        let mut missing = run.clone();
+        missing["exitCode"] = Value::Null;
+        missing["missingToolchain"] = json!("oss-verdict");
+        missing["environment"]["verdictPayload"] = Value::Null;
+        let check = verdict_check(&[missing], "repo", "abc");
+        assert_eq!(check["state"], "pending");
+        assert_eq!(check["missingToolchain"], "oss-verdict");
     }
 
     #[test]

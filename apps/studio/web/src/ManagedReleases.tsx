@@ -336,16 +336,24 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         {(detail.checks.length > 0 || detail.url || detail.mergeSha) && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           {detail.checks.length > 0 && <section aria-label="Checks" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="inline-flex items-center gap-1.5">
             {check.state === 'passed' ? <Check size={14} className="text-success" aria-hidden="true" /> : check.state === 'failed' ? <X size={14} className="text-destructive" aria-hidden="true" /> : <Circle size={14} className="text-muted-foreground" aria-hidden="true" />}
-            <span>{check.name}: {check.reportOnly ? (check.state === 'passed' ? 'Accept' : check.state === 'failed' ? 'Reject' : 'No verdict recorded') : (check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending')}{check.reportOnly && ' (report only)'}</span></span>)}</section>}
+            <span>{check.name}: {check.reportOnly ? (check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : check.missingToolchain ? 'oss-verdict is not installed' : 'No verdict evidence yet') : (check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending')}{check.reportOnly && ' (report only)'}</span></span>)}</section>}
           <div className={`flex flex-wrap items-center gap-2 ${detail.checks.length ? 'sm:ml-auto' : ''}`}>
             {detail.url && <Button variant="outline" size="sm" render={<a href={detail.url} target="_blank" rel="noreferrer" />} nativeButton={false}>Open pull request</Button>}
             {detail.mergeSha && canManageReleases && <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { view: 'builds', build: null, repository: detail.repositoryId })}>View builds</Button>}
           </div>
         </div>}
         {detail.checks.filter(check => check.reportOnly).map((check, i) => <div key={i} className="grid gap-2 text-sm">
-          <p className="text-muted-foreground">{check.output ? 'Only the recorded output tail is shown; earlier output may be missing.' : 'No verdict output was recorded.'}</p>
-          {check.output && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{check.output}</pre>}
+          {check.output && !check.evidence?.length && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{check.output}</pre>}
+          {check.explanation && <p><strong>{check.name}:</strong> {check.explanation}{check.state === 'failed' && check.falsifier && <> · Falsifier: {check.falsifier}</>}</p>}
+          {check.contractHash && <p className="break-all text-xs text-muted-foreground">Contract: {check.contractHash}</p>}
+          {check.evidence?.map((item) => <div key={item.id} id={`verdict-evidence-${check.verdictId}-${item.id}`} className="grid gap-2">
+            <p className="text-muted-foreground"><a href={`#verdict-evidence-${check.verdictId}-${item.id}`} onClick={event => { event.preventDefault(); document.getElementById(`verdict-evidence-${check.verdictId}-${item.id}`)?.scrollIntoView(); }}>Evidence #{item.id}</a>{item.procedure_id && ` · ${item.procedure_id}`}{item.observation.result && ` · ${item.observation.result}`}{item.observation.exit_code != null && ` · exit ${item.observation.exit_code}`}{item.collection_status && ` · ${item.collection_status}`}</p>
+            {item.observation.output_tail && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{item.observation.output_tail}</pre>}
+            {item.limitations?.map((limitation, index) => <p key={index} className="text-muted-foreground">{limitation}</p>)}
+          </div>)}
+          {check.explanation && !check.evidence?.length && <p className="text-muted-foreground">No evidence was weighed for this obligation.</p>}
         </div>)}
+        {detail.checks.some(check => check.reportOnly && check.explanation) && <p className="text-xs text-muted-foreground">oss-verdict evidence records are observations cited by a verdict. Studio evaluation evidence displays verification records; these verdict observations retain their own identifiers and facts.</p>}
         </div>
         <div hidden={section !== 'evidence'} className="grid gap-4 [&[hidden]]:hidden">
         <EvidenceCheckNotice check={detail.evidenceCheck} />

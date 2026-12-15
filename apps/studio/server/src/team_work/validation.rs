@@ -40,8 +40,17 @@ async fn verdict_mode(
     }
 }
 
+fn bounded_depth(value: &Value, depth: usize) -> bool {
+    depth <= 32
+        && match value {
+            Value::Array(items) => items.iter().all(|item| bounded_depth(item, depth + 1)),
+            Value::Object(items) => items.values().all(|item| bounded_depth(item, depth + 1)),
+            _ => true,
+        }
+}
+
 fn bounded_json(value: &Value, key: &str) -> AppResult<()> {
-    if value.to_string().len() > MAX_JSON {
+    if value.to_string().len() > MAX_JSON || !bounded_depth(value, 0) {
         return Err(AppError::Invalid(format!("{key} is too large.")));
     }
     Ok(())
@@ -148,7 +157,16 @@ pub(super) async fn record(
         .as_object()
         .map(|_| args["environment"].clone())
         .ok_or_else(|| AppError::Invalid("Provide the execution environment.".into()))?;
-    bounded_json(&environment, "environment")?;
+    if is_verdict && mode == Some(VerdictMode::Report) {
+        if !args["verdictPayload"].is_null() {
+            environment["verdictPayload"] = args["verdictPayload"].clone();
+        }
+        if environment.to_string().len() > 1024 * 1024 || !bounded_depth(&environment, 0) {
+            return Err(AppError::Invalid("Verdict report is too large.".into()));
+        }
+    } else {
+        bounded_json(&environment, "environment")?;
+    }
     let exit = match &args["exitCode"] {
         Value::Null => None,
         value => Some(
