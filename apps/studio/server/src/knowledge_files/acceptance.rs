@@ -1003,12 +1003,10 @@ pub(crate) async fn propose(
         Some(Status::Proposed) => {
             insert_proposal(
                 conn,
-                org,
-                actor,
+                &authority,
                 thread,
                 input.file_id,
                 input.revision,
-                project,
                 &concept,
             )
             .await
@@ -1041,17 +1039,20 @@ pub(crate) async fn propose(
 }
 
 /// Brings proposed file `file` at `revision` to `thread` for its decision, as `actor` in `org`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn insert_proposal(
+pub(super) async fn insert_proposal(
     conn: &mut Transaction<'_, Postgres>,
-    org: Uuid,
-    actor: Uuid,
+    authority: &Authority<'_>,
     thread: Uuid,
     file: Uuid,
     revision: Uuid,
-    project: Uuid,
     concept: &okf::Concept,
 ) -> AppResult<()> {
+    let (org, actor, project) = (authority.org_id, authority.actor_id, authority.project_id);
+    let mut data =
+        json!({"title": concept.title, "revision": revision, "deciders": concept.deciders});
+    if let Some(connection) = authority.connection() {
+        data["connection"] = json!(connection);
+    }
     sqlx::query("INSERT INTO knowledge_file_proposals(thread_id,file_id,revision,project_id,expected_accepted_revision,applicability) VALUES($1,$2,$3,$4,NULL,$5) ON CONFLICT(thread_id,file_id) DO UPDATE SET revision=excluded.revision,applicability=excluded.applicability")
         .bind(thread).bind(file).bind(revision).bind(project).bind(concept.applies_to.join(",")).execute(&mut **conn).await?;
     // The proposal shows on the thread with who brought it and who it waits on; its named
@@ -1073,7 +1074,7 @@ pub(crate) async fn insert_proposal(
             subject: Some(Subject::Document(file)),
             addressed: deciders.clone(),
             body: None,
-            data: json!({"title": concept.title, "revision": revision}),
+            data,
             operation: format!("proposal:{thread}:{file}"),
         },
     )
