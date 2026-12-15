@@ -806,6 +806,15 @@ async fn native_operation(
     let mut slow = slow_call::SlowCall::start(id, &input.capability, &input.arguments);
     let result = native_operation_inner(state, id, headers, input, &mut slow).await;
     slow.finished();
+    if let Err(
+        error @ (AppError::Unavailable(_)
+        | AppError::IdentityUnanswered
+        | AppError::AgentSessionStarting
+        | AppError::AgentUnreachable),
+    ) = &result
+    {
+        slow.unavailable(error);
+    }
     result
 }
 
@@ -923,10 +932,12 @@ async fn native_operation_inner(
         )?;
         return Ok(Json(serde_json::json!({"accepted":true})));
     }
+    slow.stage = "operation guard";
     let guard = match claims.external_grant_id {
         Some(grant) => Some(crate::agent_access::operation_guard(&state, grant).await?),
         None => None,
     };
+    slow.stage = "conversation grant";
     let state = if let Some(id) = claims.external_grant_id {
         let grant = crate::agent_access::conversation_grant(
             &state,
@@ -960,7 +971,9 @@ async fn native_operation_inner(
     // The thread binding `native_claims` verified as current. Workspace sessions
     // keep `recover_workspace_session`, with its execution revision guard.
     let binding = minion.as_ref().map(|binding| binding.id);
+    slow.stage = "conversation context";
     let mut context = native_context(&state, &claims, runtime, binding).await?;
+    slow.stage = "capability";
     crate::signal_discovery::confine(&state, &mut context, &input.capability).await?;
     if input.capability == "model.selection" {
         return Ok(Json(
