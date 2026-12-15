@@ -12,19 +12,14 @@ chat apps that cannot run it: a 1,000 px wide screenshot in light theme, made wi
 local headless Chrome or Chromium (`HAMSTER_OSS_CHROME` names one; otherwise the usual
 install places are tried). Upload the picture first, then the page with `poster=<its id>`.
 
-`media.py text <output.txt> --caption "<the command>"` turns raw text output (a test run, a
-benchmark, a log, a response) into evidence the instance accepts: one .html page that shows
-the text as it was printed, written beside the file as `<output>.html` (or to `--out`). Keep
-both under `.hamster-oss/media/`, which is never committed, not in the repository root. It
-prints the page's `file` and the `query` for `create media`. `-` reads the text from stdin
-(then `--out` is needed). Attach this instead of retyping numbers in a description.
+For change evidence, start from `templates/evidence.html`, fill it with observed results, and
+run `media.py describe <page.html>`. Upload screenshots directly as native PNG/JPEG/WebP images.
 
 Standard library only, so it runs on any machine with Python 3.9 or newer.
 """
 
 import argparse
 import hashlib
-import html
 import json
 import os
 import re
@@ -95,9 +90,11 @@ def describe(path):
                 "Keep it to one page with inline styles, SVG and data."
             )
         try:
-            data.decode("utf-8")
+            decoded = data.decode("utf-8")
         except UnicodeDecodeError as error:
             raise Refused("Save the .html file as UTF-8 text.") from error
+        for warning in html_warnings(decoded):
+            print(warning, file=sys.stderr)
     limit = {"video": MAX_VIDEO_BYTES, "image": MAX_IMAGE_BYTES, "text": MAX_HTML_BYTES}[media_type.split("/")[0]]
     if len(data) > limit:
         raise Refused(
@@ -115,46 +112,34 @@ def describe(path):
     }
 
 
-TEXT_PAGE = (
-    '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>{title}</title><style>'
-    ":root{{color-scheme:light dark}}body{{margin:0;padding:12px;font:12px/1.5 ui-monospace,"
-    "SFMono-Regular,Menlo,Consolas,monospace;color:#1f2328;background:#fff}}"
-    ':root[data-theme="dark"] body{{color:#e6edf3;background:#0d1117}}'
-    "pre{{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}}</style></head>"
-    "<body><pre>{text}</pre></body></html>\n"
+TEXT_REMOVED = (
+    "`media.py text` was removed because raw <pre> text dumps are not reviewable evidence. "
+    "Build a designed evidence page from `templates/evidence.html` and run `media.py describe <page.html>`, "
+    "or upload screenshots directly as native PNG/JPEG/WebP images (`image/png`) with `media.py describe <image.png>`."
 )
-# Escape sequences a terminal prints for colour and cursor moves.
-# An OSC sequence (a title, a hyperlink) ends in BEL or in ST (ESC \\).
-ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+ESCAPED_DATA_IMAGE = re.compile(r"&lt;img\b[^<\n]*data:[a-z0-9.+-]+/", re.IGNORECASE)
+HTML_STRUCTURE = re.compile(
+    r"<(?:h[1-6]|table|main|section|article|figure|svg|canvas|img|ul|ol|dl|p|div)\b",
+    re.IGNORECASE,
+)
 
 
-def text_page(source, caption, out=None):
-    """Writes the text of `source` (a file, or `-` for stdin) as one .html page that shows
-    it as printed, and returns its description plus `file`."""
-    if source == "-":
-        if not out:
-            raise Refused("Name where to write the page with --out when the text comes from stdin.")
-        raw = sys.stdin.buffer.read()
-    else:
-        try:
-            raw = Path(source).read_bytes()
-        except OSError as error:
-            raise Refused(f"Cannot read {source}: {error.strerror}.") from error
-    text = ANSI.sub("", raw.decode("utf-8", errors="replace")).replace("\r\n", "\n").strip("\n")
-    if not text.strip():
-        raise Refused("The output is empty. Run the command again and keep what it prints.")
-    page = TEXT_PAGE.format(title=html.escape(caption or "Output"), text=html.escape(text, quote=False))
-    if len(page.encode()) > MAX_HTML_BYTES:
-        raise Refused(
-            "The output is over 2 MiB as a page. Keep the part that shows the result: the "
-            "summary and the failing or measured lines."
+def html_warnings(text):
+    """Warnings for an .html file that looks like a raw <pre> dump or escaped markup."""
+    warnings = []
+    if ESCAPED_DATA_IMAGE.search(text):
+        warnings.append(
+            "Warning: this .html file contains escaped `<img src=\"data:...\">` markup. "
+            "Render real <img> elements inside a designed page from `templates/evidence.html`, "
+            "or upload screenshots directly as native `image/png` files."
         )
-    out = Path(out) if out else Path(str(source) + ".html")
-    try:
-        out.write_text(page, encoding="utf-8")
-    except OSError as error:
-        raise Refused(f"Cannot write {out}: {error.strerror}.") from error
-    return {**describe(out), "file": str(out)}
+    if not HTML_STRUCTURE.search(text):
+        warnings.append(
+            "Warning: this .html file has no structured HTML elements (headings, tables, "
+            "sections, charts, or figures) and looks like a raw <pre> text dump. "
+            "Build a designed evidence page from `templates/evidence.html` instead."
+        )
+    return warnings
 
 
 CHROMES = (
@@ -203,6 +188,10 @@ def picture(page, out, height=800):
 
 
 def main(argv=None):
+    raw_args = sys.argv[1:] if argv is None else list(argv)
+    if raw_args and raw_args[0] == "text":
+        print(TEXT_REMOVED, file=sys.stderr)
+        return 1
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     describing = commands.add_parser("describe", help="type, size and sha256 of a file")
@@ -211,15 +200,9 @@ def main(argv=None):
     picturing.add_argument("page")
     picturing.add_argument("out")
     picturing.add_argument("--height", type=int, default=800)
-    texting = commands.add_parser("text", help="raw text output as a page the instance accepts")
-    texting.add_argument("file", help="the saved output, or - for stdin")
-    texting.add_argument("--caption", default="", help="the page's title: the command that printed it")
-    texting.add_argument("--out", help="where to write the page (default: <file>.html)")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_args)
     try:
-        if args.command == "text":
-            print(json.dumps(text_page(args.file, args.caption, args.out)))
-        elif args.command == "picture":
+        if args.command == "picture":
             print(json.dumps(picture(args.page, args.out, args.height)))
         else:
             print(json.dumps(describe(args.file)))

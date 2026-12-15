@@ -482,11 +482,13 @@ Follow up in the same conversation to carry on; do not open a second ask for the
    Start from [the reusable template](templates/evidence.html): a short headline of what
    changed, key measured numbers in a chart or table, and real before/after screenshots
    side by side where UI changed. Use one `.html` media item that follows the reader's
-   theme. Keep raw logs optional, collapsed at the bottom or omitted; they are never the
-   main evidence. Include the exact check command, tested revision, units and limitations.
-   Keep all data and images inside the page; use only allowed, pinned CDN chart libraries
-   ([media](references/media.md#designed-evidence-page)). Attach required screenshot pairs
-   separately too, so the existing instance evidence check can recognise them.
+   theme. Keep raw logs optional, collapsed at the bottom or omitted; never upload a raw
+   `<pre>` text dump or base64-escaped HTML wall as evidence. Include the exact check command,
+   tested revision, units and limitations. Keep all data and images inside the page; use only
+   allowed, pinned CDN chart libraries ([media](references/media.md#designed-evidence-page)).
+   Describe the page with `scripts/media.py describe <page.html>`, and attach required
+   screenshot pairs separately as native images (`image/png`), so the existing instance
+   evidence check can recognise them.
    Only prose, tests and lock files need no item. The instance may read "No evidence needed";
    attach the page anyway for code or configuration. The hooks remind once and never refuse.
    A change that touches what people see is refused when it brings no media, holds none and
