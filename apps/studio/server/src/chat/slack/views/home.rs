@@ -9,6 +9,8 @@ use crate::{
 pub(super) const OVERVIEW: &str = "hamster_overview";
 pub(super) const TASKS: &str = "hamster_tasks";
 pub(super) const SWITCH: &str = "hamster_project";
+pub(super) const SET_DEFAULT_PROJECT: &str = "hamster_default_project";
+pub(super) const THREAD_ACTION: &str = "hamster_thread_action";
 pub(super) const PROFILE: &str = "hamster_profile";
 
 pub(super) async fn publish(
@@ -59,8 +61,29 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     if raw["view"]["type"] == "home" && id(&previous["connection"]) != Some(person.connection) {
         return Err(AppError::Unauthorized);
     }
+    let mut default_project = person.project;
+    if event["action"] == SET_DEFAULT_PROJECT {
+        let target = id(&action["value"]).ok_or(AppError::Forbidden)?;
+        if !projects.iter().any(|p| p.id == target) {
+            return Err(AppError::Forbidden);
+        }
+        if !crate::chat::command::set_default_project(
+            &state.pool,
+            person.connection,
+            person.org,
+            person.actor,
+            target,
+        )
+        .await?
+        {
+            return Err(AppError::Unauthorized);
+        }
+        default_project = target;
+    }
     let requested = if event["action"] == SWITCH {
         id(selected)
+    } else if event["action"] == SET_DEFAULT_PROJECT {
+        Some(default_project)
     } else if id(&previous["connection"]) == Some(person.connection) {
         id(&previous["project"])
     } else {
@@ -68,10 +91,53 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     };
     let project = projects
         .iter()
-        .find(|p| p.id == requested.unwrap_or(person.project))
+        .find(|p| p.id == requested.unwrap_or(default_project))
         .or_else(|| projects.first())
         .ok_or(AppError::Forbidden)?;
     let grant = grant(state, install.id, user, project.id, person.connection).await?;
+    if event["action"] == THREAD_ACTION
+        && let Some(choice) = word(selected)
+    {
+        let action_ts = word(&action["action_ts"]).unwrap_or("0");
+        if let Some(thread_str) = choice.strip_prefix("close:") {
+            let thread_id: Uuid = thread_str.parse().map_err(|_| AppError::Forbidden)?;
+            let op_id = format!("slack-home-close-{thread_id}-{action_ts}");
+            match worker::run(
+                state,
+                &grant,
+                "threads.close",
+                json!({
+                    "threadId": thread_id,
+                    "operationId": op_id,
+                    "reason": "finished",
+                    "note": "Closed from Slack Home."
+                }),
+            )
+            .await
+            {
+                Ok(_) | Err(AppError::Conflict(_)) => {}
+                Err(error) => return Err(error),
+            }
+        } else if let Some(thread_str) = choice.strip_prefix("reopen:") {
+            let thread_id: Uuid = thread_str.parse().map_err(|_| AppError::Forbidden)?;
+            let op_id = format!("slack-home-reopen-{thread_id}-{action_ts}");
+            match worker::run(
+                state,
+                &grant,
+                "threads.reopen",
+                json!({
+                    "threadId": thread_id,
+                    "operationId": op_id,
+                    "reason": "Reopened from Slack Home."
+                }),
+            )
+            .await
+            {
+                Ok(_) | Err(AppError::Conflict(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
     let profile = if event["action"] == PROFILE {
         let choice = word(selected)
             .filter(|c| matches!(*c, "all" | "balanced" | "none"))
@@ -105,6 +171,13 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     ];
     if projects.len() > 1 {
         controls.insert(0, project_menu(&projects, project.id));
+        if project.id != default_project {
+            controls.push(button(
+                "Set as default DM project",
+                SET_DEFAULT_PROJECT,
+                &project.id.to_string(),
+            ));
+        }
     }
     let mut blocks = vec![
         header(&format!(
@@ -114,6 +187,9 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         )),
         json!({"type":"actions","elements":controls}),
     ];
+    if project.id == default_project {
+        blocks.push(json!({"type":"context","elements":[plain("Default DM project")]}));
+    }
     blocks.extend(work(
         state.config.origin(),
         project.id,
@@ -167,6 +243,7 @@ async fn personal_threads(state: &AppState, grant: &Grant) -> AppResult<Vec<Valu
     let mut summaries =
         crate::workspace::summaries_in_tx(state, &mut tx, grant.actor_id, &ids).await?;
     tx.commit().await?;
+    crate::team_work::status::add_to_summaries(state, grant.actor_id, &mut summaries).await;
     for thread in &mut summaries {
         thread["joinedLocally"] = json!(
             rows.iter()
@@ -195,6 +272,26 @@ fn group(blocks: &mut Vec<Value>, name: &str, rows: Vec<Value>, limit: usize, em
 
 fn open(url: String) -> Value {
     json!({"type":"button","action_id":"open_link","text":plain("Open"),"url":url})
+}
+
+fn thread_accessory(origin: &str, key: &str, can_close: bool, closed: bool) -> Value {
+    let url = links::thread(origin, key);
+    if !can_close {
+        return open(url);
+    }
+    let (label, value) = if closed {
+        ("Reopen thread", format!("reopen:{key}"))
+    } else {
+        ("Close thread", format!("close:{key}"))
+    };
+    json!({
+        "type": "overflow",
+        "action_id": THREAD_ACTION,
+        "options": [
+            {"text": plain("Open in Hamster"), "value": format!("open:{key}"), "url": url},
+            {"text": plain(label), "value": value},
+        ]
+    })
 }
 
 fn work(
@@ -246,19 +343,27 @@ fn work(
         };
         let kind = word(&thread["teamWork"]["activity"]["kind"]);
         let status = word(&thread["stage"]).unwrap_or("Open");
-        let (list, label) = match kind {
-            Some("active") => (&mut builds, "Cloud · Running"),
-            Some("starting") => (&mut builds, "Cloud · Starting"),
-            Some("queued") => (&mut builds, "Cloud · Queued"),
-            None if thread["joinedLocally"] == true && thread["state"] == "Working" => {
-                (&mut builds, "Local session · In progress")
-            }
-            _ if thread["state"] == "Done" => (&mut done, status),
-            _ if thread["state"] == "Needs you" => (&mut needs, status),
-            _ => (&mut recent, status),
+        let derived = &thread["teamWork"]["attention"]["status"];
+        let closed = word(&derived["key"]) == Some("closed");
+        let closed_label = match word(&derived["detail"]) {
+            Some(detail) if !detail.eq_ignore_ascii_case("closed") => format!("Closed · {detail}"),
+            _ => "Closed".to_owned(),
         };
+        let (list, label): (&mut Vec<Value>, String) = match kind {
+            Some("active") if !closed => (&mut builds, "Cloud · Running".into()),
+            Some("starting") if !closed => (&mut builds, "Cloud · Starting".into()),
+            Some("queued") if !closed => (&mut builds, "Cloud · Queued".into()),
+            None if !closed && thread["joinedLocally"] == true && thread["state"] == "Working" => {
+                (&mut builds, "Local session · In progress".into())
+            }
+            _ if closed => (&mut done, closed_label),
+            _ if thread["state"] == "Done" => (&mut done, status.into()),
+            _ if thread["state"] == "Needs you" => (&mut needs, status.into()),
+            _ => (&mut recent, status.into()),
+        };
+        let can_close = thread["closure"]["canClose"] == true;
         let mut row = section(&format!("{}\n{label}", cut(title, 200)));
-        row["accessory"] = open(links::thread(origin, key));
+        row["accessory"] = thread_accessory(origin, key, can_close, closed);
         list.push(row);
     }
     let limit = if tasks { 30 } else { 6 };
@@ -317,6 +422,66 @@ mod tests {
         let output = json!(tasks).to_string();
         assert!(output.contains("Review & decide") && output.contains("Cloud · Running"));
         assert!(!output.contains("Recently completed"));
+    }
+
+    #[test]
+    fn thread_rows_show_close_and_reopen_overflow_when_permitted() {
+        let project = Uuid::new_v4();
+        let open_id = Uuid::new_v4();
+        let closed_id = Uuid::new_v4();
+        let readonly_id = Uuid::new_v4();
+        let threads = vec![
+            json!({"id": open_id, "title": "Open owned", "stage": "Open", "state": "Open", "closure": {"canClose": true}}),
+            json!({"id": closed_id, "title": "Closed owned", "stage": "Open", "state": "Open", "teamWork": {"attention": {"status": {"key": "closed", "detail": "Finished"}}}, "closure": {"canClose": true}}),
+            json!({"id": readonly_id, "title": "Readonly thread", "stage": "Open", "state": "Open", "closure": {"canClose": false}}),
+        ];
+        let decisions = json!({"mine": {"items": [], "complete": true}});
+        let blocks = work("https://example.test", project, &threads, &decisions, false);
+        let find_row = |title: &str| {
+            blocks
+                .iter()
+                .find(|b| {
+                    b["type"] == "section"
+                        && b["text"]["text"].as_str().is_some_and(|t| t.starts_with(title))
+                })
+                .expect(title)
+        };
+        let open_row = find_row("Open owned");
+        assert_eq!(open_row["accessory"]["type"], "overflow");
+        assert_eq!(open_row["accessory"]["action_id"], THREAD_ACTION);
+        assert_eq!(
+            open_row["accessory"]["options"][0]["text"]["text"],
+            "Open in Hamster"
+        );
+        assert_eq!(
+            open_row["accessory"]["options"][1]["text"]["text"],
+            "Close thread"
+        );
+        assert_eq!(
+            open_row["accessory"]["options"][1]["value"],
+            format!("close:{open_id}")
+        );
+
+        let closed_row = find_row("Closed owned");
+        assert!(
+            closed_row["text"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Closed · Finished")
+        );
+        assert_eq!(closed_row["accessory"]["type"], "overflow");
+        assert_eq!(
+            closed_row["accessory"]["options"][1]["text"]["text"],
+            "Reopen thread"
+        );
+        assert_eq!(
+            closed_row["accessory"]["options"][1]["value"],
+            format!("reopen:{closed_id}")
+        );
+
+        let readonly_row = find_row("Readonly thread");
+        assert_eq!(readonly_row["accessory"]["type"], "button");
+        assert_eq!(readonly_row["accessory"]["text"]["text"], "Open");
     }
 
     #[tokio::test]
