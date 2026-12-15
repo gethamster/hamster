@@ -699,6 +699,14 @@ fn file_extension(name: &str) -> Option<String> {
     Some(ext.to_ascii_lowercase())
 }
 
+/// True when `name` has an extension matching one of Studio's supported image formats
+/// (PNG, JPEG, WebP, GIF).
+#[must_use]
+pub(crate) fn is_supported_image_name(name: &str) -> bool {
+    file_extension(name)
+        .is_some_and(|ext| matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif"))
+}
+
 fn candidate_kind(name: &str, mimetype: Option<&str>, filetype: Option<&str>) -> CandidateKind {
     let mime = mimetype.map(|m| m.split(';').next().unwrap_or(m).trim().to_ascii_lowercase());
     let ext = file_extension(name);

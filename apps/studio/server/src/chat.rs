@@ -842,11 +842,15 @@ impl Provider {
         };
         Ok(lines
             .into_iter()
-            .filter(|(user, _, bot)| !bot || *user == install.app_user_id)
-            .map(|(user, text, _)| addressee::Turn {
-                bot: user == install.app_user_id,
-                user,
-                text,
+            .filter(|reply| !reply.bot || reply.user == install.app_user_id)
+            .map(|reply| {
+                let bot = reply.user == install.app_user_id;
+                addressee::Turn {
+                    bot,
+                    user: reply.user,
+                    text: reply.text,
+                    files: if bot { Vec::new() } else { reply.files },
+                }
             })
             .collect())
     }
