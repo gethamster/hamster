@@ -117,7 +117,7 @@ TEXT_REMOVED = (
     "Build a designed evidence page from `templates/evidence.html` and run `media.py describe <page.html>`, "
     "or upload screenshots directly as native PNG/JPEG/WebP images (`image/png`) with `media.py describe <image.png>`."
 )
-ESCAPED_DATA_IMAGE = re.compile(r"&lt;img\b[^<\n]*data:", re.IGNORECASE)
+ESCAPED_DATA_IMAGE = re.compile(r"&lt;img\b[^<\n]*data:[a-z0-9.+-]+/", re.IGNORECASE)
 HTML_STRUCTURE = re.compile(
     r"<(?:h[1-6]|table|main|section|article|figure|svg|canvas|img|ul|ol|dl|p|div)\b",
     re.IGNORECASE,
