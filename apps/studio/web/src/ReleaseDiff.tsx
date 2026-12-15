@@ -153,9 +153,18 @@ export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChan
     const updateSpy = () => {
       frame = 0;
       if (suppressSpyRef.current || scroller.clientHeight === 0) return;
+      const sections = scroller.querySelectorAll<HTMLElement>(':scope > section[data-diff-file]');
+      if (sections.length === 0) return;
+      if (
+        scroller.scrollHeight > scroller.clientHeight &&
+        scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2
+      ) {
+        const last = sections[sections.length - 1].dataset.diffFile ?? null;
+        if (last) setActivePath(prev => (prev === last ? prev : last));
+        return;
+      }
       const scrollerTop = scroller.getBoundingClientRect().top;
       const threshold = scrollerTop + 8;
-      const sections = scroller.querySelectorAll<HTMLElement>(':scope > section[data-diff-file]');
       let current: string | null = null;
       for (const section of sections) {
         if (section.getBoundingClientRect().top <= threshold) {
@@ -164,7 +173,7 @@ export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChan
           break;
         }
       }
-      if (!current && sections.length > 0) {
+      if (!current) {
         current = sections[0].dataset.diffFile ?? null;
       }
       if (current) {

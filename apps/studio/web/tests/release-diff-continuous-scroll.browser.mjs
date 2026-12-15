@@ -97,6 +97,20 @@ const change = {
         return `   let ctx_${i} = ${i}; // line ${String(i).padStart(4, '0')}`;
       }).join('\n'),
     },
+    {
+      path: 'src/short-near-bottom.ts',
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+      patch: '@@ -1,2 +1,2 @@\n-export const nearBottom = false;\n+export const nearBottom = true;',
+    },
+    {
+      path: 'src/short-last.ts',
+      status: 'added',
+      additions: 2,
+      deletions: 0,
+      patch: '@@ -0,0 +1,2 @@\n+export const tail = true;\n+export const shortFile = true;',
+    },
   ],
 };
 
@@ -202,7 +216,7 @@ try {
         const scroller = diffRegion.locator('[data-diff-scroller]');
         await scroller.waitFor();
 
-        // 1. All 5 changed files render in one continuous scroll container.
+        // 1. All 7 changed files render in one continuous scroll container.
         const sectionPaths = await scroller.evaluate(el =>
           [...el.querySelectorAll(':scope > section[data-diff-file]')].map(s => s.dataset.diffFile),
         );
@@ -212,6 +226,8 @@ try {
           'vendor/maps/regions.json',
           'src/hooks/useScrollSpy.ts',
           'src/large-virtual.rs',
+          'src/short-near-bottom.ts',
+          'src/short-last.ts',
         ]);
 
         // 2. Sticky header stays pinned while scrolling inside file 1.
@@ -365,6 +381,51 @@ try {
           `[${theme}] scrolled large file must render visible lines (got ${virtualState.visibleCount})`,
         );
 
+        // Bottom scroll-spy edge case: scrolling all the way to the bottom when the last file is short
+        // highlights the last file even though its header stays below the top threshold.
+        await scroller.evaluate(el => {
+          el.scrollTop = el.scrollHeight;
+        });
+        await settle(page);
+        const lastHeaderBelowTop = await scroller.evaluate(el => {
+          const last = el.querySelector('section[data-diff-file="src/short-last.ts"]');
+          return last.getBoundingClientRect().top > el.getBoundingClientRect().top + 8;
+        });
+        assert.equal(
+          lastHeaderBelowTop,
+          true,
+          `[${theme}] test fixture sanity: short last file header should remain below top threshold at bottom`,
+        );
+        assert.equal(
+          await nav.getByRole('button', { name: /short-last\.ts/ }).getAttribute('aria-pressed'),
+          'true',
+          `[${theme}] scrolling to the bottom must highlight the short last file in the sidebar`,
+        );
+
+        // Clicking a short near-bottom file whose top cannot reach the viewport top preserves its highlight
+        // until the user manually scrolls again.
+        await nav.getByRole('button', { name: /short-near-bottom\.ts/ }).click();
+        await settle(page);
+        assert.equal(
+          await nav.getByRole('button', { name: /short-near-bottom\.ts/ }).getAttribute('aria-pressed'),
+          'true',
+          `[${theme}] clicking a short near-bottom file must preserve its sidebar highlight`,
+        );
+        // Manual scroll back to bottom re-engages bottom scroll-spy.
+        await scroller.evaluate(el => {
+          el.scrollTop = el.scrollHeight - el.clientHeight - 40;
+        });
+        await settle(page);
+        await scroller.evaluate(el => {
+          el.scrollTop = el.scrollHeight;
+        });
+        await settle(page);
+        assert.equal(
+          await nav.getByRole('button', { name: /short-last\.ts/ }).getAttribute('aria-pressed'),
+          'true',
+          `[${theme}] manual scroll to bottom should re-engage bottom scroll-spy on last file`,
+        );
+
         // Clicking file 1 jumps cleanly back to top.
         await nav.getByRole('button', { name: /DiffToolbar\.tsx/ }).click();
         await settle(page);
@@ -396,11 +457,11 @@ try {
         const picker = page.getByRole('button', { name: /^Changed files: / });
         assert.equal(
           await picker.getAttribute('aria-label'),
-          'Changed files: src/components/DiffToolbar.tsx, 1 of 5',
-          `[${theme}] mobile picker starts at 1 of 5`,
+          'Changed files: src/components/DiffToolbar.tsx, 1 of 7',
+          `[${theme}] mobile picker starts at 1 of 7`,
         );
 
-        // Scroll into file 2 -> mobile picker label updates to 2 of 5.
+        // Scroll into file 2 -> mobile picker label updates to 2 of 7.
         await scroller.evaluate(el => {
           const sec2 = el.querySelector('section[data-diff-file="src/ReleaseDiff.tsx"]');
           el.scrollTop = sec2.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop + 20;
@@ -408,8 +469,8 @@ try {
         await settle(page);
         assert.equal(
           await picker.getAttribute('aria-label'),
-          'Changed files: src/ReleaseDiff.tsx, 2 of 5',
-          `[${theme}] mobile picker should update via scroll-spy to 2 of 5`,
+          'Changed files: src/ReleaseDiff.tsx, 2 of 7',
+          `[${theme}] mobile picker should update via scroll-spy to 2 of 7`,
         );
 
         if (captureAfterDir) {
@@ -420,7 +481,7 @@ try {
           });
         }
 
-        // Open mobile picker and click file 4 -> jumps directly and updates picker to 4 of 5.
+        // Open mobile picker and click file 4 -> jumps directly and updates picker to 4 of 7.
         await picker.click();
         await page
           .getByRole('navigation', { name: 'Changed files', exact: true })
@@ -429,8 +490,8 @@ try {
         await settle(page);
         assert.equal(
           await picker.getAttribute('aria-label'),
-          'Changed files: src/hooks/useScrollSpy.ts, 4 of 5',
-          `[${theme}] mobile picker click should update to 4 of 5`,
+          'Changed files: src/hooks/useScrollSpy.ts, 4 of 7',
+          `[${theme}] mobile picker click should update to 4 of 7`,
         );
 
         const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
