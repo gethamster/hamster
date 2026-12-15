@@ -1,11 +1,16 @@
 // Pure, deterministic derivation helpers for Thread Visual Overview v2.
 // Zero side effects, zero backend/DB changes.
-import { AS_BUILT_EXCLUSION_RE, classifyCommentMilestone, classifyMediaMilestone } from './thread-milestones.mjs';
+import {
+  classifyCommentMilestone,
+  classifyMediaMilestone,
+  isExcludedVisualArtifact,
+} from './thread-milestones.mjs';
 import { exchangeMessages, shownMessages } from './thread-timeline.mjs';
 import { GROUP_WINDOW_MS, mediaTile } from './media-card.mjs';
 
+export { isExcludedVisualArtifact };
+
 const MEDIA_MARK = /\[media:([0-9a-f-]{36})\]/g;
-const EVIDENCE_FILE_RE = /\bevidence(\.html)?\b/i;
 const CHANGE_MEDIA_WINDOW_BEFORE_MS = 2 * 60 * 1000;
 const CHANGE_MEDIA_WINDOW_AFTER_MS = 10 * 60 * 1000;
 
@@ -33,19 +38,6 @@ function entryMediaIds(entry) {
   const fromData = Array.isArray(entry?.data?.mediaIds) ? entry.data.mediaIds : [];
   const fromBody = [...String(entry?.body ?? '').matchAll(MEDIA_MARK)].map(match => match[1]);
   return [...new Set([...fromData, ...fromBody])];
-}
-
-/**
- * Exclude `evidence.html` and HTML verification/benchmark reports from visual aids
- * and inline milestone artifact previews.
- */
-export function isExcludedVisualArtifact(item) {
-  if (!item || typeof item !== 'object') return true;
-  const caption = typeof item.caption === 'string' ? item.caption.trim() : '';
-  if (!caption) return true;
-  if (EVIDENCE_FILE_RE.test(caption)) return true;
-  if (item.kind === 'html' && AS_BUILT_EXCLUSION_RE.test(caption)) return true;
-  return false;
 }
 
 /**
