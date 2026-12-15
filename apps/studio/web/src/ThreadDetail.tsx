@@ -295,22 +295,23 @@ export function Detail({
     () => threadMessages.snapshot(outboxScope),
   );
   const bubbles = pendingBubbles(outbox, conversation.messages, currentUserId);
+  const overviewScrollRef = useRef<HTMLDivElement>(null);
   useScrollbarSize(scrollRef);
+  useScrollbarSize(overviewScrollRef);
   const timelineEntryCount = joined.messages.length + joined.events.length + allMedia.length;
   // The conversation reads like a chat: it opens at the latest and follows new activity only while the
   // reader is at the bottom; anything arriving while they read further up waits behind the jump button.
-  // In Overview mode, keep the scroll pinned to the top so Context and Where we're at stay in view.
-  const inactiveScrollRef = useRef<HTMLDivElement>(null);
+  // Overview uses its own mounted scroll container so switching tabs never snaps scroll or remounts visuals.
   const latestMessage = displayedConversation.messages.at(-1);
-  const follow = useFollowLatest(surfaceMode === "timeline" ? scrollRef : inactiveScrollRef, {
-    resetKey: `${conversation.id}:${surfaceMode}:${effectiveFilter}`,
+  const follow = useFollowLatest(scrollRef, {
+    resetKey: `${conversation.id}:${effectiveFilter}`,
     activity: [displayedConversation.messages.length, latestMessage?.id ?? latestMessage?.at ?? "", events.length, previews.length, media.length].join(":"),
   });
   useLayoutEffect(() => {
-    if (surfaceMode === "overview" && scrollRef.current) {
-      scrollRef.current.scrollTop = 0;
+    if (overviewScrollRef.current) {
+      overviewScrollRef.current.scrollTop = 0;
     }
-  }, [conversation.id, surfaceMode, scrollRef]);
+  }, [conversation.id]);
   const messageListRef = useRef<HTMLDivElement>(null);
   const messageWindow = useVirtualWindow({
     count: displayedConversation.messages.length,
@@ -318,7 +319,7 @@ export function Detail({
     estimateRowHeight: 120,
     overscan: 10,
     containerRef: messageListRef,
-    resetKey: `${conversation.id}:${surfaceMode}:${effectiveFilter}`,
+    resetKey: `${conversation.id}:${effectiveFilter}`,
     initialAnchor: "bottom",
     // While following the latest message, the follow logic owns the scroll (and its smooth jump).
     preserveAnchor: () => !follow.pinned.current,
@@ -871,7 +872,7 @@ export function Detail({
       role="tablist"
       aria-label="Thread view"
       data-thread-view
-      className="inline-flex items-center rounded-pill border border-border bg-surface-subtle p-0.5"
+      className="flex items-center gap-5 border-b border-border/60"
     >
       <button
         type="button"
@@ -881,8 +882,8 @@ export function Detail({
         onClick={() => setSurfaceMode("overview")}
         className={
           surfaceMode === "overview"
-            ? "h-6 rounded-pill bg-surface-panel px-2.5 text-xs font-medium whitespace-nowrap text-foreground shadow-xs transition-colors"
-            : "h-6 rounded-pill px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
+            ? "-mb-px border-b-2 border-foreground pb-2 text-xs font-medium whitespace-nowrap text-foreground transition-colors"
+            : "-mb-px border-b-2 border-transparent pb-2 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
         }
       >
         Overview
@@ -895,12 +896,12 @@ export function Detail({
         onClick={() => setSurfaceMode("timeline")}
         className={
           surfaceMode === "timeline"
-            ? "inline-flex h-6 items-center gap-1.5 rounded-pill bg-surface-panel px-2.5 text-xs font-medium whitespace-nowrap text-foreground shadow-xs transition-colors"
-            : "inline-flex h-6 items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
+            ? "-mb-px inline-flex items-center gap-1.5 border-b-2 border-foreground pb-2 text-xs font-medium whitespace-nowrap text-foreground transition-colors"
+            : "-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent pb-2 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
         }
       >
         <span>Full timeline</span>
-        <span className="rounded-pill bg-secondary px-1.5 text-xs text-muted-foreground tabular-nums">
+        <span className="rounded-pill bg-secondary px-1.5 py-0.5 text-label leading-none text-muted-foreground tabular-nums">
           {timelineEntryCount}
         </span>
       </button>
@@ -930,13 +931,15 @@ export function Detail({
             }
             actions={
               <>
-                {!stacked && threadViewTabs}
                 {thread.signalIncidentId && thread.projectId && (
                   <Button variant="outline" size="sm" nativeButton={false}
                     render={<a href={`#${signalsHash("incidents", thread.signalIncidentId, { project: thread.projectId })}`} />}>
                     Open incident
                   </Button>
                 )}
+                {conversation.id === thread.id && <ThreadClosure threadId={thread.id} orgId={thread.orgId} projectId={thread.projectId}
+                  status={thread.teamWork?.attention?.status} canClose={thread.closure?.canClose} command={command} />}
+                {stopSurface === "header" && <ThreadActionsMenu actions={workActions} />}
                 {view === "conversation" && (
                   <Button
                     variant="ghost"
@@ -949,13 +952,10 @@ export function Detail({
                     <PanelOpenIcon size={17} aria-hidden="true" />
                   </Button>
                 )}
-                {conversation.id === thread.id && <ThreadClosure threadId={thread.id} orgId={thread.orgId} projectId={thread.projectId}
-                  status={thread.teamWork?.attention?.status} canClose={thread.closure?.canClose} command={command} />}
-                {stopSurface === "header" && <ThreadActionsMenu actions={workActions} />}
               </>
             }
           >
-            {stacked && threadViewTabs && <div className="mt-2">{threadViewTabs}</div>}
+            {threadViewTabs && <div className="mt-2">{threadViewTabs}</div>}
           </PageHeader>
           {conversation.id === thread.id && <ThreadStanding help={helpWaiting(thread)} holds={activeHolds(thread)} />}
           {conversation.id === thread.id && <RemainingWork items={remainingWork(thread)} />}
@@ -964,39 +964,13 @@ export function Detail({
           </PageContent>
           <section className="conversation" aria-label="Conversation">
             <div className="relative flex min-h-0 flex-1 flex-col">
-            <div ref={scrollRef} className="messages">
+            <div
+              ref={scrollRef}
+              data-messages-surface="timeline"
+              className={surfaceMode === "timeline" ? "messages" : "messages hidden"}
+            >
               <PageContent width="conversation">
-              {inbox}
-              {surfaceMode === "overview" ? (
-                <>
-                  <ThreadOverview
-                    key={thread.id}
-                    thread={thread}
-                    projects={projects}
-                    milestones={milestones}
-                    onSelectMilestone={jumpToTarget}
-                    onOpenArtifact={openDocument}
-                  />
-                  {bubbles.map((message, index) => (
-                    <Fragment key={`pending:${message.operationId}`}>
-                      <MessageBubble
-                        showAuthor={index === 0}
-                        author="You"
-                        outgoing
-                        attachments={message.attachments.length ? <MessageAttachments files={message.attachments} /> : undefined}
-                      >
-                        {message.text ? mentionText(message.text) : undefined}
-                      </MessageBubble>
-                      {message.state === "unconfirmed" && (
-                        <RetryRow sentence={`${PRODUCT_NAME} has not confirmed this message.`} disabled={outbox.sending} onRetry={resend} />
-                      )}
-                      {message.notice && <p className={UNDELIVERED} role="status">{message.notice}</p>}
-                    </Fragment>
-                  ))}
-                  <FailedTurn message={failedTurn} />
-                  {agentRefusal && <p role="alert">{agentRefusal}</p>}
-                </>
-              ) : (
+              {surfaceMode === "timeline" && inbox}
                 <>
                   {canShowOverview && (
                     <div
@@ -1200,9 +1174,45 @@ export function Detail({
               {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} answering={{ threadId: thread.id, command, currentUserId }} />}
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
                 </>
-              )}
               </PageContent>
             </div>
+            {canShowOverview && (
+              <div
+                ref={overviewScrollRef}
+                data-messages-surface="overview"
+                className={surfaceMode === "overview" ? "overview-scroll" : "overview-scroll hidden"}
+              >
+                <PageContent width="conversation">
+                  {surfaceMode === "overview" && inbox}
+                  <ThreadOverview
+                    key={thread.id}
+                    thread={thread}
+                    projects={projects}
+                    milestones={milestones}
+                    onSelectMilestone={jumpToTarget}
+                    onOpenArtifact={openDocument}
+                  />
+                  {surfaceMode === "overview" && bubbles.map((message, index) => (
+                    <Fragment key={`pending:${message.operationId}`}>
+                      <MessageBubble
+                        showAuthor={index === 0}
+                        author="You"
+                        outgoing
+                        attachments={message.attachments.length ? <MessageAttachments files={message.attachments} /> : undefined}
+                      >
+                        {message.text ? mentionText(message.text) : undefined}
+                      </MessageBubble>
+                      {message.state === "unconfirmed" && (
+                        <RetryRow sentence={`${PRODUCT_NAME} has not confirmed this message.`} disabled={outbox.sending} onRetry={resend} />
+                      )}
+                      {message.notice && <p className={UNDELIVERED} role="status">{message.notice}</p>}
+                    </Fragment>
+                  ))}
+                  {surfaceMode === "overview" && <FailedTurn message={failedTurn} />}
+                  {surfaceMode === "overview" && agentRefusal && <p role="alert">{agentRefusal}</p>}
+                </PageContent>
+              </div>
+            )}
             {surfaceMode === "timeline" && <JumpToLatest visible={follow.away} unseen={follow.unseen} onJump={() => follow.jumpToLatest()} />}
             </div>
             <PageContent width="conversation" className="conversation-composer shrink-0">
