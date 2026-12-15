@@ -260,12 +260,9 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
     let initial = ready
         .map(render)
         .unwrap_or_else(|| notice("Checking your access…"));
-    let opened = api::call(
-        &install.token,
-        "views.open",
-        json!({"trigger_id":trigger,"view":initial}),
-    )
-    .await?;
+    let Some(opened) = api::views_open_response(&install.token, trigger, initial).await? else {
+        return Ok(());
+    };
     tracing::info!(
         action,
         elapsed_ms = started.elapsed().as_millis(),
@@ -273,16 +270,10 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
     );
     if deferred {
         let view = render(pending.await);
-        api::call(
-            &install.token,
-            "views.update",
-            json!({
-                "view_id":opened["view"]["id"],
-                "hash":opened["view"]["hash"],
-                "view":view,
-            }),
-        )
-        .await?;
+        if let Some(view_id) = opened["view"]["id"].as_str().filter(|s| !s.is_empty()) {
+            let hash = opened["view"]["hash"].as_str().filter(|s| !s.is_empty());
+            api::views_update_with_hash(&install.token, view_id, hash, view).await?;
+        }
     }
     tracing::info!(
         action,

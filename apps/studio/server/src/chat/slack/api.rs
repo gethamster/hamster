@@ -566,10 +566,58 @@ async fn post_assistant_json(token: &str, method: &str, mut body: Value) -> AppR
     Err(slack_refused(method, code))
 }
 
+/// Sends a single Slack streaming Web API call (`chat.appendStream`) with no in-process
+/// 429 retry sleep. A transient rate limit or server error returns immediately so the caller
+/// can pause the live draft without stalling the stream for 30–90 seconds.
+pub(crate) async fn post_stream_once(
+    token: &str,
+    method: &str,
+    mut body: Value,
+) -> AppResult<Value> {
+    redact_json_strings(&mut body);
+    let sent = HTTP
+        .post(format!("{}/{method}", base()))
+        .bearer_auth(token)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, method, "slack stream call network error");
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
+        })?;
+    let status = sent.status();
+    if !status.is_success() {
+        tracing::warn!(%status, method, "slack stream call non-2xx HTTP response");
+        return Err(slack_rate_limited(method, &sent)
+            .unwrap_or_else(|| slack_refused(method, status)));
+    }
+    let answer: Value = sent.json().await.map_err(|error| {
+        tracing::warn!(%error, method, "slack stream call unreadable JSON response");
+        AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
+    })?;
+    if answer["ok"] != json!(true) {
+        let code = answer["error"].as_str().unwrap_or("unknown");
+        return Err(slack_refused(method, code));
+    }
+    Ok(answer)
+}
+
 /// Opens a Block Kit modal inside Slack (`views.open`) in response to a `block_actions` click.
 /// Returns `Ok(false)` on non-retryable Slack refusals (such as an expired `trigger_id`).
 pub(crate) async fn views_open(token: &str, trigger_id: &str, view: Value) -> AppResult<bool> {
-    Ok(post_view_json(
+    Ok(views_open_response(token, trigger_id, view).await?.is_some())
+}
+
+/// Opens a Block Kit modal inside Slack (`views.open`) using fast-fail JSON POST (no 30s 429
+/// retry sleep) and returns Slack's response JSON (including `view.id` and `view.hash`) so a
+/// placeholder modal can be updated in place. Returns `Ok(None)` on non-retryable Slack refusals.
+pub(crate) async fn views_open_response(
+    token: &str,
+    trigger_id: &str,
+    view: Value,
+) -> AppResult<Option<Value>> {
+    post_view_json(
         token,
         "views.open",
         json!({
@@ -577,8 +625,7 @@ pub(crate) async fn views_open(token: &str, trigger_id: &str, view: Value) -> Ap
             "view": view,
         }),
     )
-    .await?
-    .is_some())
+    .await
 }
 
 /// Opens a Block Kit modal inside Slack (`views.open`) and returns its `view.id`, failing fast
@@ -611,16 +658,25 @@ pub(crate) async fn views_open_id(
 /// Updates an already-open Slack Block Kit modal in place (`views.update`).
 /// Returns `Ok(false)` on non-retryable Slack refusals (such as a closed modal or `not_found`).
 pub(crate) async fn views_update(token: &str, view_id: &str, view: Value) -> AppResult<bool> {
-    Ok(post_view_json(
-        token,
-        "views.update",
-        json!({
-            "view_id": view_id,
-            "view": view,
-        }),
-    )
-    .await?
-    .is_some())
+    views_update_with_hash(token, view_id, None, view).await
+}
+
+/// Updates an already-open Slack Block Kit modal in place (`views.update`) with an optional
+/// optimistic-concurrency `hash` from `views.open`.
+pub(crate) async fn views_update_with_hash(
+    token: &str,
+    view_id: &str,
+    hash: Option<&str>,
+    view: Value,
+) -> AppResult<bool> {
+    let mut body = json!({
+        "view_id": view_id,
+        "view": view,
+    });
+    if let Some(hash) = hash.filter(|s| !s.is_empty()) {
+        body["hash"] = json!(hash);
+    }
+    Ok(post_view_json(token, "views.update", body).await?.is_some())
 }
 
 async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult<Option<Value>> {
@@ -3095,6 +3151,241 @@ mod tests {
             assert!(err.to_string().contains(code), "{err}");
         }
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn fast_fail_stream_views_and_slack_lookup_caches() {
+        use axum::{Json, Router, http::StatusCode, http::Uri, response::IntoResponse};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let _guard = SLACK_API_URL_LOCK.lock().await;
+
+        let stream_hits = Arc::new(AtomicUsize::new(0));
+        let view_hits = Arc::new(AtomicUsize::new(0));
+        let info_hits = Arc::new(AtomicUsize::new(0));
+        let members_hits = Arc::new(AtomicUsize::new(0));
+        let users_hits = Arc::new(AtomicUsize::new(0));
+
+        let sh = stream_hits.clone();
+        let vh = view_hits.clone();
+        let ih = info_hits.clone();
+        let mh = members_hits.clone();
+        let uh = users_hits.clone();
+
+        let app = Router::new().fallback(move |uri: Uri, body: String| {
+            let sh = sh.clone();
+            let vh = vh.clone();
+            let ih = ih.clone();
+            let mh = mh.clone();
+            let uh = uh.clone();
+            async move {
+                match uri.path() {
+                    "/chat.appendStream" => {
+                        sh.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [("retry-after", "30")],
+                            "rate limited",
+                        )
+                            .into_response()
+                    }
+                    "/views.open" => {
+                        vh.fetch_add(1, Ordering::SeqCst);
+                        if body.contains("trig_expired") {
+                            Json(json!({"ok": false, "error": "expired_trigger_id"}))
+                                .into_response()
+                        } else if body.contains("trig_429") {
+                            (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [("retry-after", "30")],
+                                "rate limited",
+                            )
+                                .into_response()
+                        } else {
+                            Json(json!({
+                                "ok": true,
+                                "view": {"id": "V123", "hash": "H456"}
+                            }))
+                            .into_response()
+                        }
+                    }
+                    "/views.update" => {
+                        vh.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({"ok": true, "view": {"id": "V123"}})).into_response()
+                    }
+                    "/conversations.info" => {
+                        ih.fetch_add(1, Ordering::SeqCst);
+                        if body.contains("C_RATE_LIMITED") {
+                            (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [("retry-after", "30")],
+                                "rate limited",
+                            )
+                                .into_response()
+                        } else {
+                            Json(json!({
+                                "ok": true,
+                                "channel": {
+                                    "id": "C_PRIV",
+                                    "is_private": true,
+                                    "is_shared": false
+                                }
+                            }))
+                            .into_response()
+                        }
+                    }
+                    "/conversations.members" => {
+                        mh.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "ok": true,
+                            "members": ["U1", "U2"],
+                            "response_metadata": {"next_cursor": ""}
+                        }))
+                        .into_response()
+                    }
+                    "/users.info" => {
+                        uh.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "ok": true,
+                            "user": {
+                                "id": "U1",
+                                "team_id": "T_TEAM",
+                                "is_bot": false,
+                                "profile": {"display_name": "Ada"}
+                            }
+                        }))
+                        .into_response()
+                    }
+                    other => panic!("unexpected path: {other}"),
+                }
+            }
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        // 1. post_stream_once fails fast on 429 (no 30s retry sleep).
+        let started = std::time::Instant::now();
+        let err = post_stream_once(
+            "xoxb-cache-test",
+            "chat.appendStream",
+            json!({"channel": "C1", "ts": "1.2", "chunks": []}),
+        )
+        .await
+        .unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(stream_hits.load(Ordering::SeqCst), 1);
+        assert!(err.to_string().contains("429") || err.to_string().contains("busy") || err.to_string().contains("rate") || err.to_string().contains("Slack"), "{err}");
+
+        // 2. views_open_response returns view id/hash, Ok(None) on expired_trigger_id, and fast-fails on 429.
+        let opened = views_open_response("xoxb-cache-test", "trig_ok", json!({"type": "modal"}))
+            .await
+            .unwrap()
+            .expect("opened view");
+        assert_eq!(opened["view"]["id"], "V123");
+        assert_eq!(opened["view"]["hash"], "H456");
+        assert!(
+            views_update_with_hash("xoxb-cache-test", "V123", Some("H456"), json!({"type": "modal"}))
+                .await
+                .unwrap()
+        );
+        assert!(
+            views_open_response("xoxb-cache-test", "trig_expired", json!({"type": "modal"}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let started = std::time::Instant::now();
+        assert!(
+            views_open_response("xoxb-cache-test", "trig_429", json!({"type": "modal"}))
+                .await
+                .is_err()
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+        // 3. channel_info, conversation_members_only, user_name, and proven_member hit cache on 2nd call.
+        let info1 = super::super::channel_info("xoxb-cache-test", "C_PRIV")
+            .await
+            .unwrap();
+        let info2 = super::super::channel_info("xoxb-cache-test", "C_PRIV")
+            .await
+            .unwrap();
+        assert_eq!(info1, info2);
+        assert!(info1.closed_audience && !info1.external);
+        assert_eq!(info_hits.load(Ordering::SeqCst), 1);
+
+        // shared_with_others_fast hits CHANNEL_INFO_CACHE (0 extra calls) and fast-fails on 429.
+        assert_eq!(
+            super::super::shared_with_others_fast("xoxb-cache-test", "C_PRIV").await,
+            Some(false)
+        );
+        assert_eq!(info_hits.load(Ordering::SeqCst), 1);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            super::super::shared_with_others_fast("xoxb-cache-test", "C_RATE_LIMITED").await,
+            None
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(info_hits.load(Ordering::SeqCst), 2);
+
+        let m1 = super::super::conversation_members_only("xoxb-cache-test", "C_PRIV", 50)
+            .await
+            .unwrap();
+        let m2 = super::super::conversation_members_only("xoxb-cache-test", "C_PRIV", 50)
+            .await
+            .unwrap();
+        assert_eq!(m1, m2);
+        assert_eq!(members_hits.load(Ordering::SeqCst), 1);
+
+        // Channel invalidation forces fresh fetch.
+        super::super::invalidate_channel_caches("C_PRIV");
+        let _ = super::super::channel_info("xoxb-cache-test", "C_PRIV")
+            .await
+            .unwrap();
+        let _ = super::super::conversation_members_only("xoxb-cache-test", "C_PRIV", 50)
+            .await
+            .unwrap();
+        assert_eq!(info_hits.load(Ordering::SeqCst), 3);
+        assert_eq!(members_hits.load(Ordering::SeqCst), 2);
+
+        // user_name & proven_member cache hits + invalidation.
+        let n1 = super::super::user_name("xoxb-cache-test", "U1")
+            .await
+            .unwrap();
+        let n2 = super::super::user_name("xoxb-cache-test", "U1")
+            .await
+            .unwrap();
+        assert_eq!(n1.as_deref(), Some("Ada"));
+        assert_eq!(n1, n2);
+        assert!(super::super::proven_member("xoxb-cache-test", "U1", "T_TEAM").await);
+        assert!(super::super::proven_member("xoxb-cache-test", "U1", "T_TEAM").await);
+        assert_eq!(users_hits.load(Ordering::SeqCst), 2);
+
+        super::super::invalidate_user_caches("U1");
+        let _ = super::super::user_name("xoxb-cache-test", "U1")
+            .await
+            .unwrap();
+        assert!(super::super::proven_member("xoxb-cache-test", "U1", "T_TEAM").await);
+        assert_eq!(users_hits.load(Ordering::SeqCst), 4);
+
+        // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
         server.abort();
     }
 }
