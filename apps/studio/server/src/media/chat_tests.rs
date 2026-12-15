@@ -612,3 +612,290 @@ async fn postgres_handoff_excludes_prior_conversation_media_same_and_cross_proje
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
+async fn postgres_shared_slack_channel_prototype_acl() -> anyhow::Result<()> {
+    use axum::http::StatusCode;
+    studio_db::test_util::isolated("media_shared_slack_acl", |pool| async move {
+        let (prompter, teammate, outsider, suspended) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let state = state(&pool, authz);
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO users(id,name) VALUES($1,'Prompter'),($2,'Teammate'),($3,'Outsider'),($4,'Suspended')",
+        )
+        .bind(prompter)
+        .bind(teammate)
+        .bind(outsider)
+        .bind(suspended)
+        .execute(&mut *tx)
+        .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, prompter).await?;
+        sqlx::query(
+            "INSERT INTO memberships(org_id,user_id,active,suspended_at)
+             VALUES($1,$2,true,NULL),($1,$3,true,NULL),($1,$4,true,now())",
+        )
+        .bind(org)
+        .bind(teammate)
+        .bind(outsider)
+        .bind(suspended)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Shared Proto','shared-proto')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id)
+             VALUES($1,$2,$2,$1,'project',$3)",
+        )
+        .bind(project)
+        .bind(org)
+        .bind(prompter)
+        .execute(&pool)
+        .await?;
+
+        // Teammate and suspended hold `project: read`; outsider does not.
+        grant(&pool, org, project, teammate, &["read"]).await;
+        grant(&pool, org, project, suspended, &["read"]).await;
+
+        // Active Slack install + linked prompter.
+        let install_id = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+        let link_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id,verified_at)
+             VALUES($1,$2,'slack','T_SHARED','U_APP','tok-ref',$3,now())",
+        )
+        .bind(install_id)
+        .bind(org)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at)
+             VALUES($1,$2,$3,$4,'slack','Slack',md5($1::text),now()+interval '1 day')",
+        )
+        .bind(conn_id)
+        .bind(prompter)
+        .bind(org)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id)
+             VALUES($1,$2,'U_PROMPTER',$3,$4)",
+        )
+        .bind(link_id)
+        .bind(install_id)
+        .bind(prompter)
+        .bind(conn_id)
+        .execute(&pool)
+        .await?;
+
+        let make_conv_proto = |op: &'static str, caption: &'static str| {
+            let pool = pool.clone();
+            let state = state.clone();
+            async move {
+                let conv = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id)
+                     VALUES($1,$2,$3,$3,'conversation',true,$4)",
+                )
+                .bind(conv)
+                .bind(org)
+                .bind(project)
+                .bind(prompter)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation)
+                     VALUES($1,$2,$3,$4,$5)",
+                )
+                .bind(conv)
+                .bind(org)
+                .bind(project)
+                .bind(prompter)
+                .bind(op)
+                .execute(&pool)
+                .await?;
+                grant(&pool, org, conv, prompter, &["read", "comment"]).await;
+
+                let html = format!("<!doctype html><html><body><h1>{caption}</h1></body></html>").into_bytes();
+                let mut item_new = new(
+                    org,
+                    project,
+                    prompter,
+                    &html,
+                    "text/html",
+                    vec![Target::new(TargetRef::Conversation(conv), Source::Chief)],
+                );
+                item_new.caption = caption.into();
+                let created = create(&state, item_new).await?;
+                let ready = finish(&state, created.id, prompter, html.clone()).await?;
+                anyhow::Ok((conv, ready.id, html))
+            }
+        };
+
+        // 1. Shared Slack channel prototype (`C_SHARED`).
+        let (shared_conv, shared_media, shared_html) =
+            make_conv_proto("op-shared-channel", "Shared channel prototype").await?;
+        sqlx::query(
+            "INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state)
+             VALUES($1,'C_SHARED','1700.1',$2,$3,'ev-shared','answered')",
+        )
+        .bind(install_id)
+        .bind(link_id)
+        .bind(shared_conv)
+        .execute(&pool)
+        .await?;
+
+        // 2. Private Slack DM prototype (`D_PRIVATE`).
+        let (dm_conv, dm_media, _) = make_conv_proto("op-private-dm", "Private DM prototype").await?;
+        sqlx::query(
+            "INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state)
+             VALUES($1,'D_PRIVATE','1700.2',$2,$3,'ev-dm','answered')",
+        )
+        .bind(install_id)
+        .bind(link_id)
+        .bind(dm_conv)
+        .execute(&pool)
+        .await?;
+
+        // 3. Personal Studio Web Chief prototype (no `chat_asks` row).
+        let (web_conv, web_media, _) =
+            make_conv_proto("op-web-chief", "Studio Web Chief prototype").await?;
+
+        let app = crate::router(state.clone());
+        let as_prompter = session(&pool, &app, prompter, &"p".repeat(43)).await;
+        let as_teammate = session(&pool, &app, teammate, &"t".repeat(43)).await;
+        let as_outsider = session(&pool, &app, outsider, &"x".repeat(43)).await;
+        let as_suspended = session(&pool, &app, suspended, &"s".repeat(43)).await;
+
+        let shared_uri = format!("/api/v1/media/{shared_media}");
+        let dm_uri = format!("/api/v1/media/{dm_media}");
+        let web_uri = format!("/api/v1/media/{web_media}");
+
+        // Case 1: Prompter AND Teammate B (with project: read) both get 200 OK on shared channel prototype.
+        let (status, _, body) = as_prompter.get(&shared_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            String::from_utf8_lossy(&body).contains("Shared channel prototype"),
+            "prompter must receive the HTML prototype shell"
+        );
+
+        let (status, _, body) = as_teammate.get(&shared_uri, None).await;
+        assert_eq!(status, StatusCode::OK, "teammate with project:read must open shared Slack prototype");
+        assert!(
+            String::from_utf8_lossy(&body).contains("Shared channel prototype"),
+            "teammate must receive the HTML prototype shell"
+        );
+        let _ = shared_html;
+
+        // Case 2: Outsider (no project: read) and suspended member get 404 on shared channel prototype.
+        assert_eq!(
+            as_outsider.get(&shared_uri, None).await.0,
+            StatusCode::NOT_FOUND,
+            "outsider without project:read must get 404"
+        );
+        assert_eq!(
+            as_suspended.get(&shared_uri, None).await.0,
+            StatusCode::NOT_FOUND,
+            "suspended org member must fail closed with 404"
+        );
+
+        // Case 3: Teammate B STILL gets 404 on private Slack DM AND personal Studio Web Chief prototypes.
+        assert_eq!(
+            as_prompter.get(&dm_uri, None).await.0,
+            StatusCode::OK,
+            "prompter can open their own DM prototype"
+        );
+        assert_eq!(
+            as_teammate.get(&dm_uri, None).await.0,
+            StatusCode::NOT_FOUND,
+            "teammate must get 404 on private Slack DM prototype"
+        );
+        assert_eq!(
+            as_prompter.get(&web_uri, None).await.0,
+            StatusCode::OK,
+            "prompter can open their own Studio Web Chief prototype"
+        );
+        assert_eq!(
+            as_teammate.get(&web_uri, None).await.0,
+            StatusCode::NOT_FOUND,
+            "teammate must get 404 on personal Studio Web Chief prototype"
+        );
+
+        // Case 4: Teammate B STILL cannot Access::Comment on Prompter's conversation media.
+        assert!(
+            allows(
+                &state,
+                prompter,
+                org,
+                project,
+                &TargetRef::Conversation(shared_conv),
+                Access::Comment,
+            )
+            .await?
+        );
+        assert!(
+            !allows(
+                &state,
+                teammate,
+                org,
+                project,
+                &TargetRef::Conversation(shared_conv),
+                Access::Comment,
+            )
+            .await?,
+            "teammate must never have Access::Comment on another member's conversation"
+        );
+        assert!(
+            !allows(
+                &state,
+                teammate,
+                org,
+                project,
+                &TargetRef::Conversation(dm_conv),
+                Access::Read,
+            )
+            .await?
+        );
+        assert!(
+            !allows(
+                &state,
+                teammate,
+                org,
+                project,
+                &TargetRef::Conversation(web_conv),
+                Access::Read,
+            )
+            .await?
+        );
+
+        // Revoking the Slack install fails closed for Teammate B while Prompter retains access.
+        sqlx::query("UPDATE chat_installs SET revoked_at=now() WHERE id=$1")
+            .bind(install_id)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            as_teammate.get(&shared_uri, None).await.0,
+            StatusCode::NOT_FOUND,
+            "revoked Slack install must fail closed for teammates"
+        );
+        assert_eq!(as_prompter.get(&shared_uri, None).await.0, StatusCode::OK);
+
+        Ok(())
+    })
+    .await
+}

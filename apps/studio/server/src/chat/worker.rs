@@ -3696,6 +3696,11 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 None
             };
             let raw_text = answer(&result);
+            let raw_text = if !media.text.is_empty() && !super::media::created_items(&result).is_empty() {
+                super::media::strip_echoed_prototype_section(&raw_text)
+            } else {
+                raw_text
+            };
             let text = match (chief_card.as_ref(), card_for_reply) {
                 (Some(_), Some(card)) => super::card_render::compact_lead_for_card(&raw_text, card),
                 _ => raw_text,
@@ -5144,11 +5149,34 @@ impl Ask {
             let origin = state.config.origin();
             let mut images = media.map_or(&[][..], |m| m.images.as_slice());
             let mut overflow = Vec::new();
+            let mut continuation_media = media;
             let text = if stream.is_some() {
-                let (first, rest) = streaming::parts(text, origin);
-                overflow = rest;
-                images = &[];
-                first
+                let combined = media
+                    .filter(|m| !m.text.is_empty())
+                    .map(|m| format!("{text}{}", m.text));
+                if let Some(full) = combined {
+                    let (first, rest) = streaming::parts(&full, origin);
+                    if rest.is_empty() {
+                        // Answer + media text fit in one edited reply: keep it in a single
+                        // Slack message (no duplicate follow-up post).
+                        continuation_media = None;
+                        first
+                    } else {
+                        let (first, rest) = streaming::parts(text, origin);
+                        overflow = rest;
+                        images = &[];
+                        first
+                    }
+                } else {
+                    let (first, rest) = streaming::parts(text, origin);
+                    if rest.is_empty() {
+                        continuation_media = None;
+                    } else {
+                        overflow = rest;
+                        images = &[];
+                    }
+                    first
+                }
             } else {
                 let body = format!("{}{}", text, media.map_or("", |m| &m.text));
                 if to == "answered" {
@@ -5163,7 +5191,8 @@ impl Ask {
                 stream.as_deref().map(|ts| streaming::Edit {
                     ts,
                     conversation_url: (!overflow.is_empty()
-                        || media.is_some_and(|m| !m.text.is_empty() || !m.images.is_empty()))
+                        || continuation_media
+                            .is_some_and(|m| !m.text.is_empty() || !m.images.is_empty()))
                     .then(|| {
                         format!(
                             "{}/#system&conversation={invocation}",
@@ -5255,9 +5284,14 @@ impl Ask {
             if stream.is_some() {
                 // The first edit already succeeded. A refused continuation must never replay
                 // the answer or earlier parts. The first part links to the full conversation.
-                if let Err(error) =
-                    streaming::continue_reply(install, &self.conversation, &thread, overflow, media)
-                        .await
+                if let Err(error) = streaming::continue_reply(
+                    install,
+                    &self.conversation,
+                    &thread,
+                    overflow,
+                    continuation_media,
+                )
+                .await
                 {
                     tracing::warn!(%error, "Slack answer continuation unavailable");
                 }
