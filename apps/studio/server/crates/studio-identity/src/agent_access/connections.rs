@@ -727,7 +727,7 @@ mod tests {
             }
             tx.commit().await?;
             let user = crate::auth::CurrentUser { user_id: owner, session_id: Uuid::new_v4() };
-            let listed = list(State(state.clone()), user.clone()).await?;
+            let listed = list(State(state.clone()), user).await?;
             let clients: Vec<String> = listed.0["connections"]
                 .as_array()
                 .unwrap()
@@ -790,7 +790,7 @@ mod tests {
                 session_id: Uuid::new_v4(),
             };
 
-            let listed = list(State(state.clone()), user.clone()).await?;
+            let listed = list(State(state.clone()), user).await?;
             assert_eq!(listed.0["browserOnlyOrgIds"], json!([]));
             assert_eq!(listed.0["connectGuideUrl"], json!(expected_guide_url));
             assert!(listed.0.get("connectClients").is_none());
@@ -801,7 +801,7 @@ mod tests {
 
             let saved = set_browser_only(
                 State(state.clone()),
-                user.clone(),
+                user,
                 Json(BrowserOnlyChoice {
                     org_id: org,
                     browser_only: true,
@@ -809,12 +809,12 @@ mod tests {
             )
             .await?;
             assert_eq!(saved.0, json!({"orgId": org, "browserOnly": true}));
-            let listed = list(State(state.clone()), user.clone()).await?;
+            let listed = list(State(state.clone()), user).await?;
             assert_eq!(listed.0["browserOnlyOrgIds"], json!([org]));
 
             let refused = set_browser_only(
                 State(state.clone()),
-                user.clone(),
+                user,
                 Json(BrowserOnlyChoice {
                     org_id: other_org,
                     browser_only: true,
@@ -825,7 +825,7 @@ mod tests {
 
             let cleared = set_browser_only(
                 State(state.clone()),
-                user.clone(),
+                user,
                 Json(BrowserOnlyChoice {
                     org_id: org,
                     browser_only: false,

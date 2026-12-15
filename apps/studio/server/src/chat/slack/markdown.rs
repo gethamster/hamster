@@ -159,7 +159,7 @@ pub(crate) fn truncate_mrkdwn(text: &str, max_chars: usize) -> String {
         if bytes[i] == b'\n' {
             emphasis.clear();
             let next_chars = chars_so_far + 1;
-            if next_chars + 1 <= max_chars {
+            if next_chars < max_chars {
                 i += 1;
                 chars_so_far = next_chars;
                 cut_byte = i;
@@ -286,7 +286,7 @@ pub(crate) fn truncate_mrkdwn(text: &str, max_chars: usize) -> String {
                 && next.is_none_or(|c| !c.is_alphanumeric())
             {
                 // Closing reduces overhead by 1, so it fits whenever `chars_so_far + overhead <= max_chars`.
-                if chars_so_far + 1 + (emphasis.len() - 1) + 1 <= max_chars {
+                if chars_so_far + emphasis.len() < max_chars {
                     emphasis.pop();
                     i += 1;
                     chars_so_far += 1;
@@ -320,7 +320,7 @@ pub(crate) fn truncate_mrkdwn(text: &str, max_chars: usize) -> String {
 
         let ch = text[i..].chars().next().unwrap();
         let next_chars = chars_so_far + 1;
-        if next_chars + emphasis.len() + 1 <= max_chars {
+        if next_chars + emphasis.len() < max_chars {
             i += ch.len_utf8();
             chars_so_far = next_chars;
             cut_byte = i;
