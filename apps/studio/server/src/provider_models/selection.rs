@@ -47,14 +47,27 @@ impl Selection {
         }
     }
 }
-/// Whether this conversation is a thread's work (it has a `team_work` row), and whether that
-/// work runs in its thread's serving environment, which makes it a delivery.
+/// Chief starts a delivery under the requesting member's grant. The model belongs to
+/// that member from placement, including while the sandbox is still requested.
+/// The binding check separately restricts callbacks to the current serving generation.
 async fn thread_work(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
 ) -> AppResult<(bool, bool)> {
-    Ok(sqlx::query_as("SELECT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=$1),EXISTS(SELECT 1 FROM team_work w JOIN team_delivery_environments e ON e.thread_id=w.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND w.grant_id=$4 AND e.phase IN ('starting','active','suspend_requested','quiesced'))")
-        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).bind(context.external_grant_id).fetch_one(&mut *conn).await?)
+    Ok(sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1),
+                EXISTS(SELECT 1 FROM team_work w
+                       JOIN team_delivery_environments e ON e.thread_id=w.thread_id
+                       WHERE w.conversation_id=$1 AND w.org_id=$2
+                         AND w.actor_id=$3 AND w.grant_id=$4
+                         AND e.phase IN ('requested','starting','active','suspend_requested','quiesced'))",
+    )
+    .bind(context.conversation_id)
+    .bind(context.organization_id)
+    .bind(context.actor_id)
+    .bind(context.external_grant_id)
+    .fetch_one(&mut *conn)
+    .await?)
 }
 async fn personal_chief(
     conn: &mut sqlx::PgConnection,
