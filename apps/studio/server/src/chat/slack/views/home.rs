@@ -367,7 +367,7 @@ mod tests {
             )
             .route(
                 "/views.publish",
-                axum::routing::post(move |Json(body): Json<Value>| async move {
+                axum::routing::post(move |body: String| async move {
                     published.send(body).unwrap();
                     Json(json!({"ok":true}))
                 }),
@@ -453,9 +453,14 @@ mod tests {
         let published = tokio::time::timeout(std::time::Duration::from_secs(5), views.recv())
             .await?
             .expect("published Home");
-        assert_eq!(published["user_id"], "U1");
-        assert_eq!(published["hash"], "old");
-        let home = published["view"].clone();
+        // The Slack adapter form-encodes the call with a JSON view field.
+        let fields: std::collections::HashMap<_, _> =
+            url::form_urlencoded::parse(published.as_bytes())
+                .into_owned()
+                .collect();
+        assert_eq!(fields["user_id"], "U1");
+        assert_eq!(fields["hash"], "old");
+        let home: Value = serde_json::from_str(&fields["view"])?;
         let event = json!({"team":"T1","action":OVERVIEW});
         let other = build(&state, &install, "U2", &event).await?;
         assert!(home.to_string().contains("Personal work"), "{home}");
