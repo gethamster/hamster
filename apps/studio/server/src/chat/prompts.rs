@@ -2304,6 +2304,7 @@ struct ReviewLink {
     link: Uuid,
     connection: Uuid,
     member: Uuid,
+    org: Uuid,
     owns: bool,
     enabled: bool,
 }
@@ -2317,7 +2318,7 @@ async fn review_dm_link(pool: &sqlx::PgPool, install: Uuid, user: &str, member: 
 async fn review_link(pool: &sqlx::PgPool, id: Uuid, pending: bool) -> AppResult<Option<ReviewLink>> {
     let recipient = REVIEW_RECIPIENT.replace("$3", "l.actor_id");
     Ok(sqlx::query_as(&format!(
-        "SELECT l.id AS link,l.connection_id AS connection,l.actor_id AS member, \
+        "SELECT l.id AS link,l.connection_id AS connection,l.actor_id AS member,i.org_id AS org, \
          {recipient} AS owns,(l.dm_prompts AND NOT {SLACK_NONE}) AS enabled FROM chat_prompts p \
          JOIN chat_links l ON l.install_id=p.install_id AND l.external_user_id=p.external_user_id AND l.revoked_at IS NULL \
          JOIN chat_installs i ON i.id=p.install_id \
@@ -2338,7 +2339,7 @@ async fn review_delivery(state: &AppState, prompt: &Prompt) -> AppResult<Option<
     let pool = &state.pool;
     if let Some(link) = review_link(pool, prompt.id, true).await?.filter(|link| link.owns) {
         if !link.enabled {
-            if review_binding_live(state, &link).await?
+            if agent_access::connection_matches(state, link.connection, link.member, link.org).await?
                 && review_link(pool, prompt.id, true).await?.as_ref() == Some(&link) {
                 close(pool, prompt.id, "closed").await?;
                 return Ok(Some(false));
@@ -2364,21 +2365,13 @@ async fn review_outcome_allowed(state: &AppState, prompt: &Prompt) -> AppResult<
     automatic_review(state, prompt, owner, false).await
 }
 
-async fn review_binding_live(state: &AppState, binding: &ReviewLink) -> AppResult<bool> {
-    match agent_access::connection(state, binding.connection).await {
-        Ok(grant) => Ok(grant.actor_id == binding.member),
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 async fn automatic_review(state: &AppState, prompt: &Prompt, owner: &ReviewLink, pending: bool) -> AppResult<Option<bool>> {
     let staged = stage_reviews(state, prompt.install, owner.member, &[prompt.target], false).await?;
     if !review_connection(state, owner.connection).await? {
         return Ok(Some(false));
     }
     let readable = finish_reviews(state, owner.member, staged, false).await?;
-    if !review_binding_live(state, owner).await?
+    if !agent_access::connection_matches(state, owner.connection, owner.member, owner.org).await?
         || review_link(&state.pool, prompt.id, pending).await?.as_ref() != Some(owner)
     {
         return Ok(Some(false));
@@ -3976,28 +3969,29 @@ pub(crate) async fn settle_messages_next(state: &AppState) -> AppResult<bool> {
 }
 
 async fn prepare_summary(
-    state: &AppState, install: &Install, user: &str, link: Uuid, grant: &Grant, allow: bool,
+    state: &AppState, install: &Install, user: &str, link: Uuid, grant: &Grant, allow: bool, replacement: bool,
 ) -> AppResult<(bool, AppResult<Option<(Waiting, bool, bool)>>)> {
     let mut prepared = prepare_waiting(state, install.id, user, grant, allow).await?;
     let review_work = !prepared.staged.projects.is_empty();
     let check = async {
         let connection = grant.id;
-        let binding = Some((link, connection));
         if review_work && !review_connection(state, connection).await? {
             return Ok(None);
         }
         let mut visible = pending_reviews(finish_reviews(state, grant.actor_id, std::mem::take(&mut prepared.staged), true).await);
-        if review_work {
-            match agent_access::connection(state, connection).await {
-                Ok(current) if current.actor_id == grant.actor_id && current.org_id == grant.org_id => {}
-                Ok(_) | Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(None),
-                Err(error) => return Err(error),
-            }
-        }
-        if live_link(&state.pool, install.id, user).await? != binding {
+        if (review_work || replacement)
+            && !agent_access::connection_matches(state, connection, grant.actor_id, grant.org_id).await?
+        {
             return Ok(None);
         }
-        if allow && review_dm_link(&state.pool, install.id, user, grant.actor_id).await? != binding {
+        let review_opt_in: Option<bool> = sqlx::query_scalar(&format!(
+            "SELECT NOT {SLACK_NONE} FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+             WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.id=$3 AND l.connection_id=$4 \
+               AND l.actor_id=$5 AND l.revoked_at IS NULL AND {REACHES}"
+        )).bind(install.id).bind(user).bind(link).bind(connection).bind(grant.actor_id)
+            .fetch_optional(&state.pool).await?;
+        let Some(review_opt_in) = review_opt_in else { return Ok(None) };
+        if allow && !review_opt_in {
             visible = ReadableReviews::default();
         }
         Ok(Some(prepared.render(state, visible)))
@@ -4024,8 +4018,8 @@ async fn render_summary(
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(()),
         Err(error) => return Err(error),
     };
-    let (review_work, prepared) = prepare_summary(state, &install, &prompt.user, link, &grant, review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection))).await?;
-    let (waiting, mut incomplete, has_reviews) = match prepared {
+    let (review_work, prepared) = prepare_summary(state, &install, &prompt.user, link, &grant, review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection)), false).await?;
+    let (waiting, mut incomplete, _) = match prepared {
         Ok(Some(waiting)) => waiting,
         Ok(None) => return Ok(()),
         Err(error) if review_work => {
@@ -4072,27 +4066,25 @@ async fn render_summary(
                 .update_note(&install, conversation, ts, &text, open_button, show)
                 .await?;
             if !edited && total > 0 {
-                if has_reviews {
-                    match agent_access::connection(state, connection).await {
-                        Ok(current) if current.actor_id == grant.actor_id && current.org_id == grant.org_id => {}
-                        Ok(_) | Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(()),
-                        Err(error) => return Err(error),
+                let eligible = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection));
+                let (_, fresh) = prepare_summary(state, &install, &prompt.user, link, &grant, eligible, true).await?;
+                let Some((fresh, fresh_incomplete, _)) = fresh? else { return Ok(()) };
+                if fresh.total == 0 {
+                    if fresh_incomplete && prompt.detail["total"].as_u64() == Some(0) {
+                        sqlx::query(&format!("UPDATE chat_prompts SET detail=detail||'{{\"dirty\":true}}', \
+                            updated_at=now()+make_interval(mins=>{SUMMARY_REFRESH_MINUTES},secs=>-{SUMMARY_SETTLE_SECONDS}) \
+                            WHERE id=$1 AND attempts=$2 AND updated_at=$3 AND NOT detail ? 'dirty'"))
+                            .bind(prompt.id).bind(claim.0).bind(claim.1).execute(&state.pool).await?;
                     }
-                    let eligible = review_dm_link(&state.pool, install.id, &prompt.user, grant.actor_id).await? == Some((link, connection));
-                    let (_, fresh) = prepare_summary(state, &install, &prompt.user, link, &grant, eligible).await?;
-                    let (fresh, fresh_incomplete, _) = match fresh {
-                        Ok(Some(fresh)) if fresh.0.total > 0 => fresh,
-                        Ok(_) => return Ok(()),
-                        Err(error) => return Err(error),
-                    };
-                    total = fresh.total;
-                    messages = fresh.messages;
-                    open = summary_open(state.config.origin(), &messages);
-                    (text, button) = summary_link(fresh.text, &open, total, actions);
-                    hash = hashed(&text);
-                    ids = messages.iter().filter_map(|message| message["messageId"].as_str().map(str::to_owned)).collect();
-                    incomplete = fresh_incomplete;
+                    return Ok(());
                 }
+                total = fresh.total;
+                messages = fresh.messages;
+                open = summary_open(state.config.origin(), &messages);
+                (text, button) = summary_link(fresh.text, &open, total, actions);
+                hash = hashed(&text);
+                ids = messages.iter().filter_map(|message| message["messageId"].as_str().map(str::to_owned)).collect();
+                incomplete = fresh_incomplete;
                 let button = button.then_some((concat!("Open in ", studio_core::product_name!()), open.as_str()));
                 edited = true;
                 posted = Some(install.provider.post_note(&install, &prompt.user, None, &text, button, show).await?);

@@ -398,13 +398,22 @@ pub const COVERED_PROJECTS_MAX: usize = 50;
 /// The live connection row, acting in its home project. No policy is checked here. A
 /// connection whose home project is archived is not live: its client signs in again and the
 /// consent page offers only active projects.
-pub async fn connection(state: &AppState, id: Uuid) -> AppResult<Grant> {
+async fn connection(state: &AppState, id: Uuid) -> AppResult<Grant> {
     sqlx::query_as::<_, Grant>("SELECT c.id,c.actor_id,c.org_id,c.project_id,c.client_id FROM agent_connections c JOIN users u ON u.id=c.actor_id JOIN projects p ON p.id=c.project_id AND p.archived_at IS NULL WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active AND (u.google_subject IS NULL OR u.google_subject NOT LIKE 'smoke:%' OR $2)")
         .bind(id).bind(state.config.smoke_token.is_some()).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)
 }
 
 /// When the connection's sign-in ends. A connection lasts 30 days and does not renew, so its
 /// client reconnects after this time. `None` when the connection is no longer live.
+/// Checks the captured member connection without synchronizing its hosted role.
+pub async fn connection_matches(state: &AppState, id: Uuid, actor: Uuid, org: Uuid) -> AppResult<bool> {
+    match connection(state, id).await {
+        Ok(grant) => Ok(grant.actor_id == actor && grant.org_id == org),
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub async fn expires_at(
     state: &AppState,
     id: Uuid,

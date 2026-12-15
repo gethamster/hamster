@@ -9,7 +9,7 @@ async fn stub_slack() -> (String, Calls) {
     stub_slack_with_fault(Default::default(), Default::default()).await
 }
 
-type RefuseUpdate = std::sync::Arc<std::sync::Mutex<Option<(sqlx::PgPool, Uuid)>>>;
+type RefuseUpdate = std::sync::Arc<std::sync::Mutex<Option<(sqlx::PgPool, Uuid, &'static str)>>>;
 
 async fn stub_slack_with_fault(fail_update: std::sync::Arc<std::sync::atomic::AtomicBool>, refuse_update: RefuseUpdate) -> (String, Calls) {
     use std::sync::atomic::Ordering;
@@ -43,9 +43,9 @@ async fn stub_slack_with_fault(fail_update: std::sync::Arc<std::sync::atomic::At
                 calls.len()
             };
             let refusal = if is_update { refuse_update.lock().unwrap().take() } else { None };
-            if let Some((pool, connection)) = refusal {
-                sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
-                    .bind(connection).execute(&pool).await.unwrap();
+            if let Some((pool, id, change)) = refusal {
+                sqlx::query(change)
+                    .bind(id).execute(&pool).await.unwrap();
                 return axum::Json(json!({"ok": false, "error": "cant_update_message"}));
             }
             axum::Json(if failed { json!({"ok": false, "error": "internal_error"}) }
@@ -651,7 +651,7 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
         sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"hash\":\"prior\",\"dirty\":true}' WHERE id=$1")
             .bind(summary).execute(&pool).await?;
         let prior = display().await?;
-        *refuse_update.lock().unwrap() = Some((pool.clone(), blair.id));
+        *refuse_update.lock().unwrap() = Some((pool.clone(), blair.id, revoke_connection));
         make_due(summary).await?;
         assert!(summary_next(&state).await?);
         assert_eq!(display().await?, prior);
@@ -663,6 +663,52 @@ async fn postgres_review_relink_and_first_send_recover_without_summary() -> anyh
             sent.clear();
         }
         sqlx::query(restore_connection).bind(blair.id).execute(&pool).await?;
+        let ordinary = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) VALUES($1,$2,'USHARED','thread_question',$1,'ordinary','{\"quiet\":true,\"text\":\"Ordinary original\"}')")
+            .bind(ordinary).bind(install_id).execute(&pool).await?;
+        set_manifest(None).await?;
+        *refuse_update.lock().unwrap() = Some((pool.clone(), blair_link, "UPDATE chat_links SET revoked_at=now() WHERE id=$1"));
+        make_due(summary).await?;
+        assert!(summary_next(&state).await?);
+        assert_eq!(display().await?, prior);
+        {
+            let mut sent = calls.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].1.to_string().contains("Ordinary original"));
+            sent.clear();
+        }
+        sqlx::query("UPDATE chat_links SET revoked_at=NULL WHERE id=$1").bind(blair_link).execute(&pool).await?;
+        *refuse_update.lock().unwrap() = Some((pool.clone(), ordinary, "UPDATE chat_prompts SET detail=jsonb_set(detail,'{text}',to_jsonb('Ordinary fresh'::text)) WHERE id=$1"));
+        make_due(summary).await?;
+        assert!(summary_next(&state).await?);
+        {
+            let mut sent = calls.lock().unwrap();
+            let replacement = sent.iter().find(|call| call.0 == "chat.postMessage").unwrap();
+            assert!(replacement.1.to_string().contains("Ordinary fresh"));
+            assert!(!replacement.1.to_string().contains("Ordinary original"));
+            sent.clear();
+        }
+        sqlx::query("DELETE FROM chat_prompts WHERE id=$1").bind(ordinary).execute(&pool).await?;
+        set_manifest(Some(&manifest)).await?;
+        let stamp = format!("{}.000100", chrono::Utc::now().timestamp());
+        sqlx::query("UPDATE chat_prompts SET message_ts=$2,detail=detail||'{\"hash\":\"zero\",\"total\":0,\"dirty\":true}',attempts=0 WHERE id=$1")
+            .bind(summary).bind(stamp).execute(&pool).await?;
+        let zero_display = display().await?;
+        *refuse_update.lock().unwrap() = Some((pool.clone(), revision, "UPDATE knowledge_file_publications SET manifest_ref=jsonb_set(manifest_ref,'{key}',to_jsonb('missing-review-manifest'::text)) WHERE revision=$1"));
+        make_due(summary).await?;
+        assert!(summary_next(&state).await?);
+        assert_eq!(display().await?, zero_display);
+        assert_eq!(summary_status().await?, (1, true, 0, true));
+        assert!(!summary_next(&state).await?);
+        set_manifest(Some(&manifest)).await?;
+        make_due(summary).await?;
+        assert!(summary_next(&state).await?);
+        assert_eq!(summary_status().await?, (0, false, 1, false));
+        {
+            let mut sent = calls.lock().unwrap();
+            assert_eq!(sent.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(), ["chat.update", "chat.update"]);
+            sent.clear();
+        }
         sqlx::query("UPDATE chat_prompts SET updated_at=now()-interval '1 second' WHERE detail->>'firstRecipient'=$1")
             .bind(blair.actor_id.to_string()).execute(&pool).await?;
         let home = Uuid::new_v4();
