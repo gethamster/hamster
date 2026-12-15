@@ -49,6 +49,7 @@
 //! `on` channel the bot posts or reacts, in a `shadow` channel it does not. `channels` holds the
 //! per-channel mode and mutes, and `command` the `/hamster` commands that set them.
 pub mod addressee;
+pub mod alignment;
 pub mod ambient;
 pub mod app;
 pub mod audience;
@@ -1121,6 +1122,7 @@ pub fn router() -> axum::Router<AppState> {
         .merge(channels::router())
         .merge(thread_card::router())
         .merge(thread_list::router())
+        .merge(alignment::router())
         .merge(origin_switch::router())
         .merge(ambient::router())
         .merge(app::router())

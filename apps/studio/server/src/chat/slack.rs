@@ -1197,6 +1197,10 @@ pub(crate) const SOURCE_REPOS_SAVE_ACTION_ID: &str = "source_repos_save";
 pub(crate) const FLEXPANE_DECISION_ACCEPT_ACTION_ID: &str = "flexpane_decision_accept";
 /// Slack `action_id` for rejecting a proposed knowledge document from the Work Object Flexpane.
 pub(crate) const FLEXPANE_DECISION_REJECT_ACTION_ID: &str = "flexpane_decision_reject";
+/// Slack `action_id` for accepting a team-wide proposal on an Alignment Channel decision card.
+pub(crate) const ALIGNMENT_DECISION_ACCEPT_ACTION_ID: &str = "alignment_decision_accept";
+/// Slack `action_id` for rejecting a team-wide proposal on an Alignment Channel decision card.
+pub(crate) const ALIGNMENT_DECISION_REJECT_ACTION_ID: &str = "alignment_decision_reject";
 /// Maximum byte length of a single Slack checkbox option value.
 pub(crate) const SOURCE_VALUE_MAX: usize = VALUE_MAX;
 
@@ -1304,6 +1308,33 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     let id = format!("action:{message_ts}:{clicked_at}:{}", click.user_id);
     if id.len() > 128 {
         return None;
+    }
+    if action_id == ALIGNMENT_DECISION_ACCEPT_ACTION_ID
+        || action_id == ALIGNMENT_DECISION_REJECT_ACTION_ID
+    {
+        let value = action.value.as_deref()?.trim();
+        let (card_id, decision_action) = value.split_once(':')?;
+        let card_id = Uuid::parse_str(card_id).ok()?;
+        let expected_action = if action_id == ALIGNMENT_DECISION_ACCEPT_ACTION_ID {
+            "accept"
+        } else {
+            "reject"
+        };
+        if decision_action != expected_action {
+            return None;
+        }
+        return Some((
+            id,
+            json!({
+                "kind": super::alignment::AlignmentDecisionClick::KIND,
+                "user": click.user_id,
+                "conversation": conversation,
+                "messageTs": message_ts,
+                "cardId": card_id,
+                "action": decision_action,
+                "team": click.team_id,
+            }),
+        ));
     }
     if action_id == PROMPT_SET_SUBMIT_ACTION_ID {
         let mut answers = Vec::new();
@@ -1733,6 +1764,88 @@ pub(crate) fn prompt_card_blocks(
         blocks.push(context(escaped(hint)));
     }
     blocks
+}
+
+/// Shared Alignment Channel decision card blocks, reusing [`card_top_blocks`].
+/// When `revises` is true (the proposal has an outgoing `REVISES` edge on an accepted document),
+/// inline Accept/Reject buttons are omitted and a single `Review diff in <Product>` link is shown.
+pub(crate) fn alignment_card_blocks(
+    card: &Value,
+    card_id: Uuid,
+    revises: bool,
+    link: &str,
+    thread_url: Option<&str>,
+) -> Vec<Value> {
+    let mut blocks = card_top_blocks(card);
+    let mut elements = Vec::new();
+    if !revises {
+        elements.push(json!({
+            "type": "button",
+            "action_id": ALIGNMENT_DECISION_ACCEPT_ACTION_ID,
+            "style": "primary",
+            "text": {"type": "plain_text", "text": "Accept"},
+            "value": format!("{card_id}:accept"),
+        }));
+        elements.push(json!({
+            "type": "button",
+            "action_id": ALIGNMENT_DECISION_REJECT_ACTION_ID,
+            "text": {"type": "plain_text", "text": "Reject"},
+            "value": format!("{card_id}:reject"),
+        }));
+    }
+    if !link.is_empty() {
+        let label = if revises {
+            concat!("Review diff in ", studio_core::product_name!())
+        } else {
+            concat!("Open in ", studio_core::product_name!())
+        };
+        elements.push(json!({
+            "type": "button",
+            "action_id": "open_link",
+            "text": {"type": "plain_text", "text": label},
+            "url": link,
+        }));
+    }
+    if let Some(url) = thread_url.filter(|u| !u.is_empty()) {
+        elements.push(json!({
+            "type": "button",
+            "action_id": "open_thread_link",
+            "text": {"type": "plain_text", "text": "Open thread"},
+            "url": url,
+        }));
+    }
+    if !elements.is_empty() {
+        blocks.push(json!({"type": "actions", "elements": elements}));
+    }
+    let hint = card["hint"]
+        .as_str()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or("Reply in thread to discuss · mention @Hamster to ask");
+    blocks.push(context(escaped(hint)));
+    blocks
+}
+
+/// Transient progress state shown on an Alignment Channel decision card while an approver's
+/// click is being recorded (buttons temporarily removed).
+pub(crate) fn alignment_progress_blocks(
+    card: &Value,
+    action: &str,
+    link: &str,
+) -> (String, Vec<Value>) {
+    let label = match action {
+        "accept" => "Accept",
+        "reject" => "Reject",
+        other => other,
+    };
+    let status = format!("Recording {label}…");
+    let mut blocks = card_top_blocks(card);
+    let open = if link.is_empty() {
+        String::new()
+    } else {
+        format!(" · <{link}|Open in {PRODUCT_NAME}>")
+    };
+    blocks.push(context(format!("{status}{open}")));
+    (status, blocks)
 }
 
 /// One question in a multi-question Slack `radio_buttons` set card.

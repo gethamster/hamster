@@ -988,6 +988,11 @@ pub(crate) async fn record(
         if item.kind == "approval" && own_change.is_some() && own_change == viewer.as_deref() {
             continue;
         }
+        if item.kind == "proposal"
+            && super::alignment::has_open_card(&state.pool, install, item.target).await?
+        {
+            continue;
+        }
         if started_in_chat(&state.pool, install, &item).await?
             || decides(&state.pool, install, &user, &item).await?
         {

@@ -857,6 +857,62 @@ pub(crate) async fn post_blocks(
     Ok((sent.channel, sent.ts))
 }
 
+/// Like [`post_blocks`], attaching Slack `metadata` (`{ "event_type": ..., "event_payload": ... }`)
+/// so a worker retry after a post-crash DB update can locate the already-posted message via
+/// `conversations.history` instead of posting a duplicate.
+pub(crate) async fn post_blocks_with_metadata(
+    token: &str,
+    channel: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+    blocks: Vec<Value>,
+    metadata: Value,
+) -> AppResult<(String, String)> {
+    let mut body = post_body(channel, thread_ts, text, blocks, false);
+    if let Some(map) = body.as_object_mut() {
+        map.insert("metadata".to_owned(), metadata);
+    }
+    let response = call(token, "chat.postMessage", body).await?;
+    let posted_channel = response["channel"].as_str().map(str::to_owned);
+    let ts = response["ts"].as_str().unwrap_or_default().to_owned();
+    match (posted_channel, ts) {
+        (Some(channel), ts) if !ts.is_empty() => Ok((channel, ts)),
+        _ => Err(AppError::Unavailable(
+            "Slack did not say where the message was posted.".into(),
+        )),
+    }
+}
+
+/// Searches recent channel history (`conversations.history` with `include_all_metadata: true`)
+/// for a message whose `metadata.event_payload.card_id` matches `card_id`, returning its `ts`.
+pub(crate) async fn find_alignment_card_in_history(
+    token: &str,
+    channel: &str,
+    card_id: &str,
+) -> AppResult<Option<String>> {
+    let history = call(
+        token,
+        "conversations.history",
+        json!({
+            "channel": channel,
+            "limit": 20,
+            "include_all_metadata": true,
+        }),
+    )
+    .await?;
+    let found = history["messages"].as_array().and_then(|messages| {
+        messages.iter().find_map(|msg| {
+            let payload_id = msg["metadata"]["event_payload"]["card_id"].as_str()?;
+            if payload_id == card_id {
+                msg["ts"].as_str().map(str::to_owned)
+            } else {
+                None
+            }
+        })
+    });
+    Ok(found)
+}
+
 /// Replaces the message `ts` in `channel` with `text` and `blocks` (`chat.update`; an edit does
 /// not notify anyone). An empty `blocks` list updates the text as Markdown (or Slack mrkdwn when
 /// over `MARKDOWN_TEXT_MAX`) without sending `blocks: []`, which Slack rejects. Non-empty `blocks`

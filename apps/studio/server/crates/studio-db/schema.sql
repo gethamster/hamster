@@ -548,6 +548,13 @@ CREATE TABLE public.agent_authorization_codes (
     code_challenge text NOT NULL,
     expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL
 );
+ALTER TABLE ONLY public.agent_authorization_codes ALTER COLUMN code_hash SET (pg_attver=46116192);
+ALTER TABLE ONLY public.agent_authorization_codes ALTER COLUMN connection_id SET (pg_attver=46116192);
+ALTER TABLE ONLY public.agent_authorization_codes ALTER COLUMN client_id SET (pg_attver=46116192);
+ALTER TABLE ONLY public.agent_authorization_codes ALTER COLUMN redirect_uri SET (pg_attver=46116192);
+ALTER TABLE ONLY public.agent_authorization_codes ALTER COLUMN resource SET (pg_attver=46116192);
+ALTER TABLE ONLY public.agent_authorization_codes ALTER COLUMN code_challenge SET (pg_attver=46116192);
+ALTER TABLE ONLY public.agent_authorization_codes ALTER COLUMN expires_at SET (pg_attver=46116192);
 
 --
 -- Name: agent_connection_projects; Type: TABLE; Schema: public; Owner: -
@@ -559,6 +566,10 @@ CREATE TABLE public.agent_connection_projects (
     project_id uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.agent_connection_projects ALTER COLUMN connection_id SET (pg_attver=51885616);
+ALTER TABLE ONLY public.agent_connection_projects ALTER COLUMN org_id SET (pg_attver=51885616);
+ALTER TABLE ONLY public.agent_connection_projects ALTER COLUMN project_id SET (pg_attver=51885616);
+ALTER TABLE ONLY public.agent_connection_projects ALTER COLUMN created_at SET (pg_attver=51885616);
 
 --
 -- Name: agent_connections; Type: TABLE; Schema: public; Owner: -
@@ -578,6 +589,18 @@ CREATE TABLE public.agent_connections (
     revoked_at timestamp with time zone,
     agent_kit_declined_at timestamp with time zone
 );
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN id SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN actor_id SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN org_id SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN project_id SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN client_id SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN label SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN token_hash SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN created_at SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN expires_at SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN last_used_at SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN revoked_at SET (pg_attver=46095064);
+ALTER TABLE ONLY public.agent_connections ALTER COLUMN agent_kit_declined_at SET (pg_attver=54954224);
 
 --
 -- Name: agent_conversation_outputs; Type: TABLE; Schema: public; Owner: -
@@ -592,6 +615,11 @@ CREATE TABLE public.agent_conversation_outputs (
     CONSTRAINT agent_conversation_outputs_kind_check CHECK ((kind = ANY (ARRAY['thread'::text, 'document'::text]))),
     CONSTRAINT agent_conversation_outputs_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 300)))
 );
+ALTER TABLE ONLY public.agent_conversation_outputs ALTER COLUMN conversation_id SET (pg_attver=53831544);
+ALTER TABLE ONLY public.agent_conversation_outputs ALTER COLUMN kind SET (pg_attver=53831544);
+ALTER TABLE ONLY public.agent_conversation_outputs ALTER COLUMN target_id SET (pg_attver=53831544);
+ALTER TABLE ONLY public.agent_conversation_outputs ALTER COLUMN title SET (pg_attver=53831544);
+ALTER TABLE ONLY public.agent_conversation_outputs ALTER COLUMN created_at SET (pg_attver=53831544);
 
 --
 -- Name: agent_conversations; Type: TABLE; Schema: public; Owner: -
@@ -618,6 +646,25 @@ CREATE TABLE public.agent_conversations (
     started_client text,
     coding_agent text
 );
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN id SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN org_id SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN thread_id SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN project_id SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN creator_id SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN creation_operation SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN harness_session_id SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN created_at SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN application_id SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN runtime_url SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN application_revision SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN execution_tenant SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN execution_project SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN isolated SET (pg_attver=46344480);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN title SET (pg_attver=53816920);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN title_source SET (pg_attver=53817360);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN started_by SET (pg_attver=53817888);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN started_client SET (pg_attver=53819176);
+ALTER TABLE ONLY public.agent_conversations ALTER COLUMN coding_agent SET (pg_attver=54408080);
 
 --
 -- Name: agent_oauth_registrations; Type: TABLE; Schema: public; Owner: -
@@ -634,6 +681,13 @@ CREATE TABLE public.agent_oauth_registrations (
     CONSTRAINT agent_oauth_registrations_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 100))),
     CONSTRAINT agent_oauth_registrations_redirect_uris_check CHECK (((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 10)))
 );
+ALTER TABLE ONLY public.agent_oauth_registrations ALTER COLUMN client_id SET (pg_attver=49801688);
+ALTER TABLE ONLY public.agent_oauth_registrations ALTER COLUMN name SET (pg_attver=49801688);
+ALTER TABLE ONLY public.agent_oauth_registrations ALTER COLUMN redirect_uris SET (pg_attver=49801688);
+ALTER TABLE ONLY public.agent_oauth_registrations ALTER COLUMN created_at SET (pg_attver=49801688);
+ALTER TABLE ONLY public.agent_oauth_registrations ALTER COLUMN last_used_at SET (pg_attver=49801688);
+ALTER TABLE ONLY public.agent_oauth_registrations ALTER COLUMN expires_at SET (pg_attver=49801688);
+ALTER TABLE ONLY public.agent_oauth_registrations ALTER COLUMN fetched_at SET (pg_attver=51999264);
 
 --
 -- Name: agent_principals; Type: TABLE; Schema: public; Owner: -
@@ -652,6 +706,15 @@ CREATE TABLE public.agent_principals (
     CONSTRAINT agent_principals_kind_check CHECK ((kind = ANY (ARRAY['discovery'::text, 'delivery'::text]))),
     CONSTRAINT agent_principals_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'active'::text, 'revoked'::text])))
 );
+ALTER TABLE ONLY public.agent_principals ALTER COLUMN id SET (pg_attver=49717072);
+ALTER TABLE ONLY public.agent_principals ALTER COLUMN org_id SET (pg_attver=49717072);
+ALTER TABLE ONLY public.agent_principals ALTER COLUMN project_id SET (pg_attver=49717072);
+ALTER TABLE ONLY public.agent_principals ALTER COLUMN resource_id SET (pg_attver=49717072);
+ALTER TABLE ONLY public.agent_principals ALTER COLUMN kind SET (pg_attver=49717072);
+ALTER TABLE ONLY public.agent_principals ALTER COLUMN issuer SET (pg_attver=49717072);
+ALTER TABLE ONLY public.agent_principals ALTER COLUMN subject SET (pg_attver=49717072);
+ALTER TABLE ONLY public.agent_principals ALTER COLUMN state SET (pg_attver=49717072);
+ALTER TABLE ONLY public.agent_principals ALTER COLUMN created_at SET (pg_attver=49717072);
 
 --
 -- Name: agent_token_bindings; Type: TABLE; Schema: public; Owner: -
@@ -666,6 +729,11 @@ CREATE TABLE public.agent_token_bindings (
     CONSTRAINT agent_token_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT agent_token_bindings_token_sha256_check CHECK ((token_sha256 ~ '^[0-9a-f]{64}$'::text))
 );
+ALTER TABLE ONLY public.agent_token_bindings ALTER COLUMN token_sha256 SET (pg_attver=49772880);
+ALTER TABLE ONLY public.agent_token_bindings ALTER COLUMN agent_principal_id SET (pg_attver=49772880);
+ALTER TABLE ONLY public.agent_token_bindings ALTER COLUMN binding_id SET (pg_attver=49772880);
+ALTER TABLE ONLY public.agent_token_bindings ALTER COLUMN generation SET (pg_attver=49772880);
+ALTER TABLE ONLY public.agent_token_bindings ALTER COLUMN expires_at SET (pg_attver=49772880);
 
 --
 -- Name: alert_destinations; Type: TABLE; Schema: public; Owner: -
@@ -684,6 +752,17 @@ CREATE TABLE public.alert_destinations (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN id SET (pg_attver=52217880);
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN actor_id SET (pg_attver=52217880);
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN name SET (pg_attver=52217880);
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN url SET (pg_attver=52217880);
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN headers SET (pg_attver=52217880);
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN body_template SET (pg_attver=52217880);
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN signing_secret SET (pg_attver=52217880);
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN request_hash SET (pg_attver=52217880);
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN revision SET (pg_attver=52217880);
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN created_at SET (pg_attver=52217880);
+ALTER TABLE ONLY public.alert_destinations ALTER COLUMN updated_at SET (pg_attver=52217880);
 
 --
 -- Name: app_secrets; Type: TABLE; Schema: public; Owner: -
@@ -702,6 +781,13 @@ CREATE TABLE public.app_secrets (
     CONSTRAINT app_secrets_moved_from_check CHECK (((char_length(moved_from) >= 1) AND (char_length(moved_from) <= 256))),
     CONSTRAINT app_secrets_nonce_check CHECK ((octet_length(nonce) = 12))
 );
+ALTER TABLE ONLY public.app_secrets ALTER COLUMN id SET (pg_attver=54822008);
+ALTER TABLE ONLY public.app_secrets ALTER COLUMN owner_id SET (pg_attver=54822008);
+ALTER TABLE ONLY public.app_secrets ALTER COLUMN key_id SET (pg_attver=54822008);
+ALTER TABLE ONLY public.app_secrets ALTER COLUMN nonce SET (pg_attver=54822008);
+ALTER TABLE ONLY public.app_secrets ALTER COLUMN ciphertext SET (pg_attver=54822008);
+ALTER TABLE ONLY public.app_secrets ALTER COLUMN moved_from SET (pg_attver=54822008);
+ALTER TABLE ONLY public.app_secrets ALTER COLUMN created_at SET (pg_attver=54822008);
 
 --
 -- Name: audit_events; Type: TABLE; Schema: public; Owner: -
@@ -716,6 +802,13 @@ CREATE TABLE public.audit_events (
     data jsonb DEFAULT '{}'::jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.audit_events ALTER COLUMN id SET (pg_attver=45759528);
+ALTER TABLE ONLY public.audit_events ALTER COLUMN org_id SET (pg_attver=45759528);
+ALTER TABLE ONLY public.audit_events ALTER COLUMN actor_id SET (pg_attver=45759528);
+ALTER TABLE ONLY public.audit_events ALTER COLUMN resource_id SET (pg_attver=45759528);
+ALTER TABLE ONLY public.audit_events ALTER COLUMN action SET (pg_attver=45759528);
+ALTER TABLE ONLY public.audit_events ALTER COLUMN data SET (pg_attver=45759528);
+ALTER TABLE ONLY public.audit_events ALTER COLUMN created_at SET (pg_attver=45759528);
 
 --
 -- Name: audit_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
@@ -747,6 +840,13 @@ CREATE TABLE public.authz_grant_lineage (
     require_delegable boolean DEFAULT true NOT NULL,
     require_manage_access boolean DEFAULT true NOT NULL
 );
+ALTER TABLE ONLY public.authz_grant_lineage ALTER COLUMN grant_id SET (pg_attver=45884368);
+ALTER TABLE ONLY public.authz_grant_lineage ALTER COLUMN org_id SET (pg_attver=45884368);
+ALTER TABLE ONLY public.authz_grant_lineage ALTER COLUMN issuer_id SET (pg_attver=45884368);
+ALTER TABLE ONLY public.authz_grant_lineage ALTER COLUMN authority_resource_id SET (pg_attver=45884368);
+ALTER TABLE ONLY public.authz_grant_lineage ALTER COLUMN required_actions SET (pg_attver=45884368);
+ALTER TABLE ONLY public.authz_grant_lineage ALTER COLUMN require_delegable SET (pg_attver=45884368);
+ALTER TABLE ONLY public.authz_grant_lineage ALTER COLUMN require_manage_access SET (pg_attver=45884368);
 
 --
 -- Name: authz_grants; Type: TABLE; Schema: public; Owner: -
@@ -766,6 +866,16 @@ CREATE TABLE public.authz_grants (
     CONSTRAINT authz_grants_effect_check CHECK ((effect = ANY (ARRAY['allow'::text, 'deny'::text]))),
     CONSTRAINT authz_grants_subject_type_check CHECK ((subject_type = ANY (ARRAY['user'::text, 'group'::text])))
 );
+ALTER TABLE ONLY public.authz_grants ALTER COLUMN id SET (pg_attver=45836184);
+ALTER TABLE ONLY public.authz_grants ALTER COLUMN org_id SET (pg_attver=45836184);
+ALTER TABLE ONLY public.authz_grants ALTER COLUMN resource_id SET (pg_attver=45836184);
+ALTER TABLE ONLY public.authz_grants ALTER COLUMN subject_type SET (pg_attver=45836184);
+ALTER TABLE ONLY public.authz_grants ALTER COLUMN subject_id SET (pg_attver=45836184);
+ALTER TABLE ONLY public.authz_grants ALTER COLUMN role_id SET (pg_attver=45836184);
+ALTER TABLE ONLY public.authz_grants ALTER COLUMN effect SET (pg_attver=45836184);
+ALTER TABLE ONLY public.authz_grants ALTER COLUMN delegable SET (pg_attver=45836184);
+ALTER TABLE ONLY public.authz_grants ALTER COLUMN source SET (pg_attver=45836184);
+ALTER TABLE ONLY public.authz_grants ALTER COLUMN expires_at SET (pg_attver=45836184);
 
 --
 -- Name: authz_group_members; Type: TABLE; Schema: public; Owner: -
@@ -776,6 +886,9 @@ CREATE TABLE public.authz_group_members (
     group_id uuid NOT NULL,
     user_id uuid NOT NULL
 );
+ALTER TABLE ONLY public.authz_group_members ALTER COLUMN org_id SET (pg_attver=45825296);
+ALTER TABLE ONLY public.authz_group_members ALTER COLUMN group_id SET (pg_attver=45825296);
+ALTER TABLE ONLY public.authz_group_members ALTER COLUMN user_id SET (pg_attver=45825296);
 
 --
 -- Name: authz_groups; Type: TABLE; Schema: public; Owner: -
@@ -786,6 +899,9 @@ CREATE TABLE public.authz_groups (
     org_id uuid NOT NULL,
     name text NOT NULL
 );
+ALTER TABLE ONLY public.authz_groups ALTER COLUMN id SET (pg_attver=45805656);
+ALTER TABLE ONLY public.authz_groups ALTER COLUMN org_id SET (pg_attver=45805656);
+ALTER TABLE ONLY public.authz_groups ALTER COLUMN name SET (pg_attver=45805656);
 
 --
 -- Name: authz_invalidation_outbox; Type: TABLE; Schema: public; Owner: -
@@ -797,6 +913,10 @@ CREATE TABLE public.authz_invalidation_outbox (
     revision bigint NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.authz_invalidation_outbox ALTER COLUMN id SET (pg_attver=45874784);
+ALTER TABLE ONLY public.authz_invalidation_outbox ALTER COLUMN org_id SET (pg_attver=45874784);
+ALTER TABLE ONLY public.authz_invalidation_outbox ALTER COLUMN revision SET (pg_attver=45874784);
+ALTER TABLE ONLY public.authz_invalidation_outbox ALTER COLUMN created_at SET (pg_attver=45874784);
 
 --
 -- Name: authz_invalidation_outbox_id_seq; Type: SEQUENCE; Schema: public; Owner: -
@@ -828,6 +948,12 @@ CREATE TABLE public.authz_roles (
     tier smallint,
     CONSTRAINT authz_roles_tier_check CHECK ((tier = ANY (ARRAY[1, 2, 3])))
 );
+ALTER TABLE ONLY public.authz_roles ALTER COLUMN id SET (pg_attver=45779552);
+ALTER TABLE ONLY public.authz_roles ALTER COLUMN org_id SET (pg_attver=45779552);
+ALTER TABLE ONLY public.authz_roles ALTER COLUMN name SET (pg_attver=45779552);
+ALTER TABLE ONLY public.authz_roles ALTER COLUMN actions SET (pg_attver=45779552);
+ALTER TABLE ONLY public.authz_roles ALTER COLUMN builtin SET (pg_attver=45779552);
+ALTER TABLE ONLY public.authz_roles ALTER COLUMN tier SET (pg_attver=52451496);
 
 --
 -- Name: backend_acceptances; Type: TABLE; Schema: public; Owner: -
@@ -844,6 +970,15 @@ CREATE TABLE public.backend_acceptances (
     proof jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.backend_acceptances ALTER COLUMN thread_id SET (pg_attver=46429128);
+ALTER TABLE ONLY public.backend_acceptances ALTER COLUMN operation_id SET (pg_attver=46429128);
+ALTER TABLE ONLY public.backend_acceptances ALTER COLUMN actor_id SET (pg_attver=46429128);
+ALTER TABLE ONLY public.backend_acceptances ALTER COLUMN checkpoint SET (pg_attver=46429128);
+ALTER TABLE ONLY public.backend_acceptances ALTER COLUMN preview SET (pg_attver=46429128);
+ALTER TABLE ONLY public.backend_acceptances ALTER COLUMN artifact_versions SET (pg_attver=46429128);
+ALTER TABLE ONLY public.backend_acceptances ALTER COLUMN policy_revision SET (pg_attver=46429128);
+ALTER TABLE ONLY public.backend_acceptances ALTER COLUMN proof SET (pg_attver=46429128);
+ALTER TABLE ONLY public.backend_acceptances ALTER COLUMN created_at SET (pg_attver=46429128);
 
 --
 -- Name: backend_operations; Type: TABLE; Schema: public; Owner: -
@@ -863,6 +998,17 @@ CREATE TABLE public.backend_operations (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT backend_operations_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'unknown'::text, 'complete'::text, 'rejected'::text])))
 );
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN org_id SET (pg_attver=46370128);
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN resource_id SET (pg_attver=46370128);
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN actor_id SET (pg_attver=46370128);
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN operation_id SET (pg_attver=46370128);
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN action SET (pg_attver=46370128);
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN request_hash SET (pg_attver=46370128);
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN request SET (pg_attver=46370128);
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN result SET (pg_attver=46370128);
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN state SET (pg_attver=46370128);
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN lease_until SET (pg_attver=46370128);
+ALTER TABLE ONLY public.backend_operations ALTER COLUMN updated_at SET (pg_attver=46370128);
 
 --
 -- Name: backend_runs; Type: TABLE; Schema: public; Owner: -
@@ -877,6 +1023,13 @@ CREATE TABLE public.backend_runs (
     evidence jsonb DEFAULT '{}'::jsonb NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.backend_runs ALTER COLUMN thread_id SET (pg_attver=46390728);
+ALTER TABLE ONLY public.backend_runs ALTER COLUMN org_id SET (pg_attver=46390728);
+ALTER TABLE ONLY public.backend_runs ALTER COLUMN project_id SET (pg_attver=46390728);
+ALTER TABLE ONLY public.backend_runs ALTER COLUMN run_id SET (pg_attver=46390728);
+ALTER TABLE ONLY public.backend_runs ALTER COLUMN submission_operation SET (pg_attver=46390728);
+ALTER TABLE ONLY public.backend_runs ALTER COLUMN evidence SET (pg_attver=46390728);
+ALTER TABLE ONLY public.backend_runs ALTER COLUMN updated_at SET (pg_attver=46390728);
 
 --
 -- Name: backend_submissions; Type: TABLE; Schema: public; Owner: -
@@ -890,6 +1043,12 @@ CREATE TABLE public.backend_submissions (
     artifact_versions jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.backend_submissions ALTER COLUMN thread_id SET (pg_attver=46409872);
+ALTER TABLE ONLY public.backend_submissions ALTER COLUMN actor_id SET (pg_attver=46409872);
+ALTER TABLE ONLY public.backend_submissions ALTER COLUMN operation_id SET (pg_attver=46409872);
+ALTER TABLE ONLY public.backend_submissions ALTER COLUMN objective SET (pg_attver=46409872);
+ALTER TABLE ONLY public.backend_submissions ALTER COLUMN artifact_versions SET (pg_attver=46409872);
+ALTER TABLE ONLY public.backend_submissions ALTER COLUMN created_at SET (pg_attver=46409872);
 
 --
 -- Name: browser_bootstraps; Type: TABLE; Schema: public; Owner: -
@@ -900,6 +1059,9 @@ CREATE TABLE public.browser_bootstraps (
     initialized_at timestamp with time zone DEFAULT now() NOT NULL,
     org_id uuid
 );
+ALTER TABLE ONLY public.browser_bootstraps ALTER COLUMN user_id SET (pg_attver=45960648);
+ALTER TABLE ONLY public.browser_bootstraps ALTER COLUMN initialized_at SET (pg_attver=45960648);
+ALTER TABLE ONLY public.browser_bootstraps ALTER COLUMN org_id SET (pg_attver=45960648);
 
 --
 -- Name: browser_invitations; Type: TABLE; Schema: public; Owner: -
@@ -915,6 +1077,14 @@ CREATE TABLE public.browser_invitations (
     revoked_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.browser_invitations ALTER COLUMN id SET (pg_attver=45942552);
+ALTER TABLE ONLY public.browser_invitations ALTER COLUMN google_subject SET (pg_attver=45942552);
+ALTER TABLE ONLY public.browser_invitations ALTER COLUMN org_id SET (pg_attver=45942552);
+ALTER TABLE ONLY public.browser_invitations ALTER COLUMN name SET (pg_attver=45942552);
+ALTER TABLE ONLY public.browser_invitations ALTER COLUMN email SET (pg_attver=45942552);
+ALTER TABLE ONLY public.browser_invitations ALTER COLUMN expires_at SET (pg_attver=45942552);
+ALTER TABLE ONLY public.browser_invitations ALTER COLUMN revoked_at SET (pg_attver=45942552);
+ALTER TABLE ONLY public.browser_invitations ALTER COLUMN created_at SET (pg_attver=45942552);
 
 --
 -- Name: browser_logins; Type: TABLE; Schema: public; Owner: -
@@ -929,6 +1099,13 @@ CREATE TABLE public.browser_logins (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     return_path text
 );
+ALTER TABLE ONLY public.browser_logins ALTER COLUMN state_hash SET (pg_attver=45902464);
+ALTER TABLE ONLY public.browser_logins ALTER COLUMN binding_hash SET (pg_attver=45902464);
+ALTER TABLE ONLY public.browser_logins ALTER COLUMN nonce SET (pg_attver=45902464);
+ALTER TABLE ONLY public.browser_logins ALTER COLUMN verifier SET (pg_attver=45902464);
+ALTER TABLE ONLY public.browser_logins ALTER COLUMN expires_at SET (pg_attver=45902464);
+ALTER TABLE ONLY public.browser_logins ALTER COLUMN created_at SET (pg_attver=45902464);
+ALTER TABLE ONLY public.browser_logins ALTER COLUMN return_path SET (pg_attver=49822640);
 
 --
 -- Name: browser_sessions; Type: TABLE; Schema: public; Owner: -
@@ -949,6 +1126,18 @@ CREATE TABLE public.browser_sessions (
     authentication_time timestamp with time zone,
     CONSTRAINT browser_sessions_login_kind_check CHECK ((login_kind = ANY (ARRAY['google'::text, 'smoke'::text, 'federation'::text, 'tenant'::text, 'local'::text, 'oidc'::text, 'recovery'::text])))
 );
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN id SET (pg_attver=45918632);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN user_id SET (pg_attver=45918632);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN session_hash SET (pg_attver=45918632);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN csrf_token SET (pg_attver=45918632);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN login_kind SET (pg_attver=45918632);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN expires_at SET (pg_attver=45918632);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN created_at SET (pg_attver=45918632);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN federation_identity SET (pg_attver=45918632);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN identity_id SET (pg_attver=49570640);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN provider_session_id SET (pg_attver=49575104);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN provider_verified_at SET (pg_attver=49575552);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN authentication_time SET (pg_attver=49576008);
 
 --
 -- Name: build_connection_projects; Type: TABLE; Schema: public; Owner: -
@@ -958,6 +1147,8 @@ CREATE TABLE public.build_connection_projects (
     connection_id uuid NOT NULL,
     project_id uuid NOT NULL
 );
+ALTER TABLE ONLY public.build_connection_projects ALTER COLUMN connection_id SET (pg_attver=52361224);
+ALTER TABLE ONLY public.build_connection_projects ALTER COLUMN project_id SET (pg_attver=52361224);
 
 --
 -- Name: business_units; Type: TABLE; Schema: public; Owner: -
@@ -969,6 +1160,10 @@ CREATE TABLE public.business_units (
     parent_id uuid,
     name text NOT NULL
 );
+ALTER TABLE ONLY public.business_units ALTER COLUMN id SET (pg_attver=45666848);
+ALTER TABLE ONLY public.business_units ALTER COLUMN org_id SET (pg_attver=45666848);
+ALTER TABLE ONLY public.business_units ALTER COLUMN parent_id SET (pg_attver=45666848);
+ALTER TABLE ONLY public.business_units ALTER COLUMN name SET (pg_attver=45666848);
 
 --
 -- Name: chat_ambient_messages; Type: TABLE; Schema: public; Owner: -
@@ -992,6 +1187,16 @@ CREATE TABLE public.chat_ambient_messages (
     CONSTRAINT chat_ambient_messages_text_check CHECK ((char_length(text) <= 40000)),
     CONSTRAINT chat_ambient_messages_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
 );
+ALTER TABLE ONLY public.chat_ambient_messages ALTER COLUMN install_id SET (pg_attver=53033984);
+ALTER TABLE ONLY public.chat_ambient_messages ALTER COLUMN event_id SET (pg_attver=53033984);
+ALTER TABLE ONLY public.chat_ambient_messages ALTER COLUMN conversation_id SET (pg_attver=53033984);
+ALTER TABLE ONLY public.chat_ambient_messages ALTER COLUMN thread_id SET (pg_attver=53033984);
+ALTER TABLE ONLY public.chat_ambient_messages ALTER COLUMN message_id SET (pg_attver=53033984);
+ALTER TABLE ONLY public.chat_ambient_messages ALTER COLUMN external_user_id SET (pg_attver=53033984);
+ALTER TABLE ONLY public.chat_ambient_messages ALTER COLUMN text SET (pg_attver=53033984);
+ALTER TABLE ONLY public.chat_ambient_messages ALTER COLUMN received_at SET (pg_attver=53033984);
+ALTER TABLE ONLY public.chat_ambient_messages ALTER COLUMN decided_at SET (pg_attver=53033984);
+ALTER TABLE ONLY public.chat_ambient_messages ALTER COLUMN files SET (pg_attver=54952592);
 
 --
 -- Name: chat_ambient_settings; Type: TABLE; Schema: public; Owner: -
@@ -1004,6 +1209,10 @@ CREATE TABLE public.chat_ambient_settings (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chat_ambient_settings_cooldown_minutes_check CHECK (((cooldown_minutes >= 0) AND (cooldown_minutes <= 1440)))
 );
+ALTER TABLE ONLY public.chat_ambient_settings ALTER COLUMN org_id SET (pg_attver=53463600);
+ALTER TABLE ONLY public.chat_ambient_settings ALTER COLUMN cooldown_minutes SET (pg_attver=53463600);
+ALTER TABLE ONLY public.chat_ambient_settings ALTER COLUMN updated_by SET (pg_attver=53463600);
+ALTER TABLE ONLY public.chat_ambient_settings ALTER COLUMN updated_at SET (pg_attver=53463600);
 
 --
 -- Name: chat_ask_audiences; Type: TABLE; Schema: public; Owner: -
@@ -1020,6 +1229,13 @@ CREATE TABLE public.chat_ask_audiences (
     CONSTRAINT chat_ask_audiences_audience_check CHECK ((cardinality(audience) <= 501)),
     CONSTRAINT chat_ask_audiences_creation_operation_check CHECK (((char_length(creation_operation) >= 1) AND (char_length(creation_operation) <= 256)))
 );
+ALTER TABLE ONLY public.chat_ask_audiences ALTER COLUMN org_id SET (pg_attver=53892064);
+ALTER TABLE ONLY public.chat_ask_audiences ALTER COLUMN actor_id SET (pg_attver=53892064);
+ALTER TABLE ONLY public.chat_ask_audiences ALTER COLUMN creation_operation SET (pg_attver=53892064);
+ALTER TABLE ONLY public.chat_ask_audiences ALTER COLUMN audience SET (pg_attver=53892064);
+ALTER TABLE ONLY public.chat_ask_audiences ALTER COLUMN updated_at SET (pg_attver=53892064);
+ALTER TABLE ONLY public.chat_ask_audiences ALTER COLUMN external SET (pg_attver=54992216);
+ALTER TABLE ONLY public.chat_ask_audiences ALTER COLUMN fallback SET (pg_attver=55227632);
 
 --
 -- Name: chat_ask_participants; Type: TABLE; Schema: public; Owner: -
@@ -1036,6 +1252,13 @@ CREATE TABLE public.chat_ask_participants (
     CONSTRAINT chat_ask_participants_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
     CONSTRAINT chat_ask_participants_joined_via_check CHECK ((joined_via = ANY (ARRAY['originator'::text, 'mention'::text, 'addressed_reply'::text])))
 );
+ALTER TABLE ONLY public.chat_ask_participants ALTER COLUMN install_id SET (pg_attver=53783064);
+ALTER TABLE ONLY public.chat_ask_participants ALTER COLUMN conversation_id SET (pg_attver=53783064);
+ALTER TABLE ONLY public.chat_ask_participants ALTER COLUMN thread_id SET (pg_attver=53783064);
+ALTER TABLE ONLY public.chat_ask_participants ALTER COLUMN member_id SET (pg_attver=53783064);
+ALTER TABLE ONLY public.chat_ask_participants ALTER COLUMN external_user_id SET (pg_attver=53783064);
+ALTER TABLE ONLY public.chat_ask_participants ALTER COLUMN joined_via SET (pg_attver=53783064);
+ALTER TABLE ONLY public.chat_ask_participants ALTER COLUMN joined_at SET (pg_attver=53783064);
 
 --
 -- Name: chat_asks; Type: TABLE; Schema: public; Owner: -
@@ -1058,6 +1281,17 @@ CREATE TABLE public.chat_asks (
     CONSTRAINT chat_asks_state_check CHECK ((state = ANY (ARRAY['working'::text, 'waiting'::text, 'posting'::text, 'answered'::text, 'failed'::text]))),
     CONSTRAINT chat_asks_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
 );
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN install_id SET (pg_attver=52648592);
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN conversation_id SET (pg_attver=52648592);
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN thread_id SET (pg_attver=52648592);
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN link_id SET (pg_attver=52648592);
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN invocation_id SET (pg_attver=52648592);
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN last_event_id SET (pg_attver=52648592);
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN state SET (pg_attver=52648592);
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN next_check_at SET (pg_attver=52648592);
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN started_at SET (pg_attver=52648592);
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN updated_at SET (pg_attver=52648592);
+ALTER TABLE ONLY public.chat_asks ALTER COLUMN stopped_at SET (pg_attver=53491216);
 
 --
 -- Name: chat_channel_notices; Type: TABLE; Schema: public; Owner: -
@@ -1069,6 +1303,9 @@ CREATE TABLE public.chat_channel_notices (
     posted_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chat_channel_notices_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512)))
 );
+ALTER TABLE ONLY public.chat_channel_notices ALTER COLUMN install_id SET (pg_attver=53716640);
+ALTER TABLE ONLY public.chat_channel_notices ALTER COLUMN conversation_id SET (pg_attver=53716640);
+ALTER TABLE ONLY public.chat_channel_notices ALTER COLUMN posted_at SET (pg_attver=53716640);
 
 --
 -- Name: chat_channels; Type: TABLE; Schema: public; Owner: -
@@ -1081,6 +1318,10 @@ CREATE TABLE public.chat_channels (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chat_channels_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512)))
 );
+ALTER TABLE ONLY public.chat_channels ALTER COLUMN install_id SET (pg_attver=53010216);
+ALTER TABLE ONLY public.chat_channels ALTER COLUMN conversation_id SET (pg_attver=53010216);
+ALTER TABLE ONLY public.chat_channels ALTER COLUMN ambient SET (pg_attver=53010216);
+ALTER TABLE ONLY public.chat_channels ALTER COLUMN updated_at SET (pg_attver=53010216);
 
 --
 -- Name: chat_decision_labels; Type: TABLE; Schema: public; Owner: -
@@ -1095,6 +1336,11 @@ CREATE TABLE public.chat_decision_labels (
     CONSTRAINT chat_decision_labels_label_check CHECK ((label = ANY (ARRAY['helpful'::text, 'not_helpful'::text, 'should_have_posted'::text, 'correct_silence'::text]))),
     CONSTRAINT chat_decision_labels_note_check CHECK ((char_length(note) <= 1000))
 );
+ALTER TABLE ONLY public.chat_decision_labels ALTER COLUMN decision_id SET (pg_attver=53132600);
+ALTER TABLE ONLY public.chat_decision_labels ALTER COLUMN label SET (pg_attver=53132600);
+ALTER TABLE ONLY public.chat_decision_labels ALTER COLUMN note SET (pg_attver=53132600);
+ALTER TABLE ONLY public.chat_decision_labels ALTER COLUMN labelled_by SET (pg_attver=53132600);
+ALTER TABLE ONLY public.chat_decision_labels ALTER COLUMN labelled_at SET (pg_attver=53132600);
 
 --
 -- Name: chat_decision_providers; Type: TABLE; Schema: public; Owner: -
@@ -1123,6 +1369,19 @@ CREATE TABLE public.chat_decision_providers (
     CONSTRAINT chat_decision_providers_reply_threshold_check CHECK (((reply_threshold >= (0)::double precision) AND (reply_threshold <= (1)::double precision))),
     CONSTRAINT chat_decision_providers_secret_reference_check CHECK (((char_length(secret_reference) >= 1) AND (char_length(secret_reference) <= 256)))
 );
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN id SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN org_id SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN project_id SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN provider SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN model SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN endpoint SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN secret_reference SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN engage_threshold SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN reply_threshold SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN addressee_threshold SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN updated_by SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN created_at SET (pg_attver=53159400);
+ALTER TABLE ONLY public.chat_decision_providers ALTER COLUMN updated_at SET (pg_attver=53159400);
 
 --
 -- Name: chat_decisions; Type: TABLE; Schema: public; Owner: -
@@ -1158,6 +1417,26 @@ CREATE TABLE public.chat_decisions (
     CONSTRAINT chat_decisions_provider_check CHECK ((char_length(provider) <= 256)),
     CONSTRAINT chat_decisions_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
 );
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN id SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN install_id SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN conversation_id SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN thread_id SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN last_event_id SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN kind SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN outcome SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN should_engage SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN suggested_mode SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN posted SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN provider SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN model SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN latency_ms SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN input_tokens SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN detail SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN excerpt SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN failure SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN created_at SET (pg_attver=53074472);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN project_id SET (pg_attver=53480384);
+ALTER TABLE ONLY public.chat_decisions ALTER COLUMN cost_usd SET (pg_attver=53480824);
 
 --
 -- Name: chat_events; Type: TABLE; Schema: public; Owner: -
@@ -1178,6 +1457,15 @@ CREATE TABLE public.chat_events (
     CONSTRAINT chat_events_failure_code_check CHECK ((char_length(failure_code) <= 512)),
     CONSTRAINT chat_events_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'processing'::text, 'done'::text, 'failed'::text, 'ignored'::text])))
 );
+ALTER TABLE ONLY public.chat_events ALTER COLUMN install_id SET (pg_attver=52553480);
+ALTER TABLE ONLY public.chat_events ALTER COLUMN event_id SET (pg_attver=52553480);
+ALTER TABLE ONLY public.chat_events ALTER COLUMN envelope SET (pg_attver=52553480);
+ALTER TABLE ONLY public.chat_events ALTER COLUMN state SET (pg_attver=52553480);
+ALTER TABLE ONLY public.chat_events ALTER COLUMN attempts SET (pg_attver=52553480);
+ALTER TABLE ONLY public.chat_events ALTER COLUMN next_attempt_at SET (pg_attver=52553480);
+ALTER TABLE ONLY public.chat_events ALTER COLUMN failure_code SET (pg_attver=52553480);
+ALTER TABLE ONLY public.chat_events ALTER COLUMN received_at SET (pg_attver=52553480);
+ALTER TABLE ONLY public.chat_events ALTER COLUMN updated_at SET (pg_attver=52553480);
 
 --
 -- Name: chat_installs; Type: TABLE; Schema: public; Owner: -
@@ -1205,6 +1493,8 @@ CREATE TABLE public.chat_installs (
     thread_list_channel text,
     thread_list_connection uuid,
     origin_feedback boolean DEFAULT true NOT NULL,
+    alignment_channel text,
+    CONSTRAINT chat_installs_alignment_channel_check CHECK (((alignment_channel IS NULL) OR ((char_length(alignment_channel) >= 1) AND (char_length(alignment_channel) <= 256)))),
     CONSTRAINT chat_installs_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
     CONSTRAINT chat_installs_app_user_id_check CHECK (((char_length(app_user_id) >= 1) AND (char_length(app_user_id) <= 256))),
     CONSTRAINT chat_installs_app_version_check CHECK ((app_version >= 1)),
@@ -1217,6 +1507,28 @@ CREATE TABLE public.chat_installs (
     CONSTRAINT chat_installs_workspace_id_check CHECK (((char_length(workspace_id) >= 1) AND (char_length(workspace_id) <= 256))),
     CONSTRAINT chat_installs_workspace_name_check CHECK ((char_length(workspace_name) <= 256))
 );
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN id SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN org_id SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN provider SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN workspace_id SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN workspace_name SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN app_id SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN app_user_id SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN app_version SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN client_id SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN client_reference SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN verification_reference SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN token_reference SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN project_id SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN verified_at SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN revoked_at SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN created_at SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN updated_at SET (pg_attver=52502560);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN dm_prompts_enabled SET (pg_attver=53596824);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN thread_list_channel SET (pg_attver=54296312);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN thread_list_connection SET (pg_attver=54352272);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN origin_feedback SET (pg_attver=54848640);
+ALTER TABLE ONLY public.chat_installs ALTER COLUMN alignment_channel SET (pg_attver=55455576);
 
 --
 -- Name: chat_intros; Type: TABLE; Schema: public; Owner: -
@@ -1228,6 +1540,9 @@ CREATE TABLE public.chat_intros (
     introduced_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chat_intros_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
 );
+ALTER TABLE ONLY public.chat_intros ALTER COLUMN install_id SET (pg_attver=53757888);
+ALTER TABLE ONLY public.chat_intros ALTER COLUMN external_user_id SET (pg_attver=53757888);
+ALTER TABLE ONLY public.chat_intros ALTER COLUMN introduced_at SET (pg_attver=53757888);
 
 --
 -- Name: chat_link_offers; Type: TABLE; Schema: public; Owner: -
@@ -1245,6 +1560,13 @@ CREATE TABLE public.chat_link_offers (
     CONSTRAINT chat_link_offers_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
     CONSTRAINT chat_link_offers_token_hash_check CHECK ((char_length(token_hash) = 64))
 );
+ALTER TABLE ONLY public.chat_link_offers ALTER COLUMN token_hash SET (pg_attver=52621472);
+ALTER TABLE ONLY public.chat_link_offers ALTER COLUMN install_id SET (pg_attver=52621472);
+ALTER TABLE ONLY public.chat_link_offers ALTER COLUMN external_user_id SET (pg_attver=52621472);
+ALTER TABLE ONLY public.chat_link_offers ALTER COLUMN expires_at SET (pg_attver=52621472);
+ALTER TABLE ONLY public.chat_link_offers ALTER COLUMN used_at SET (pg_attver=52621472);
+ALTER TABLE ONLY public.chat_link_offers ALTER COLUMN created_at SET (pg_attver=52621472);
+ALTER TABLE ONLY public.chat_link_offers ALTER COLUMN event_id SET (pg_attver=53753408);
 
 --
 -- Name: chat_links; Type: TABLE; Schema: public; Owner: -
@@ -1261,6 +1583,14 @@ CREATE TABLE public.chat_links (
     dm_prompts boolean DEFAULT true NOT NULL,
     CONSTRAINT chat_links_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
 );
+ALTER TABLE ONLY public.chat_links ALTER COLUMN id SET (pg_attver=52589376);
+ALTER TABLE ONLY public.chat_links ALTER COLUMN install_id SET (pg_attver=52589376);
+ALTER TABLE ONLY public.chat_links ALTER COLUMN external_user_id SET (pg_attver=52589376);
+ALTER TABLE ONLY public.chat_links ALTER COLUMN actor_id SET (pg_attver=52589376);
+ALTER TABLE ONLY public.chat_links ALTER COLUMN connection_id SET (pg_attver=52589376);
+ALTER TABLE ONLY public.chat_links ALTER COLUMN revoked_at SET (pg_attver=52589376);
+ALTER TABLE ONLY public.chat_links ALTER COLUMN created_at SET (pg_attver=52589376);
+ALTER TABLE ONLY public.chat_links ALTER COLUMN dm_prompts SET (pg_attver=53595448);
 
 --
 -- Name: chat_mute_notes; Type: TABLE; Schema: public; Owner: -
@@ -1276,6 +1606,11 @@ CREATE TABLE public.chat_mute_notes (
     CONSTRAINT chat_mute_notes_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
     CONSTRAINT chat_mute_notes_thread_id_check CHECK ((char_length(thread_id) <= 512))
 );
+ALTER TABLE ONLY public.chat_mute_notes ALTER COLUMN install_id SET (pg_attver=53513800);
+ALTER TABLE ONLY public.chat_mute_notes ALTER COLUMN conversation_id SET (pg_attver=53513800);
+ALTER TABLE ONLY public.chat_mute_notes ALTER COLUMN thread_id SET (pg_attver=53513800);
+ALTER TABLE ONLY public.chat_mute_notes ALTER COLUMN external_user_id SET (pg_attver=53513800);
+ALTER TABLE ONLY public.chat_mute_notes ALTER COLUMN noted_at SET (pg_attver=53513800);
 
 --
 -- Name: chat_mutes; Type: TABLE; Schema: public; Owner: -
@@ -1292,6 +1627,12 @@ CREATE TABLE public.chat_mutes (
     CONSTRAINT chat_mutes_muted_by_check CHECK (((char_length(muted_by) >= 1) AND (char_length(muted_by) <= 512))),
     CONSTRAINT chat_mutes_thread_id_check CHECK ((char_length(thread_id) <= 512))
 );
+ALTER TABLE ONLY public.chat_mutes ALTER COLUMN install_id SET (pg_attver=53324976);
+ALTER TABLE ONLY public.chat_mutes ALTER COLUMN conversation_id SET (pg_attver=53324976);
+ALTER TABLE ONLY public.chat_mutes ALTER COLUMN thread_id SET (pg_attver=53324976);
+ALTER TABLE ONLY public.chat_mutes ALTER COLUMN expires_at SET (pg_attver=53324976);
+ALTER TABLE ONLY public.chat_mutes ALTER COLUMN muted_by SET (pg_attver=53324976);
+ALTER TABLE ONLY public.chat_mutes ALTER COLUMN created_at SET (pg_attver=53324976);
 
 --
 -- Name: chat_project_clarifications; Type: TABLE; Schema: public; Owner: -
@@ -1311,6 +1652,14 @@ CREATE TABLE public.chat_project_clarifications (
     CONSTRAINT chat_project_clarifications_original_text_check CHECK ((char_length(original_text) <= 8000)),
     CONSTRAINT chat_project_clarifications_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
 );
+ALTER TABLE ONLY public.chat_project_clarifications ALTER COLUMN install_id SET (pg_attver=54695080);
+ALTER TABLE ONLY public.chat_project_clarifications ALTER COLUMN conversation_id SET (pg_attver=54695080);
+ALTER TABLE ONLY public.chat_project_clarifications ALTER COLUMN thread_id SET (pg_attver=54695080);
+ALTER TABLE ONLY public.chat_project_clarifications ALTER COLUMN external_user_id SET (pg_attver=54695080);
+ALTER TABLE ONLY public.chat_project_clarifications ALTER COLUMN original_text SET (pg_attver=54695080);
+ALTER TABLE ONLY public.chat_project_clarifications ALTER COLUMN candidate_project_ids SET (pg_attver=54695080);
+ALTER TABLE ONLY public.chat_project_clarifications ALTER COLUMN expires_at SET (pg_attver=54695080);
+ALTER TABLE ONLY public.chat_project_clarifications ALTER COLUMN created_at SET (pg_attver=54695080);
 
 --
 -- Name: chat_prompts; Type: TABLE; Schema: public; Owner: -
@@ -1337,6 +1686,19 @@ CREATE TABLE public.chat_prompts (
     CONSTRAINT chat_prompts_request_id_check CHECK ((char_length(request_id) <= 512)),
     CONSTRAINT chat_prompts_state_check CHECK ((state = ANY (ARRAY['open'::text, 'answered'::text, 'closed'::text])))
 );
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN id SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN install_id SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN external_user_id SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN conversation_id SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN message_ts SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN kind SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN target_id SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN request_id SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN detail SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN attempts SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN state SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN created_at SET (pg_attver=53545312);
+ALTER TABLE ONLY public.chat_prompts ALTER COLUMN updated_at SET (pg_attver=53545312);
 
 --
 -- Name: chat_quiet; Type: TABLE; Schema: public; Owner: -
@@ -1348,6 +1710,9 @@ CREATE TABLE public.chat_quiet (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chat_quiet_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
 );
+ALTER TABLE ONLY public.chat_quiet ALTER COLUMN install_id SET (pg_attver=53493328);
+ALTER TABLE ONLY public.chat_quiet ALTER COLUMN external_user_id SET (pg_attver=53493328);
+ALTER TABLE ONLY public.chat_quiet ALTER COLUMN created_at SET (pg_attver=53493328);
 
 --
 -- Name: chat_setups; Type: TABLE; Schema: public; Owner: -
@@ -1377,6 +1742,20 @@ CREATE TABLE public.chat_setups (
     CONSTRAINT chat_setups_state_hash_check CHECK ((char_length(state_hash) = 64)),
     CONSTRAINT chat_setups_verification_reference_check CHECK (((char_length(verification_reference) >= 1) AND (char_length(verification_reference) <= 256)))
 );
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN install_id SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN org_id SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN provider SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN app_id SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN client_id SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN client_reference SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN verification_reference SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN app_version SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN state_hash SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN project_id SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN verified_at SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN failure SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN expires_at SET (pg_attver=52690728);
+ALTER TABLE ONLY public.chat_setups ALTER COLUMN created_at SET (pg_attver=52690728);
 
 --
 -- Name: chat_thread_offers; Type: TABLE; Schema: public; Owner: -
@@ -1410,6 +1789,25 @@ CREATE TABLE public.chat_thread_offers (
     CONSTRAINT chat_thread_offers_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512))),
     CONSTRAINT chat_thread_offers_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 240)))
 );
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN id SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN install_id SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN org_id SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN project_id SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN decision_id SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN conversation_id SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN thread_id SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN message_ts SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN title SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN brief SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN speakers SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN suggestions SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN state SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN hamster_thread_id SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN acted_by SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN acted_event_id SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN looped_in SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN created_at SET (pg_attver=54744496);
+ALTER TABLE ONLY public.chat_thread_offers ALTER COLUMN updated_at SET (pg_attver=54744496);
 
 --
 -- Name: chat_unfurl_targets; Type: TABLE; Schema: public; Owner: -
@@ -1420,6 +1818,9 @@ CREATE TABLE public.chat_unfurl_targets (
     kind text NOT NULL,
     entity_id uuid NOT NULL
 );
+ALTER TABLE ONLY public.chat_unfurl_targets ALTER COLUMN unfurl_id SET (pg_attver=54890992);
+ALTER TABLE ONLY public.chat_unfurl_targets ALTER COLUMN kind SET (pg_attver=54890992);
+ALTER TABLE ONLY public.chat_unfurl_targets ALTER COLUMN entity_id SET (pg_attver=54890992);
 
 --
 -- Name: chat_unfurls; Type: TABLE; Schema: public; Owner: -
@@ -1440,6 +1841,19 @@ CREATE TABLE public.chat_unfurls (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN id SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN install_id SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN org_id SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN channel_id SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN message_ts SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN sharer_actor_id SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN channel_kind SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN links SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN card_hash SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN dirty_at SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN expires_at SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN created_at SET (pg_attver=54851856);
+ALTER TABLE ONLY public.chat_unfurls ALTER COLUMN updated_at SET (pg_attver=54851856);
 
 --
 -- Name: commands; Type: TABLE; Schema: public; Owner: -
@@ -1456,6 +1870,15 @@ CREATE TABLE public.commands (
     state text DEFAULT 'pending'::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.commands ALTER COLUMN org_id SET (pg_attver=45738976);
+ALTER TABLE ONLY public.commands ALTER COLUMN actor_id SET (pg_attver=45738976);
+ALTER TABLE ONLY public.commands ALTER COLUMN operation_id SET (pg_attver=45738976);
+ALTER TABLE ONLY public.commands ALTER COLUMN kind SET (pg_attver=45738976);
+ALTER TABLE ONLY public.commands ALTER COLUMN payload_hash SET (pg_attver=45738976);
+ALTER TABLE ONLY public.commands ALTER COLUMN request SET (pg_attver=45738976);
+ALTER TABLE ONLY public.commands ALTER COLUMN result SET (pg_attver=45738976);
+ALTER TABLE ONLY public.commands ALTER COLUMN state SET (pg_attver=45738976);
+ALTER TABLE ONLY public.commands ALTER COLUMN created_at SET (pg_attver=45738976);
 
 --
 -- Name: conversation_ask_cancellations; Type: TABLE; Schema: public; Owner: -
@@ -1472,6 +1895,12 @@ CREATE TABLE public.conversation_ask_cancellations (
     CONSTRAINT conversation_ask_cancellations_operation_id_check CHECK (((operation_id IS NULL) OR ((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))),
     CONSTRAINT conversation_ask_cancellations_stop_check CHECK ((stop = ANY (ARRAY['sent'::text, 'withdrawn'::text])))
 );
+ALTER TABLE ONLY public.conversation_ask_cancellations ALTER COLUMN conversation_id SET (pg_attver=55099424);
+ALTER TABLE ONLY public.conversation_ask_cancellations ALTER COLUMN ask_operation SET (pg_attver=55099424);
+ALTER TABLE ONLY public.conversation_ask_cancellations ALTER COLUMN cancelled_by SET (pg_attver=55099424);
+ALTER TABLE ONLY public.conversation_ask_cancellations ALTER COLUMN operation_id SET (pg_attver=55099424);
+ALTER TABLE ONLY public.conversation_ask_cancellations ALTER COLUMN stop SET (pg_attver=55099424);
+ALTER TABLE ONLY public.conversation_ask_cancellations ALTER COLUMN cancelled_at SET (pg_attver=55099424);
 
 --
 -- Name: conversation_events; Type: TABLE; Schema: public; Owner: -
@@ -1485,6 +1914,11 @@ CREATE TABLE public.conversation_events (
     recorded_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT conversation_events_harness_index_check CHECK ((harness_index >= 0))
 );
+ALTER TABLE ONLY public.conversation_events ALTER COLUMN conversation_id SET (pg_attver=49315640);
+ALTER TABLE ONLY public.conversation_events ALTER COLUMN generation SET (pg_attver=49315640);
+ALTER TABLE ONLY public.conversation_events ALTER COLUMN harness_index SET (pg_attver=49315640);
+ALTER TABLE ONLY public.conversation_events ALTER COLUMN event SET (pg_attver=49315640);
+ALTER TABLE ONLY public.conversation_events ALTER COLUMN recorded_at SET (pg_attver=49315640);
 
 --
 -- Name: conversation_question_dismissals; Type: TABLE; Schema: public; Owner: -
@@ -1499,6 +1933,11 @@ CREATE TABLE public.conversation_question_dismissals (
     CONSTRAINT conversation_question_dismissals_input_request_id_check CHECK (((char_length(input_request_id) >= 1) AND (char_length(input_request_id) <= 512))),
     CONSTRAINT conversation_question_dismissals_reason_check CHECK ((reason = ANY (ARRAY['dismissed'::text, 'replied'::text])))
 );
+ALTER TABLE ONLY public.conversation_question_dismissals ALTER COLUMN conversation_id SET (pg_attver=53860368);
+ALTER TABLE ONLY public.conversation_question_dismissals ALTER COLUMN input_request_id SET (pg_attver=53860368);
+ALTER TABLE ONLY public.conversation_question_dismissals ALTER COLUMN reason SET (pg_attver=53860368);
+ALTER TABLE ONLY public.conversation_question_dismissals ALTER COLUMN dismissed_by SET (pg_attver=53860368);
+ALTER TABLE ONLY public.conversation_question_dismissals ALTER COLUMN dismissed_at SET (pg_attver=53860368);
 
 --
 -- Name: conversation_question_endings; Type: TABLE; Schema: public; Owner: -
@@ -1511,6 +1950,10 @@ CREATE TABLE public.conversation_question_endings (
     ended_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT conversation_question_endings_input_request_id_check CHECK (((char_length(input_request_id) >= 1) AND (char_length(input_request_id) <= 512)))
 );
+ALTER TABLE ONLY public.conversation_question_endings ALTER COLUMN conversation_id SET (pg_attver=54169320);
+ALTER TABLE ONLY public.conversation_question_endings ALTER COLUMN input_request_id SET (pg_attver=54169320);
+ALTER TABLE ONLY public.conversation_question_endings ALTER COLUMN reason SET (pg_attver=54169320);
+ALTER TABLE ONLY public.conversation_question_endings ALTER COLUMN ended_at SET (pg_attver=54169320);
 
 --
 -- Name: conversation_sessions; Type: TABLE; Schema: public; Owner: -
@@ -1536,6 +1979,19 @@ CREATE TABLE public.conversation_sessions (
     CONSTRAINT conversation_sessions_state_check CHECK ((state = ANY (ARRAY['active'::text, 'ended'::text]))),
     CONSTRAINT conversation_sessions_synced_index_check CHECK ((synced_index >= '-1'::integer))
 );
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN conversation_id SET (pg_attver=49276928);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN generation SET (pg_attver=49276928);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN harness_session_id SET (pg_attver=49276928);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN state SET (pg_attver=49276928);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN ended_reason SET (pg_attver=49276928);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN synced_index SET (pg_attver=49276928);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN synced_at SET (pg_attver=49276928);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN last_activity_at SET (pg_attver=49276928);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN created_at SET (pg_attver=49276928);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN ended_at SET (pg_attver=49276928);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN route_binding SET (pg_attver=49339424);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN host_context_sha256 SET (pg_attver=50792040);
+ALTER TABLE ONLY public.conversation_sessions ALTER COLUMN host_context_delivery SET (pg_attver=50792552);
 
 --
 -- Name: delivery_sandbox_offer; Type: TABLE; Schema: public; Owner: -
@@ -1547,6 +2003,9 @@ CREATE TABLE public.delivery_sandbox_offer (
     reported_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT delivery_sandbox_offer_id_check CHECK (id)
 );
+ALTER TABLE ONLY public.delivery_sandbox_offer ALTER COLUMN id SET (pg_attver=54244720);
+ALTER TABLE ONLY public.delivery_sandbox_offer ALTER COLUMN sizes SET (pg_attver=54244720);
+ALTER TABLE ONLY public.delivery_sandbox_offer ALTER COLUMN reported_at SET (pg_attver=54244720);
 
 --
 -- Name: dependency_preparation_runtimes; Type: TABLE; Schema: public; Owner: -
@@ -1559,6 +2018,10 @@ CREATE TABLE public.dependency_preparation_runtimes (
     seen_at timestamp with time zone NOT NULL,
     CONSTRAINT dependency_preparation_runtimes_singleton_check CHECK (singleton)
 );
+ALTER TABLE ONLY public.dependency_preparation_runtimes ALTER COLUMN singleton SET (pg_attver=52129280);
+ALTER TABLE ONLY public.dependency_preparation_runtimes ALTER COLUMN runtimes SET (pg_attver=52129280);
+ALTER TABLE ONLY public.dependency_preparation_runtimes ALTER COLUMN studio_started_at SET (pg_attver=52129280);
+ALTER TABLE ONLY public.dependency_preparation_runtimes ALTER COLUMN seen_at SET (pg_attver=52129280);
 
 --
 -- Name: desktop_authorizations; Type: TABLE; Schema: public; Owner: -
@@ -1575,6 +2038,15 @@ CREATE TABLE public.desktop_authorizations (
     browser_session_id uuid,
     used_at timestamp with time zone
 );
+ALTER TABLE ONLY public.desktop_authorizations ALTER COLUMN state SET (pg_attver=54368896);
+ALTER TABLE ONLY public.desktop_authorizations ALTER COLUMN binding_hash SET (pg_attver=54368896);
+ALTER TABLE ONLY public.desktop_authorizations ALTER COLUMN redirect_uri SET (pg_attver=54368896);
+ALTER TABLE ONLY public.desktop_authorizations ALTER COLUMN code_challenge SET (pg_attver=54368896);
+ALTER TABLE ONLY public.desktop_authorizations ALTER COLUMN expires_at SET (pg_attver=54368896);
+ALTER TABLE ONLY public.desktop_authorizations ALTER COLUMN code_hash SET (pg_attver=54368896);
+ALTER TABLE ONLY public.desktop_authorizations ALTER COLUMN code_expires_at SET (pg_attver=54368896);
+ALTER TABLE ONLY public.desktop_authorizations ALTER COLUMN browser_session_id SET (pg_attver=54368896);
+ALTER TABLE ONLY public.desktop_authorizations ALTER COLUMN used_at SET (pg_attver=54368896);
 
 --
 -- Name: documents; Type: TABLE; Schema: public; Owner: -
@@ -1588,6 +2060,12 @@ CREATE TABLE public.documents (
     initial_document jsonb NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.documents ALTER COLUMN document_id SET (pg_attver=46328416);
+ALTER TABLE ONLY public.documents ALTER COLUMN snapshot SET (pg_attver=46328416);
+ALTER TABLE ONLY public.documents ALTER COLUMN snapshot_sequence SET (pg_attver=46328416);
+ALTER TABLE ONLY public.documents ALTER COLUMN sequence SET (pg_attver=46328416);
+ALTER TABLE ONLY public.documents ALTER COLUMN initial_document SET (pg_attver=46328416);
+ALTER TABLE ONLY public.documents ALTER COLUMN updated_at SET (pg_attver=46328416);
 
 --
 -- Name: email_confirmations; Type: TABLE; Schema: public; Owner: -
@@ -1619,6 +2097,22 @@ CREATE TABLE public.email_confirmations (
     CONSTRAINT email_confirmations_uid_check CHECK (((uid >= 1) AND (uid <= '4294967295'::bigint))),
     CONSTRAINT email_confirmations_uid_validity_check CHECK (((uid_validity >= 1) AND (uid_validity <= '4294967295'::bigint)))
 );
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN id SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN org_id SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN connection_id SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN binding_id SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN binding_epoch SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN actor_id SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN resource_id SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN uid_validity SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN uid SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN envelope SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN digest SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN state SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN created_at SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN expires_at SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN confirmed_at SET (pg_attver=49444016);
+ALTER TABLE ONLY public.email_confirmations ALTER COLUMN event_id SET (pg_attver=49444016);
 
 --
 -- Name: external_decision_challenges; Type: TABLE; Schema: public; Owner: -
@@ -1674,6 +2168,32 @@ CREATE TABLE public.external_decision_challenges (
     CONSTRAINT external_decision_challenges_source_versions_check CHECK ((jsonb_typeof(source_versions) = 'array'::text)),
     CONSTRAINT external_decision_challenges_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'declined'::text, 'admitted'::text, 'completed'::text, 'expired'::text, 'rejected'::text])))
 );
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN id SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN org_id SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN project_id SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN requester_actor_id SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN creation_operation_id SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN thread_id SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN expected_version SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN respondent_id SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN action SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN payload SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN request_hash SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN normalized_request SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN origin_grant_id SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN auth_revision SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN source_versions SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN canonical_evidence SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN expires_in_seconds SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN expires_at SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN state SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN response_operation_id SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN human_decision SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN responded_by SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN responded_at SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN owning_operation_id SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN owning_receipt SET (pg_attver=46445024);
+ALTER TABLE ONLY public.external_decision_challenges ALTER COLUMN created_at SET (pg_attver=46445024);
 
 --
 -- Name: external_identities; Type: TABLE; Schema: public; Owner: -
@@ -1687,6 +2207,12 @@ CREATE TABLE public.external_identities (
     recovery boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.external_identities ALTER COLUMN id SET (pg_attver=49518224);
+ALTER TABLE ONLY public.external_identities ALTER COLUMN user_id SET (pg_attver=49518224);
+ALTER TABLE ONLY public.external_identities ALTER COLUMN issuer SET (pg_attver=49518224);
+ALTER TABLE ONLY public.external_identities ALTER COLUMN subject SET (pg_attver=49518224);
+ALTER TABLE ONLY public.external_identities ALTER COLUMN recovery SET (pg_attver=49518224);
+ALTER TABLE ONLY public.external_identities ALTER COLUMN created_at SET (pg_attver=49518224);
 
 --
 -- Name: federation_grants; Type: TABLE; Schema: public; Owner: -
@@ -1697,6 +2223,9 @@ CREATE TABLE public.federation_grants (
     org_id uuid NOT NULL,
     active boolean DEFAULT true NOT NULL
 );
+ALTER TABLE ONLY public.federation_grants ALTER COLUMN identity_id SET (pg_attver=46007264);
+ALTER TABLE ONLY public.federation_grants ALTER COLUMN org_id SET (pg_attver=46007264);
+ALTER TABLE ONLY public.federation_grants ALTER COLUMN active SET (pg_attver=46007264);
 
 --
 -- Name: federation_handoffs; Type: TABLE; Schema: public; Owner: -
@@ -1712,6 +2241,14 @@ CREATE TABLE public.federation_handoffs (
     expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL,
     code_expires_at timestamp with time zone
 );
+ALTER TABLE ONLY public.federation_handoffs ALTER COLUMN id SET (pg_attver=46056984);
+ALTER TABLE ONLY public.federation_handoffs ALTER COLUMN tenant_id SET (pg_attver=46056984);
+ALTER TABLE ONLY public.federation_handoffs ALTER COLUMN binding_hash SET (pg_attver=46056984);
+ALTER TABLE ONLY public.federation_handoffs ALTER COLUMN code_hash SET (pg_attver=46056984);
+ALTER TABLE ONLY public.federation_handoffs ALTER COLUMN session_id SET (pg_attver=46056984);
+ALTER TABLE ONLY public.federation_handoffs ALTER COLUMN user_id SET (pg_attver=46056984);
+ALTER TABLE ONLY public.federation_handoffs ALTER COLUMN expires_at SET (pg_attver=46056984);
+ALTER TABLE ONLY public.federation_handoffs ALTER COLUMN code_expires_at SET (pg_attver=46056984);
 
 --
 -- Name: federation_identities; Type: TABLE; Schema: public; Owner: -
@@ -1725,6 +2262,12 @@ CREATE TABLE public.federation_identities (
     user_id uuid NOT NULL,
     active boolean DEFAULT true NOT NULL
 );
+ALTER TABLE ONLY public.federation_identities ALTER COLUMN id SET (pg_attver=45968576);
+ALTER TABLE ONLY public.federation_identities ALTER COLUMN provider SET (pg_attver=45968576);
+ALTER TABLE ONLY public.federation_identities ALTER COLUMN issuer SET (pg_attver=45968576);
+ALTER TABLE ONLY public.federation_identities ALTER COLUMN subject SET (pg_attver=45968576);
+ALTER TABLE ONLY public.federation_identities ALTER COLUMN user_id SET (pg_attver=45968576);
+ALTER TABLE ONLY public.federation_identities ALTER COLUMN active SET (pg_attver=45968576);
 
 --
 -- Name: federation_invitations; Type: TABLE; Schema: public; Owner: -
@@ -1739,6 +2282,13 @@ CREATE TABLE public.federation_invitations (
     accepted_by uuid,
     revoked_at timestamp with time zone
 );
+ALTER TABLE ONLY public.federation_invitations ALTER COLUMN provider SET (pg_attver=45986544);
+ALTER TABLE ONLY public.federation_invitations ALTER COLUMN issuer SET (pg_attver=45986544);
+ALTER TABLE ONLY public.federation_invitations ALTER COLUMN subject SET (pg_attver=45986544);
+ALTER TABLE ONLY public.federation_invitations ALTER COLUMN org_id SET (pg_attver=45986544);
+ALTER TABLE ONLY public.federation_invitations ALTER COLUMN administrator SET (pg_attver=45986544);
+ALTER TABLE ONLY public.federation_invitations ALTER COLUMN accepted_by SET (pg_attver=45986544);
+ALTER TABLE ONLY public.federation_invitations ALTER COLUMN revoked_at SET (pg_attver=45986544);
 
 --
 -- Name: federation_logins; Type: TABLE; Schema: public; Owner: -
@@ -1755,6 +2305,15 @@ CREATE TABLE public.federation_logins (
     expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.federation_logins ALTER COLUMN state_hash SET (pg_attver=46015608);
+ALTER TABLE ONLY public.federation_logins ALTER COLUMN binding_hash SET (pg_attver=46015608);
+ALTER TABLE ONLY public.federation_logins ALTER COLUMN provider SET (pg_attver=46015608);
+ALTER TABLE ONLY public.federation_logins ALTER COLUMN issuer SET (pg_attver=46015608);
+ALTER TABLE ONLY public.federation_logins ALTER COLUMN nonce SET (pg_attver=46015608);
+ALTER TABLE ONLY public.federation_logins ALTER COLUMN verifier SET (pg_attver=46015608);
+ALTER TABLE ONLY public.federation_logins ALTER COLUMN continuation SET (pg_attver=46015608);
+ALTER TABLE ONLY public.federation_logins ALTER COLUMN expires_at SET (pg_attver=46015608);
+ALTER TABLE ONLY public.federation_logins ALTER COLUMN created_at SET (pg_attver=46015608);
 
 --
 -- Name: federation_tenant_sessions; Type: TABLE; Schema: public; Owner: -
@@ -1765,6 +2324,9 @@ CREATE TABLE public.federation_tenant_sessions (
     upstream_session_id uuid NOT NULL,
     tenant_id text NOT NULL
 );
+ALTER TABLE ONLY public.federation_tenant_sessions ALTER COLUMN session_id SET (pg_attver=46080672);
+ALTER TABLE ONLY public.federation_tenant_sessions ALTER COLUMN upstream_session_id SET (pg_attver=46080672);
+ALTER TABLE ONLY public.federation_tenant_sessions ALTER COLUMN tenant_id SET (pg_attver=46080672);
 
 --
 -- Name: federation_tenants; Type: TABLE; Schema: public; Owner: -
@@ -1777,6 +2339,11 @@ CREATE TABLE public.federation_tenants (
     token_hash text NOT NULL,
     active boolean DEFAULT true NOT NULL
 );
+ALTER TABLE ONLY public.federation_tenants ALTER COLUMN tenant_id SET (pg_attver=46033464);
+ALTER TABLE ONLY public.federation_tenants ALTER COLUMN org_id SET (pg_attver=46033464);
+ALTER TABLE ONLY public.federation_tenants ALTER COLUMN origin SET (pg_attver=46033464);
+ALTER TABLE ONLY public.federation_tenants ALTER COLUMN token_hash SET (pg_attver=46033464);
+ALTER TABLE ONLY public.federation_tenants ALTER COLUMN active SET (pg_attver=46033464);
 
 --
 -- Name: git_authorization_codes; Type: TABLE; Schema: public; Owner: -
@@ -1790,6 +2357,12 @@ CREATE TABLE public.git_authorization_codes (
     code_challenge text NOT NULL,
     expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL
 );
+ALTER TABLE ONLY public.git_authorization_codes ALTER COLUMN code_hash SET (pg_attver=53258544);
+ALTER TABLE ONLY public.git_authorization_codes ALTER COLUMN connection_id SET (pg_attver=53258544);
+ALTER TABLE ONLY public.git_authorization_codes ALTER COLUMN client_id SET (pg_attver=53258544);
+ALTER TABLE ONLY public.git_authorization_codes ALTER COLUMN redirect_uri SET (pg_attver=53258544);
+ALTER TABLE ONLY public.git_authorization_codes ALTER COLUMN code_challenge SET (pg_attver=53258544);
+ALTER TABLE ONLY public.git_authorization_codes ALTER COLUMN expires_at SET (pg_attver=53258544);
 
 --
 -- Name: git_connections; Type: TABLE; Schema: public; Owner: -
@@ -1812,6 +2385,18 @@ CREATE TABLE public.git_connections (
     CONSTRAINT git_connections_issued_by_check CHECK ((issued_by = ANY (ARRAY['browser'::text, 'device'::text, 'settings'::text]))),
     CONSTRAINT git_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120)))
 );
+ALTER TABLE ONLY public.git_connections ALTER COLUMN id SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN actor_id SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN label SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN ceiling SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN issued_by SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN client_id SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN token_hash SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN created_at SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN expires_at SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN last_used_at SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN last_used_address SET (pg_attver=53226472);
+ALTER TABLE ONLY public.git_connections ALTER COLUMN revoked_at SET (pg_attver=53226472);
 
 --
 -- Name: git_device_codes; Type: TABLE; Schema: public; Owner: -
@@ -1835,6 +2420,18 @@ CREATE TABLE public.git_device_codes (
     CONSTRAINT git_device_codes_interval_seconds_check CHECK (((interval_seconds >= 5) AND (interval_seconds <= 60))),
     CONSTRAINT git_device_codes_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120)))
 );
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN device_code_hash SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN user_code_hash SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN client_id SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN ceiling SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN label SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN requested_address SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN created_at SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN expires_at SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN interval_seconds SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN polled_at SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN connection_id SET (pg_attver=53279496);
+ALTER TABLE ONLY public.git_device_codes ALTER COLUMN denied_at SET (pg_attver=53279496);
 
 --
 -- Name: github_device_codes; Type: TABLE; Schema: public; Owner: -
@@ -1851,6 +2448,14 @@ CREATE TABLE public.github_device_codes (
     detail text DEFAULT ''::text NOT NULL,
     CONSTRAINT github_device_codes_status_check CHECK ((status = ANY (ARRAY['waiting'::text, 'expired'::text, 'failed'::text])))
 );
+ALTER TABLE ONLY public.github_device_codes ALTER COLUMN org_id SET (pg_attver=52061360);
+ALTER TABLE ONLY public.github_device_codes ALTER COLUMN user_id SET (pg_attver=52061360);
+ALTER TABLE ONLY public.github_device_codes ALTER COLUMN handle SET (pg_attver=52061360);
+ALTER TABLE ONLY public.github_device_codes ALTER COLUMN poll_seconds SET (pg_attver=52061360);
+ALTER TABLE ONLY public.github_device_codes ALTER COLUMN expires_at SET (pg_attver=52061360);
+ALTER TABLE ONLY public.github_device_codes ALTER COLUMN next_poll_at SET (pg_attver=52061360);
+ALTER TABLE ONLY public.github_device_codes ALTER COLUMN status SET (pg_attver=52061360);
+ALTER TABLE ONLY public.github_device_codes ALTER COLUMN detail SET (pg_attver=52061360);
 
 --
 -- Name: github_flows; Type: TABLE; Schema: public; Owner: -
@@ -1866,6 +2471,13 @@ CREATE TABLE public.github_flows (
     expires_at timestamp with time zone NOT NULL,
     CONSTRAINT github_flows_check CHECK (((purpose = 'install'::text) = (org_id IS NOT NULL)))
 );
+ALTER TABLE ONLY public.github_flows ALTER COLUMN state_hash SET (pg_attver=49944552);
+ALTER TABLE ONLY public.github_flows ALTER COLUMN user_id SET (pg_attver=49944552);
+ALTER TABLE ONLY public.github_flows ALTER COLUMN org_id SET (pg_attver=49944552);
+ALTER TABLE ONLY public.github_flows ALTER COLUMN purpose SET (pg_attver=49944552);
+ALTER TABLE ONLY public.github_flows ALTER COLUMN installation_id SET (pg_attver=49944552);
+ALTER TABLE ONLY public.github_flows ALTER COLUMN return_to SET (pg_attver=49944552);
+ALTER TABLE ONLY public.github_flows ALTER COLUMN expires_at SET (pg_attver=49944552);
 
 --
 -- Name: github_installations; Type: TABLE; Schema: public; Owner: -
@@ -1879,6 +2491,12 @@ CREATE TABLE public.github_installations (
     connected_by uuid,
     connected_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.github_installations ALTER COLUMN org_id SET (pg_attver=49971368);
+ALTER TABLE ONLY public.github_installations ALTER COLUMN installation_id SET (pg_attver=49971368);
+ALTER TABLE ONLY public.github_installations ALTER COLUMN account_login SET (pg_attver=49971368);
+ALTER TABLE ONLY public.github_installations ALTER COLUMN account_type SET (pg_attver=49971368);
+ALTER TABLE ONLY public.github_installations ALTER COLUMN connected_by SET (pg_attver=49971368);
+ALTER TABLE ONLY public.github_installations ALTER COLUMN connected_at SET (pg_attver=49971368);
 
 --
 -- Name: identity_administrators; Type: TABLE; Schema: public; Owner: -
@@ -1888,6 +2506,8 @@ CREATE TABLE public.identity_administrators (
     identity_id uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.identity_administrators ALTER COLUMN identity_id SET (pg_attver=49615040);
+ALTER TABLE ONLY public.identity_administrators ALTER COLUMN created_at SET (pg_attver=49615040);
 
 --
 -- Name: identity_enrollment_flows; Type: TABLE; Schema: public; Owner: -
@@ -1902,6 +2522,12 @@ CREATE TABLE public.identity_enrollment_flows (
     expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL,
     CONSTRAINT identity_enrollment_flows_kind_check CHECK ((kind = ANY (ARRAY['passkey'::text, 'totp'::text, 'provider'::text])))
 );
+ALTER TABLE ONLY public.identity_enrollment_flows ALTER COLUMN id_hash SET (pg_attver=49630424);
+ALTER TABLE ONLY public.identity_enrollment_flows ALTER COLUMN session_id SET (pg_attver=49630424);
+ALTER TABLE ONLY public.identity_enrollment_flows ALTER COLUMN subject SET (pg_attver=49630424);
+ALTER TABLE ONLY public.identity_enrollment_flows ALTER COLUMN kind SET (pg_attver=49630424);
+ALTER TABLE ONLY public.identity_enrollment_flows ALTER COLUMN provider_id SET (pg_attver=49630424);
+ALTER TABLE ONLY public.identity_enrollment_flows ALTER COLUMN expires_at SET (pg_attver=49630424);
 
 --
 -- Name: identity_invitations; Type: TABLE; Schema: public; Owner: -
@@ -1924,6 +2550,21 @@ CREATE TABLE public.identity_invitations (
     note text,
     scope_join_token_hash text
 );
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN id SET (pg_attver=49543728);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN org_id SET (pg_attver=49543728);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN issuer SET (pg_attver=49543728);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN subject SET (pg_attver=49543728);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN invited_by SET (pg_attver=49543728);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN expires_at SET (pg_attver=49543728);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN revoked_at SET (pg_attver=49543728);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN proof_required SET (pg_attver=52466592);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN email SET (pg_attver=52467864);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN join_token_hash SET (pg_attver=52468304);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN issued_at SET (pg_attver=52498048);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN projects SET (pg_attver=55416120);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN tier SET (pg_attver=55416648);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN note SET (pg_attver=55417088);
+ALTER TABLE ONLY public.identity_invitations ALTER COLUMN scope_join_token_hash SET (pg_attver=55417528);
 
 --
 -- Name: identity_join_requests; Type: TABLE; Schema: public; Owner: -
@@ -1936,6 +2577,11 @@ CREATE TABLE public.identity_join_requests (
     token_hash text NOT NULL,
     expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL
 );
+ALTER TABLE ONLY public.identity_join_requests ALTER COLUMN binding_hash SET (pg_attver=52470560);
+ALTER TABLE ONLY public.identity_join_requests ALTER COLUMN issuer SET (pg_attver=52470560);
+ALTER TABLE ONLY public.identity_join_requests ALTER COLUMN subject SET (pg_attver=52470560);
+ALTER TABLE ONLY public.identity_join_requests ALTER COLUMN token_hash SET (pg_attver=52470560);
+ALTER TABLE ONLY public.identity_join_requests ALTER COLUMN expires_at SET (pg_attver=52470560);
 
 --
 -- Name: identity_login_flows; Type: TABLE; Schema: public; Owner: -
@@ -1950,6 +2596,13 @@ CREATE TABLE public.identity_login_flows (
     expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL,
     return_path text
 );
+ALTER TABLE ONLY public.identity_login_flows ALTER COLUMN id_hash SET (pg_attver=49578200);
+ALTER TABLE ONLY public.identity_login_flows ALTER COLUMN binding_hash SET (pg_attver=49578200);
+ALTER TABLE ONLY public.identity_login_flows ALTER COLUMN provider_session_id SET (pg_attver=49578200);
+ALTER TABLE ONLY public.identity_login_flows ALTER COLUMN provider_session_token SET (pg_attver=49578200);
+ALTER TABLE ONLY public.identity_login_flows ALTER COLUMN auth_request SET (pg_attver=49578200);
+ALTER TABLE ONLY public.identity_login_flows ALTER COLUMN expires_at SET (pg_attver=49578200);
+ALTER TABLE ONLY public.identity_login_flows ALTER COLUMN return_path SET (pg_attver=52144864);
 
 --
 -- Name: identity_migration_plans; Type: TABLE; Schema: public; Owner: -
@@ -1968,6 +2621,16 @@ CREATE TABLE public.identity_migration_plans (
     expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL,
     CONSTRAINT identity_migration_plans_action_check CHECK ((action = ANY (ARRAY['import'::text, 'bind'::text])))
 );
+ALTER TABLE ONLY public.identity_migration_plans ALTER COLUMN id_hash SET (pg_attver=49656624);
+ALTER TABLE ONLY public.identity_migration_plans ALTER COLUMN session_id SET (pg_attver=49656624);
+ALTER TABLE ONLY public.identity_migration_plans ALTER COLUMN user_id SET (pg_attver=49656624);
+ALTER TABLE ONLY public.identity_migration_plans ALTER COLUMN org_id SET (pg_attver=49656624);
+ALTER TABLE ONLY public.identity_migration_plans ALTER COLUMN credential_fingerprint SET (pg_attver=49656624);
+ALTER TABLE ONLY public.identity_migration_plans ALTER COLUMN issuer SET (pg_attver=49656624);
+ALTER TABLE ONLY public.identity_migration_plans ALTER COLUMN action SET (pg_attver=49656624);
+ALTER TABLE ONLY public.identity_migration_plans ALTER COLUMN subject SET (pg_attver=49656624);
+ALTER TABLE ONLY public.identity_migration_plans ALTER COLUMN recovery SET (pg_attver=49656624);
+ALTER TABLE ONLY public.identity_migration_plans ALTER COLUMN expires_at SET (pg_attver=49656624);
 
 --
 -- Name: identity_providers; Type: TABLE; Schema: public; Owner: -
@@ -1979,6 +2642,10 @@ CREATE TABLE public.identity_providers (
     name text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.identity_providers ALTER COLUMN id SET (pg_attver=49597128);
+ALTER TABLE ONLY public.identity_providers ALTER COLUMN org_id SET (pg_attver=49597128);
+ALTER TABLE ONLY public.identity_providers ALTER COLUMN name SET (pg_attver=49597128);
+ALTER TABLE ONLY public.identity_providers ALTER COLUMN created_at SET (pg_attver=49597128);
 
 --
 -- Name: intelligence_channel_bindings; Type: TABLE; Schema: public; Owner: -
@@ -1998,6 +2665,18 @@ CREATE TABLE public.intelligence_channel_bindings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     email_confirmation_epoch bigint DEFAULT 1 NOT NULL
 );
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN id SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN org_id SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN connection_id SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN provider SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN provider_workspace SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN external_member_id SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN actor_id SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN resource_id SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN created_by SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN revoked_at SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN created_at SET (pg_attver=46878640);
+ALTER TABLE ONLY public.intelligence_channel_bindings ALTER COLUMN email_confirmation_epoch SET (pg_attver=49434648);
 
 --
 -- Name: intelligence_channel_cursors; Type: TABLE; Schema: public; Owner: -
@@ -2009,6 +2688,10 @@ CREATE TABLE public.intelligence_channel_cursors (
     uid_validity bigint NOT NULL,
     after_uid bigint DEFAULT 0 NOT NULL
 );
+ALTER TABLE ONLY public.intelligence_channel_cursors ALTER COLUMN org_id SET (pg_attver=46919672);
+ALTER TABLE ONLY public.intelligence_channel_cursors ALTER COLUMN connection_id SET (pg_attver=46919672);
+ALTER TABLE ONLY public.intelligence_channel_cursors ALTER COLUMN uid_validity SET (pg_attver=46919672);
+ALTER TABLE ONLY public.intelligence_channel_cursors ALTER COLUMN after_uid SET (pg_attver=46919672);
 
 --
 -- Name: intelligence_channel_threads; Type: TABLE; Schema: public; Owner: -
@@ -2032,6 +2715,22 @@ CREATE TABLE public.intelligence_channel_threads (
     notice_card jsonb,
     external boolean DEFAULT true NOT NULL
 );
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN org_id SET (pg_attver=46901712);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN connection_id SET (pg_attver=46901712);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN provider_workspace SET (pg_attver=46901712);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN thread_key SET (pg_attver=46901712);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN resource_id SET (pg_attver=46901712);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN conversation_id SET (pg_attver=46901712);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN initiating_actor_id SET (pg_attver=46901712);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN audience SET (pg_attver=46901712);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN quiet_until SET (pg_attver=46901712);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN created_at SET (pg_attver=46901712);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN last_notice SET (pg_attver=52820976);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN open_question SET (pg_attver=52821488);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN origin_channel SET (pg_attver=52821936);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN origin_thread SET (pg_attver=52822408);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN notice_card SET (pg_attver=53750992);
+ALTER TABLE ONLY public.intelligence_channel_threads ALTER COLUMN external SET (pg_attver=54993608);
 
 --
 -- Name: intelligence_connection_requests; Type: TABLE; Schema: public; Owner: -
@@ -2056,6 +2755,21 @@ CREATE TABLE public.intelligence_connection_requests (
     CONSTRAINT intelligence_connection_requests_ownership_check CHECK ((ownership = ANY (ARRAY['personal'::text, 'organization'::text]))),
     CONSTRAINT intelligence_connection_requests_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'authorized'::text, 'denied'::text, 'expired'::text])))
 );
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN id SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN org_id SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN actor_id SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN project_id SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN ownership SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN provider SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN audience SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN policy_revision SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN operation_id SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN request_hash SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN state SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN connection_id SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN authorized_by SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN expires_at SET (pg_attver=47043472);
+ALTER TABLE ONLY public.intelligence_connection_requests ALTER COLUMN created_at SET (pg_attver=47043472);
 
 --
 -- Name: intelligence_context_sources; Type: TABLE; Schema: public; Owner: -
@@ -2070,6 +2784,13 @@ CREATE TABLE public.intelligence_context_sources (
     policy_revision bigint NOT NULL,
     observed_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.intelligence_context_sources ALTER COLUMN org_id SET (pg_attver=46959144);
+ALTER TABLE ONLY public.intelligence_context_sources ALTER COLUMN conversation_id SET (pg_attver=46959144);
+ALTER TABLE ONLY public.intelligence_context_sources ALTER COLUMN source_id SET (pg_attver=46959144);
+ALTER TABLE ONLY public.intelligence_context_sources ALTER COLUMN source_version SET (pg_attver=46959144);
+ALTER TABLE ONLY public.intelligence_context_sources ALTER COLUMN actor_id SET (pg_attver=46959144);
+ALTER TABLE ONLY public.intelligence_context_sources ALTER COLUMN policy_revision SET (pg_attver=46959144);
+ALTER TABLE ONLY public.intelligence_context_sources ALTER COLUMN observed_at SET (pg_attver=46959144);
 
 --
 -- Name: intelligence_edges; Type: TABLE; Schema: public; Owner: -
@@ -2085,6 +2806,12 @@ CREATE TABLE public.intelligence_edges (
     CONSTRAINT intelligence_edges_check CHECK ((from_id <> to_id)),
     CONSTRAINT intelligence_edges_relation_check CHECK (((length(relation) >= 1) AND (length(relation) <= 80)))
 );
+ALTER TABLE ONLY public.intelligence_edges ALTER COLUMN from_id SET (pg_attver=46553408);
+ALTER TABLE ONLY public.intelligence_edges ALTER COLUMN to_id SET (pg_attver=46553408);
+ALTER TABLE ONLY public.intelligence_edges ALTER COLUMN relation SET (pg_attver=46553408);
+ALTER TABLE ONLY public.intelligence_edges ALTER COLUMN source_version SET (pg_attver=46553408);
+ALTER TABLE ONLY public.intelligence_edges ALTER COLUMN actor_id SET (pg_attver=46553408);
+ALTER TABLE ONLY public.intelligence_edges ALTER COLUMN created_at SET (pg_attver=46553408);
 
 --
 -- Name: intelligence_events; Type: TABLE; Schema: public; Owner: -
@@ -2118,6 +2845,29 @@ CREATE TABLE public.intelligence_events (
     CONSTRAINT intelligence_events_direction_check CHECK ((direction = ANY (ARRAY['inbox'::text, 'outbox'::text, 'observe'::text]))),
     CONSTRAINT intelligence_events_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'leased'::text, 'complete'::text, 'unknown'::text, 'suppressed'::text])))
 );
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN id SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN cursor SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN org_id SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN resource_id SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN producer SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN operation_id SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN direction SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN kind SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN connection_id SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN provider_message_id SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN thread_key SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN body_digest SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN payload_hash SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN payload SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN state SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN attempts SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN lease_id SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN lease_owner SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN lease_until SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN receipt SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN created_at SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN updated_at SET (pg_attver=46827824);
+ALTER TABLE ONLY public.intelligence_events ALTER COLUMN context SET (pg_attver=46827824);
 
 --
 -- Name: intelligence_events_cursor_seq; Type: SEQUENCE; Schema: public; Owner: -
@@ -2152,6 +2902,15 @@ CREATE TABLE public.intelligence_external_native_sessions (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT intelligence_external_native_sessions_root_session_id_check CHECK (((length(root_session_id) >= 1) AND (length(root_session_id) <= 256)))
 );
+ALTER TABLE ONLY public.intelligence_external_native_sessions ALTER COLUMN conversation_id SET (pg_attver=47217232);
+ALTER TABLE ONLY public.intelligence_external_native_sessions ALTER COLUMN external_grant_id SET (pg_attver=47217232);
+ALTER TABLE ONLY public.intelligence_external_native_sessions ALTER COLUMN org_id SET (pg_attver=47217232);
+ALTER TABLE ONLY public.intelligence_external_native_sessions ALTER COLUMN actor_id SET (pg_attver=47217232);
+ALTER TABLE ONLY public.intelligence_external_native_sessions ALTER COLUMN project_id SET (pg_attver=47217232);
+ALTER TABLE ONLY public.intelligence_external_native_sessions ALTER COLUMN root_session_id SET (pg_attver=47217232);
+ALTER TABLE ONLY public.intelligence_external_native_sessions ALTER COLUMN runtime_url SET (pg_attver=47217232);
+ALTER TABLE ONLY public.intelligence_external_native_sessions ALTER COLUMN application_revision SET (pg_attver=47217232);
+ALTER TABLE ONLY public.intelligence_external_native_sessions ALTER COLUMN created_at SET (pg_attver=47217232);
 
 --
 -- Name: intelligence_goal_evidence; Type: TABLE; Schema: public; Owner: -
@@ -2167,6 +2926,13 @@ CREATE TABLE public.intelligence_goal_evidence (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT intelligence_goal_evidence_body_check CHECK (((length(body) >= 1) AND (length(body) <= 8000)))
 );
+ALTER TABLE ONLY public.intelligence_goal_evidence ALTER COLUMN id SET (pg_attver=46595960);
+ALTER TABLE ONLY public.intelligence_goal_evidence ALTER COLUMN goal_id SET (pg_attver=46595960);
+ALTER TABLE ONLY public.intelligence_goal_evidence ALTER COLUMN source_id SET (pg_attver=46595960);
+ALTER TABLE ONLY public.intelligence_goal_evidence ALTER COLUMN source_version SET (pg_attver=46595960);
+ALTER TABLE ONLY public.intelligence_goal_evidence ALTER COLUMN body SET (pg_attver=46595960);
+ALTER TABLE ONLY public.intelligence_goal_evidence ALTER COLUMN actor_id SET (pg_attver=46595960);
+ALTER TABLE ONLY public.intelligence_goal_evidence ALTER COLUMN created_at SET (pg_attver=46595960);
 
 --
 -- Name: intelligence_guidance_pins; Type: TABLE; Schema: public; Owner: -
@@ -2183,6 +2949,14 @@ CREATE TABLE public.intelligence_guidance_pins (
     first_served_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT intelligence_guidance_pins_execution_id_check CHECK (((length(execution_id) >= 1) AND (length(execution_id) <= 256)))
 );
+ALTER TABLE ONLY public.intelligence_guidance_pins ALTER COLUMN org_id SET (pg_attver=47023752);
+ALTER TABLE ONLY public.intelligence_guidance_pins ALTER COLUMN conversation_id SET (pg_attver=47023752);
+ALTER TABLE ONLY public.intelligence_guidance_pins ALTER COLUMN execution_id SET (pg_attver=47023752);
+ALTER TABLE ONLY public.intelligence_guidance_pins ALTER COLUMN skill_id SET (pg_attver=47023752);
+ALTER TABLE ONLY public.intelligence_guidance_pins ALTER COLUMN revision SET (pg_attver=47023752);
+ALTER TABLE ONLY public.intelligence_guidance_pins ALTER COLUMN actor_id SET (pg_attver=47023752);
+ALTER TABLE ONLY public.intelligence_guidance_pins ALTER COLUMN policy_revision SET (pg_attver=47023752);
+ALTER TABLE ONLY public.intelligence_guidance_pins ALTER COLUMN first_served_at SET (pg_attver=47023752);
 
 --
 -- Name: intelligence_native_inputs; Type: TABLE; Schema: public; Owner: -
@@ -2218,6 +2992,26 @@ CREATE TABLE public.intelligence_native_inputs (
     CONSTRAINT intelligence_native_inputs_source_snapshot_check CHECK ((jsonb_typeof(source_snapshot) = 'array'::text)),
     CONSTRAINT intelligence_native_inputs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'submitted'::text, 'resolved'::text])))
 );
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN id SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN org_id SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN conversation_id SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN session_id SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN input_request_id SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN input_event_id SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN delivery_ids SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN respondent_id SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN target_id SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN target_version SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN audience SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN policy_revision SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN native_request SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN source_snapshot SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN state SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN reply_operation_id SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN reply_value SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN replied_by SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN replied_at SET (pg_attver=47073144);
+ALTER TABLE ONLY public.intelligence_native_inputs ALTER COLUMN created_at SET (pg_attver=47073144);
 
 --
 -- Name: intelligence_organization_outbound_connections; Type: TABLE; Schema: public; Owner: -
@@ -2256,6 +3050,24 @@ CREATE TABLE public.intelligence_organization_outbound_connections (
     CONSTRAINT intelligence_organization_outbound_connections_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'revoked'::text]))),
     CONSTRAINT organization_outbound_runtime_shape CHECK ((((jsonb_typeof(runtime_owner) = 'object'::text) AND (runtime_owner ?& ARRAY['runtimeUrl'::text, 'applicationId'::text, 'applicationRevision'::text, 'tenantId'::text, 'projectId'::text]) AND ((runtime_owner - ARRAY['runtimeUrl'::text, 'applicationId'::text, 'applicationRevision'::text, 'tenantId'::text, 'projectId'::text]) = '{}'::jsonb) AND (jsonb_typeof((runtime_owner -> 'runtimeUrl'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'runtimeUrl'::text)) >= 1) AND (length((runtime_owner ->> 'runtimeUrl'::text)) <= 2048)) AND (jsonb_typeof((runtime_owner -> 'applicationId'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'applicationId'::text)) >= 1) AND (length((runtime_owner ->> 'applicationId'::text)) <= 128)) AND (jsonb_typeof((runtime_owner -> 'applicationRevision'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'applicationRevision'::text)) >= 1) AND (length((runtime_owner ->> 'applicationRevision'::text)) <= 512)) AND (jsonb_typeof((runtime_owner -> 'tenantId'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'tenantId'::text)) >= 1) AND (length((runtime_owner ->> 'tenantId'::text)) <= 256)) AND (jsonb_typeof((runtime_owner -> 'projectId'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'projectId'::text)) >= 1) AND (length((runtime_owner ->> 'projectId'::text)) <= 256))) IS TRUE))
 );
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN id SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN org_id SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN initial_binding_id SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN provider_id SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN provider SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN provider_hash SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN source_id SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN actor_ids SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN audience SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN policy_revision SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN runtime_owner SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN requested_by SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN authorized_by SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN state SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN expires_at SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN created_at SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN responded_at SET (pg_attver=47332360);
+ALTER TABLE ONLY public.intelligence_organization_outbound_connections ALTER COLUMN revoked_at SET (pg_attver=47332360);
 
 --
 -- Name: intelligence_outbound_connections; Type: TABLE; Schema: public; Owner: -
@@ -2316,6 +3128,37 @@ CREATE TABLE public.intelligence_outbound_connections (
     CONSTRAINT outbound_owner_kind CHECK ((((ownership = 'personal'::text) AND (owner_id IS NOT NULL) AND (organization_connection_id IS NULL)) OR ((ownership = 'organization'::text) AND (owner_id IS NULL) AND (organization_connection_id IS NOT NULL)))),
     CONSTRAINT outbound_verified_receipt CHECK (((verified_at IS NULL) OR ((last_content_digest IS NOT NULL) AND ((response_operation_id IS NOT NULL) OR ((ownership = 'organization'::text) AND (organization_connection_id IS NOT NULL))))))
 );
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN org_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN conversation_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN session_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN owner_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN actor_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN target_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN target_version SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN execution_context SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN source_snapshot SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN provider_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN provider SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN provider_hash SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN operation_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN request_hash SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN state SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN attempt_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN authorization_url SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN callback_url SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN decline_delivered_at SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN callback_digest SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN response_operation_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN native_event_id SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN responded_at SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN verified_at SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN last_content_digest SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN revoked_at SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN created_at SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN expires_at SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN ownership SET (pg_attver=47241400);
+ALTER TABLE ONLY public.intelligence_outbound_connections ALTER COLUMN organization_connection_id SET (pg_attver=47241400);
 
 --
 -- Name: intelligence_records; Type: TABLE; Schema: public; Owner: -
@@ -2334,6 +3177,14 @@ CREATE TABLE public.intelligence_records (
     CONSTRAINT intelligence_records_check CHECK (((source_resource_id IS NULL) = (source_version IS NULL))),
     CONSTRAINT intelligence_records_title_check CHECK (((length(title) >= 1) AND (length(title) <= 240)))
 );
+ALTER TABLE ONLY public.intelligence_records ALTER COLUMN resource_id SET (pg_attver=46529136);
+ALTER TABLE ONLY public.intelligence_records ALTER COLUMN title SET (pg_attver=46529136);
+ALTER TABLE ONLY public.intelligence_records ALTER COLUMN body SET (pg_attver=46529136);
+ALTER TABLE ONLY public.intelligence_records ALTER COLUMN source_resource_id SET (pg_attver=46529136);
+ALTER TABLE ONLY public.intelligence_records ALTER COLUMN source_version SET (pg_attver=46529136);
+ALTER TABLE ONLY public.intelligence_records ALTER COLUMN supersedes_id SET (pg_attver=46529136);
+ALTER TABLE ONLY public.intelligence_records ALTER COLUMN tombstoned_at SET (pg_attver=46529136);
+ALTER TABLE ONLY public.intelligence_records ALTER COLUMN search SET (pg_attver=46529136);
 
 --
 -- Name: intelligence_repository_sources; Type: TABLE; Schema: public; Owner: -
@@ -2346,6 +3197,10 @@ CREATE TABLE public.intelligence_repository_sources (
     access_project_id uuid NOT NULL,
     CONSTRAINT intelligence_repository_sources_provider_check CHECK ((provider = ANY (ARRAY['github'::text, 'our_git'::text])))
 );
+ALTER TABLE ONLY public.intelligence_repository_sources ALTER COLUMN conversation_id SET (pg_attver=51838656);
+ALTER TABLE ONLY public.intelligence_repository_sources ALTER COLUMN repository_id SET (pg_attver=51838656);
+ALTER TABLE ONLY public.intelligence_repository_sources ALTER COLUMN provider SET (pg_attver=51838656);
+ALTER TABLE ONLY public.intelligence_repository_sources ALTER COLUMN access_project_id SET (pg_attver=51838656);
 
 --
 -- Name: intelligence_skill_revisions; Type: TABLE; Schema: public; Owner: -
@@ -2370,6 +3225,17 @@ CREATE TABLE public.intelligence_skill_revisions (
     CONSTRAINT intelligence_skill_revisions_source_refs_check CHECK (((jsonb_typeof(source_refs) = 'array'::text) AND (jsonb_array_length(source_refs) <= 250))),
     CONSTRAINT intelligence_skill_revisions_title_check CHECK (((length(title) >= 1) AND (length(title) <= 240)))
 );
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN skill_id SET (pg_attver=46992952);
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN revision SET (pg_attver=46992952);
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN title SET (pg_attver=46992952);
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN description SET (pg_attver=46992952);
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN markdown SET (pg_attver=46992952);
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN roles SET (pg_attver=46992952);
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN enabled SET (pg_attver=46992952);
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN source_refs SET (pg_attver=46992952);
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN source_policy_revision SET (pg_attver=46992952);
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN authored_by SET (pg_attver=46992952);
+ALTER TABLE ONLY public.intelligence_skill_revisions ALTER COLUMN created_at SET (pg_attver=46992952);
 
 --
 -- Name: intelligence_skills; Type: TABLE; Schema: public; Owner: -
@@ -2384,6 +3250,11 @@ CREATE TABLE public.intelligence_skills (
     CONSTRAINT intelligence_skills_current_revision_check CHECK ((current_revision > 0)),
     CONSTRAINT intelligence_skills_name_check CHECK ((name ~ '^[a-z][a-z0-9-]{1,63}$'::text))
 );
+ALTER TABLE ONLY public.intelligence_skills ALTER COLUMN resource_id SET (pg_attver=46972504);
+ALTER TABLE ONLY public.intelligence_skills ALTER COLUMN org_id SET (pg_attver=46972504);
+ALTER TABLE ONLY public.intelligence_skills ALTER COLUMN name SET (pg_attver=46972504);
+ALTER TABLE ONLY public.intelligence_skills ALTER COLUMN current_revision SET (pg_attver=46972504);
+ALTER TABLE ONLY public.intelligence_skills ALTER COLUMN disabled_at SET (pg_attver=46972504);
 
 --
 -- Name: intelligence_specialists; Type: TABLE; Schema: public; Owner: -
@@ -2400,6 +3271,14 @@ CREATE TABLE public.intelligence_specialists (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT intelligence_specialists_state_check CHECK ((state = ANY (ARRAY['active'::text, 'cancelled'::text, 'retired'::text])))
 );
+ALTER TABLE ONLY public.intelligence_specialists ALTER COLUMN org_id SET (pg_attver=46929000);
+ALTER TABLE ONLY public.intelligence_specialists ALTER COLUMN conversation_id SET (pg_attver=46929000);
+ALTER TABLE ONLY public.intelligence_specialists ALTER COLUMN session_id SET (pg_attver=46929000);
+ALTER TABLE ONLY public.intelligence_specialists ALTER COLUMN root_session_id SET (pg_attver=46929000);
+ALTER TABLE ONLY public.intelligence_specialists ALTER COLUMN parent_call_id SET (pg_attver=46929000);
+ALTER TABLE ONLY public.intelligence_specialists ALTER COLUMN specialist SET (pg_attver=46929000);
+ALTER TABLE ONLY public.intelligence_specialists ALTER COLUMN state SET (pg_attver=46929000);
+ALTER TABLE ONLY public.intelligence_specialists ALTER COLUMN created_at SET (pg_attver=46929000);
 
 --
 -- Name: knowledge_draft_checkpoints; Type: TABLE; Schema: public; Owner: -
@@ -2417,6 +3296,16 @@ CREATE TABLE public.knowledge_draft_checkpoints (
     file_count integer NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.knowledge_draft_checkpoints ALTER COLUMN id SET (pg_attver=47618888);
+ALTER TABLE ONLY public.knowledge_draft_checkpoints ALTER COLUMN project_id SET (pg_attver=47618888);
+ALTER TABLE ONLY public.knowledge_draft_checkpoints ALTER COLUMN conversation_id SET (pg_attver=47618888);
+ALTER TABLE ONLY public.knowledge_draft_checkpoints ALTER COLUMN actor_id SET (pg_attver=47618888);
+ALTER TABLE ONLY public.knowledge_draft_checkpoints ALTER COLUMN operation_id SET (pg_attver=47618888);
+ALTER TABLE ONLY public.knowledge_draft_checkpoints ALTER COLUMN request_sha256 SET (pg_attver=47618888);
+ALTER TABLE ONLY public.knowledge_draft_checkpoints ALTER COLUMN base_revision SET (pg_attver=47618888);
+ALTER TABLE ONLY public.knowledge_draft_checkpoints ALTER COLUMN manifest SET (pg_attver=47618888);
+ALTER TABLE ONLY public.knowledge_draft_checkpoints ALTER COLUMN file_count SET (pg_attver=47618888);
+ALTER TABLE ONLY public.knowledge_draft_checkpoints ALTER COLUMN created_at SET (pg_attver=47618888);
 
 --
 -- Name: knowledge_file_acceptances; Type: TABLE; Schema: public; Owner: -
@@ -2439,6 +3328,21 @@ CREATE TABLE public.knowledge_file_acceptances (
     superseded jsonb DEFAULT '[]'::jsonb NOT NULL,
     channel text
 );
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN id SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN project_id SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN thread_id SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN file_id SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN revision SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN previous_revision SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN applicability SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN actor_id SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN operation_id SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN accepted_at SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN action SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN result_revision SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN rationale SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN superseded SET (pg_attver=47570384);
+ALTER TABLE ONLY public.knowledge_file_acceptances ALTER COLUMN channel SET (pg_attver=51351776);
 
 --
 -- Name: knowledge_file_heads; Type: TABLE; Schema: public; Owner: -
@@ -2448,6 +3352,8 @@ CREATE TABLE public.knowledge_file_heads (
     project_id uuid NOT NULL,
     revision uuid
 );
+ALTER TABLE ONLY public.knowledge_file_heads ALTER COLUMN project_id SET (pg_attver=47544088);
+ALTER TABLE ONLY public.knowledge_file_heads ALTER COLUMN revision SET (pg_attver=47544088);
 
 --
 -- Name: knowledge_file_proposals; Type: TABLE; Schema: public; Owner: -
@@ -2461,6 +3367,12 @@ CREATE TABLE public.knowledge_file_proposals (
     expected_accepted_revision uuid,
     applicability text DEFAULT ''::text NOT NULL
 );
+ALTER TABLE ONLY public.knowledge_file_proposals ALTER COLUMN thread_id SET (pg_attver=47603056);
+ALTER TABLE ONLY public.knowledge_file_proposals ALTER COLUMN file_id SET (pg_attver=47603056);
+ALTER TABLE ONLY public.knowledge_file_proposals ALTER COLUMN revision SET (pg_attver=47603056);
+ALTER TABLE ONLY public.knowledge_file_proposals ALTER COLUMN project_id SET (pg_attver=47603056);
+ALTER TABLE ONLY public.knowledge_file_proposals ALTER COLUMN expected_accepted_revision SET (pg_attver=47603056);
+ALTER TABLE ONLY public.knowledge_file_proposals ALTER COLUMN applicability SET (pg_attver=47603056);
 
 --
 -- Name: knowledge_file_publications; Type: TABLE; Schema: public; Owner: -
@@ -2476,6 +3388,14 @@ CREATE TABLE public.knowledge_file_publications (
     manifest_ref jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.knowledge_file_publications ALTER COLUMN project_id SET (pg_attver=47551104);
+ALTER TABLE ONLY public.knowledge_file_publications ALTER COLUMN revision SET (pg_attver=47551104);
+ALTER TABLE ONLY public.knowledge_file_publications ALTER COLUMN parent_revision SET (pg_attver=47551104);
+ALTER TABLE ONLY public.knowledge_file_publications ALTER COLUMN actor_id SET (pg_attver=47551104);
+ALTER TABLE ONLY public.knowledge_file_publications ALTER COLUMN operation_id SET (pg_attver=47551104);
+ALTER TABLE ONLY public.knowledge_file_publications ALTER COLUMN request_sha256 SET (pg_attver=47551104);
+ALTER TABLE ONLY public.knowledge_file_publications ALTER COLUMN manifest_ref SET (pg_attver=47551104);
+ALTER TABLE ONLY public.knowledge_file_publications ALTER COLUMN created_at SET (pg_attver=47551104);
 
 --
 -- Name: knowledge_maintenance_projects; Type: TABLE; Schema: public; Owner: -
@@ -2492,6 +3412,14 @@ CREATE TABLE public.knowledge_maintenance_projects (
     last_review timestamp with time zone,
     CONSTRAINT knowledge_maintenance_projects_comparisons_check CHECK (((comparisons >= 1) AND (comparisons <= 12)))
 );
+ALTER TABLE ONLY public.knowledge_maintenance_projects ALTER COLUMN project_id SET (pg_attver=55245120);
+ALTER TABLE ONLY public.knowledge_maintenance_projects ALTER COLUMN granted_by SET (pg_attver=55245120);
+ALTER TABLE ONLY public.knowledge_maintenance_projects ALTER COLUMN enabled SET (pg_attver=55245120);
+ALTER TABLE ONLY public.knowledge_maintenance_projects ALTER COLUMN comparisons SET (pg_attver=55245120);
+ALTER TABLE ONLY public.knowledge_maintenance_projects ALTER COLUMN next_review SET (pg_attver=55245120);
+ALTER TABLE ONLY public.knowledge_maintenance_projects ALTER COLUMN cursor_id SET (pg_attver=55245120);
+ALTER TABLE ONLY public.knowledge_maintenance_projects ALTER COLUMN model_calls SET (pg_attver=55245120);
+ALTER TABLE ONLY public.knowledge_maintenance_projects ALTER COLUMN last_review SET (pg_attver=55245120);
 
 --
 -- Name: knowledge_maintenance_reviews; Type: TABLE; Schema: public; Owner: -
@@ -2512,6 +3440,19 @@ CREATE TABLE public.knowledge_maintenance_reviews (
     run_id uuid,
     action text
 );
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN id SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN project_id SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN survivor SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN other_id SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN fingerprint SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN reviewed_revision SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN result_revision SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN undone_revision SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN reason SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN model_used SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN created_at SET (pg_attver=55267664);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN run_id SET (pg_attver=55421312);
+ALTER TABLE ONLY public.knowledge_maintenance_reviews ALTER COLUMN action SET (pg_attver=55422176);
 
 --
 -- Name: knowledge_maintenance_runs; Type: TABLE; Schema: public; Owner: -
@@ -2537,6 +3478,22 @@ CREATE TABLE public.knowledge_maintenance_runs (
     CONSTRAINT knowledge_maintenance_runs_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'completed'::text, 'failed'::text]))),
     CONSTRAINT knowledge_maintenance_runs_trigger_check CHECK ((trigger = ANY (ARRAY['scheduled'::text, 'manual'::text])))
 );
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN id SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN project_id SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN state SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN trigger SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN requested_by SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN started_at SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN finished_at SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN compared SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN repaired SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN model_calls SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN error SET (pg_attver=55332080);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN conversation_id SET (pg_attver=55418528);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN review_revision SET (pg_attver=55419000);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN review_documents SET (pg_attver=55419448);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN next_cursor SET (pg_attver=55419896);
+ALTER TABLE ONLY public.knowledge_maintenance_runs ALTER COLUMN submitted_at SET (pg_attver=55420752);
 
 --
 -- Name: local_auth_attempts; Type: TABLE; Schema: public; Owner: -
@@ -2547,6 +3504,9 @@ CREATE TABLE public.local_auth_attempts (
     attempts bigint DEFAULT 1 NOT NULL,
     window_start timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.local_auth_attempts ALTER COLUMN username_hash SET (pg_attver=49407600);
+ALTER TABLE ONLY public.local_auth_attempts ALTER COLUMN attempts SET (pg_attver=49407600);
+ALTER TABLE ONLY public.local_auth_attempts ALTER COLUMN window_start SET (pg_attver=49407600);
 
 --
 -- Name: local_auth_grants; Type: TABLE; Schema: public; Owner: -
@@ -2557,6 +3517,9 @@ CREATE TABLE public.local_auth_grants (
     org_id uuid NOT NULL,
     active boolean DEFAULT true NOT NULL
 );
+ALTER TABLE ONLY public.local_auth_grants ALTER COLUMN user_id SET (pg_attver=49387192);
+ALTER TABLE ONLY public.local_auth_grants ALTER COLUMN org_id SET (pg_attver=49387192);
+ALTER TABLE ONLY public.local_auth_grants ALTER COLUMN active SET (pg_attver=49387192);
 
 --
 -- Name: local_credentials; Type: TABLE; Schema: public; Owner: -
@@ -2570,6 +3533,11 @@ CREATE TABLE public.local_credentials (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT local_credentials_username_check CHECK ((username ~ '^[a-z0-9][a-z0-9._-]{2,63}$'::text))
 );
+ALTER TABLE ONLY public.local_credentials ALTER COLUMN user_id SET (pg_attver=49363600);
+ALTER TABLE ONLY public.local_credentials ALTER COLUMN username SET (pg_attver=49363600);
+ALTER TABLE ONLY public.local_credentials ALTER COLUMN password_hash SET (pg_attver=49363600);
+ALTER TABLE ONLY public.local_credentials ALTER COLUMN active SET (pg_attver=49363600);
+ALTER TABLE ONLY public.local_credentials ALTER COLUMN created_at SET (pg_attver=49363600);
 
 --
 -- Name: managed_tenant_activity; Type: TABLE; Schema: public; Owner: -
@@ -2592,6 +3560,17 @@ CREATE TABLE public.managed_tenant_activity (
     CONSTRAINT managed_tenant_activity_ui_actions_check CHECK ((ui_actions >= 0)),
     CONSTRAINT managed_tenant_activity_workspace_events_check CHECK ((workspace_events >= 0))
 );
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN tenant_id SET (pg_attver=52004552);
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN last_meaningful_activity_at SET (pg_attver=52004552);
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN activity_sequence SET (pg_attver=52004552);
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN mcp_calls SET (pg_attver=52004552);
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN ui_actions SET (pg_attver=52004552);
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN workspace_events SET (pg_attver=52004552);
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN next_report_at SET (pg_attver=52004552);
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN pending_report SET (pg_attver=52004552);
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN urgent_report SET (pg_attver=52004552);
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN delivery_lease_until SET (pg_attver=52004552);
+ALTER TABLE ONLY public.managed_tenant_activity ALTER COLUMN last_acknowledged_at SET (pg_attver=52004552);
 
 --
 -- Name: managed_tenant_activity_events; Type: TABLE; Schema: public; Owner: -
@@ -2602,6 +3581,9 @@ CREATE TABLE public.managed_tenant_activity_events (
     event_key text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.managed_tenant_activity_events ALTER COLUMN tenant_id SET (pg_attver=52038352);
+ALTER TABLE ONLY public.managed_tenant_activity_events ALTER COLUMN event_key SET (pg_attver=52038352);
+ALTER TABLE ONLY public.managed_tenant_activity_events ALTER COLUMN created_at SET (pg_attver=52038352);
 
 --
 -- Name: mcp_card_approvals; Type: TABLE; Schema: public; Owner: -
@@ -2617,6 +3599,14 @@ CREATE TABLE public.mcp_card_approvals (
     expires_at timestamp with time zone NOT NULL,
     operation_id uuid
 );
+ALTER TABLE ONLY public.mcp_card_approvals ALTER COLUMN approval_hash SET (pg_attver=51608792);
+ALTER TABLE ONLY public.mcp_card_approvals ALTER COLUMN actor_id SET (pg_attver=51608792);
+ALTER TABLE ONLY public.mcp_card_approvals ALTER COLUMN project_id SET (pg_attver=51608792);
+ALTER TABLE ONLY public.mcp_card_approvals ALTER COLUMN action SET (pg_attver=51608792);
+ALTER TABLE ONLY public.mcp_card_approvals ALTER COLUMN change_id SET (pg_attver=51608792);
+ALTER TABLE ONLY public.mcp_card_approvals ALTER COLUMN head_sha SET (pg_attver=51608792);
+ALTER TABLE ONLY public.mcp_card_approvals ALTER COLUMN expires_at SET (pg_attver=51608792);
+ALTER TABLE ONLY public.mcp_card_approvals ALTER COLUMN operation_id SET (pg_attver=51608792);
 
 --
 -- Name: mcp_event_observations; Type: TABLE; Schema: public; Owner: -
@@ -2630,6 +3620,11 @@ CREATE TABLE public.mcp_event_observations (
     observed_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT mcp_event_observations_revision_check CHECK ((revision > 0))
 );
+ALTER TABLE ONLY public.mcp_event_observations ALTER COLUMN subscription_id SET (pg_attver=49918904);
+ALTER TABLE ONLY public.mcp_event_observations ALTER COLUMN resource_id SET (pg_attver=49918904);
+ALTER TABLE ONLY public.mcp_event_observations ALTER COLUMN state_key SET (pg_attver=49918904);
+ALTER TABLE ONLY public.mcp_event_observations ALTER COLUMN revision SET (pg_attver=49918904);
+ALTER TABLE ONLY public.mcp_event_observations ALTER COLUMN observed_at SET (pg_attver=49918904);
 
 --
 -- Name: mcp_event_subscriptions; Type: TABLE; Schema: public; Owner: -
@@ -2661,6 +3656,26 @@ CREATE TABLE public.mcp_event_subscriptions (
     CONSTRAINT mcp_event_subscriptions_secret_check CHECK (((secret ~ '^whsec_'::text) AND (char_length(secret) <= 128))),
     CONSTRAINT mcp_event_subscriptions_url_check CHECK ((char_length(url) <= 2048))
 );
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN id SET (pg_attver=49883176);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN grant_id SET (pg_attver=49883176);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN event SET (pg_attver=49883176);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN arguments SET (pg_attver=49883176);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN url SET (pg_attver=49883176);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN secret SET (pg_attver=49883176);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN expires_at SET (pg_attver=49883176);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN observed_through SET (pg_attver=49883176);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN created_at SET (pg_attver=49883176);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN updated_at SET (pg_attver=49883176);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN origin SET (pg_attver=50904032);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN auth_header SET (pg_attver=50905408);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN last_delivery_at SET (pg_attver=50910320);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN last_delivery_error SET (pg_attver=50910768);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN previous_secret SET (pg_attver=51500288);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN rotated_at SET (pg_attver=51500736);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN batch SET (pg_attver=54097576);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN secret_sealed SET (pg_attver=54846944);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN previous_secret_sealed SET (pg_attver=54847392);
+ALTER TABLE ONLY public.mcp_event_subscriptions ALTER COLUMN auth_header_sealed SET (pg_attver=54847848);
 
 --
 -- Name: mcp_event_verifications; Type: TABLE; Schema: public; Owner: -
@@ -2674,6 +3689,10 @@ CREATE TABLE public.mcp_event_verifications (
     CONSTRAINT mcp_event_verifications_secret_sha256_check CHECK ((secret_sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT mcp_event_verifications_url_check CHECK ((char_length(url) <= 2048))
 );
+ALTER TABLE ONLY public.mcp_event_verifications ALTER COLUMN grant_id SET (pg_attver=51480240);
+ALTER TABLE ONLY public.mcp_event_verifications ALTER COLUMN url SET (pg_attver=51480240);
+ALTER TABLE ONLY public.mcp_event_verifications ALTER COLUMN secret_sha256 SET (pg_attver=51480240);
+ALTER TABLE ONLY public.mcp_event_verifications ALTER COLUMN verified_at SET (pg_attver=51480240);
 
 --
 -- Name: mcp_feedback; Type: TABLE; Schema: public; Owner: -
@@ -2710,6 +3729,24 @@ CREATE TABLE public.mcp_feedback (
     CONSTRAINT mcp_feedback_kind_check CHECK ((kind = ANY (ARRAY['broken'::text, 'confusing'::text, 'missing'::text, 'idea'::text]))),
     CONSTRAINT mcp_feedback_tool_check CHECK ((char_length(tool) <= 200))
 );
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN id SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN org_id SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN project_id SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN actor_id SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN grant_id SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN client_id SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN client_name SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN client_version SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN kind SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN tool SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN body SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN expected SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN error SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN image_ref SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN image_type SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN digest SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN created_at SET (pg_attver=51511040);
+ALTER TABLE ONLY public.mcp_feedback ALTER COLUMN about SET (pg_attver=52766472);
 
 --
 -- Name: media; Type: TABLE; Schema: public; Owner: -
@@ -2750,6 +3787,26 @@ CREATE TABLE public.media (
     CONSTRAINT media_state_check CHECK ((state = ANY (ARRAY['uploading'::text, 'ready'::text, 'deleted'::text]))),
     CONSTRAINT media_width_check CHECK (((width >= 1) AND (width <= 8000)))
 );
+ALTER TABLE ONLY public.media ALTER COLUMN id SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN org_id SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN project_id SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN uploader_id SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN kind SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN media_type SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN size SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN sha256 SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN width SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN height SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN caption SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN object SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN preview_object SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN poster_id SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN state SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN created_at SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN ready_at SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN expires_at SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN deleted_at SET (pg_attver=52831896);
+ALTER TABLE ONLY public.media ALTER COLUMN swept_at SET (pg_attver=52831896);
 
 --
 -- Name: media_attachments; Type: TABLE; Schema: public; Owner: -
@@ -2778,6 +3835,20 @@ CREATE TABLE public.media_attachments (
     CONSTRAINT media_attachments_target_id_check CHECK (((octet_length(target_id) >= 1) AND (octet_length(target_id) <= 128))),
     CONSTRAINT media_attachments_walkthrough_index_check CHECK (((walkthrough_index >= 0) AND (walkthrough_index <= 7)))
 );
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN id SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN media_id SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN target_kind SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN target_id SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN side SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN pair SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN source SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN generation SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN walkthrough_index SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN head_sha SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN attached_by SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN attached_at SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN removed_by SET (pg_attver=52908880);
+ALTER TABLE ONLY public.media_attachments ALTER COLUMN removed_at SET (pg_attver=52908880);
 
 --
 -- Name: media_links; Type: TABLE; Schema: public; Owner: -
@@ -2798,6 +3869,15 @@ CREATE TABLE public.media_links (
     CONSTRAINT media_links_rendition_check CHECK ((rendition = ANY (ARRAY['original'::text, 'preview'::text]))),
     CONSTRAINT media_links_signature_sha256_check CHECK ((signature_sha256 ~ '^[0-9a-f]{64}$'::text))
 );
+ALTER TABLE ONLY public.media_links ALTER COLUMN id SET (pg_attver=52961456);
+ALTER TABLE ONLY public.media_links ALTER COLUMN signature_sha256 SET (pg_attver=52961456);
+ALTER TABLE ONLY public.media_links ALTER COLUMN media_id SET (pg_attver=52961456);
+ALTER TABLE ONLY public.media_links ALTER COLUMN rendition SET (pg_attver=52961456);
+ALTER TABLE ONLY public.media_links ALTER COLUMN member_id SET (pg_attver=52961456);
+ALTER TABLE ONLY public.media_links ALTER COLUMN grant_id SET (pg_attver=52961456);
+ALTER TABLE ONLY public.media_links ALTER COLUMN key_version SET (pg_attver=52961456);
+ALTER TABLE ONLY public.media_links ALTER COLUMN expires_at SET (pg_attver=52961456);
+ALTER TABLE ONLY public.media_links ALTER COLUMN created_at SET (pg_attver=52961456);
 
 --
 -- Name: member_coding_subscriptions; Type: TABLE; Schema: public; Owner: -
@@ -2812,6 +3892,11 @@ CREATE TABLE public.member_coding_subscriptions (
     CONSTRAINT member_coding_subscriptions_codex_handoff_check CHECK (((codex_handoff IS NULL) OR (length(codex_handoff) <= 32768))),
     CONSTRAINT member_coding_subscriptions_codex_revision_check CHECK ((codex_revision >= 0))
 );
+ALTER TABLE ONLY public.member_coding_subscriptions ALTER COLUMN user_id SET (pg_attver=49826744);
+ALTER TABLE ONLY public.member_coding_subscriptions ALTER COLUMN claude_saved_at SET (pg_attver=49826744);
+ALTER TABLE ONLY public.member_coding_subscriptions ALTER COLUMN codex_saved_at SET (pg_attver=49826744);
+ALTER TABLE ONLY public.member_coding_subscriptions ALTER COLUMN codex_revision SET (pg_attver=49826744);
+ALTER TABLE ONLY public.member_coding_subscriptions ALTER COLUMN codex_handoff SET (pg_attver=49826744);
 
 --
 -- Name: member_connect_choices; Type: TABLE; Schema: public; Owner: -
@@ -2824,6 +3909,10 @@ CREATE TABLE public.member_connect_choices (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT member_connect_choices_choice_check CHECK ((choice = 'browser_only'::text))
 );
+ALTER TABLE ONLY public.member_connect_choices ALTER COLUMN org_id SET (pg_attver=54927872);
+ALTER TABLE ONLY public.member_connect_choices ALTER COLUMN member_id SET (pg_attver=54927872);
+ALTER TABLE ONLY public.member_connect_choices ALTER COLUMN choice SET (pg_attver=54927872);
+ALTER TABLE ONLY public.member_connect_choices ALTER COLUMN updated_at SET (pg_attver=54927872);
 
 --
 -- Name: member_github_accounts; Type: TABLE; Schema: public; Owner: -
@@ -2836,6 +3925,11 @@ CREATE TABLE public.member_github_accounts (
     linked_at timestamp with time zone DEFAULT now() NOT NULL,
     reach jsonb
 );
+ALTER TABLE ONLY public.member_github_accounts ALTER COLUMN user_id SET (pg_attver=50034280);
+ALTER TABLE ONLY public.member_github_accounts ALTER COLUMN github_user_id SET (pg_attver=50034280);
+ALTER TABLE ONLY public.member_github_accounts ALTER COLUMN login SET (pg_attver=50034280);
+ALTER TABLE ONLY public.member_github_accounts ALTER COLUMN linked_at SET (pg_attver=50034280);
+ALTER TABLE ONLY public.member_github_accounts ALTER COLUMN reach SET (pg_attver=51880640);
 
 --
 -- Name: member_notification_profiles; Type: TABLE; Schema: public; Owner: -
@@ -2850,6 +3944,11 @@ CREATE TABLE public.member_notification_profiles (
     CONSTRAINT member_notification_profiles_profile_check CHECK ((profile = ANY (ARRAY['all'::text, 'balanced'::text, 'none'::text]))),
     CONSTRAINT member_notification_profiles_target_check CHECK (((char_length(target) >= 1) AND (char_length(target) <= 64)))
 );
+ALTER TABLE ONLY public.member_notification_profiles ALTER COLUMN org_id SET (pg_attver=54197912);
+ALTER TABLE ONLY public.member_notification_profiles ALTER COLUMN member_id SET (pg_attver=54197912);
+ALTER TABLE ONLY public.member_notification_profiles ALTER COLUMN target SET (pg_attver=54197912);
+ALTER TABLE ONLY public.member_notification_profiles ALTER COLUMN profile SET (pg_attver=54197912);
+ALTER TABLE ONLY public.member_notification_profiles ALTER COLUMN updated_at SET (pg_attver=54197912);
 
 --
 -- Name: member_update_choices; Type: TABLE; Schema: public; Owner: -
@@ -2862,6 +3961,10 @@ CREATE TABLE public.member_update_choices (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT member_update_choices_choice_check CHECK ((choice = ANY (ARRAY['slack'::text, 'declined'::text])))
 );
+ALTER TABLE ONLY public.member_update_choices ALTER COLUMN org_id SET (pg_attver=54069984);
+ALTER TABLE ONLY public.member_update_choices ALTER COLUMN member_id SET (pg_attver=54069984);
+ALTER TABLE ONLY public.member_update_choices ALTER COLUMN choice SET (pg_attver=54069984);
+ALTER TABLE ONLY public.member_update_choices ALTER COLUMN updated_at SET (pg_attver=54069984);
 
 --
 -- Name: memberships; Type: TABLE; Schema: public; Owner: -
@@ -2875,6 +3978,11 @@ CREATE TABLE public.memberships (
     suspended_at timestamp with time zone,
     CONSTRAINT memberships_kind_check CHECK ((kind = ANY (ARRAY['member'::text, 'guest'::text])))
 );
+ALTER TABLE ONLY public.memberships ALTER COLUMN org_id SET (pg_attver=45649336);
+ALTER TABLE ONLY public.memberships ALTER COLUMN user_id SET (pg_attver=45649336);
+ALTER TABLE ONLY public.memberships ALTER COLUMN kind SET (pg_attver=45649336);
+ALTER TABLE ONLY public.memberships ALTER COLUMN active SET (pg_attver=45649336);
+ALTER TABLE ONLY public.memberships ALTER COLUMN suspended_at SET (pg_attver=52499368);
 
 --
 -- Name: memory_dream_owners; Type: TABLE; Schema: public; Owner: -
@@ -2891,6 +3999,15 @@ CREATE TABLE public.memory_dream_owners (
     expired bigint DEFAULT 0 NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.memory_dream_owners ALTER COLUMN org_id SET (pg_attver=50523312);
+ALTER TABLE ONLY public.memory_dream_owners ALTER COLUMN owner_id SET (pg_attver=50523312);
+ALTER TABLE ONLY public.memory_dream_owners ALTER COLUMN enabled SET (pg_attver=50523312);
+ALTER TABLE ONLY public.memory_dream_owners ALTER COLUMN next_due_at SET (pg_attver=50523312);
+ALTER TABLE ONLY public.memory_dream_owners ALTER COLUMN last_run_at SET (pg_attver=50523312);
+ALTER TABLE ONLY public.memory_dream_owners ALTER COLUMN capture_failures SET (pg_attver=50523312);
+ALTER TABLE ONLY public.memory_dream_owners ALTER COLUMN dropped SET (pg_attver=50523312);
+ALTER TABLE ONLY public.memory_dream_owners ALTER COLUMN expired SET (pg_attver=50523312);
+ALTER TABLE ONLY public.memory_dream_owners ALTER COLUMN updated_at SET (pg_attver=50523312);
 
 --
 -- Name: memory_dream_runs; Type: TABLE; Schema: public; Owner: -
@@ -2915,6 +4032,22 @@ CREATE TABLE public.memory_dream_runs (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT memory_dream_runs_state_check CHECK ((state = ANY (ARRAY['proposing'::text, 'applied'::text, 'no_change'::text, 'rejected'::text, 'stale'::text, 'expired'::text, 'failed'::text])))
 );
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN id SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN org_id SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN owner_id SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN state SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN lease_until SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN snapshot_revision SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN snapshot_sequence SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN suppression_sequence SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN evidence_ids SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN conversation_id SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN dispatch_operation SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN proposal_sha256 SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN outcome SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN error SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN created_at SET (pg_attver=50591144);
+ALTER TABLE ONLY public.memory_dream_runs ALTER COLUMN updated_at SET (pg_attver=50591144);
 
 --
 -- Name: memory_evidence; Type: TABLE; Schema: public; Owner: -
@@ -2939,6 +4072,20 @@ CREATE TABLE public.memory_evidence (
     CONSTRAINT memory_evidence_source_kind_check CHECK ((source_kind = 'human_message'::text)),
     CONSTRAINT memory_evidence_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'claimed'::text, 'settled'::text, 'expired'::text, 'dropped'::text, 'revoked'::text, 'failed'::text])))
 );
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN id SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN org_id SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN owner_id SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN source_kind SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN conversation_id SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN source_operation_id SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN excerpt SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN digest SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN captured_at SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN expires_at SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN state SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN run_id SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN attempts SET (pg_attver=50551368);
+ALTER TABLE ONLY public.memory_evidence ALTER COLUMN outcome SET (pg_attver=50551368);
 
 --
 -- Name: memory_fact_index; Type: TABLE; Schema: public; Owner: -
@@ -2960,6 +4107,18 @@ CREATE TABLE public.memory_fact_index (
     CONSTRAINT memory_fact_index_origin_check CHECK ((origin = ANY (ARRAY['explicit'::text, 'inferred'::text]))),
     CONSTRAINT memory_fact_index_version_check CHECK ((version >= 1))
 );
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN org_id SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN owner_id SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN fact_id SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN version SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN origin SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN protected SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN digest SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN object_ref SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN title SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN search SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN valid_until SET (pg_attver=50465616);
+ALTER TABLE ONLY public.memory_fact_index ALTER COLUMN updated_at SET (pg_attver=50465616);
 
 --
 -- Name: memory_heads; Type: TABLE; Schema: public; Owner: -
@@ -2972,6 +4131,11 @@ CREATE TABLE public.memory_heads (
     sequence bigint DEFAULT 0 NOT NULL,
     suppression_sequence bigint DEFAULT 0 NOT NULL
 );
+ALTER TABLE ONLY public.memory_heads ALTER COLUMN org_id SET (pg_attver=50413872);
+ALTER TABLE ONLY public.memory_heads ALTER COLUMN owner_id SET (pg_attver=50413872);
+ALTER TABLE ONLY public.memory_heads ALTER COLUMN revision SET (pg_attver=50413872);
+ALTER TABLE ONLY public.memory_heads ALTER COLUMN sequence SET (pg_attver=50413872);
+ALTER TABLE ONLY public.memory_heads ALTER COLUMN suppression_sequence SET (pg_attver=50413872);
 
 --
 -- Name: memory_lesson_offers; Type: TABLE; Schema: public; Owner: -
@@ -2997,6 +4161,21 @@ CREATE TABLE public.memory_lesson_offers (
     CONSTRAINT memory_lesson_offers_state_check CHECK ((state = ANY (ARRAY['offered'::text, 'shared'::text, 'declined'::text]))),
     CONSTRAINT memory_lesson_offers_title_check CHECK (((length(title) >= 1) AND (length(title) <= 200)))
 );
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN id SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN org_id SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN owner_id SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN run_id SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN digest SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN title SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN body SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN applies_to SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN evidence_ids SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN state SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN project_id SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN document_id SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN revision SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN created_at SET (pg_attver=50626128);
+ALTER TABLE ONLY public.memory_lesson_offers ALTER COLUMN decided_at SET (pg_attver=50626128);
 
 --
 -- Name: memory_publications; Type: TABLE; Schema: public; Owner: -
@@ -3015,6 +4194,16 @@ CREATE TABLE public.memory_publications (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT memory_publications_operation_id_check CHECK (((length(operation_id) >= 1) AND (length(operation_id) <= 300)))
 );
+ALTER TABLE ONLY public.memory_publications ALTER COLUMN revision SET (pg_attver=50431696);
+ALTER TABLE ONLY public.memory_publications ALTER COLUMN org_id SET (pg_attver=50431696);
+ALTER TABLE ONLY public.memory_publications ALTER COLUMN owner_id SET (pg_attver=50431696);
+ALTER TABLE ONLY public.memory_publications ALTER COLUMN parent_revision SET (pg_attver=50431696);
+ALTER TABLE ONLY public.memory_publications ALTER COLUMN sequence SET (pg_attver=50431696);
+ALTER TABLE ONLY public.memory_publications ALTER COLUMN actor_id SET (pg_attver=50431696);
+ALTER TABLE ONLY public.memory_publications ALTER COLUMN operation_id SET (pg_attver=50431696);
+ALTER TABLE ONLY public.memory_publications ALTER COLUMN request_sha256 SET (pg_attver=50431696);
+ALTER TABLE ONLY public.memory_publications ALTER COLUMN manifest_ref SET (pg_attver=50431696);
+ALTER TABLE ONLY public.memory_publications ALTER COLUMN created_at SET (pg_attver=50431696);
 
 --
 -- Name: memory_suppressions; Type: TABLE; Schema: public; Owner: -
@@ -3035,6 +4224,19 @@ CREATE TABLE public.memory_suppressions (
     restored_by uuid,
     restore_operation text
 );
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN id SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN org_id SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN owner_id SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN fact_id SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN digest SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN word_hashes SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN evidence_refs SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN forgotten_by SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN forget_operation SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN forgotten_at SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN restored_at SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN restored_by SET (pg_attver=50490072);
+ALTER TABLE ONLY public.memory_suppressions ALTER COLUMN restore_operation SET (pg_attver=50490072);
 
 --
 -- Name: model_aggregate_budgets; Type: TABLE; Schema: public; Owner: -
@@ -3054,6 +4256,15 @@ CREATE TABLE public.model_aggregate_budgets (
     CONSTRAINT model_aggregate_budgets_max_input_bytes_check CHECK (((max_input_bytes >= 1024) AND (max_input_bytes <= 1073741824))),
     CONSTRAINT model_aggregate_budgets_max_output_bytes_check CHECK (((max_output_bytes >= 1024) AND (max_output_bytes <= 268435456)))
 );
+ALTER TABLE ONLY public.model_aggregate_budgets ALTER COLUMN id SET (pg_attver=47455304);
+ALTER TABLE ONLY public.model_aggregate_budgets ALTER COLUMN tenant_id SET (pg_attver=47455304);
+ALTER TABLE ONLY public.model_aggregate_budgets ALTER COLUMN org_id SET (pg_attver=47455304);
+ALTER TABLE ONLY public.model_aggregate_budgets ALTER COLUMN window_start SET (pg_attver=47455304);
+ALTER TABLE ONLY public.model_aggregate_budgets ALTER COLUMN deadline SET (pg_attver=47455304);
+ALTER TABLE ONLY public.model_aggregate_budgets ALTER COLUMN max_calls SET (pg_attver=47455304);
+ALTER TABLE ONLY public.model_aggregate_budgets ALTER COLUMN max_input_bytes SET (pg_attver=47455304);
+ALTER TABLE ONLY public.model_aggregate_budgets ALTER COLUMN max_output_bytes SET (pg_attver=47455304);
+ALTER TABLE ONLY public.model_aggregate_budgets ALTER COLUMN coding_max_calls SET (pg_attver=52266384);
 
 --
 -- Name: model_call_permits; Type: TABLE; Schema: public; Owner: -
@@ -3102,6 +4313,35 @@ CREATE TABLE public.model_call_permits (
     CONSTRAINT model_call_permits_wire_sha256_check CHECK ((length(wire_sha256) = 64)),
     CONSTRAINT native_vertex_accounting CHECK (((NOT native_call) OR (provider = 'google.vertex.chat'::text)))
 );
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN aggregate_budget_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN call_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN tenant_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN org_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN actor_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN conversation_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN session_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN scope SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN interactive_budget_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN connection_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN connection_revision SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN provider SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN model_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN request_hash SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN permit_hash SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN permit_expires_at SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN deadline SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN input_reserved SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN output_reserved SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN max_output_tokens SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN wire_sha256 SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN wire_input_bytes SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN lease_id SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN claimed_at SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN completion SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN created_at SET (pg_attver=47482712);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN native_call SET (pg_attver=49353376);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN provider_connection_id SET (pg_attver=51771824);
+ALTER TABLE ONLY public.model_call_permits ALTER COLUMN class SET (pg_attver=52263064);
 
 --
 -- Name: model_connections; Type: TABLE; Schema: public; Owner: -
@@ -3133,6 +4373,23 @@ CREATE TABLE public.model_connections (
     CONSTRAINT model_connections_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128))),
     CONSTRAINT native_vertex_platform_owner CHECK (((provider <> 'google.vertex.chat'::text) OR (ownership = 'platform'::text)))
 );
+ALTER TABLE ONLY public.model_connections ALTER COLUMN id SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN org_id SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN tenant_id SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN provider SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN ownership SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN label SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN revision SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN state SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN enrollment_id SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN google_subject SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN exchange_verified_at SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN inference_verified_at SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN is_default SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN authorized_by SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN created_at SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN updated_at SET (pg_attver=47386400);
+ALTER TABLE ONLY public.model_connections ALTER COLUMN provider_binding SET (pg_attver=49343224);
 
 --
 -- Name: model_interactive_budgets; Type: TABLE; Schema: public; Owner: -
@@ -3153,6 +4410,16 @@ CREATE TABLE public.model_interactive_budgets (
     CONSTRAINT model_interactive_budgets_max_output_bytes_check CHECK (((max_output_bytes >= 1024) AND (max_output_bytes <= 16777216))),
     CONSTRAINT model_interactive_budgets_max_output_tokens_check CHECK (((max_output_tokens >= 1) AND (max_output_tokens <= 65536)))
 );
+ALTER TABLE ONLY public.model_interactive_budgets ALTER COLUMN id SET (pg_attver=47434520);
+ALTER TABLE ONLY public.model_interactive_budgets ALTER COLUMN org_id SET (pg_attver=47434520);
+ALTER TABLE ONLY public.model_interactive_budgets ALTER COLUMN conversation_id SET (pg_attver=47434520);
+ALTER TABLE ONLY public.model_interactive_budgets ALTER COLUMN max_calls SET (pg_attver=47434520);
+ALTER TABLE ONLY public.model_interactive_budgets ALTER COLUMN max_input_bytes SET (pg_attver=47434520);
+ALTER TABLE ONLY public.model_interactive_budgets ALTER COLUMN max_output_bytes SET (pg_attver=47434520);
+ALTER TABLE ONLY public.model_interactive_budgets ALTER COLUMN max_output_tokens SET (pg_attver=47434520);
+ALTER TABLE ONLY public.model_interactive_budgets ALTER COLUMN deadline SET (pg_attver=47434520);
+ALTER TABLE ONLY public.model_interactive_budgets ALTER COLUMN created_at SET (pg_attver=47434520);
+ALTER TABLE ONLY public.model_interactive_budgets ALTER COLUMN class SET (pg_attver=52251504);
 
 --
 -- Name: organizations; Type: TABLE; Schema: public; Owner: -
@@ -3165,6 +4432,11 @@ CREATE TABLE public.organizations (
     auth_revision bigint DEFAULT 1 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.organizations ALTER COLUMN id SET (pg_attver=45631888);
+ALTER TABLE ONLY public.organizations ALTER COLUMN name SET (pg_attver=45631888);
+ALTER TABLE ONLY public.organizations ALTER COLUMN slug SET (pg_attver=45631888);
+ALTER TABLE ONLY public.organizations ALTER COLUMN auth_revision SET (pg_attver=45631888);
+ALTER TABLE ONLY public.organizations ALTER COLUMN created_at SET (pg_attver=45631888);
 
 --
 -- Name: our_git_repositories; Type: TABLE; Schema: public; Owner: -
@@ -3183,6 +4455,15 @@ CREATE TABLE public.our_git_repositories (
     CONSTRAINT our_git_repositories_base_branch_check CHECK (((length(base_branch) >= 1) AND (length(base_branch) <= 255))),
     CONSTRAINT our_git_repositories_full_name_check CHECK (((length(full_name) >= 3) AND (length(full_name) <= 255)))
 );
+ALTER TABLE ONLY public.our_git_repositories ALTER COLUMN id SET (pg_attver=50829696);
+ALTER TABLE ONLY public.our_git_repositories ALTER COLUMN project_id SET (pg_attver=50829696);
+ALTER TABLE ONLY public.our_git_repositories ALTER COLUMN full_name SET (pg_attver=50829696);
+ALTER TABLE ONLY public.our_git_repositories ALTER COLUMN base_branch SET (pg_attver=50829696);
+ALTER TABLE ONLY public.our_git_repositories ALTER COLUMN selected SET (pg_attver=50829696);
+ALTER TABLE ONLY public.our_git_repositories ALTER COLUMN created_at SET (pg_attver=50829696);
+ALTER TABLE ONLY public.our_git_repositories ALTER COLUMN legacy_policy SET (pg_attver=51684008);
+ALTER TABLE ONLY public.our_git_repositories ALTER COLUMN policy_checked_at SET (pg_attver=51685640);
+ALTER TABLE ONLY public.our_git_repositories ALTER COLUMN access_project_id SET (pg_attver=51800928);
 
 --
 -- Name: platform_telemetry_windows; Type: TABLE; Schema: public; Owner: -
@@ -3192,6 +4473,8 @@ CREATE TABLE public.platform_telemetry_windows (
     window_start timestamp with time zone NOT NULL,
     summary jsonb NOT NULL
 );
+ALTER TABLE ONLY public.platform_telemetry_windows ALTER COLUMN window_start SET (pg_attver=51783432);
+ALTER TABLE ONLY public.platform_telemetry_windows ALTER COLUMN summary SET (pg_attver=51783432);
 
 --
 -- Name: project_build_candidates; Type: TABLE; Schema: public; Owner: -
@@ -3203,6 +4486,9 @@ CREATE TABLE public.project_build_candidates (
     "position" integer NOT NULL,
     CONSTRAINT project_build_candidates_position_check CHECK ((("position" >= 0) AND ("position" < 32)))
 );
+ALTER TABLE ONLY public.project_build_candidates ALTER COLUMN project_id SET (pg_attver=52383840);
+ALTER TABLE ONLY public.project_build_candidates ALTER COLUMN connection_id SET (pg_attver=52383840);
+ALTER TABLE ONLY public.project_build_candidates ALTER COLUMN "position" SET (pg_attver=52383840);
 
 --
 -- Name: project_build_connections; Type: TABLE; Schema: public; Owner: -
@@ -3214,6 +4500,10 @@ CREATE TABLE public.project_build_connections (
     updated_by uuid NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.project_build_connections ALTER COLUMN project_id SET (pg_attver=52340712);
+ALTER TABLE ONLY public.project_build_connections ALTER COLUMN connection_id SET (pg_attver=52340712);
+ALTER TABLE ONLY public.project_build_connections ALTER COLUMN updated_by SET (pg_attver=52340712);
+ALTER TABLE ONLY public.project_build_connections ALTER COLUMN updated_at SET (pg_attver=52340712);
 
 --
 -- Name: project_dependency_preparations; Type: TABLE; Schema: public; Owner: -
@@ -3233,6 +4523,18 @@ CREATE TABLE public.project_dependency_preparations (
     retry_requested boolean DEFAULT false NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN project_id SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN repository_id SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN platform SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN workspace SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN ecosystem SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN fingerprint SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN source_commit SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN request SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN build_id SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN status SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN retry_requested SET (pg_attver=51631304);
+ALTER TABLE ONLY public.project_dependency_preparations ALTER COLUMN updated_at SET (pg_attver=51631304);
 
 --
 -- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
@@ -3251,6 +4553,15 @@ CREATE TABLE public.project_repositories (
     CONSTRAINT project_repositories_default_branch_check CHECK (((length(default_branch) >= 1) AND (length(default_branch) <= 255))),
     CONSTRAINT project_repositories_full_name_check CHECK ((full_name ~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'::text))
 );
+ALTER TABLE ONLY public.project_repositories ALTER COLUMN project_id SET (pg_attver=49994824);
+ALTER TABLE ONLY public.project_repositories ALTER COLUMN org_id SET (pg_attver=49994824);
+ALTER TABLE ONLY public.project_repositories ALTER COLUMN installation_id SET (pg_attver=49994824);
+ALTER TABLE ONLY public.project_repositories ALTER COLUMN repository_id SET (pg_attver=49994824);
+ALTER TABLE ONLY public.project_repositories ALTER COLUMN full_name SET (pg_attver=49994824);
+ALTER TABLE ONLY public.project_repositories ALTER COLUMN default_branch SET (pg_attver=49994824);
+ALTER TABLE ONLY public.project_repositories ALTER COLUMN added_by SET (pg_attver=49994824);
+ALTER TABLE ONLY public.project_repositories ALTER COLUMN added_at SET (pg_attver=49994824);
+ALTER TABLE ONLY public.project_repositories ALTER COLUMN base_branch SET (pg_attver=50781568);
 
 --
 -- Name: project_snapshot_trials; Type: TABLE; Schema: public; Owner: -
@@ -3285,6 +4596,23 @@ CREATE TABLE public.project_snapshot_trials (
     CONSTRAINT project_snapshot_trials_sources_check CHECK ((jsonb_typeof(sources) = 'array'::text)),
     CONSTRAINT project_snapshot_trials_status_check CHECK ((status = ANY (ARRAY['requested'::text, 'building'::text, 'passed'::text, 'failed'::text])))
 );
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN id SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN project_id SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN runtime SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN repository_id SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN source_commit SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN recipe_source SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN recipe_sha256 SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN recipe SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN status SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN log_tail SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN sources SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN requested_by SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN thread_id SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN requested_at SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN started_at SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN attempts SET (pg_attver=51403296);
+ALTER TABLE ONLY public.project_snapshot_trials ALTER COLUMN finished_at SET (pg_attver=51403296);
 
 --
 -- Name: project_snapshots; Type: TABLE; Schema: public; Owner: -
@@ -3324,6 +4652,27 @@ CREATE TABLE public.project_snapshots (
     CONSTRAINT project_snapshots_current_sources_check CHECK ((jsonb_typeof(current_sources) = 'array'::text)),
     CONSTRAINT project_snapshots_runtime_check CHECK ((runtime = ANY (ARRAY['standard'::text, 'docker'::text])))
 );
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN project_id SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN runtime SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN current_image SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN current_base_image SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN current_fingerprint SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN current_source_commit SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN current_ready_at SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_status SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_trigger SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_requested_by SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_requested_at SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_fingerprint SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_source_commit SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_log_tail SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_started_at SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_finished_at SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN updated_at SET (pg_attver=51356496);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_sources SET (pg_attver=51463016);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN current_sources SET (pg_attver=51463464);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_image SET (pg_attver=51463912);
+ALTER TABLE ONLY public.project_snapshots ALTER COLUMN build_base_image SET (pg_attver=51464352);
 
 --
 -- Name: project_telemetry_scopes; Type: TABLE; Schema: public; Owner: -
@@ -3335,6 +4684,10 @@ CREATE TABLE public.project_telemetry_scopes (
     backend_project_id text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.project_telemetry_scopes ALTER COLUMN project_id SET (pg_attver=52771680);
+ALTER TABLE ONLY public.project_telemetry_scopes ALTER COLUMN backend_tenant_id SET (pg_attver=52771680);
+ALTER TABLE ONLY public.project_telemetry_scopes ALTER COLUMN backend_project_id SET (pg_attver=52771680);
+ALTER TABLE ONLY public.project_telemetry_scopes ALTER COLUMN created_at SET (pg_attver=52771680);
 
 --
 -- Name: project_variables; Type: TABLE; Schema: public; Owner: -
@@ -3359,6 +4712,17 @@ CREATE TABLE public.project_variables (
     CONSTRAINT project_variables_name_check CHECK ((name ~ '^[A-Z_][A-Z0-9_]{0,127}$'::text)),
     CONSTRAINT project_variables_revision_check CHECK ((revision > 0))
 );
+ALTER TABLE ONLY public.project_variables ALTER COLUMN id SET (pg_attver=50735056);
+ALTER TABLE ONLY public.project_variables ALTER COLUMN project_id SET (pg_attver=50735056);
+ALTER TABLE ONLY public.project_variables ALTER COLUMN environment SET (pg_attver=50735056);
+ALTER TABLE ONLY public.project_variables ALTER COLUMN name SET (pg_attver=50735056);
+ALTER TABLE ONLY public.project_variables ALTER COLUMN kind SET (pg_attver=50735056);
+ALTER TABLE ONLY public.project_variables ALTER COLUMN value SET (pg_attver=50735056);
+ALTER TABLE ONLY public.project_variables ALTER COLUMN secret_reference SET (pg_attver=50735056);
+ALTER TABLE ONLY public.project_variables ALTER COLUMN consumers SET (pg_attver=50735056);
+ALTER TABLE ONLY public.project_variables ALTER COLUMN revision SET (pg_attver=50735056);
+ALTER TABLE ONLY public.project_variables ALTER COLUMN updated_by SET (pg_attver=50735056);
+ALTER TABLE ONLY public.project_variables ALTER COLUMN updated_at SET (pg_attver=50735056);
 
 --
 -- Name: projects; Type: TABLE; Schema: public; Owner: -
@@ -3381,6 +4745,20 @@ CREATE TABLE public.projects (
     delivery_largest_size text DEFAULT 'large'::text NOT NULL,
     CONSTRAINT projects_connection_pair CHECK ((((backend_tenant_id IS NULL) AND (backend_project_id IS NULL)) OR ((backend_tenant_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_tenant_id)) > 0) AND (backend_project_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_project_id)) > 0))))
 );
+ALTER TABLE ONLY public.projects ALTER COLUMN id SET (pg_attver=45682952);
+ALTER TABLE ONLY public.projects ALTER COLUMN org_id SET (pg_attver=45682952);
+ALTER TABLE ONLY public.projects ALTER COLUMN unit_id SET (pg_attver=45682952);
+ALTER TABLE ONLY public.projects ALTER COLUMN name SET (pg_attver=45682952);
+ALTER TABLE ONLY public.projects ALTER COLUMN slug SET (pg_attver=45682952);
+ALTER TABLE ONLY public.projects ALTER COLUMN backend_tenant_id SET (pg_attver=45682952);
+ALTER TABLE ONLY public.projects ALTER COLUMN backend_project_id SET (pg_attver=45682952);
+ALTER TABLE ONLY public.projects ALTER COLUMN delivery_variable_environment SET (pg_attver=50785768);
+ALTER TABLE ONLY public.projects ALTER COLUMN delivery_variable_revision SET (pg_attver=50787048);
+ALTER TABLE ONLY public.projects ALTER COLUMN archived_at SET (pg_attver=51800312);
+ALTER TABLE ONLY public.projects ALTER COLUMN preview_links SET (pg_attver=52408712);
+ALTER TABLE ONLY public.projects ALTER COLUMN delivery_docker SET (pg_attver=54235424);
+ALTER TABLE ONLY public.projects ALTER COLUMN delivery_size SET (pg_attver=54236744);
+ALTER TABLE ONLY public.projects ALTER COLUMN delivery_largest_size SET (pg_attver=54238048);
 
 --
 -- Name: provider_connections; Type: TABLE; Schema: public; Owner: -
@@ -3413,6 +4791,26 @@ CREATE TABLE public.provider_connections (
     CONSTRAINT provider_connections_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text, 'organization'::text]))),
     CONSTRAINT provider_connections_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'active'::text, 'error'::text, 'revoking'::text, 'revoked'::text])))
 );
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN id SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN tenant_id SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN library_id SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN method SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN slot SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN scope SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN owner_user_id SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN org_id SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN created_by SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN label SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN provider_name SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN profile_name SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN public_config SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN state SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN selected SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN revision SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN legacy_kind SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN created_at SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN updated_at SET (pg_attver=50164504);
+ALTER TABLE ONLY public.provider_connections ALTER COLUMN secret_reference SET (pg_attver=52338520);
 
 --
 -- Name: provider_model_calls; Type: TABLE; Schema: public; Owner: -
@@ -3445,6 +4843,25 @@ CREATE TABLE public.provider_model_calls (
     CONSTRAINT provider_model_calls_request_hash_check CHECK ((length(request_hash) = 64)),
     CONSTRAINT provider_model_calls_session_id_check CHECK (((length(session_id) >= 1) AND (length(session_id) <= 256)))
 );
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN id SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN tenant_id SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN org_id SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN actor_id SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN conversation_id SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN session_id SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN scope SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN connection_id SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN connection_revision SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN budget_id SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN aggregate_budget_id SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN provider SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN model_id SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN request_hash SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN input_bytes SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN output_reserved SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN max_output_tokens SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN receipt SET (pg_attver=50294480);
+ALTER TABLE ONLY public.provider_model_calls ALTER COLUMN created_at SET (pg_attver=50294480);
 
 --
 -- Name: provider_model_defaults; Type: TABLE; Schema: public; Owner: -
@@ -3465,6 +4882,15 @@ CREATE TABLE public.provider_model_defaults (
     CONSTRAINT provider_model_defaults_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
     CONSTRAINT provider_model_defaults_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
 );
+ALTER TABLE ONLY public.provider_model_defaults ALTER COLUMN id SET (pg_attver=50240960);
+ALTER TABLE ONLY public.provider_model_defaults ALTER COLUMN tenant_id SET (pg_attver=50240960);
+ALTER TABLE ONLY public.provider_model_defaults ALTER COLUMN scope SET (pg_attver=50240960);
+ALTER TABLE ONLY public.provider_model_defaults ALTER COLUMN owner_user_id SET (pg_attver=50240960);
+ALTER TABLE ONLY public.provider_model_defaults ALTER COLUMN role SET (pg_attver=50240960);
+ALTER TABLE ONLY public.provider_model_defaults ALTER COLUMN connection_id SET (pg_attver=50240960);
+ALTER TABLE ONLY public.provider_model_defaults ALTER COLUMN model_id SET (pg_attver=50240960);
+ALTER TABLE ONLY public.provider_model_defaults ALTER COLUMN updated_by SET (pg_attver=50240960);
+ALTER TABLE ONLY public.provider_model_defaults ALTER COLUMN updated_at SET (pg_attver=50240960);
 
 --
 -- Name: provider_model_reasoning; Type: TABLE; Schema: public; Owner: -
@@ -3485,6 +4911,14 @@ CREATE TABLE public.provider_model_reasoning (
     CONSTRAINT provider_model_reasoning_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
     CONSTRAINT provider_model_reasoning_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
 );
+ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN id SET (pg_attver=52412024);
+ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN tenant_id SET (pg_attver=52412024);
+ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN scope SET (pg_attver=52412024);
+ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN owner_user_id SET (pg_attver=52412024);
+ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN role SET (pg_attver=52412024);
+ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN effort SET (pg_attver=52412024);
+ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN updated_by SET (pg_attver=52412024);
+ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN updated_at SET (pg_attver=52412024);
 
 --
 -- Name: release_holds; Type: TABLE; Schema: public; Owner: -
@@ -3517,6 +4951,23 @@ CREATE TABLE public.release_holds (
     CONSTRAINT release_holds_reason_check CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 1000))),
     CONSTRAINT release_holds_target_check CHECK (((target ->> 'kind'::text) = ANY (ARRAY['track'::text, 'release'::text, 'rollout'::text])))
 );
+ALTER TABLE ONLY public.release_holds ALTER COLUMN id SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN org_id SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN project_id SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN thread_id SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN backend_tenant_id SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN backend_project_id SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN target SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN cause SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN holder_id SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN reason SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN placed_at SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN renewed_at SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN expires_at SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN ended_at SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN ended_by SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN end_reason SET (pg_attver=54998176);
+ALTER TABLE ONLY public.release_holds ALTER COLUMN operation_id SET (pg_attver=54998176);
 
 --
 -- Name: resources; Type: TABLE; Schema: public; Owner: -
@@ -3537,6 +4988,17 @@ CREATE TABLE public.resources (
     CONSTRAINT resources_check CHECK (((parent_id IS NULL) OR (parent_id <> id))),
     CONSTRAINT resources_registered_kind CHECK ((kind = ANY (ARRAY['organization'::text, 'business_unit'::text, 'project'::text, 'thread'::text, 'document'::text, 'conversation'::text, 'attachment'::text, 'run'::text, 'preview'::text, 'release'::text, 'finding'::text, 'knowledge'::text, 'goal'::text, 'initiative'::text, 'measure'::text, 'memory'::text, 'skill'::text, 'sandbox'::text])))
 );
+ALTER TABLE ONLY public.resources ALTER COLUMN id SET (pg_attver=45705032);
+ALTER TABLE ONLY public.resources ALTER COLUMN org_id SET (pg_attver=45705032);
+ALTER TABLE ONLY public.resources ALTER COLUMN project_id SET (pg_attver=45705032);
+ALTER TABLE ONLY public.resources ALTER COLUMN parent_id SET (pg_attver=45705032);
+ALTER TABLE ONLY public.resources ALTER COLUMN kind SET (pg_attver=45705032);
+ALTER TABLE ONLY public.resources ALTER COLUMN private SET (pg_attver=45705032);
+ALTER TABLE ONLY public.resources ALTER COLUMN creator_id SET (pg_attver=45705032);
+ALTER TABLE ONLY public.resources ALTER COLUMN data SET (pg_attver=45705032);
+ALTER TABLE ONLY public.resources ALTER COLUMN version SET (pg_attver=45705032);
+ALTER TABLE ONLY public.resources ALTER COLUMN created_at SET (pg_attver=45705032);
+ALTER TABLE ONLY public.resources ALTER COLUMN updated_at SET (pg_attver=45705032);
 
 --
 -- Name: sandbox_access_bindings; Type: TABLE; Schema: public; Owner: -
@@ -3551,6 +5013,13 @@ CREATE TABLE public.sandbox_access_bindings (
     resource_id uuid NOT NULL,
     creation_operation uuid NOT NULL
 );
+ALTER TABLE ONLY public.sandbox_access_bindings ALTER COLUMN tenant_id SET (pg_attver=46133096);
+ALTER TABLE ONLY public.sandbox_access_bindings ALTER COLUMN sandbox_ref SET (pg_attver=46133096);
+ALTER TABLE ONLY public.sandbox_access_bindings ALTER COLUMN org_id SET (pg_attver=46133096);
+ALTER TABLE ONLY public.sandbox_access_bindings ALTER COLUMN project_id SET (pg_attver=46133096);
+ALTER TABLE ONLY public.sandbox_access_bindings ALTER COLUMN conversation_id SET (pg_attver=46133096);
+ALTER TABLE ONLY public.sandbox_access_bindings ALTER COLUMN resource_id SET (pg_attver=46133096);
+ALTER TABLE ONLY public.sandbox_access_bindings ALTER COLUMN creation_operation SET (pg_attver=46133096);
 
 --
 -- Name: signals_discovery_cursors; Type: TABLE; Schema: public; Owner: -
@@ -3562,6 +5031,10 @@ CREATE TABLE public.signals_discovery_cursors (
     enabled_at timestamp with time zone DEFAULT now() NOT NULL,
     cursor text DEFAULT ''::text NOT NULL
 );
+ALTER TABLE ONLY public.signals_discovery_cursors ALTER COLUMN project_id SET (pg_attver=51687944);
+ALTER TABLE ONLY public.signals_discovery_cursors ALTER COLUMN grant_id SET (pg_attver=51687944);
+ALTER TABLE ONLY public.signals_discovery_cursors ALTER COLUMN enabled_at SET (pg_attver=51687944);
+ALTER TABLE ONLY public.signals_discovery_cursors ALTER COLUMN cursor SET (pg_attver=51687944);
 
 --
 -- Name: signals_discovery_jobs; Type: TABLE; Schema: public; Owner: -
@@ -3592,6 +5065,26 @@ CREATE TABLE public.signals_discovery_jobs (
     CONSTRAINT signals_discovery_jobs_kind_check CHECK ((kind = ANY (ARRAY['incident'::text, 'feedback'::text, 'trace'::text, 'metric'::text]))),
     CONSTRAINT signals_discovery_jobs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'suggested'::text, 'insufficient_evidence'::text, 'thread_pending'::text, 'started'::text, 'failed'::text])))
 );
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN id SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN org_id SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN project_id SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN source_key SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN kind SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN incident_id SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN title SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN summary SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN reference SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN analysis_input SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN state SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN grant_id SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN conversation_id SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN dispatched_at SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN start_actor_id SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN thread_id SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN next_attempt_at SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN created_at SET (pg_attver=51706640);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN analysis_outcome SET (pg_attver=52757992);
+ALTER TABLE ONLY public.signals_discovery_jobs ALTER COLUMN no_start_reason SET (pg_attver=54558128);
 
 --
 -- Name: signals_discovery_settings; Type: TABLE; Schema: public; Owner: -
@@ -3605,6 +5098,65 @@ CREATE TABLE public.signals_discovery_settings (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     start_work boolean DEFAULT false NOT NULL
 );
+ALTER TABLE ONLY public.signals_discovery_settings ALTER COLUMN project_id SET (pg_attver=52795040);
+ALTER TABLE ONLY public.signals_discovery_settings ALTER COLUMN org_id SET (pg_attver=52795040);
+ALTER TABLE ONLY public.signals_discovery_settings ALTER COLUMN grant_id SET (pg_attver=52795040);
+ALTER TABLE ONLY public.signals_discovery_settings ALTER COLUMN updated_by SET (pg_attver=52795040);
+ALTER TABLE ONLY public.signals_discovery_settings ALTER COLUMN updated_at SET (pg_attver=52795040);
+ALTER TABLE ONLY public.signals_discovery_settings ALTER COLUMN start_work SET (pg_attver=52819416);
+
+--
+-- Name: slack_alignment_cards; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_alignment_cards (
+    id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    document_id uuid NOT NULL,
+    asked_revision uuid NOT NULL,
+    channel_id text NOT NULL,
+    message_ts text,
+    state text DEFAULT 'open'::text NOT NULL,
+    detail jsonb DEFAULT '{}'::jsonb NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slack_alignment_cards_channel_id_check CHECK (((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))),
+    CONSTRAINT slack_alignment_cards_detail_check CHECK ((jsonb_typeof(detail) = 'object'::text)),
+    CONSTRAINT slack_alignment_cards_message_ts_check CHECK (((message_ts IS NULL) OR (char_length(message_ts) <= 64))),
+    CONSTRAINT slack_alignment_cards_state_check CHECK ((state = ANY (ARRAY['open'::text, 'settled'::text, 'closed'::text])))
+);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN id SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN install_id SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN project_id SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN document_id SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN asked_revision SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN channel_id SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN message_ts SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN state SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN detail SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN attempts SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN created_at SET (pg_attver=55489120);
+ALTER TABLE ONLY public.slack_alignment_cards ALTER COLUMN updated_at SET (pg_attver=55489120);
+
+--
+-- Name: slack_alignment_project_channels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_alignment_project_channels (
+    install_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    channel_id text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slack_alignment_project_channels_channel_id_check CHECK (((channel_id IS NULL) OR ((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))))
+);
+ALTER TABLE ONLY public.slack_alignment_project_channels ALTER COLUMN install_id SET (pg_attver=55460480);
+ALTER TABLE ONLY public.slack_alignment_project_channels ALTER COLUMN project_id SET (pg_attver=55460480);
+ALTER TABLE ONLY public.slack_alignment_project_channels ALTER COLUMN channel_id SET (pg_attver=55460480);
+ALTER TABLE ONLY public.slack_alignment_project_channels ALTER COLUMN created_at SET (pg_attver=55460480);
+ALTER TABLE ONLY public.slack_alignment_project_channels ALTER COLUMN updated_at SET (pg_attver=55460480);
 
 --
 -- Name: slack_thread_list_events; Type: TABLE; Schema: public; Owner: -
@@ -3620,6 +5172,10 @@ CREATE TABLE public.slack_thread_list_events (
     reply_claim_until timestamp with time zone,
     CONSTRAINT slack_thread_list_events_event_key_check CHECK (((char_length(event_key) >= 1) AND (char_length(event_key) <= 256)))
 );
+ALTER TABLE ONLY public.slack_thread_list_events ALTER COLUMN install_id SET (pg_attver=54328136);
+ALTER TABLE ONLY public.slack_thread_list_events ALTER COLUMN resource_id SET (pg_attver=54328136);
+ALTER TABLE ONLY public.slack_thread_list_events ALTER COLUMN event_key SET (pg_attver=54328136);
+ALTER TABLE ONLY public.slack_thread_list_events ALTER COLUMN created_at SET (pg_attver=54328136);
 
 --
 -- Name: slack_thread_list_media; Type: TABLE; Schema: public; Owner: -
@@ -3646,6 +5202,19 @@ CREATE TABLE public.slack_thread_list_media (
     CONSTRAINT slack_thread_list_media_message_ts_check CHECK (((message_ts IS NULL) OR ((char_length(message_ts) >= 1) AND (char_length(message_ts) <= 64)))),
     CONSTRAINT slack_thread_list_media_slack_file_id_check CHECK (((slack_file_id IS NULL) OR ((char_length(slack_file_id) >= 1) AND (char_length(slack_file_id) <= 64))))
 );
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN id SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN install_id SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN resource_id SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN media_id SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN channel_id SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN message_ts SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN slack_file_id SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN media_only SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN message_text SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN actor_name SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN images SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN created_at SET (pg_attver=54607808);
+ALTER TABLE ONLY public.slack_thread_list_media ALTER COLUMN updated_at SET (pg_attver=54607808);
 
 --
 -- Name: slack_thread_list_project_channels; Type: TABLE; Schema: public; Owner: -
@@ -3659,6 +5228,11 @@ CREATE TABLE public.slack_thread_list_project_channels (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT slack_thread_list_project_channels_channel_id_check CHECK (((channel_id IS NULL) OR ((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))))
 );
+ALTER TABLE ONLY public.slack_thread_list_project_channels ALTER COLUMN install_id SET (pg_attver=54661472);
+ALTER TABLE ONLY public.slack_thread_list_project_channels ALTER COLUMN project_id SET (pg_attver=54661472);
+ALTER TABLE ONLY public.slack_thread_list_project_channels ALTER COLUMN channel_id SET (pg_attver=54661472);
+ALTER TABLE ONLY public.slack_thread_list_project_channels ALTER COLUMN created_at SET (pg_attver=54661472);
+ALTER TABLE ONLY public.slack_thread_list_project_channels ALTER COLUMN updated_at SET (pg_attver=54661472);
 
 --
 -- Name: slack_thread_list_rows; Type: TABLE; Schema: public; Owner: -
@@ -3686,6 +5260,18 @@ CREATE TABLE public.slack_thread_list_rows (
     CONSTRAINT slack_thread_list_rows_retired_channel_check CHECK (((retired_channel IS NULL) OR ((char_length(retired_channel) >= 1) AND (char_length(retired_channel) <= 256)))),
     CONSTRAINT slack_thread_list_rows_retired_parent_ts_check CHECK (((retired_parent_ts IS NULL) OR ((char_length(retired_parent_ts) >= 1) AND (char_length(retired_parent_ts) <= 64))))
 );
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN install_id SET (pg_attver=54301048);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN resource_id SET (pg_attver=54301048);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN channel_id SET (pg_attver=54301048);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN parent_ts SET (pg_attver=54301048);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN parent_body_hash SET (pg_attver=54301048);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN created_at SET (pg_attver=54301048);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN updated_at SET (pg_attver=54301048);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN retired_channel SET (pg_attver=54360776);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN retired_parent_ts SET (pg_attver=54361224);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN last_media_ts SET (pg_attver=54467424);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN last_media_actor SET (pg_attver=54467872);
+ALTER TABLE ONLY public.slack_thread_list_rows ALTER COLUMN last_media_images SET (pg_attver=54468448);
 
 --
 -- Name: slack_thread_list_stop_notices; Type: TABLE; Schema: public; Owner: -
@@ -3701,6 +5287,11 @@ CREATE TABLE public.slack_thread_list_stop_notices (
     CONSTRAINT slack_thread_list_stop_notices_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 256))),
     CONSTRAINT slack_thread_list_stop_notices_reason_check CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 64)))
 );
+ALTER TABLE ONLY public.slack_thread_list_stop_notices ALTER COLUMN install_id SET (pg_attver=54478312);
+ALTER TABLE ONLY public.slack_thread_list_stop_notices ALTER COLUMN channel_id SET (pg_attver=54478312);
+ALTER TABLE ONLY public.slack_thread_list_stop_notices ALTER COLUMN reason SET (pg_attver=54478312);
+ALTER TABLE ONLY public.slack_thread_list_stop_notices ALTER COLUMN external_user_id SET (pg_attver=54478312);
+ALTER TABLE ONLY public.slack_thread_list_stop_notices ALTER COLUMN notified_at SET (pg_attver=54478312);
 
 --
 -- Name: source_change_conflicts; Type: TABLE; Schema: public; Owner: -
@@ -3712,6 +5303,9 @@ CREATE TABLE public.source_change_conflicts (
     files text[] NOT NULL,
     CONSTRAINT source_change_conflicts_check CHECK (((first_change < second_change) AND (cardinality(files) > 0)))
 );
+ALTER TABLE ONLY public.source_change_conflicts ALTER COLUMN first_change SET (pg_attver=55425024);
+ALTER TABLE ONLY public.source_change_conflicts ALTER COLUMN second_change SET (pg_attver=55425024);
+ALTER TABLE ONLY public.source_change_conflicts ALTER COLUMN files SET (pg_attver=55425024);
 
 --
 -- Name: source_change_landings; Type: TABLE; Schema: public; Owner: -
@@ -3731,6 +5325,13 @@ CREATE TABLE public.source_change_landings (
     CONSTRAINT source_change_landings_landing_check CHECK ((landing = ANY (ARRAY['clean'::text, 'merged'::text, 'conflict'::text]))),
     CONSTRAINT source_change_landings_merge_base_sha_check CHECK ((merge_base_sha ~ '^[0-9a-f]{40,64}$'::text))
 );
+ALTER TABLE ONLY public.source_change_landings ALTER COLUMN repository_id SET (pg_attver=53639736);
+ALTER TABLE ONLY public.source_change_landings ALTER COLUMN head_sha SET (pg_attver=53639736);
+ALTER TABLE ONLY public.source_change_landings ALTER COLUMN base_sha SET (pg_attver=53639736);
+ALTER TABLE ONLY public.source_change_landings ALTER COLUMN merge_base_sha SET (pg_attver=53639736);
+ALTER TABLE ONLY public.source_change_landings ALTER COLUMN landing SET (pg_attver=53639736);
+ALTER TABLE ONLY public.source_change_landings ALTER COLUMN conflicts SET (pg_attver=53639736);
+ALTER TABLE ONLY public.source_change_landings ALTER COLUMN updated_at SET (pg_attver=53639736);
 
 --
 -- Name: source_change_patches; Type: TABLE; Schema: public; Owner: -
@@ -3749,6 +5350,13 @@ CREATE TABLE public.source_change_patches (
     CONSTRAINT source_change_patches_format_check CHECK ((format > 0)),
     CONSTRAINT source_change_patches_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40,64}$'::text))
 );
+ALTER TABLE ONLY public.source_change_patches ALTER COLUMN repository_id SET (pg_attver=53605944);
+ALTER TABLE ONLY public.source_change_patches ALTER COLUMN head_sha SET (pg_attver=53605944);
+ALTER TABLE ONLY public.source_change_patches ALTER COLUMN base_sha SET (pg_attver=53605944);
+ALTER TABLE ONLY public.source_change_patches ALTER COLUMN format SET (pg_attver=53605944);
+ALTER TABLE ONLY public.source_change_patches ALTER COLUMN files SET (pg_attver=53605944);
+ALTER TABLE ONLY public.source_change_patches ALTER COLUMN diff SET (pg_attver=53605944);
+ALTER TABLE ONLY public.source_change_patches ALTER COLUMN created_at SET (pg_attver=53605944);
 
 --
 -- Name: source_commit_edges; Type: TABLE; Schema: public; Owner: -
@@ -3761,6 +5369,9 @@ CREATE TABLE public.source_commit_edges (
     CONSTRAINT source_commit_edges_parents_check CHECK ((cardinality(parents) <= 64)),
     CONSTRAINT source_commit_edges_sha_check CHECK ((sha ~ '^[0-9a-f]{40,64}$'::text))
 );
+ALTER TABLE ONLY public.source_commit_edges ALTER COLUMN repository_id SET (pg_attver=53674176);
+ALTER TABLE ONLY public.source_commit_edges ALTER COLUMN sha SET (pg_attver=53674176);
+ALTER TABLE ONLY public.source_commit_edges ALTER COLUMN parents SET (pg_attver=53674176);
 
 --
 -- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
@@ -3781,6 +5392,19 @@ CREATE TABLE public.source_export_pulls (
     remote_branch text,
     last_error text
 );
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN repository_id SET (pg_attver=52313304);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN thread_id SET (pg_attver=52313304);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN head_sha SET (pg_attver=52313304);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN number SET (pg_attver=52313304);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN url SET (pg_attver=52313304);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN open SET (pg_attver=52313304);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN failures SET (pg_attver=52313304);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN attempted_at SET (pg_attver=52313304);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN claimed_until SET (pg_attver=52313304);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN updated_at SET (pg_attver=52313304);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN source_branch SET (pg_attver=54728208);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN remote_branch SET (pg_attver=54729472);
+ALTER TABLE ONLY public.source_export_pulls ALTER COLUMN last_error SET (pg_attver=54730416);
 
 --
 -- Name: source_export_targets; Type: TABLE; Schema: public; Owner: -
@@ -3816,6 +5440,29 @@ CREATE TABLE public.source_export_targets (
     CONSTRAINT source_export_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'current'::text, 'diverged'::text, 'failed'::text]))),
     CONSTRAINT source_export_targets_sync_mode_check CHECK ((sync_mode = ANY (ARRAY['mirror_only'::text, 'two_way'::text])))
 );
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN repository_id SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN project_id SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN kind SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN remote SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN secret_reference SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN state SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN pushed_sha SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN revision_sha SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN attempted_at SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN failures SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN claimed_until SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN created_by SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN created_at SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN updated_at SET (pg_attver=52273832);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN last_error SET (pg_attver=54727720);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN sync_mode SET (pg_attver=55209080);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN sync_mode_set_by SET (pg_attver=55210400);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN reason SET (pg_attver=55210848);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN reconcile SET (pg_attver=55211288);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN import_sha SET (pg_attver=55211728);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN import_base_sha SET (pg_attver=55212584);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN import_by SET (pg_attver=55213032);
+ALTER TABLE ONLY public.source_export_targets ALTER COLUMN imported_at SET (pg_attver=55213472);
 
 --
 -- Name: source_merged_revisions; Type: TABLE; Schema: public; Owner: -
@@ -3839,6 +5486,16 @@ CREATE TABLE public.source_merged_revisions (
     CONSTRAINT source_merged_revisions_repository_id_check CHECK (((length(repository_id) >= 1) AND (length(repository_id) <= 256))),
     CONSTRAINT source_merged_revisions_tree_sha_check CHECK ((tree_sha ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text))
 );
+ALTER TABLE ONLY public.source_merged_revisions ALTER COLUMN id SET (pg_attver=50863576);
+ALTER TABLE ONLY public.source_merged_revisions ALTER COLUMN project_id SET (pg_attver=50863576);
+ALTER TABLE ONLY public.source_merged_revisions ALTER COLUMN provider SET (pg_attver=50863576);
+ALTER TABLE ONLY public.source_merged_revisions ALTER COLUMN repository_id SET (pg_attver=50863576);
+ALTER TABLE ONLY public.source_merged_revisions ALTER COLUMN branch_ref SET (pg_attver=50863576);
+ALTER TABLE ONLY public.source_merged_revisions ALTER COLUMN commit_sha SET (pg_attver=50863576);
+ALTER TABLE ONLY public.source_merged_revisions ALTER COLUMN tree_sha SET (pg_attver=50863576);
+ALTER TABLE ONLY public.source_merged_revisions ALTER COLUMN approval_reference SET (pg_attver=50863576);
+ALTER TABLE ONLY public.source_merged_revisions ALTER COLUMN merged_at SET (pg_attver=50863576);
+ALTER TABLE ONLY public.source_merged_revisions ALTER COLUMN observed_at SET (pg_attver=50863576);
 
 --
 -- Name: source_release_scopes; Type: TABLE; Schema: public; Owner: -
@@ -3853,6 +5510,12 @@ CREATE TABLE public.source_release_scopes (
     credentials_project_id uuid NOT NULL,
     CONSTRAINT source_release_scopes_provider_check CHECK ((provider = ANY (ARRAY['our_git'::text, 'github'::text])))
 );
+ALTER TABLE ONLY public.source_release_scopes ALTER COLUMN project_id SET (pg_attver=51810816);
+ALTER TABLE ONLY public.source_release_scopes ALTER COLUMN provider SET (pg_attver=51810816);
+ALTER TABLE ONLY public.source_release_scopes ALTER COLUMN repository_id SET (pg_attver=51810816);
+ALTER TABLE ONLY public.source_release_scopes ALTER COLUMN backend_tenant_id SET (pg_attver=51810816);
+ALTER TABLE ONLY public.source_release_scopes ALTER COLUMN backend_project_id SET (pg_attver=51810816);
+ALTER TABLE ONLY public.source_release_scopes ALTER COLUMN credentials_project_id SET (pg_attver=51810816);
 
 --
 -- Name: source_repository_refs; Type: TABLE; Schema: public; Owner: -
@@ -3863,6 +5526,8 @@ CREATE TABLE public.source_repository_refs (
     version bigint NOT NULL,
     CONSTRAINT source_repository_refs_full_name_check CHECK (((char_length(full_name) >= 1) AND (char_length(full_name) <= 512)))
 );
+ALTER TABLE ONLY public.source_repository_refs ALTER COLUMN full_name SET (pg_attver=53698296);
+ALTER TABLE ONLY public.source_repository_refs ALTER COLUMN version SET (pg_attver=53698296);
 
 --
 -- Name: source_repository_refs_version; Type: SEQUENCE; Schema: public; Owner: -
@@ -3897,6 +5562,20 @@ CREATE TABLE public.source_review_operations (
     CONSTRAINT source_review_operations_merge_method_check CHECK ((merge_method = ANY (ARRAY['squash'::text, 'merge'::text, 'rebase'::text]))),
     CONSTRAINT source_review_operations_stage_check CHECK ((stage = ANY (ARRAY['pending'::text, 'reviewed'::text, 'merged'::text])))
 );
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN id SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN project_id SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN actor_id SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN change_id SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN head_sha SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN base_sha SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN merge_method SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN stage SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN merge_sha SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN created_at SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN updated_at SET (pg_attver=51571768);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN head_ref SET (pg_attver=52093456);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN claim SET (pg_attver=53815776);
+ALTER TABLE ONLY public.source_review_operations ALTER COLUMN claimed_at SET (pg_attver=53816216);
 
 --
 -- Name: source_submissions; Type: TABLE; Schema: public; Owner: -
@@ -3924,6 +5603,26 @@ CREATE TABLE public.source_submissions (
     description text,
     head_pushed_at timestamp with time zone
 );
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN id SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN project_id SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN thread_id SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN repository_id SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN base_sha SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN head_sha SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN tree_sha SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN state SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN requested_by SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN approved_by SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN approved_at SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN merge_sha SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN created_at SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN updated_at SET (pg_attver=50914952);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN rejected_by SET (pg_attver=51873528);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN rejected_at SET (pg_attver=51873968);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN file_stats SET (pg_attver=52500264);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN source_branch SET (pg_attver=52751120);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN description SET (pg_attver=53747656);
+ALTER TABLE ONLY public.source_submissions ALTER COLUMN head_pushed_at SET (pg_attver=55203840);
 
 --
 -- Name: studio_failure_records; Type: TABLE; Schema: public; Owner: -
@@ -3948,6 +5647,17 @@ CREATE TABLE public.studio_failure_records (
     CONSTRAINT studio_failure_records_sanitized_reason_check CHECK (((char_length(sanitized_reason) >= 1) AND (char_length(sanitized_reason) <= 512))),
     CONSTRAINT studio_failure_records_version_check CHECK (((char_length(version) >= 1) AND (char_length(version) <= 64)))
 );
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN error_id SET (pg_attver=54956536);
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN org_id SET (pg_attver=54956536);
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN project_id SET (pg_attver=54956536);
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN conversation_id SET (pg_attver=54956536);
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN thread_id SET (pg_attver=54956536);
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN error_code SET (pg_attver=54956536);
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN component SET (pg_attver=54956536);
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN sanitized_reason SET (pg_attver=54956536);
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN release_sha SET (pg_attver=54956536);
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN version SET (pg_attver=54956536);
+ALTER TABLE ONLY public.studio_failure_records ALTER COLUMN created_at SET (pg_attver=54956536);
 
 --
 -- Name: team_code_checkpoint_parts; Type: TABLE; Schema: public; Owner: -
@@ -3966,6 +5676,13 @@ CREATE TABLE public.team_code_checkpoint_parts (
     CONSTRAINT team_code_checkpoint_parts_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT team_code_checkpoint_parts_size_check CHECK (((size > 0) AND (size <= 1048576)))
 );
+ALTER TABLE ONLY public.team_code_checkpoint_parts ALTER COLUMN thread_id SET (pg_attver=50067928);
+ALTER TABLE ONLY public.team_code_checkpoint_parts ALTER COLUMN digest SET (pg_attver=50067928);
+ALTER TABLE ONLY public.team_code_checkpoint_parts ALTER COLUMN part SET (pg_attver=50067928);
+ALTER TABLE ONLY public.team_code_checkpoint_parts ALTER COLUMN sha256 SET (pg_attver=50067928);
+ALTER TABLE ONLY public.team_code_checkpoint_parts ALTER COLUMN size SET (pg_attver=50067928);
+ALTER TABLE ONLY public.team_code_checkpoint_parts ALTER COLUMN object SET (pg_attver=50067928);
+ALTER TABLE ONLY public.team_code_checkpoint_parts ALTER COLUMN created_at SET (pg_attver=50067928);
 
 --
 -- Name: team_code_checkpoints; Type: TABLE; Schema: public; Owner: -
@@ -3987,6 +5704,16 @@ CREATE TABLE public.team_code_checkpoints (
     CONSTRAINT team_code_checkpoints_parts_check CHECK (((parts >= 1) AND (parts <= 16))),
     CONSTRAINT team_code_checkpoints_size_check CHECK (((size > 0) AND (size <= 16777216)))
 );
+ALTER TABLE ONLY public.team_code_checkpoints ALTER COLUMN id SET (pg_attver=50094888);
+ALTER TABLE ONLY public.team_code_checkpoints ALTER COLUMN thread_id SET (pg_attver=50094888);
+ALTER TABLE ONLY public.team_code_checkpoints ALTER COLUMN digest SET (pg_attver=50094888);
+ALTER TABLE ONLY public.team_code_checkpoints ALTER COLUMN size SET (pg_attver=50094888);
+ALTER TABLE ONLY public.team_code_checkpoints ALTER COLUMN parts SET (pg_attver=50094888);
+ALTER TABLE ONLY public.team_code_checkpoints ALTER COLUMN generation SET (pg_attver=50094888);
+ALTER TABLE ONLY public.team_code_checkpoints ALTER COLUMN sandbox_id SET (pg_attver=50094888);
+ALTER TABLE ONLY public.team_code_checkpoints ALTER COLUMN repositories SET (pg_attver=50094888);
+ALTER TABLE ONLY public.team_code_checkpoints ALTER COLUMN created_at SET (pg_attver=50094888);
+ALTER TABLE ONLY public.team_code_checkpoints ALTER COLUMN progressed_at SET (pg_attver=52125648);
 
 --
 -- Name: team_coding_attempts; Type: TABLE; Schema: public; Owner: -
@@ -4009,6 +5736,20 @@ CREATE TABLE public.team_coding_attempts (
     progressed_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT team_coding_attempts_turn_check CHECK ((turn > 0))
 );
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN thread_id SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN attempt_id SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN harness SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN native_session_id SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN turn SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN state SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN generation SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN exit_code SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN cancelled SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN member_id SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN created_at SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN updated_at SET (pg_attver=47803056);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN output_bytes SET (pg_attver=52123688);
+ALTER TABLE ONLY public.team_coding_attempts ALTER COLUMN progressed_at SET (pg_attver=52124200);
 
 --
 -- Name: team_coding_operations; Type: TABLE; Schema: public; Owner: -
@@ -4020,6 +5761,10 @@ CREATE TABLE public.team_coding_operations (
     attempt_id text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.team_coding_operations ALTER COLUMN thread_id SET (pg_attver=47824624);
+ALTER TABLE ONLY public.team_coding_operations ALTER COLUMN operation_id SET (pg_attver=47824624);
+ALTER TABLE ONLY public.team_coding_operations ALTER COLUMN attempt_id SET (pg_attver=47824624);
+ALTER TABLE ONLY public.team_coding_operations ALTER COLUMN created_at SET (pg_attver=47824624);
 
 --
 -- Name: team_coding_turns; Type: TABLE; Schema: public; Owner: -
@@ -4043,6 +5788,15 @@ CREATE TABLE public.team_coding_turns (
     CONSTRAINT team_coding_turns_harness_check CHECK ((harness = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text, 'native'::text]))),
     CONSTRAINT team_coding_turns_turn_check CHECK ((turn > 0))
 );
+ALTER TABLE ONLY public.team_coding_turns ALTER COLUMN thread_id SET (pg_attver=54412800);
+ALTER TABLE ONLY public.team_coding_turns ALTER COLUMN attempt_id SET (pg_attver=54412800);
+ALTER TABLE ONLY public.team_coding_turns ALTER COLUMN turn SET (pg_attver=54412800);
+ALTER TABLE ONLY public.team_coding_turns ALTER COLUMN generation SET (pg_attver=54412800);
+ALTER TABLE ONLY public.team_coding_turns ALTER COLUMN harness SET (pg_attver=54412800);
+ALTER TABLE ONLY public.team_coding_turns ALTER COLUMN started_at SET (pg_attver=54412800);
+ALTER TABLE ONLY public.team_coding_turns ALTER COLUMN last_seen_at SET (pg_attver=54412800);
+ALTER TABLE ONLY public.team_coding_turns ALTER COLUMN ended_at SET (pg_attver=54412800);
+ALTER TABLE ONLY public.team_coding_turns ALTER COLUMN final_state SET (pg_attver=54412800);
 
 --
 -- Name: team_delegations; Type: TABLE; Schema: public; Owner: -
@@ -4055,6 +5809,11 @@ CREATE TABLE public.team_delegations (
     thread_id uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.team_delegations ALTER COLUMN conversation_id SET (pg_attver=47842936);
+ALTER TABLE ONLY public.team_delegations ALTER COLUMN operation_id SET (pg_attver=47842936);
+ALTER TABLE ONLY public.team_delegations ALTER COLUMN request_sha256 SET (pg_attver=47842936);
+ALTER TABLE ONLY public.team_delegations ALTER COLUMN thread_id SET (pg_attver=47842936);
+ALTER TABLE ONLY public.team_delegations ALTER COLUMN created_at SET (pg_attver=47842936);
 
 --
 -- Name: team_deliveries; Type: TABLE; Schema: public; Owner: -
@@ -4076,6 +5835,20 @@ CREATE TABLE public.team_deliveries (
     failure_code text,
     recovery_generation bigint
 );
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN id SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN thread_id SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN question_id SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN text SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN state SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN attempts SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN next_attempt_at SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN origin_actor_id SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN origin_grant_id SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN operation_id SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN sequence SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN retry_after_attempt SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN failure_code SET (pg_attver=47687400);
+ALTER TABLE ONLY public.team_deliveries ALTER COLUMN recovery_generation SET (pg_attver=51663768);
 
 --
 -- Name: team_deliveries_sequence_seq; Type: SEQUENCE; Schema: public; Owner: -
@@ -4116,6 +5889,20 @@ CREATE TABLE public.team_delivery_bindings (
     CONSTRAINT team_delivery_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_delivery_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
 );
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN id SET (pg_attver=47761440);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN thread_id SET (pg_attver=47761440);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN generation SET (pg_attver=47761440);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN sandbox_id SET (pg_attver=47761440);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN sandbox_name SET (pg_attver=47761440);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN route_url SET (pg_attver=47761440);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN state SET (pg_attver=47761440);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN created_at SET (pg_attver=47761440);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN revoked_at SET (pg_attver=47761440);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN revoke_reason SET (pg_attver=47761440);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN variables_snapshot SET (pg_attver=50784832);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN preview_ports SET (pg_attver=51604208);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN sandbox_size SET (pg_attver=54242040);
+ALTER TABLE ONLY public.team_delivery_bindings ALTER COLUMN sandbox_docker SET (pg_attver=54242552);
 
 --
 -- Name: team_delivery_environments; Type: TABLE; Schema: public; Owner: -
@@ -4142,6 +5929,23 @@ CREATE TABLE public.team_delivery_environments (
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN thread_id SET (pg_attver=47737288);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN provider SET (pg_attver=47737288);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN phase SET (pg_attver=47737288);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN generation SET (pg_attver=47737288);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN sandbox_id SET (pg_attver=47737288);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN sandbox_name SET (pg_attver=47737288);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN route_url SET (pg_attver=47737288);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN wake_requested_at SET (pg_attver=47737288);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN updated_at SET (pg_attver=47737288);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN lost_reason SET (pg_attver=47737288);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN provider_revision SET (pg_attver=50226896);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN applied_provider_revision SET (pg_attver=50228456);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN last_preview_at SET (pg_attver=51605720);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN preview_hold_started_at SET (pg_attver=51606168);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN retire_reason SET (pg_attver=51799680);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN hosted_coding SET (pg_attver=52268888);
+ALTER TABLE ONLY public.team_delivery_environments ALTER COLUMN stop_requested_at SET (pg_attver=54402296);
 
 --
 -- Name: team_delivery_recoveries; Type: TABLE; Schema: public; Owner: -
@@ -4169,6 +5973,21 @@ CREATE TABLE public.team_delivery_recoveries (
     CONSTRAINT team_delivery_recoveries_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_delivery_recoveries_lost_generation_check CHECK ((lost_generation >= 0))
 );
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN thread_id SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN generation SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN lost_generation SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN lost_sandbox_id SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN sandbox_id SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN restarted SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN lost_reason SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN lost_at SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN recovered_at SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN checkpoint_id SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN checkpoint_saved_at SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN capture_window_seconds SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN capture_bound_seconds SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN within_bound SET (pg_attver=50368792);
+ALTER TABLE ONLY public.team_delivery_recoveries ALTER COLUMN reconciled_at SET (pg_attver=50368792);
 
 --
 -- Name: team_delivery_retries; Type: TABLE; Schema: public; Owner: -
@@ -4182,6 +6001,12 @@ CREATE TABLE public.team_delivery_retries (
     grant_id uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.team_delivery_retries ALTER COLUMN thread_id SET (pg_attver=47721888);
+ALTER TABLE ONLY public.team_delivery_retries ALTER COLUMN actor_id SET (pg_attver=47721888);
+ALTER TABLE ONLY public.team_delivery_retries ALTER COLUMN operation_id SET (pg_attver=47721888);
+ALTER TABLE ONLY public.team_delivery_retries ALTER COLUMN delivery_id SET (pg_attver=47721888);
+ALTER TABLE ONLY public.team_delivery_retries ALTER COLUMN grant_id SET (pg_attver=47721888);
+ALTER TABLE ONLY public.team_delivery_retries ALTER COLUMN created_at SET (pg_attver=47721888);
 
 --
 -- Name: team_delivery_suspensions; Type: TABLE; Schema: public; Owner: -
@@ -4197,6 +6022,14 @@ CREATE TABLE public.team_delivery_suspensions (
     acknowledged_at timestamp with time zone,
     stopped_at timestamp with time zone
 );
+ALTER TABLE ONLY public.team_delivery_suspensions ALTER COLUMN thread_id SET (pg_attver=47786776);
+ALTER TABLE ONLY public.team_delivery_suspensions ALTER COLUMN generation SET (pg_attver=47786776);
+ALTER TABLE ONLY public.team_delivery_suspensions ALTER COLUMN binding_id SET (pg_attver=47786776);
+ALTER TABLE ONLY public.team_delivery_suspensions ALTER COLUMN operation_id SET (pg_attver=47786776);
+ALTER TABLE ONLY public.team_delivery_suspensions ALTER COLUMN draft_checkpoint SET (pg_attver=47786776);
+ALTER TABLE ONLY public.team_delivery_suspensions ALTER COLUMN requested_at SET (pg_attver=47786776);
+ALTER TABLE ONLY public.team_delivery_suspensions ALTER COLUMN acknowledged_at SET (pg_attver=47786776);
+ALTER TABLE ONLY public.team_delivery_suspensions ALTER COLUMN stopped_at SET (pg_attver=47786776);
 
 --
 -- Name: team_message_recipients; Type: TABLE; Schema: public; Owner: -
@@ -4212,6 +6045,12 @@ CREATE TABLE public.team_message_recipients (
     CONSTRAINT team_message_recipients_check CHECK (((state = 'pending'::text) = (responded_at IS NULL))),
     CONSTRAINT team_message_recipients_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'replied'::text, 'acknowledged'::text])))
 );
+ALTER TABLE ONLY public.team_message_recipients ALTER COLUMN message_id SET (pg_attver=51957152);
+ALTER TABLE ONLY public.team_message_recipients ALTER COLUMN recipient_id SET (pg_attver=51957152);
+ALTER TABLE ONLY public.team_message_recipients ALTER COLUMN state SET (pg_attver=51957152);
+ALTER TABLE ONLY public.team_message_recipients ALTER COLUMN responded_at SET (pg_attver=51957152);
+ALTER TABLE ONLY public.team_message_recipients ALTER COLUMN acknowledged_connection SET (pg_attver=54228264);
+ALTER TABLE ONLY public.team_message_recipients ALTER COLUMN delivered_at SET (pg_attver=55312776);
 
 --
 -- Name: team_messages; Type: TABLE; Schema: public; Owner: -
@@ -4236,6 +6075,20 @@ CREATE TABLE public.team_messages (
     CONSTRAINT team_messages_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT team_messages_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))
 );
+ALTER TABLE ONLY public.team_messages ALTER COLUMN id SET (pg_attver=51910168);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN org_id SET (pg_attver=51910168);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN project_id SET (pg_attver=51910168);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN sender_id SET (pg_attver=51910168);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN reply_to SET (pg_attver=51910168);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN body SET (pg_attver=51910168);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN operation_id SET (pg_attver=51910168);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN digest SET (pg_attver=51910168);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN created_at SET (pg_attver=51910168);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN body_sealed SET (pg_attver=52089040);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN key_version SET (pg_attver=52089480);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN digest_version SET (pg_attver=52114696);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN thread_id SET (pg_attver=53449016);
+ALTER TABLE ONLY public.team_messages ALTER COLUMN media_ids SET (pg_attver=53449456);
 
 --
 -- Name: team_questions; Type: TABLE; Schema: public; Owner: -
@@ -4253,6 +6106,16 @@ CREATE TABLE public.team_questions (
     answered_at timestamp with time zone,
     wait_for_answer boolean DEFAULT true NOT NULL
 );
+ALTER TABLE ONLY public.team_questions ALTER COLUMN id SET (pg_attver=47666200);
+ALTER TABLE ONLY public.team_questions ALTER COLUMN thread_id SET (pg_attver=47666200);
+ALTER TABLE ONLY public.team_questions ALTER COLUMN operation_id SET (pg_attver=47666200);
+ALTER TABLE ONLY public.team_questions ALTER COLUMN question SET (pg_attver=47666200);
+ALTER TABLE ONLY public.team_questions ALTER COLUMN respondent_id SET (pg_attver=47666200);
+ALTER TABLE ONLY public.team_questions ALTER COLUMN answer SET (pg_attver=47666200);
+ALTER TABLE ONLY public.team_questions ALTER COLUMN answered_by SET (pg_attver=47666200);
+ALTER TABLE ONLY public.team_questions ALTER COLUMN answer_operation SET (pg_attver=47666200);
+ALTER TABLE ONLY public.team_questions ALTER COLUMN answered_at SET (pg_attver=47666200);
+ALTER TABLE ONLY public.team_questions ALTER COLUMN wait_for_answer SET (pg_attver=51878928);
 
 --
 -- Name: team_validation_runs; Type: TABLE; Schema: public; Owner: -
@@ -4276,6 +6139,19 @@ CREATE TABLE public.team_validation_runs (
     CONSTRAINT team_validation_runs_command_check CHECK (((jsonb_typeof(command) = 'array'::text) AND (jsonb_array_length(command) > 0))),
     CONSTRAINT team_validation_runs_revisions_check CHECK ((jsonb_typeof(revisions) = 'object'::text))
 );
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN thread_id SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN operation_id SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN generation SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN member_id SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN command SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN exit_code SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN missing_toolchain SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN revisions SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN environment SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN output_tail SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN started_at SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN finished_at SET (pg_attver=50130720);
+ALTER TABLE ONLY public.team_validation_runs ALTER COLUMN recorded_at SET (pg_attver=50130720);
 
 --
 -- Name: team_work; Type: TABLE; Schema: public; Owner: -
@@ -4300,6 +6176,23 @@ CREATE TABLE public.team_work (
     ended_by text,
     coding_agent text
 );
+ALTER TABLE ONLY public.team_work ALTER COLUMN thread_id SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN org_id SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN project_id SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN conversation_id SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN actor_id SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN grant_id SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN start_operation SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN request_sha256 SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN state SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN progress SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN updated_at SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN workspace_id SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN workspace_observation SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN scope_binding SET (pg_attver=47642520);
+ALTER TABLE ONLY public.team_work ALTER COLUMN agent_principal_id SET (pg_attver=49758976);
+ALTER TABLE ONLY public.team_work ALTER COLUMN ended_by SET (pg_attver=52381544);
+ALTER TABLE ONLY public.team_work ALTER COLUMN coding_agent SET (pg_attver=54405464);
 
 --
 -- Name: team_workspace_bindings; Type: TABLE; Schema: public; Owner: -
@@ -4320,6 +6213,17 @@ CREATE TABLE public.team_workspace_bindings (
     CONSTRAINT team_workspace_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_workspace_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
 );
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN id SET (pg_attver=47880144);
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN project_id SET (pg_attver=47880144);
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN generation SET (pg_attver=47880144);
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN sandbox_id SET (pg_attver=47880144);
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN sandbox_name SET (pg_attver=47880144);
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN route_url SET (pg_attver=47880144);
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN state SET (pg_attver=47880144);
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN created_at SET (pg_attver=47880144);
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN revoked_at SET (pg_attver=47880144);
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN revoke_reason SET (pg_attver=47880144);
+ALTER TABLE ONLY public.team_workspace_bindings ALTER COLUMN application_revision SET (pg_attver=52002216);
 
 --
 -- Name: team_workspaces; Type: TABLE; Schema: public; Owner: -
@@ -4348,6 +6252,26 @@ CREATE TABLE public.team_workspaces (
     start_attempt_at timestamp with time zone,
     CONSTRAINT team_workspaces_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'starting'::text, 'active'::text, 'idle'::text, 'stopping'::text, 'suspended'::text, 'lost'::text])))
 );
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN project_id SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN org_id SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN phase SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN generation SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN sandbox_id SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN sandbox_name SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN route_url SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN lost_reason SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN replaced_sandbox_ids SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN updated_at SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN last_activity_at SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN wake_requested_at SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN suspended_at SET (pg_attver=47857544);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN agent_principal_id SET (pg_attver=49763520);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN provider_revision SET (pg_attver=50229936);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN applied_provider_revision SET (pg_attver=50231360);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN start_failure_class SET (pg_attver=51996672);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN start_failed_at SET (pg_attver=51997184);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN start_retry_at SET (pg_attver=51997632);
+ALTER TABLE ONLY public.team_workspaces ALTER COLUMN start_attempt_at SET (pg_attver=51998080);
 
 --
 -- Name: telemetry_alert_deliveries; Type: TABLE; Schema: public; Owner: -
@@ -4366,6 +6290,16 @@ CREATE TABLE public.telemetry_alert_deliveries (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT telemetry_alert_deliveries_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'delivered'::text, 'cancelled'::text])))
 );
+ALTER TABLE ONLY public.telemetry_alert_deliveries ALTER COLUMN id SET (pg_attver=52188248);
+ALTER TABLE ONLY public.telemetry_alert_deliveries ALTER COLUMN alert_id SET (pg_attver=52188248);
+ALTER TABLE ONLY public.telemetry_alert_deliveries ALTER COLUMN revision SET (pg_attver=52188248);
+ALTER TABLE ONLY public.telemetry_alert_deliveries ALTER COLUMN payload SET (pg_attver=52188248);
+ALTER TABLE ONLY public.telemetry_alert_deliveries ALTER COLUMN state SET (pg_attver=52188248);
+ALTER TABLE ONLY public.telemetry_alert_deliveries ALTER COLUMN attempts SET (pg_attver=52188248);
+ALTER TABLE ONLY public.telemetry_alert_deliveries ALTER COLUMN next_attempt_at SET (pg_attver=52188248);
+ALTER TABLE ONLY public.telemetry_alert_deliveries ALTER COLUMN lease_id SET (pg_attver=52188248);
+ALTER TABLE ONLY public.telemetry_alert_deliveries ALTER COLUMN lease_until SET (pg_attver=52188248);
+ALTER TABLE ONLY public.telemetry_alert_deliveries ALTER COLUMN created_at SET (pg_attver=52188248);
 
 --
 -- Name: telemetry_alerts; Type: TABLE; Schema: public; Owner: -
@@ -4392,6 +6326,25 @@ CREATE TABLE public.telemetry_alerts (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN id SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN actor_id SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN org_id SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN project_id SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN agent_id SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN definition SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN revision SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN enabled SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN last_evaluated_at SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN last_value SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN breached_since SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN firing SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN incident_id SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN lease_id SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN lease_until SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN last_delivery_at SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN last_delivery_error SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN created_at SET (pg_attver=52147136);
+ALTER TABLE ONLY public.telemetry_alerts ALTER COLUMN updated_at SET (pg_attver=52147136);
 
 --
 -- Name: thread_activity; Type: TABLE; Schema: public; Owner: -
@@ -4417,6 +6370,19 @@ CREATE TABLE public.thread_activity (
     CONSTRAINT thread_activity_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 200))),
     CONSTRAINT thread_activity_subject_id_check CHECK (((char_length(subject_id) >= 1) AND (char_length(subject_id) <= 200)))
 );
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN id SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN org_id SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN project_id SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN thread_id SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN actor_id SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN kind SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN subject_kind SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN subject_id SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN addressed SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN body SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN data SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN operation_id SET (pg_attver=53363616);
+ALTER TABLE ONLY public.thread_activity ALTER COLUMN created_at SET (pg_attver=53363616);
 
 --
 -- Name: thread_branch_heads; Type: TABLE; Schema: public; Owner: -
@@ -4431,6 +6397,13 @@ CREATE TABLE public.thread_branch_heads (
     refs_version bigint NOT NULL,
     checked_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.thread_branch_heads ALTER COLUMN thread_id SET (pg_attver=53966144);
+ALTER TABLE ONLY public.thread_branch_heads ALTER COLUMN repository_id SET (pg_attver=53966144);
+ALTER TABLE ONLY public.thread_branch_heads ALTER COLUMN full_name SET (pg_attver=53966144);
+ALTER TABLE ONLY public.thread_branch_heads ALTER COLUMN head_sha SET (pg_attver=53966144);
+ALTER TABLE ONLY public.thread_branch_heads ALTER COLUMN ahead SET (pg_attver=53966144);
+ALTER TABLE ONLY public.thread_branch_heads ALTER COLUMN refs_version SET (pg_attver=53966144);
+ALTER TABLE ONLY public.thread_branch_heads ALTER COLUMN checked_at SET (pg_attver=53966144);
 
 --
 -- Name: thread_closeouts; Type: TABLE; Schema: public; Owner: -
@@ -4445,6 +6418,10 @@ CREATE TABLE public.thread_closeouts (
     CONSTRAINT thread_closeouts_kind_check CHECK ((kind = ANY (ARRAY['done'::text, 'more_coming'::text]))),
     CONSTRAINT thread_closeouts_reason_check CHECK (((reason IS NULL) OR ((char_length(reason) >= 1) AND (char_length(reason) <= 500))))
 );
+ALTER TABLE ONLY public.thread_closeouts ALTER COLUMN thread_id SET (pg_attver=53988328);
+ALTER TABLE ONLY public.thread_closeouts ALTER COLUMN kind SET (pg_attver=53988328);
+ALTER TABLE ONLY public.thread_closeouts ALTER COLUMN reason SET (pg_attver=53988328);
+ALTER TABLE ONLY public.thread_closeouts ALTER COLUMN set_at SET (pg_attver=53988328);
 
 --
 -- Name: thread_closures; Type: TABLE; Schema: public; Owner: -
@@ -4464,6 +6441,13 @@ CREATE TABLE public.thread_closures (
     CONSTRAINT thread_closures_reason_check CHECK ((reason = ANY (ARRAY['finished'::text, 'replaced'::text, 'dropped'::text]))),
     CONSTRAINT thread_closures_state_check CHECK ((state = ANY (ARRAY['closed'::text, 'reopened'::text])))
 );
+ALTER TABLE ONLY public.thread_closures ALTER COLUMN thread_id SET (pg_attver=54106624);
+ALTER TABLE ONLY public.thread_closures ALTER COLUMN state SET (pg_attver=54106624);
+ALTER TABLE ONLY public.thread_closures ALTER COLUMN reason SET (pg_attver=54106624);
+ALTER TABLE ONLY public.thread_closures ALTER COLUMN replaced_by SET (pg_attver=54106624);
+ALTER TABLE ONLY public.thread_closures ALTER COLUMN note SET (pg_attver=54106624);
+ALTER TABLE ONLY public.thread_closures ALTER COLUMN set_by SET (pg_attver=54106624);
+ALTER TABLE ONLY public.thread_closures ALTER COLUMN set_at SET (pg_attver=54106624);
 
 --
 -- Name: thread_external_changes; Type: TABLE; Schema: public; Owner: -
@@ -4488,6 +6472,19 @@ CREATE TABLE public.thread_external_changes (
     CONSTRAINT thread_external_changes_external_repository_id_check CHECK (((char_length(external_repository_id) >= 1) AND (char_length(external_repository_id) <= 256))),
     CONSTRAINT thread_external_changes_provider_check CHECK (((char_length(provider) >= 1) AND (char_length(provider) <= 32)))
 );
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN id SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN project_id SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN thread_id SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN provider SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN external_repository_id SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN external_change_id SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN raised_by SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN description SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN operation_id SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN merged_at SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN created_at SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN updated_at SET (pg_attver=55046080);
+ALTER TABLE ONLY public.thread_external_changes ALTER COLUMN closed_at SET (pg_attver=55094168);
 
 --
 -- Name: thread_idle_notices; Type: TABLE; Schema: public; Owner: -
@@ -4498,6 +6495,9 @@ CREATE TABLE public.thread_idle_notices (
     recipient_id uuid NOT NULL,
     notified_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.thread_idle_notices ALTER COLUMN thread_id SET (pg_attver=54016560);
+ALTER TABLE ONLY public.thread_idle_notices ALTER COLUMN recipient_id SET (pg_attver=54016560);
+ALTER TABLE ONLY public.thread_idle_notices ALTER COLUMN notified_at SET (pg_attver=54016560);
 
 --
 -- Name: thread_knowledge_fetches; Type: TABLE; Schema: public; Owner: -
@@ -4518,6 +6518,15 @@ CREATE TABLE public.thread_knowledge_fetches (
     CONSTRAINT thread_knowledge_fetches_results_check CHECK ((results >= 0)),
     CONSTRAINT thread_knowledge_fetches_target_check CHECK (((char_length(target) >= 1) AND (char_length(target) <= 1000)))
 );
+ALTER TABLE ONLY public.thread_knowledge_fetches ALTER COLUMN id SET (pg_attver=54262560);
+ALTER TABLE ONLY public.thread_knowledge_fetches ALTER COLUMN thread_id SET (pg_attver=54262560);
+ALTER TABLE ONLY public.thread_knowledge_fetches ALTER COLUMN generation SET (pg_attver=54262560);
+ALTER TABLE ONLY public.thread_knowledge_fetches ALTER COLUMN kind SET (pg_attver=54262560);
+ALTER TABLE ONLY public.thread_knowledge_fetches ALTER COLUMN target SET (pg_attver=54262560);
+ALTER TABLE ONLY public.thread_knowledge_fetches ALTER COLUMN document_id SET (pg_attver=54262560);
+ALTER TABLE ONLY public.thread_knowledge_fetches ALTER COLUMN revision SET (pg_attver=54262560);
+ALTER TABLE ONLY public.thread_knowledge_fetches ALTER COLUMN results SET (pg_attver=54262560);
+ALTER TABLE ONLY public.thread_knowledge_fetches ALTER COLUMN at SET (pg_attver=54262560);
 
 --
 -- Name: thread_lesson_triggers; Type: TABLE; Schema: public; Owner: -
@@ -4540,6 +6549,17 @@ CREATE TABLE public.thread_lesson_triggers (
     CONSTRAINT thread_lesson_triggers_times_check CHECK ((times > 0)),
     CONSTRAINT thread_lesson_triggers_title_check CHECK ((char_length(title) <= 500))
 );
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN thread_id SET (pg_attver=55378776);
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN project_id SET (pg_attver=55378776);
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN document_id SET (pg_attver=55378776);
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN kind SET (pg_attver=55378776);
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN via SET (pg_attver=55378776);
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN path SET (pg_attver=55378776);
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN title SET (pg_attver=55378776);
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN actor_id SET (pg_attver=55378776);
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN times SET (pg_attver=55378776);
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN first_at SET (pg_attver=55378776);
+ALTER TABLE ONLY public.thread_lesson_triggers ALTER COLUMN last_at SET (pg_attver=55378776);
 
 --
 -- Name: thread_lesson_uses; Type: TABLE; Schema: public; Owner: -
@@ -4562,6 +6582,17 @@ CREATE TABLE public.thread_lesson_uses (
     CONSTRAINT thread_lesson_uses_times_check CHECK ((times > 0)),
     CONSTRAINT thread_lesson_uses_title_check CHECK ((char_length(title) <= 500))
 );
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN thread_id SET (pg_attver=54562912);
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN project_id SET (pg_attver=54562912);
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN document_id SET (pg_attver=54562912);
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN kind SET (pg_attver=54562912);
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN via SET (pg_attver=54562912);
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN path SET (pg_attver=54562912);
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN title SET (pg_attver=54562912);
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN actor_id SET (pg_attver=54562912);
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN times SET (pg_attver=54562912);
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN first_at SET (pg_attver=54562912);
+ALTER TABLE ONLY public.thread_lesson_uses ALTER COLUMN last_at SET (pg_attver=54562912);
 
 --
 -- Name: thread_nudges; Type: TABLE; Schema: public; Owner: -
@@ -4576,6 +6607,12 @@ CREATE TABLE public.thread_nudges (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT thread_nudges_note_check CHECK (((note IS NULL) OR (char_length(note) <= 500)))
 );
+ALTER TABLE ONLY public.thread_nudges ALTER COLUMN id SET (pg_attver=53930104);
+ALTER TABLE ONLY public.thread_nudges ALTER COLUMN thread_id SET (pg_attver=53930104);
+ALTER TABLE ONLY public.thread_nudges ALTER COLUMN sender_id SET (pg_attver=53930104);
+ALTER TABLE ONLY public.thread_nudges ALTER COLUMN recipient_id SET (pg_attver=53930104);
+ALTER TABLE ONLY public.thread_nudges ALTER COLUMN note SET (pg_attver=53930104);
+ALTER TABLE ONLY public.thread_nudges ALTER COLUMN created_at SET (pg_attver=53930104);
 
 --
 -- Name: thread_source_bindings; Type: TABLE; Schema: public; Owner: -
@@ -4589,6 +6626,11 @@ CREATE TABLE public.thread_source_bindings (
     checkout_paths jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT thread_source_bindings_repositories_check CHECK (((jsonb_typeof(repositories) = 'array'::text) AND (jsonb_array_length(repositories) <= 10) AND (octet_length((repositories)::text) <= 65536)))
 );
+ALTER TABLE ONLY public.thread_source_bindings ALTER COLUMN thread_id SET (pg_attver=50797080);
+ALTER TABLE ONLY public.thread_source_bindings ALTER COLUMN project_id SET (pg_attver=50797080);
+ALTER TABLE ONLY public.thread_source_bindings ALTER COLUMN repositories SET (pg_attver=50797080);
+ALTER TABLE ONLY public.thread_source_bindings ALTER COLUMN created_at SET (pg_attver=50797080);
+ALTER TABLE ONLY public.thread_source_bindings ALTER COLUMN checkout_paths SET (pg_attver=51805360);
 
 --
 -- Name: thread_status_overrides; Type: TABLE; Schema: public; Owner: -
@@ -4601,6 +6643,10 @@ CREATE TABLE public.thread_status_overrides (
     set_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT thread_status_overrides_status_check CHECK ((status = 'closed'::text))
 );
+ALTER TABLE ONLY public.thread_status_overrides ALTER COLUMN thread_id SET (pg_attver=54032448);
+ALTER TABLE ONLY public.thread_status_overrides ALTER COLUMN status SET (pg_attver=54032448);
+ALTER TABLE ONLY public.thread_status_overrides ALTER COLUMN set_by SET (pg_attver=54032448);
+ALTER TABLE ONLY public.thread_status_overrides ALTER COLUMN set_at SET (pg_attver=54032448);
 
 --
 -- Name: thread_subscriptions; Type: TABLE; Schema: public; Owner: -
@@ -4616,6 +6662,13 @@ CREATE TABLE public.thread_subscriptions (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT thread_subscriptions_reason_check CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 40)))
 );
+ALTER TABLE ONLY public.thread_subscriptions ALTER COLUMN thread_id SET (pg_attver=53420704);
+ALTER TABLE ONLY public.thread_subscriptions ALTER COLUMN member_id SET (pg_attver=53420704);
+ALTER TABLE ONLY public.thread_subscriptions ALTER COLUMN org_id SET (pg_attver=53420704);
+ALTER TABLE ONLY public.thread_subscriptions ALTER COLUMN subscribed SET (pg_attver=53420704);
+ALTER TABLE ONLY public.thread_subscriptions ALTER COLUMN reason SET (pg_attver=53420704);
+ALTER TABLE ONLY public.thread_subscriptions ALTER COLUMN created_at SET (pg_attver=53420704);
+ALTER TABLE ONLY public.thread_subscriptions ALTER COLUMN updated_at SET (pg_attver=53420704);
 
 --
 -- Name: users; Type: TABLE; Schema: public; Owner: -
@@ -4630,6 +6683,13 @@ CREATE TABLE public.users (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     preferred_coding_agent text
 );
+ALTER TABLE ONLY public.users ALTER COLUMN id SET (pg_attver=45609392);
+ALTER TABLE ONLY public.users ALTER COLUMN google_subject SET (pg_attver=45609392);
+ALTER TABLE ONLY public.users ALTER COLUMN email SET (pg_attver=45609392);
+ALTER TABLE ONLY public.users ALTER COLUMN name SET (pg_attver=45609392);
+ALTER TABLE ONLY public.users ALTER COLUMN active SET (pg_attver=45609392);
+ALTER TABLE ONLY public.users ALTER COLUMN created_at SET (pg_attver=45609392);
+ALTER TABLE ONLY public.users ALTER COLUMN preferred_coding_agent SET (pg_attver=54402928);
 
 --
 -- Name: vocabulary_changes; Type: TABLE; Schema: public; Owner: -
@@ -4654,6 +6714,21 @@ CREATE TABLE public.vocabulary_changes (
     CONSTRAINT vocabulary_changes_operation_check CHECK ((operation = ANY (ARRAY['create'::text, 'revise'::text, 'merge'::text, 'retire'::text, 'drop_anchor'::text, 'resolve_clash'::text, 'correct'::text, 'seed'::text, 'undo'::text, 'not_a_term'::text]))),
     CONSTRAINT vocabulary_changes_origin_check CHECK ((origin = ANY (ARRAY['seed'::text, 'learned'::text, 'human'::text])))
 );
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN id SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN org_id SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN project_id SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN run_id SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN term_id SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN operation SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN origin SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN summary SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN evidence_refs SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN before_revision SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN revision SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN actor_id SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN undone_at SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN undone_by SET (pg_attver=51127160);
+ALTER TABLE ONLY public.vocabulary_changes ALTER COLUMN created_at SET (pg_attver=51127160);
 
 --
 -- Name: vocabulary_evidence; Type: TABLE; Schema: public; Owner: -
@@ -4679,6 +6754,20 @@ CREATE TABLE public.vocabulary_evidence (
     CONSTRAINT vocabulary_evidence_source_check CHECK ((source = ANY (ARRAY['thread'::text, 'personal'::text, 'inventory'::text, 'knowledge'::text, 'question'::text, 'delivery'::text, 'correction'::text]))),
     CONSTRAINT vocabulary_evidence_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'claimed'::text, 'settled'::text, 'expired'::text, 'revoked'::text, 'held'::text])))
 );
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN id SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN org_id SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN project_id SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN source SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN reference SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN private SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN author_id SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN excerpt SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN digest SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN state SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN run_id SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN attempts SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN captured_at SET (pg_attver=51039000);
+ALTER TABLE ONLY public.vocabulary_evidence ALTER COLUMN expires_at SET (pg_attver=51039000);
 
 --
 -- Name: vocabulary_inventories; Type: TABLE; Schema: public; Owner: -
@@ -4698,6 +6787,14 @@ CREATE TABLE public.vocabulary_inventories (
     CONSTRAINT vocabulary_inventories_repo_check CHECK (((length(repo) >= 1) AND (length(repo) <= 256))),
     CONSTRAINT vocabulary_inventories_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text))
 );
+ALTER TABLE ONLY public.vocabulary_inventories ALTER COLUMN project_id SET (pg_attver=51004240);
+ALTER TABLE ONLY public.vocabulary_inventories ALTER COLUMN repo SET (pg_attver=51004240);
+ALTER TABLE ONLY public.vocabulary_inventories ALTER COLUMN commit_id SET (pg_attver=51004240);
+ALTER TABLE ONLY public.vocabulary_inventories ALTER COLUMN object_ref SET (pg_attver=51004240);
+ALTER TABLE ONLY public.vocabulary_inventories ALTER COLUMN sha256 SET (pg_attver=51004240);
+ALTER TABLE ONLY public.vocabulary_inventories ALTER COLUMN anchors SET (pg_attver=51004240);
+ALTER TABLE ONLY public.vocabulary_inventories ALTER COLUMN incomplete SET (pg_attver=51004240);
+ALTER TABLE ONLY public.vocabulary_inventories ALTER COLUMN scanned_at SET (pg_attver=51004240);
 
 --
 -- Name: vocabulary_runs; Type: TABLE; Schema: public; Owner: -
@@ -4727,6 +6824,26 @@ CREATE TABLE public.vocabulary_runs (
     CONSTRAINT vocabulary_runs_mode_check CHECK ((mode = ANY (ARRAY['learn'::text, 'review'::text, 'bootstrap'::text]))),
     CONSTRAINT vocabulary_runs_state_check CHECK ((state = ANY (ARRAY['proposing'::text, 'applied'::text, 'no_change'::text, 'rejected'::text, 'stale'::text, 'expired'::text, 'failed'::text])))
 );
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN id SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN org_id SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN project_id SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN mode SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN actor_id SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN area SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN state SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN lease_until SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN snapshot_revision SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN inventory SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN suppression_count SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN evidence_ids SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN review_ids SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN conversation_id SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN dispatch_operation SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN proposal_sha256 SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN outcome SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN error SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN created_at SET (pg_attver=51167288);
+ALTER TABLE ONLY public.vocabulary_runs ALTER COLUMN updated_at SET (pg_attver=51167288);
 
 --
 -- Name: vocabulary_settings; Type: TABLE; Schema: public; Owner: -
@@ -4750,6 +6867,21 @@ CREATE TABLE public.vocabulary_settings (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT vocabulary_settings_due_reason_check CHECK ((due_reason = ANY (ARRAY['schedule'::text, 'code'::text, 'bootstrap'::text])))
 );
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN project_id SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN org_id SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN paused SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN capture SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN next_due_at SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN due_reason SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN review_due_at SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN reviewed SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN last_run_at SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN bootstrap SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN capture_failures SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN dropped SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN expired SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN updated_by SET (pg_attver=50961152);
+ALTER TABLE ONLY public.vocabulary_settings ALTER COLUMN updated_at SET (pg_attver=50961152);
 
 --
 -- Name: vocabulary_suppressions; Type: TABLE; Schema: public; Owner: -
@@ -4768,6 +6900,16 @@ CREATE TABLE public.vocabulary_suppressions (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT vocabulary_suppressions_reason_check CHECK ((reason = ANY (ARRAY['undo'::text, 'not_a_term'::text, 'correct'::text])))
 );
+ALTER TABLE ONLY public.vocabulary_suppressions ALTER COLUMN id SET (pg_attver=51090056);
+ALTER TABLE ONLY public.vocabulary_suppressions ALTER COLUMN org_id SET (pg_attver=51090056);
+ALTER TABLE ONLY public.vocabulary_suppressions ALTER COLUMN project_id SET (pg_attver=51090056);
+ALTER TABLE ONLY public.vocabulary_suppressions ALTER COLUMN term_id SET (pg_attver=51090056);
+ALTER TABLE ONLY public.vocabulary_suppressions ALTER COLUMN reason SET (pg_attver=51090056);
+ALTER TABLE ONLY public.vocabulary_suppressions ALTER COLUMN digest SET (pg_attver=51090056);
+ALTER TABLE ONLY public.vocabulary_suppressions ALTER COLUMN word_hashes SET (pg_attver=51090056);
+ALTER TABLE ONLY public.vocabulary_suppressions ALTER COLUMN evidence_refs SET (pg_attver=51090056);
+ALTER TABLE ONLY public.vocabulary_suppressions ALTER COLUMN actor_id SET (pg_attver=51090056);
+ALTER TABLE ONLY public.vocabulary_suppressions ALTER COLUMN created_at SET (pg_attver=51090056);
 
 --
 -- Name: web_research_urls; Type: TABLE; Schema: public; Owner: -
@@ -4782,6 +6924,12 @@ CREATE TABLE public.web_research_urls (
     title text,
     CONSTRAINT web_research_urls_source_check CHECK ((source = ANY (ARRAY['member'::text, 'search'::text, 'page'::text])))
 );
+ALTER TABLE ONLY public.web_research_urls ALTER COLUMN conversation_id SET (pg_attver=55152560);
+ALTER TABLE ONLY public.web_research_urls ALTER COLUMN url SET (pg_attver=55152560);
+ALTER TABLE ONLY public.web_research_urls ALTER COLUMN url_hash SET (pg_attver=55152560);
+ALTER TABLE ONLY public.web_research_urls ALTER COLUMN source SET (pg_attver=55152560);
+ALTER TABLE ONLY public.web_research_urls ALTER COLUMN retrieved_at SET (pg_attver=55152560);
+ALTER TABLE ONLY public.web_research_urls ALTER COLUMN title SET (pg_attver=55152560);
 
 --
 -- Name: web_research_usage; Type: TABLE; Schema: public; Owner: -
@@ -4795,6 +6943,10 @@ CREATE TABLE public.web_research_usage (
     CONSTRAINT web_research_usage_fetches_check CHECK (((fetches >= 0) AND (fetches <= 40))),
     CONSTRAINT web_research_usage_searches_check CHECK (((searches >= 0) AND (searches <= 20)))
 );
+ALTER TABLE ONLY public.web_research_usage ALTER COLUMN conversation_id SET (pg_attver=55173104);
+ALTER TABLE ONLY public.web_research_usage ALTER COLUMN ask_id SET (pg_attver=55173104);
+ALTER TABLE ONLY public.web_research_usage ALTER COLUMN searches SET (pg_attver=55173104);
+ALTER TABLE ONLY public.web_research_usage ALTER COLUMN fetches SET (pg_attver=55173104);
 
 --
 -- Name: web_search_settings; Type: TABLE; Schema: public; Owner: -
@@ -4809,6 +6961,11 @@ CREATE TABLE public.web_search_settings (
     CONSTRAINT web_search_settings_provider_check CHECK ((provider = ANY (ARRAY['auto'::text, 'off'::text, 'brave'::text, 'tavily'::text, 'exa'::text, 'searxng'::text, 'builtin'::text]))),
     CONSTRAINT web_search_settings_singleton_check CHECK (singleton)
 );
+ALTER TABLE ONLY public.web_search_settings ALTER COLUMN singleton SET (pg_attver=55133816);
+ALTER TABLE ONLY public.web_search_settings ALTER COLUMN secret_owner SET (pg_attver=55133816);
+ALTER TABLE ONLY public.web_search_settings ALTER COLUMN provider SET (pg_attver=55133816);
+ALTER TABLE ONLY public.web_search_settings ALTER COLUMN server_url SET (pg_attver=55133816);
+ALTER TABLE ONLY public.web_search_settings ALTER COLUMN secret_ref SET (pg_attver=55133816);
 
 --
 -- Name: workspace_artifacts; Type: TABLE; Schema: public; Owner: -
@@ -4820,6 +6977,10 @@ CREATE TABLE public.workspace_artifacts (
     kind text DEFAULT 'document'::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.workspace_artifacts ALTER COLUMN document_id SET (pg_attver=46261464);
+ALTER TABLE ONLY public.workspace_artifacts ALTER COLUMN thread_id SET (pg_attver=46261464);
+ALTER TABLE ONLY public.workspace_artifacts ALTER COLUMN kind SET (pg_attver=46261464);
+ALTER TABLE ONLY public.workspace_artifacts ALTER COLUMN created_at SET (pg_attver=46261464);
 
 --
 -- Name: workspace_attachments; Type: TABLE; Schema: public; Owner: -
@@ -4841,6 +7002,16 @@ CREATE TABLE public.workspace_attachments (
     CONSTRAINT workspace_attachments_name_check CHECK (((octet_length(name) >= 1) AND (octet_length(name) <= 255))),
     CONSTRAINT workspace_attachments_size_check CHECK (((size >= 1) AND (size <= 1048576)))
 );
+ALTER TABLE ONLY public.workspace_attachments ALTER COLUMN id SET (pg_attver=50682848);
+ALTER TABLE ONLY public.workspace_attachments ALTER COLUMN org_id SET (pg_attver=50682848);
+ALTER TABLE ONLY public.workspace_attachments ALTER COLUMN thread_id SET (pg_attver=50682848);
+ALTER TABLE ONLY public.workspace_attachments ALTER COLUMN uploader_id SET (pg_attver=50682848);
+ALTER TABLE ONLY public.workspace_attachments ALTER COLUMN message_id SET (pg_attver=50682848);
+ALTER TABLE ONLY public.workspace_attachments ALTER COLUMN name SET (pg_attver=50682848);
+ALTER TABLE ONLY public.workspace_attachments ALTER COLUMN media_type SET (pg_attver=50682848);
+ALTER TABLE ONLY public.workspace_attachments ALTER COLUMN size SET (pg_attver=50682848);
+ALTER TABLE ONLY public.workspace_attachments ALTER COLUMN object SET (pg_attver=50682848);
+ALTER TABLE ONLY public.workspace_attachments ALTER COLUMN created_at SET (pg_attver=50682848);
 
 --
 -- Name: workspace_discussions; Type: TABLE; Schema: public; Owner: -
@@ -4853,6 +7024,11 @@ CREATE TABLE public.workspace_discussions (
     handoff text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.workspace_discussions ALTER COLUMN id SET (pg_attver=46246608);
+ALTER TABLE ONLY public.workspace_discussions ALTER COLUMN thread_id SET (pg_attver=46246608);
+ALTER TABLE ONLY public.workspace_discussions ALTER COLUMN title SET (pg_attver=46246608);
+ALTER TABLE ONLY public.workspace_discussions ALTER COLUMN handoff SET (pg_attver=46246608);
+ALTER TABLE ONLY public.workspace_discussions ALTER COLUMN created_at SET (pg_attver=46246608);
 
 --
 -- Name: workspace_links; Type: TABLE; Schema: public; Owner: -
@@ -4865,6 +7041,11 @@ CREATE TABLE public.workspace_links (
     url text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.workspace_links ALTER COLUMN id SET (pg_attver=46204536);
+ALTER TABLE ONLY public.workspace_links ALTER COLUMN thread_id SET (pg_attver=46204536);
+ALTER TABLE ONLY public.workspace_links ALTER COLUMN label SET (pg_attver=46204536);
+ALTER TABLE ONLY public.workspace_links ALTER COLUMN url SET (pg_attver=46204536);
+ALTER TABLE ONLY public.workspace_links ALTER COLUMN created_at SET (pg_attver=46204536);
 
 --
 -- Name: workspace_messages; Type: TABLE; Schema: public; Owner: -
@@ -4880,6 +7061,14 @@ CREATE TABLE public.workspace_messages (
     provenance jsonb DEFAULT '{}'::jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.workspace_messages ALTER COLUMN id SET (pg_attver=46223448);
+ALTER TABLE ONLY public.workspace_messages ALTER COLUMN thread_id SET (pg_attver=46223448);
+ALTER TABLE ONLY public.workspace_messages ALTER COLUMN author_id SET (pg_attver=46223448);
+ALTER TABLE ONLY public.workspace_messages ALTER COLUMN text SET (pg_attver=46223448);
+ALTER TABLE ONLY public.workspace_messages ALTER COLUMN operation_id SET (pg_attver=46223448);
+ALTER TABLE ONLY public.workspace_messages ALTER COLUMN context_id SET (pg_attver=46223448);
+ALTER TABLE ONLY public.workspace_messages ALTER COLUMN provenance SET (pg_attver=46223448);
+ALTER TABLE ONLY public.workspace_messages ALTER COLUMN created_at SET (pg_attver=46223448);
 
 --
 -- Name: workspace_pins; Type: TABLE; Schema: public; Owner: -
@@ -4891,6 +7080,10 @@ CREATE TABLE public.workspace_pins (
     thread_id uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.workspace_pins ALTER COLUMN user_id SET (pg_attver=46278624);
+ALTER TABLE ONLY public.workspace_pins ALTER COLUMN resource_id SET (pg_attver=46278624);
+ALTER TABLE ONLY public.workspace_pins ALTER COLUMN thread_id SET (pg_attver=46278624);
+ALTER TABLE ONLY public.workspace_pins ALTER COLUMN created_at SET (pg_attver=46278624);
 
 --
 -- Name: workspace_questions; Type: TABLE; Schema: public; Owner: -
@@ -4909,6 +7102,17 @@ CREATE TABLE public.workspace_questions (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     answered_at timestamp with time zone
 );
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN id SET (pg_attver=46310456);
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN thread_id SET (pg_attver=46310456);
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN backend_id SET (pg_attver=46310456);
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN version_id SET (pg_attver=46310456);
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN text SET (pg_attver=46310456);
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN assignee_id SET (pg_attver=46310456);
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN answer SET (pg_attver=46310456);
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN status SET (pg_attver=46310456);
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN evidence SET (pg_attver=46310456);
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN created_at SET (pg_attver=46310456);
+ALTER TABLE ONLY public.workspace_questions ALTER COLUMN answered_at SET (pg_attver=46310456);
 
 --
 -- Name: workspace_reviews; Type: TABLE; Schema: public; Owner: -
@@ -4928,6 +7132,17 @@ CREATE TABLE public.workspace_reviews (
     decided_at timestamp with time zone,
     CONSTRAINT workspace_reviews_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'changes_requested'::text, 'withdrawn'::text, 'cancelled'::text])))
 );
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN id SET (pg_attver=46287256);
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN thread_id SET (pg_attver=46287256);
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN document_id SET (pg_attver=46287256);
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN checkpoint_id SET (pg_attver=46287256);
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN document_version SET (pg_attver=46287256);
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN reviewer_id SET (pg_attver=46287256);
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN requested_by SET (pg_attver=46287256);
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN status SET (pg_attver=46287256);
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN comment SET (pg_attver=46287256);
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN created_at SET (pg_attver=46287256);
+ALTER TABLE ONLY public.workspace_reviews ALTER COLUMN decided_at SET (pg_attver=46287256);
 
 --
 -- Name: workspace_thread_members; Type: TABLE; Schema: public; Owner: -
@@ -4939,6 +7154,9 @@ CREATE TABLE public.workspace_thread_members (
     role text NOT NULL,
     CONSTRAINT workspace_thread_members_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'reviewer'::text, 'member'::text])))
 );
+ALTER TABLE ONLY public.workspace_thread_members ALTER COLUMN thread_id SET (pg_attver=46176864);
+ALTER TABLE ONLY public.workspace_thread_members ALTER COLUMN user_id SET (pg_attver=46176864);
+ALTER TABLE ONLY public.workspace_thread_members ALTER COLUMN role SET (pg_attver=46176864);
 
 --
 -- Name: workspace_threads; Type: TABLE; Schema: public; Owner: -
@@ -4956,6 +7174,15 @@ CREATE TABLE public.workspace_threads (
     follows_from uuid,
     CONSTRAINT workspace_threads_release_policy_check CHECK ((release_policy = ANY (ARRAY['auto'::text, 'hold'::text, 'manual'::text])))
 );
+ALTER TABLE ONLY public.workspace_threads ALTER COLUMN id SET (pg_attver=46155520);
+ALTER TABLE ONLY public.workspace_threads ALTER COLUMN title SET (pg_attver=46155520);
+ALTER TABLE ONLY public.workspace_threads ALTER COLUMN brief SET (pg_attver=46155520);
+ALTER TABLE ONLY public.workspace_threads ALTER COLUMN phase SET (pg_attver=46155520);
+ALTER TABLE ONLY public.workspace_threads ALTER COLUMN revision SET (pg_attver=46155520);
+ALTER TABLE ONLY public.workspace_threads ALTER COLUMN run_id SET (pg_attver=46155520);
+ALTER TABLE ONLY public.workspace_threads ALTER COLUMN release_policy SET (pg_attver=46155520);
+ALTER TABLE ONLY public.workspace_threads ALTER COLUMN build_config SET (pg_attver=46155520);
+ALTER TABLE ONLY public.workspace_threads ALTER COLUMN follows_from SET (pg_attver=54143112);
 
 --
 -- Name: audit_events id; Type: DEFAULT; Schema: public; Owner: -
@@ -6911,6 +9138,20 @@ ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_pkey PRIMARY KEY (project_id);
 
 --
+-- Name: slack_alignment_cards slack_alignment_cards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_cards
+    ADD CONSTRAINT slack_alignment_cards_pkey PRIMARY KEY (id);
+
+--
+-- Name: slack_alignment_project_channels slack_alignment_project_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_project_channels
+    ADD CONSTRAINT slack_alignment_project_channels_pkey PRIMARY KEY (install_id, project_id);
+
+--
 -- Name: slack_thread_list_events slack_thread_list_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8323,6 +10564,36 @@ CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs
 --
 
 CREATE INDEX signals_discovery_jobs_thread ON public.signals_discovery_jobs USING btree (thread_id) WHERE (thread_id IS NOT NULL);
+
+--
+-- Name: slack_alignment_cards_message_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_alignment_cards_message_idx ON public.slack_alignment_cards USING btree (install_id, channel_id, message_ts) WHERE (message_ts IS NOT NULL);
+
+--
+-- Name: slack_alignment_cards_open_once; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX slack_alignment_cards_open_once ON public.slack_alignment_cards USING btree (install_id, document_id) WHERE (state = 'open'::text);
+
+--
+-- Name: slack_alignment_cards_unposted_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_alignment_cards_unposted_idx ON public.slack_alignment_cards USING btree (created_at) WHERE ((message_ts IS NULL) AND (state = 'open'::text));
+
+--
+-- Name: slack_alignment_cards_unshown_outcome_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_alignment_cards_unshown_outcome_idx ON public.slack_alignment_cards USING btree (updated_at) WHERE ((message_ts IS NOT NULL) AND (detail ? 'outcome'::text) AND (NOT (detail ? 'shown'::text)));
+
+--
+-- Name: slack_alignment_project_channels_install_channel_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_alignment_project_channels_install_channel_idx ON public.slack_alignment_project_channels USING btree (install_id, channel_id) WHERE (channel_id IS NOT NULL);
 
 --
 -- Name: slack_thread_list_media_file_uniq; Type: INDEX; Schema: public; Owner: -
@@ -11102,6 +13373,34 @@ ALTER TABLE ONLY public.signals_discovery_settings
 
 ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
+
+--
+-- Name: slack_alignment_cards slack_alignment_cards_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_cards
+    ADD CONSTRAINT slack_alignment_cards_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_alignment_cards slack_alignment_cards_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_cards
+    ADD CONSTRAINT slack_alignment_cards_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_alignment_project_channels slack_alignment_project_channels_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_project_channels
+    ADD CONSTRAINT slack_alignment_project_channels_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_alignment_project_channels slack_alignment_project_channels_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_alignment_project_channels
+    ADD CONSTRAINT slack_alignment_project_channels_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: slack_thread_list_events slack_thread_list_events_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

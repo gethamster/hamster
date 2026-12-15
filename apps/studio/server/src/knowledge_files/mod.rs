@@ -1339,6 +1339,24 @@ async fn publish(
     )
     .await?;
     tx.commit().await?;
+    let base_pairs: Vec<(Uuid, &str)> = base
+        .iter()
+        .map(|(id, _, content, _)| (*id, content.as_str()))
+        .collect();
+    let proposed_pairs: Vec<(Uuid, &str)> = proposed
+        .iter()
+        .map(|file| (file.id, file.content.as_str()))
+        .collect();
+    crate::chat::alignment::on_files_published(
+        state,
+        grant.org_id,
+        grant.project_id,
+        grant.actor_id,
+        revision,
+        &base_pairs,
+        &proposed_pairs,
+    )
+    .await;
     Ok(publication_receipt(
         state,
         grant.project_id,

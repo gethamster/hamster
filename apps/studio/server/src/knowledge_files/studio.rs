@@ -776,6 +776,9 @@ async fn decide(
     Json(input): Json<DecideRequest>,
 ) -> AppResult<Json<Value>> {
     let org = authority(&state, &user, project).await?;
+    let file_id = input.file_id;
+    let action = input.action.clone();
+    let rationale = input.rationale.clone();
     let mut tx = state.pool.begin().await?;
     let result = acceptance::decide_tx(
         &state,
@@ -795,6 +798,17 @@ async fn decide(
     )
     .await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&state.pool, "knowledge", file_id).await;
+    crate::chat::alignment::on_proposal_decided(
+        &state.pool,
+        org,
+        project,
+        file_id,
+        Some(user.user_id),
+        &action,
+        &rationale,
+    )
+    .await;
     Ok(Json(result))
 }
 

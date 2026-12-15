@@ -642,6 +642,8 @@ pub(crate) async fn decide_as_member(
         thread: None,
     };
     let file_id = input.file_id;
+    let action = input.action.clone();
+    let rationale = input.rationale.clone();
     let result = record_tx(
         &member,
         &mut tx,
@@ -654,6 +656,16 @@ pub(crate) async fn decide_as_member(
     .await?;
     tx.commit().await?;
     crate::chat::unfurl::mark_dirty(&member.pool, "knowledge", file_id).await;
+    crate::chat::alignment::on_proposal_decided(
+        &member.pool,
+        grant.org_id,
+        grant.project_id,
+        file_id,
+        Some(grant.actor_id),
+        &action,
+        &rationale,
+    )
+    .await;
     Ok(result)
 }
 
@@ -709,6 +721,9 @@ pub(super) async fn decide_native(
     )
     .await?;
     let operation = format!("native-decision:{conversation}:{}", request.operation_id);
+    let file_id = request.id;
+    let action = request.action.clone();
+    let rationale = request.rationale.clone();
     let result = decide_tx(
         &member,
         &mut tx,
@@ -727,6 +742,17 @@ pub(super) async fn decide_native(
     )
     .await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&member.pool, "knowledge", file_id).await;
+    crate::chat::alignment::on_proposal_decided(
+        &member.pool,
+        context.organization_id,
+        authority.project_id,
+        file_id,
+        Some(context.actor_id),
+        &action,
+        &rationale,
+    )
+    .await;
     Ok(result)
 }
 
@@ -740,6 +766,8 @@ pub(crate) async fn decide_approved(
     channel: Channel,
 ) -> AppResult<Value> {
     let file_id = input.file_id;
+    let action = input.action.clone();
+    let rationale = input.rationale.clone();
     let mut tx = member.pool.begin().await?;
     let result = decide_tx(
         member,
@@ -755,6 +783,16 @@ pub(crate) async fn decide_approved(
     .await?;
     tx.commit().await?;
     crate::chat::unfurl::mark_dirty(&member.pool, "knowledge", file_id).await;
+    crate::chat::alignment::on_proposal_decided(
+        &member.pool,
+        grant.org_id,
+        grant.project_id,
+        file_id,
+        Some(grant.actor_id),
+        &action,
+        &rationale,
+    )
+    .await;
     Ok(result)
 }
 

@@ -246,6 +246,24 @@ fn spawn_prompts_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 Ok(Err(error)) => tracing::warn!(%error, "chat message check pending"),
                 Err(error) => tracing::error!(%error, "chat message check stopped"),
             }
+            let step = state.clone();
+            match tokio::spawn(async move { super::alignment::post_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "alignment card post pending"),
+                Err(error) => tracing::error!(%error, "alignment card post stopped"),
+            }
+            let step = state.clone();
+            match tokio::spawn(async move { super::alignment::refresh_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "alignment card refresh pending"),
+                Err(error) => tracing::error!(%error, "alignment card refresh stopped"),
+            }
+            let step = state.clone();
+            match tokio::spawn(async move { super::alignment::settle_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "alignment card settlement pending"),
+                Err(error) => tracing::error!(%error, "alignment card settlement stopped"),
+            }
             if !busy {
                 let _ =
                     tokio::time::timeout(Duration::from_secs(1), PROMPTS_WAKE.notified()).await;
@@ -938,6 +956,12 @@ async fn act(
             .await
             .map(EventOutcome::from_acted);
     }
+    // A button click on a shared Alignment Channel decision card.
+    if let Some(click) = super::alignment::AlignmentDecisionClick::of(envelope) {
+        return super::alignment::handle_click(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
+    }
     // A button click on a prompt is not a message.
     if let Some(click) = super::prompts::Click::of(envelope) {
         return super::prompts::click(state, &install, click, event_id)
@@ -1037,6 +1061,27 @@ async fn route(
     event_id: &str,
     message: Message,
 ) -> AppResult<EventOutcome> {
+    // A reply under a shared Alignment Channel decision card mirrors as a proposal comment
+    // (`via: "slack"`), unless it explicitly @mentions the app (which routes to Chief with the
+    // card's project and proposal context pre-bound).
+    let alignment_card = if message.in_thread && !message.direct {
+        super::alignment::card_for_thread(
+            &state.pool,
+            install.id,
+            &message.conversation,
+            &message.thread,
+        )
+        .await?
+    } else {
+        None
+    };
+    if is_thread_list_comment(&message)
+        && let Some(card) = &alignment_card
+    {
+        return super::alignment::handle_reply(state, install, &message, event_id, card)
+            .await
+            .map(EventOutcome::from_acted);
+    }
     // A reply under a thread-list parent is a comment, unless it explicitly @mentions the app.
     if is_thread_list_comment(&message)
         && let Some(place) = super::thread_list::resource_for_parent(
@@ -1073,6 +1118,15 @@ async fn route(
         return Ok(EventOutcome::Done);
     }
     let (mut message, unsure) = apply_named(state, message);
+    if message.mention
+        && let Some(card) = &alignment_card
+    {
+        message.text = format!(
+            "{}{}",
+            super::alignment::chief_context_prefix(card),
+            message.text
+        );
+    }
     // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
     // message. A person who mentions it gets one private note on how to unmute.
     if !message.direct
@@ -1246,7 +1300,8 @@ async fn route(
     // another project they can read: then the work moves there as a new ask.
     let pinned_project: Option<Uuid> = ask
         .as_ref()
-        .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"));
+        .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"))
+        .or_else(|| alignment_card.as_ref().map(|card| card.project_id));
     let renamed_project = match pinned_project {
         Some(pinned) => super::project_routing::named_project(
             state,

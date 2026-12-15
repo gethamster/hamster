@@ -23,7 +23,7 @@ import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
 import { apiSession } from './api';
-import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatThreadList, resumeChatApp, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ChatThreadList, type ProjectThreadListChannel, type ProjectThreadListMode } from './chat';
+import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatAlignmentChannel, loadChatThreadList, resumeChatApp, saveChatAlignmentChannel, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ChatThreadList, type ProjectThreadListChannel, type ProjectThreadListMode } from './chat';
 import { SetupGuideLink } from './components/SetupGuideLink';
 import { settingsQueryKey } from './workspace-query-keys.mjs';
 
@@ -111,6 +111,10 @@ function sameProjectOverrides(
  */
 function slackThreadListQueryKey(orgId: string) {
   return settingsQueryKey(orgId, '', apiSession()?.user.id ?? '', 'slack-thread-list');
+}
+
+function slackAlignmentChannelQueryKey(orgId: string) {
+  return settingsQueryKey(orgId, '', apiSession()?.user.id ?? '', 'slack-alignment-channel');
 }
 
 function ThreadListChannel({ orgId, appName, projects, busy, act }: {
@@ -357,6 +361,248 @@ function ThreadListChannel({ orgId, appName, projects, busy, act }: {
   </form>;
 }
 
+function AlignmentChannel({ orgId, appName, projects, busy, act }: {
+  orgId: string;
+  appName: string;
+  projects: { id: string; name: string }[];
+  busy: boolean;
+  act: (
+    operation: () => Promise<void>,
+    toastId?: string,
+    success?: { id: string; message: () => string | null },
+  ) => Promise<unknown>;
+}) {
+  const queryClient = useQueryClient();
+  const alignmentQueryKey = useMemo(() => slackAlignmentChannelQueryKey(orgId), [orgId]);
+  const alignmentQuery = useQuery<ChatThreadList>({
+    queryKey: alignmentQueryKey,
+    queryFn: ({ signal }) => loadChatAlignmentChannel(orgId, signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const data = alignmentQuery.data;
+  const [channel, setChannel] = useState(() => data?.channel ?? '');
+  const [saved, setSaved] = useState(() => data?.channel ?? '');
+  const [projectDrafts, setProjectDrafts] = useState<Record<string, ProjectChannelDraft>>(
+    () => projectOverridesFromResponse(data?.projectChannels),
+  );
+  const [savedProjects, setSavedProjects] = useState<Record<string, ProjectChannelDraft>>(
+    () => projectOverridesFromResponse(data?.projectChannels),
+  );
+  const [overridesOpen, setOverridesOpen] = useState(
+    () => Object.keys(projectOverridesFromResponse(data?.projectChannels)).length > 0,
+  );
+  const [refreshError, setRefreshError] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const alive = useRef(true);
+  const hydrated = useRef(Boolean(data));
+  const channelRef = useRef(channel);
+  const savedRef = useRef(saved);
+  const projectDraftsRef = useRef<Record<string, ProjectChannelDraft>>(projectDrafts);
+  const savedProjectsRef = useRef<Record<string, ProjectChannelDraft>>(savedProjects);
+  const projectsRef = useRef(projects);
+  const names = useRef(new Map<string, string>());
+  channelRef.current = channel;
+  savedRef.current = saved;
+  projectDraftsRef.current = projectDrafts;
+  savedProjectsRef.current = savedProjects;
+  projectsRef.current = projects;
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!data) return;
+    for (const option of data.options ?? []) names.current.set(option.id, option.name);
+    const nextSaved = data.channel ?? '';
+    const previousSaved = savedRef.current;
+    const nextSavedProjects = projectOverridesFromResponse(data.projectChannels);
+    const previousSavedProjects = savedProjectsRef.current;
+    setSaved(nextSaved);
+    setSavedProjects(nextSavedProjects);
+    setRefreshError('');
+    if (Object.keys(nextSavedProjects).length > 0) setOverridesOpen(true);
+    if (!hydrated.current || channelRef.current === previousSaved) setChannel(nextSaved);
+    if (
+      !hydrated.current ||
+      sameProjectOverrides(
+        projectDraftsRef.current,
+        previousSavedProjects,
+        projectsRef.current,
+        previousSaved,
+        previousSaved,
+      )
+    ) {
+      setProjectDrafts(nextSavedProjects);
+    }
+    hydrated.current = true;
+  }, [data]);
+
+  const options = data ? (data.options ?? []) : null;
+  const optionsError = refreshError || (alignmentQuery.error ? userMessage(alignmentQuery.error) : (data?.optionsError ?? ''));
+  const problem = data?.problem ?? '';
+  const unlinked = data?.unlinked ?? 0;
+  const projectMeta = useMemo(() => {
+    const nextMeta: Record<string, { problem?: string; unlinked?: number }> = {};
+    for (const item of data?.projectChannels ?? []) {
+      if (item.problem || (item.unlinked ?? 0) > 0) {
+        nextMeta[item.projectId] = { problem: item.problem, unlinked: item.unlinked };
+      }
+    }
+    return nextMeta;
+  }, [data?.projectChannels]);
+
+  const refresh = () => {
+    setRefreshing(true);
+    setRefreshError('');
+    void loadChatAlignmentChannel(orgId, undefined, { refresh: true })
+      .then(fresh => {
+        if (!alive.current) return;
+        queryClient.setQueryData(alignmentQueryKey, fresh);
+      })
+      .catch(err => {
+        if (!alive.current) return;
+        setRefreshError(userMessage(err));
+      })
+      .finally(() => { if (alive.current) setRefreshing(false); });
+  };
+  const multiProject = projects.length > 1;
+  const showProjectOverrides = multiProject || Object.keys(savedProjects).length > 0;
+  const save = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const next = channel.trim();
+    const overridesPayload = showProjectOverrides
+      ? projects
+          .map(project => {
+            const draft = normalizeProjectDraft(projectDrafts[project.id], next);
+            return {
+              projectId: project.id,
+              mode: draft.mode,
+              channel: draft.mode === 'channel' ? draft.channel : null,
+            };
+          })
+          .filter(entry => entry.mode !== 'default')
+      : undefined;
+    let said = '';
+    void act(async () => {
+      const result = await saveChatAlignmentChannel(orgId, next || null, overridesPayload);
+      if (!alive.current) return;
+      const value = result.channel ?? '';
+      const nextOverrides = projectOverridesFromResponse(result.projectChannels);
+      setChannel(value);
+      setSaved(value);
+      if (showProjectOverrides) {
+        setProjectDrafts(nextOverrides);
+        setSavedProjects(nextOverrides);
+      }
+      const anyActive = Boolean(value) || Object.values(nextOverrides).some(entry => entry.mode === 'channel' && entry.channel);
+      said = anyActive ? 'Alignment / Decisions channel saved.' : 'Alignment / Decisions channel turned off.';
+      await queryClient.invalidateQueries({ queryKey: alignmentQueryKey, exact: true });
+    }, 'slack:alignment-channel', { id: 'slack:alignment-channel:saved', message: () => said || null });
+  };
+  const listed = options ?? [];
+  const extras: { id: string; name: string }[] = [];
+  const referencedIds = [saved, channel];
+  for (const map of [savedProjects, projectDrafts]) {
+    for (const entry of Object.values(map)) {
+      if (entry.mode === 'channel' && entry.channel) referencedIds.push(entry.channel);
+    }
+  }
+  for (const id of referencedIds) {
+    if (!id || listed.some(option => option.id === id) || extras.some(option => option.id === id)) continue;
+    extras.push({ id, name: names.current.get(id) || MISSING_CHANNEL_LABEL });
+  }
+  const allChannels = [...extras, ...listed];
+  const invite = appName && appName !== 'the app'
+    ? <code className="text-xs">/invite @{appName}</code>
+    : '/invite';
+  const unchanged = channel === saved && (!showProjectOverrides || sameProjectOverrides(projectDrafts, savedProjects, projects, channel, saved));
+  const anyDraftChannel = channel !== '' || (showProjectOverrides && projects.some(project => {
+    const normalized = normalizeProjectDraft(projectDrafts[project.id], channel);
+    return normalized.mode === 'channel' && normalized.channel !== '';
+  }));
+  const needsProject = projects.length === 0 && anyDraftChannel;
+  const overrideCount = projects.filter(project => normalizeProjectDraft(projectDrafts[project.id], channel).mode !== 'default').length;
+  return <form className="grid" aria-label="Alignment / Decisions channel" onSubmit={save}>
+    <SettingsRow label="Alignment / Decisions channel" htmlFor="slack-alignment-channel" description={<>
+      {multiProject
+        ? 'Post team-wide decision proposals to a private channel by default. Plain replies mirror as comments; approvers click Accept or Reject.'
+        : 'Post team-wide decision proposals to a private channel. Plain replies mirror as comments; approvers click Accept or Reject.'}
+      {projects.length === 0 && <span className="mt-1 block">Create a project in Hamster before turning on an alignment channel.</span>}
+      {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
+      {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
+      {!problem && unlinked > 0 && <span className="mt-1 block">
+        {unlinked === 1
+          ? '1 unlinked member in this channel — they cannot decide or comment until linked, and restricted projects will fail closed.'
+          : `${unlinked} unlinked members in this channel — they cannot decide or comment until linked, and restricted projects will fail closed.`}
+      </span>}
+      {!optionsError && options !== null && options.length === 0 && <span className="mt-1 block">
+        Invite the app to a private channel with {invite}, then Refresh.
+      </span>}
+    </>} control={<div className="flex flex-wrap items-center gap-2">
+      <select id="slack-alignment-channel" value={channel} disabled={busy || (projects.length === 0 && !saved)} onChange={event => setChannel(event.target.value)}
+        className="h-9 max-w-64 rounded-lg border bg-surface-control px-2 text-sm">
+        <option value="">Off</option>
+        {allChannels.map(option => <option key={option.id} value={option.id}>{formatChannelLabel(option)}</option>)}
+      </select>
+      <Button size="sm" type="button" variant="outline" disabled={busy || refreshing} aria-busy={refreshing} onClick={refresh}>Refresh</Button>
+    </div>} />
+    {showProjectOverrides && (projects.length > 0 || Object.keys(savedProjects).length > 0) && <div className="px-(--card-inset) pb-3.5">
+      <button type="button" aria-expanded={overridesOpen} onClick={() => setOverridesOpen(open => !open)}
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground">
+        {overridesOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+        <span>Route specific projects to different channels</span>
+        {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-xs font-normal text-foreground">{overrideCount} custom</span>}
+      </button>
+      {overridesOpen && <div className="mt-2.5 grid gap-2" role="region" aria-label="Route specific projects to different alignment channels">
+        <p className="m-0 text-xs text-muted-foreground">Restricted projects require a dedicated private channel where every human is linked and holds project read access.</p>
+        <div className="divide-y rounded-lg border bg-surface-control/40">
+          {projects.map(project => {
+            const draft = projectDrafts[project.id];
+            const meta = projectMeta[project.id];
+            const savedMatch =
+              encodeEffectiveProjectChoice(draft, channel) ===
+              encodeEffectiveProjectChoice(savedProjects[project.id], saved);
+            return <div key={project.id} className="grid gap-1 px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor={`slack-alignment-project-${project.id}`} className="text-sm font-medium">{project.name}</label>
+                <select
+                  id={`slack-alignment-project-${project.id}`}
+                  aria-label={`${project.name} alignment channel`}
+                  value={encodeEffectiveProjectChoice(draft, channel)}
+                  disabled={busy}
+                  onChange={event => {
+                    const nextDraft = decodeEffectiveProjectChoice(event.target.value, channel);
+                    setProjectDrafts(current => {
+                      const copy = { ...current };
+                      if (nextDraft.mode === 'default') delete copy[project.id];
+                      else copy[project.id] = nextDraft;
+                      return copy;
+                    });
+                  }}
+                  className="h-8 max-w-56 rounded-lg border bg-surface-control px-2 text-sm"
+                >
+                  <option value="off">Off</option>
+                  {allChannels.map(option => <option key={option.id} value={`channel:${option.id}`}>{formatChannelLabel(option)}</option>)}
+                </select>
+              </div>
+              {savedMatch && meta?.problem && <span role="alert" className="text-xs text-destructive">{meta.problem}</span>}
+              {savedMatch && !meta?.problem && (meta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">
+                {meta?.unlinked === 1 ? '1 unlinked member in this channel.' : `${meta?.unlinked} unlinked members in this channel.`}
+              </span>}
+            </div>;
+          })}
+        </div>
+      </div>}
+    </div>}
+    <div className="flex flex-wrap items-center justify-end gap-2 border-t px-(--card-inset) py-3">
+      <Button size="sm" type="submit" disabled={busy || unchanged || needsProject}>Save changes</Button>
+    </div>
+  </form>;
+}
+
 export function SlackSettings({ orgId, projects }: { orgId: string; projects: { id: string; name: string }[] }) {
   const queryClient = useQueryClient();
   // The last answer shows at once and the read below refreshes it (settings-cache.ts).
@@ -563,7 +809,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       </form></div>
     : mode === 'replace' ? <div className="grid gap-2"><span className="text-sm font-medium">Replace credentials</span><span className="text-sm text-muted-foreground">After you reinstall the app or change its signing secret. Linked people stay.</span>{credentials}</div>
     : mode === 'disconnect' ? <ConfirmInline label="Disconnect Slack" message="Disconnect Slack? The app stops answering and everyone's Slack link ends." confirmLabel="Disconnect" busy={busy}
-      onConfirm={() => void act(async () => { await disconnectChat(orgId, 'slack'); queryClient.removeQueries({ queryKey: slackThreadListQueryKey(orgId), exact: true }); if (mounted.current) { setSettings({ ...settings, install: null }); setMode(null); } }, 'slack:remove')} onCancel={() => open('manage')} />
+      onConfirm={() => void act(async () => { await disconnectChat(orgId, 'slack'); queryClient.removeQueries({ queryKey: slackThreadListQueryKey(orgId), exact: true }); queryClient.removeQueries({ queryKey: slackAlignmentChannelQueryKey(orgId), exact: true }); if (mounted.current) { setSettings({ ...settings, install: null }); setMode(null); } }, 'slack:remove')} onCancel={() => open('manage')} />
     : null;
   // An app Studio made needs neither the Request URL nor the manifest. An app made by hand keeps them in its advanced viewer.
   const advanced = !install.verifyUrl && mode ? <EvidenceDialog label="Advanced: Request URL and manifest">{appSetup}</EvidenceDialog> : null;
@@ -612,6 +858,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     </DividedList>
     <DividedList as="div" card>
       <ThreadListChannel key={orgId} orgId={orgId} appName={appName} projects={projects} busy={busy} act={act} />
+      <AlignmentChannel key={`align:${orgId}`} orgId={orgId} appName={appName} projects={projects} busy={busy} act={act} />
       <OriginFeedback orgId={orgId} />
     </DividedList>
   </div>);

@@ -912,6 +912,8 @@ struct CommentDocument {
     id: Uuid,
     operation_id: String,
     body: String,
+    #[serde(default)]
+    via: Option<String>,
 }
 
 /// A comment on a document (usually a proposal): it shows on the document and on the thread
@@ -943,6 +945,10 @@ async fn comment_document(
     }
     let mut tx = state.pool.begin().await?;
     let thread = super::document_thread(&mut tx, input.id).await?;
+    let mut data = json!({"title": document["title"], "revision": document["revision"]});
+    if let Some(via) = input.via.as_deref().filter(|v| *v == "slack") {
+        data["via"] = json!(via);
+    }
     let id = super::record(
         &mut tx,
         Entry {
@@ -954,7 +960,7 @@ async fn comment_document(
             subject: Some(Subject::Document(input.id)),
             addressed,
             body: Some(&input.body),
-            data: json!({"title": document["title"], "revision": document["revision"]}),
+            data,
             operation: format!("comment:{}:{}", grant.actor_id, input.operation_id),
         },
     )
