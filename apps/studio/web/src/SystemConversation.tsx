@@ -190,7 +190,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   viewingConversation.current=active;
   const [connectionRevision,setConnectionRevision]=useState(0);
   const intelligence=useIntelligence(orgId,undefined,conversationId||undefined,{
-    active:active&&!!conversationId,poll:false,
+    active:active&&!!conversationId&&!accessError,poll:false,
   });
   const refreshConnections=()=>setConnectionRevision(value=>value+1);
   function refreshPanels(){intelligence.refresh();refreshConnections();}
@@ -217,7 +217,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   /** A refused read of this conversation: the refusal replaces the wait, in the conversation. */
   function refused(cause:unknown):boolean {
     if(!denyOwnResponse(cause))return false;
-    setAccessError(userMessage(cause));return true;
+    setAccessError(cause instanceof ApiError&&cause.status===403?"You don't have access to this conversation.":userMessage(cause));return true;
   }
   /** A failed read of the conversation, by the house rule: a refusal replaces the content; a reply
    * still awaited is never left on reads that stopped (`stoppedFollowing`); with nothing on screen
@@ -852,7 +852,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           {/* The card's one place in the React tree for the conversation's life; its anchor above shows it. A new `revision` reads again in place. */}
           {cardView&&createPortal(<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision} onSaved={pending||responding||sessionEnded||requestTooLarge||hasPendingSend?undefined:repos=>{if(repos.length)void send(`Connected ${repos.join(", ")}. Please continue.`);}}/>,cardHost)}
           <FailedTurn message={turnError||deliveryError}/>
-          {accessError&&<p role="alert">{accessError}</p>}
+          {accessError&&<div className="flex flex-col items-start gap-3 py-4"><p role="alert" className="m-0 text-sm text-foreground">{accessError}</p><Button type="button" variant="secondary" size="sm" onClick={()=>startNew()}>Start new conversation</Button></div>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
           {ownStatus.working&&!stalled&&!cardQuiet&&<ThreadActivityIndicator surface="chief-response" animate label={ownProgressLabel}/>}
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label={`Reconnecting to ${PRODUCT_NAME}…`}/>}
@@ -873,9 +873,9 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
             <p className="m-0 wrap-anywhere">Chief asked: {question.question||question.prompt}</p>
             <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">{question.reason||"This conversation ended, so this question can no longer be answered."} {question.step||"Reply below to carry on, or dismiss it."}</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
           </div>)}
-          {intelligence.error&&!(cardQuiet&&intelligence.starting)&&<p role="alert">{intelligence.error}</p>}
+          {!accessError&&!loadingSnapshot&&intelligence.error&&!(cardQuiet&&intelligence.starting)&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>
-        {(!start||showGuide)&&<PageContent width="conversation" className="conversation-composer shrink-0">{activeQuestionSet
+        {!accessError&&(!start||showGuide)&&<PageContent width="conversation" className="conversation-composer shrink-0">{activeQuestionSet
           ? <><div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>void stopAsk()}><Square aria-hidden="true"/>Stop Chief</Button></div><AskQuestionsFlow
               key={activeQuestionSet.key}
               conversationId={conversationId!}
