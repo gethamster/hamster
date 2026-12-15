@@ -12,6 +12,7 @@ use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     future::Future,
@@ -27,6 +28,14 @@ const PRIVATE_CHANNELS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const PRIVATE_CHANNELS_CACHE_MAX_ENTRIES: usize = 512;
 const BOT_LOOKUP_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const BOT_LOOKUP_CACHE_MAX_ENTRIES: usize = 10_000;
+const CHANNEL_INFO_CACHE_TTL: Duration = Duration::from_secs(20);
+const CHANNEL_INFO_CACHE_MAX_ENTRIES: usize = 4_096;
+const CONVERSATION_MEMBERS_CACHE_TTL: Duration = Duration::from_secs(20);
+const CONVERSATION_MEMBERS_CACHE_MAX_ENTRIES: usize = 2_048;
+const USER_NAME_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const USER_NAME_CACHE_MAX_ENTRIES: usize = 10_000;
+const PROVEN_MEMBER_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const PROVEN_MEMBER_CACHE_MAX_ENTRIES: usize = 10_000;
 
 struct CacheEntry<V> {
     fetched_at: Instant,
@@ -245,6 +254,54 @@ static PRIVATE_CHANNELS_CACHE: LazyLock<TtlSingleFlightCache<Uuid, Vec<(String, 
 static BOT_LOOKUP_CACHE: LazyLock<TtlSingleFlightCache<(Uuid, String), bool>> =
     LazyLock::new(|| TtlSingleFlightCache::new(BOT_LOOKUP_CACHE_TTL, BOT_LOOKUP_CACHE_MAX_ENTRIES));
 
+type TokenKey = [u8; 32];
+type ChannelInfoCache = TtlSingleFlightCache<(TokenKey, String), ChannelInfo>;
+type ConversationMembersCache =
+    TtlSingleFlightCache<(TokenKey, String, usize), Option<Vec<String>>>;
+type UserNameCache = TtlSingleFlightCache<(TokenKey, String), Option<String>>;
+type ProvenMemberCache = TtlSingleFlightCache<(TokenKey, String, String), bool>;
+
+static CHANNEL_INFO_CACHE: LazyLock<ChannelInfoCache> = LazyLock::new(|| {
+    TtlSingleFlightCache::new(CHANNEL_INFO_CACHE_TTL, CHANNEL_INFO_CACHE_MAX_ENTRIES)
+});
+
+static CONVERSATION_MEMBERS_CACHE: LazyLock<ConversationMembersCache> = LazyLock::new(|| {
+    TtlSingleFlightCache::new(
+        CONVERSATION_MEMBERS_CACHE_TTL,
+        CONVERSATION_MEMBERS_CACHE_MAX_ENTRIES,
+    )
+});
+
+static USER_NAME_CACHE: LazyLock<UserNameCache> =
+    LazyLock::new(|| TtlSingleFlightCache::new(USER_NAME_CACHE_TTL, USER_NAME_CACHE_MAX_ENTRIES));
+
+static PROVEN_MEMBER_CACHE: LazyLock<ProvenMemberCache> = LazyLock::new(|| {
+    TtlSingleFlightCache::new(PROVEN_MEMBER_CACHE_TTL, PROVEN_MEMBER_CACHE_MAX_ENTRIES)
+});
+
+fn token_cache_key(token: &str) -> TokenKey {
+    let mut hasher = Sha256::new();
+    hasher.update(api::base().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(token.as_bytes());
+    hasher.finalize().into()
+}
+
+/// Invalidates cached channel info and membership lists for `conversation` (e.g. when Slack
+/// delivers a membership or channel-sharing change event).
+pub(crate) fn invalidate_channel_caches(conversation: &str) {
+    CHANNEL_INFO_CACHE.invalidate_where(|(_, ch)| ch == conversation);
+    CONVERSATION_MEMBERS_CACHE.invalidate_where(|(_, ch, _)| ch == conversation);
+}
+
+/// Invalidates cached user profile and workspace membership status for `user` (e.g. on
+/// `user_change` events).
+pub(crate) fn invalidate_user_caches(user: &str) {
+    USER_NAME_CACHE.invalidate_where(|(_, u)| u == user);
+    PROVEN_MEMBER_CACHE.invalidate_where(|(_, u, _)| u == user);
+    BOT_LOOKUP_CACHE.invalidate_where(|(_, u)| u == user);
+}
+
 /// Invalidates cached private channels for `install_id`.
 pub(crate) fn invalidate_private_channels(install_id: Uuid) {
     PRIVATE_CHANNELS_CACHE.invalidate(&install_id);
@@ -254,6 +311,10 @@ pub(crate) fn invalidate_private_channels(install_id: Uuid) {
 pub(crate) fn invalidate_install_caches(install_id: Uuid) {
     PRIVATE_CHANNELS_CACHE.invalidate(&install_id);
     BOT_LOOKUP_CACHE.invalidate_where(|(id, _)| *id == install_id);
+    CHANNEL_INFO_CACHE.invalidate_where(|_| true);
+    CONVERSATION_MEMBERS_CACHE.invalidate_where(|_| true);
+    USER_NAME_CACHE.invalidate_where(|_| true);
+    PROVEN_MEMBER_CACHE.invalidate_where(|_| true);
     assistant::invalidate_install(install_id);
 }
 
@@ -620,8 +681,8 @@ pub(crate) fn private_conversation(conversation: &str) -> bool {
     conversation.starts_with('D')
 }
 
-/// Channel sharing and privacy classification from a single live `conversations.info` call.
-/// Never cached across turns.
+/// Channel sharing and privacy classification from `conversations.info`.
+/// Backed by a short-TTL (20s) single-flight cache invalidated on membership/sharing events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChannelInfo {
     /// Whether the channel is shared outside this workspace (Slack Connect or org-shared).
@@ -631,55 +692,66 @@ pub(crate) struct ChannelInfo {
     pub(crate) closed_audience: bool,
 }
 
-/// Fetches live sharing and closed-audience flags for `conversation` in one `conversations.info`
-/// call.
+/// Fetches sharing and closed-audience flags for `conversation` via `conversations.info`,
+/// backed by a short-TTL (20s) single-flight cache. Errors are never cached.
 pub(crate) async fn channel_info(token: &str, conversation: &str) -> AppResult<ChannelInfo> {
-    let info = api::call(
-        token,
-        "conversations.info",
-        json!({ "channel": conversation }),
-    )
-    .await?;
-    let channel = &info["channel"];
-    Ok(ChannelInfo {
-        external: is_shared_channel(channel),
-        closed_audience: closed_audience(channel),
-    })
+    let key = (token_cache_key(token), conversation.to_owned());
+    CHANNEL_INFO_CACHE
+        .get_or_try_insert(key, || async {
+            let info = api::call(
+                token,
+                "conversations.info",
+                json!({ "channel": conversation }),
+            )
+            .await?;
+            let channel = &info["channel"];
+            Ok(ChannelInfo {
+                external: is_shared_channel(channel),
+                closed_audience: closed_audience(channel),
+            })
+        })
+        .await
 }
 
-/// Lists the member user IDs of a channel already verified to be a closed private audience in
-/// the current turn, returning `None` if it has more than `max` members.
+/// Lists the member user IDs of a channel already verified to be a closed private audience,
+/// returning `None` if it has more than `max` members. Backed by a short-TTL (20s) single-flight
+/// cache invalidated on membership change events. Errors are never cached.
 pub(crate) async fn conversation_members_only(
     token: &str,
     conversation: &str,
     max: usize,
 ) -> AppResult<Option<Vec<String>>> {
-    let mut members = Vec::new();
-    let mut cursor = String::new();
-    loop {
-        let mut body = json!({ "channel": conversation, "limit": 200 });
-        if !cursor.is_empty() {
-            body["cursor"] = json!(cursor);
-        }
-        let page = api::call(token, "conversations.members", body).await?;
-        members.extend(
-            page["members"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|member| member.as_str().map(str::to_owned)),
-        );
-        if members.len() > max {
-            return Ok(None);
-        }
-        cursor = page["response_metadata"]["next_cursor"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        if cursor.is_empty() {
-            return Ok(Some(members));
-        }
-    }
+    let key = (token_cache_key(token), conversation.to_owned(), max);
+    CONVERSATION_MEMBERS_CACHE
+        .get_or_try_insert(key, || async {
+            let mut members = Vec::new();
+            let mut cursor = String::new();
+            loop {
+                let mut body = json!({ "channel": conversation, "limit": 200 });
+                if !cursor.is_empty() {
+                    body["cursor"] = json!(cursor);
+                }
+                let page = api::call(token, "conversations.members", body).await?;
+                members.extend(
+                    page["members"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|member| member.as_str().map(str::to_owned)),
+                );
+                if members.len() > max {
+                    return Ok(None);
+                }
+                cursor = page["response_metadata"]["next_cursor"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                if cursor.is_empty() {
+                    return Ok(Some(members));
+                }
+            }
+        })
+        .await
 }
 
 /// The members of a private channel or group DM, app included, or `None` when anyone in the
@@ -784,9 +856,37 @@ fn is_shared_channel(channel: &Value) -> bool {
 }
 
 /// Whether `conversation` is shared with another workspace or organization (Slack Connect), by
-/// one `conversations.info` call. `None` when Slack could not say.
+/// one `conversations.info` call (cached for 20s). `None` when Slack could not say.
 pub(crate) async fn shared_with_others(token: &str, conversation: &str) -> Option<bool> {
     match channel_info(token, conversation).await {
+        Ok(info) => Some(info.external),
+        Err(error) => {
+            tracing::info!(%error, "conversation sharing unknown");
+            None
+        }
+    }
+}
+
+/// Fast-fail variant of [`shared_with_others`] for latency-sensitive ingress paths (such as
+/// Slack Connect button ACKs). Reuses [`CHANNEL_INFO_CACHE`] and, on a cache miss, executes a
+/// single `conversations.info` request with no 30s 429 retry sleep so Slack's 3-second ACK
+/// window is never blocked.
+pub(crate) async fn shared_with_others_fast(token: &str, conversation: &str) -> Option<bool> {
+    let key = (token_cache_key(token), conversation.to_owned());
+    match CHANNEL_INFO_CACHE
+        .get_or_try_insert(key, || async {
+            match api::conversation_info_once(token, conversation).await? {
+                Ok(channel) => Ok(ChannelInfo {
+                    external: is_shared_channel(&channel),
+                    closed_audience: closed_audience(&channel),
+                }),
+                Err(code) => Err(AppError::Unavailable(format!(
+                    "Slack refused conversations.info ({code})."
+                ))),
+            }
+        })
+        .await
+    {
         Ok(info) => Some(info.external),
         Err(error) => {
             tracing::info!(%error, "conversation sharing unknown");
@@ -1078,9 +1178,20 @@ pub(crate) async fn is_bot(token: &str, user: &str) -> AppResult<bool> {
 /// (`users:read`): not a guest (single- or multi-channel), not a person from another
 /// organization (Slack Connect), not deactivated and not a bot. Only such a person's reply can
 /// count as their own instruction to their agent; anything else, or an error, says no.
+/// Backed by a 30-minute single-flight cache; API errors are never cached.
 pub(crate) async fn proven_member(token: &str, user: &str, team: &str) -> bool {
-    match api::call(token, "users.info", json!({ "user": user })).await {
-        Ok(response) => is_proven_member(&response["user"], team),
+    if team.is_empty() {
+        return false;
+    }
+    let key = (token_cache_key(token), user.to_owned(), team.to_owned());
+    match PROVEN_MEMBER_CACHE
+        .get_or_try_insert(key, || async {
+            let response = api::call(token, "users.info", json!({ "user": user })).await?;
+            Ok(is_proven_member(&response["user"], team))
+        })
+        .await
+    {
+        Ok(proven) => proven,
         Err(error) => {
             tracing::warn!(%error, "slack member check failed; the reply stays information");
             false
@@ -1101,14 +1212,20 @@ pub(crate) fn is_proven_member(user: &Value, team: &str) -> bool {
 }
 
 /// Link: the person's display name (`users:read`), or `None` when Slack does not say.
+/// Backed by a 30-minute single-flight cache; transport errors are never cached.
 pub(crate) async fn user_name(token: &str, user: &str) -> AppResult<Option<String>> {
-    let response = api::request(token, "users.info", json!({ "user": user })).await?;
-    let profile = &response["user"]["profile"];
-    Ok(["display_name", "real_name"]
-        .iter()
-        .filter_map(|k| profile[*k].as_str())
-        .find(|v| !v.trim().is_empty())
-        .map(|v| v.chars().take(128).collect()))
+    let key = (token_cache_key(token), user.to_owned());
+    USER_NAME_CACHE
+        .get_or_try_insert(key, || async {
+            let response = api::request(token, "users.info", json!({ "user": user })).await?;
+            let profile = &response["user"]["profile"];
+            Ok(["display_name", "real_name"]
+                .iter()
+                .filter_map(|k| profile[*k].as_str())
+                .find(|v| !v.trim().is_empty())
+                .map(|v| v.chars().take(128).collect()))
+        })
+        .await
 }
 
 /// Update: the consent page for the app's current permissions.

@@ -853,13 +853,58 @@ pub(crate) fn render_decision_modal(data: &DecisionModalData) -> Value {
     })
 }
 
-/// Handles an `open_decision` button click: verifies audience rules fail-closed and opens the
-/// full proposal modal inside Slack via `views.open`.
-pub(crate) async fn handle_open(
+/// Time budget to resolve the full decision modal before exchanging `trigger_id` with a
+/// placeholder `"Loading proposal…"` modal and swapping in the loaded view via `views.update`.
+const OPEN_FAST_PATH_BUDGET: std::time::Duration = std::time::Duration::from_millis(120);
+
+fn render_loading_modal() -> Value {
+    json!({
+        "type": "modal",
+        "title": {"type": "plain_text", "text": "Proposal"},
+        "close": {"type": "plain_text", "text": "Close"},
+        "blocks": [{
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": "Loading proposal…"},
+        }],
+    })
+}
+
+fn render_unavailable_modal() -> Value {
+    json!({
+        "type": "modal",
+        "title": {"type": "plain_text", "text": "Proposal"},
+        "close": {"type": "plain_text", "text": "Close"},
+        "blocks": [{
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": "Could not load this proposal right now. Try again in a moment."},
+        }],
+    })
+}
+
+/// Dispatches an `open_decision` button click immediately from ingress without queuing through
+/// `chat_events`, so Slack's 3-second `trigger_id` window is never spent waiting on a busy queue.
+pub(crate) fn dispatch_open(state: &AppState, install_id: Uuid, click: OpenDecisionClick) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let install = match super::install(&state, install_id).await {
+            Ok(Some(install)) => install,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%install_id, %error, "decision modal install load failed");
+                return;
+            }
+        };
+        if let Err(error) = handle_open(&state, &install, click).await {
+            tracing::warn!(%install_id, %error, "decision modal was not displayed");
+        }
+    });
+}
+
+async fn resolve_open_view(
     state: &AppState,
     install: &Install,
-    click: OpenDecisionClick,
-) -> AppResult<bool> {
+    click: &OpenDecisionClick,
+) -> AppResult<Option<Value>> {
     let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
         "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
     )
@@ -867,7 +912,7 @@ pub(crate) async fn handle_open(
     .fetch_optional(&state.pool)
     .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
 
     // Unlinked readers always get the sign-in line + native Link button before we reveal whether
@@ -878,19 +923,13 @@ pub(crate) async fn handle_open(
             .await
             .ok()
             .flatten();
-        let view = render_unlinked_modal(link_url.as_deref());
-        return api::views_open(&install.token, &click.trigger_id, view).await;
+        return Ok(Some(render_unlinked_modal(link_url.as_deref())));
     };
 
     let Some((project_id, doc_id)) =
         resolve_target(state, install.id, install_org_id, actor_id, &click.target).await?
     else {
-        return api::views_open(
-            &install.token,
-            &click.trigger_id,
-            render_unauthorized_modal(),
-        )
-        .await;
+        return Ok(Some(render_unauthorized_modal()));
     };
 
     let grant = match flexpane_grant_for_project(state, install.id, &click.user, project_id).await?
@@ -901,16 +940,10 @@ pub(crate) async fn handle_open(
                 .await
                 .ok()
                 .flatten();
-            let view = render_unlinked_modal(link_url.as_deref());
-            return api::views_open(&install.token, &click.trigger_id, view).await;
+            return Ok(Some(render_unlinked_modal(link_url.as_deref())));
         }
         FlexpaneGrant::NoAccess => {
-            return api::views_open(
-                &install.token,
-                &click.trigger_id,
-                render_unauthorized_modal(),
-            )
-            .await;
+            return Ok(Some(render_unauthorized_modal()));
         }
     };
 
@@ -929,7 +962,85 @@ pub(crate) async fn handle_open(
         Some(data) => render_decision_modal(&data),
         None => render_unauthorized_modal(),
     };
-    api::views_open(&install.token, &click.trigger_id, view).await
+    Ok(Some(view))
+}
+
+/// Handles an `open_decision` button click: verifies audience rules fail-closed and opens the
+/// full proposal modal inside Slack via `views.open`.
+///
+/// Exchanges `trigger_id` within [`OPEN_FAST_PATH_BUDGET`] (120ms): if the modal data resolves
+/// locally in time it opens directly in one request; otherwise it opens a neutral
+/// `"Loading proposal…"` placeholder immediately via fast-fail `views.open` and updates the
+/// open modal in place via `views.update` once loading completes, eliminating the 3s
+/// `expired_trigger_id` cliff.
+pub(crate) async fn handle_open(
+    state: &AppState,
+    install: &Install,
+    click: OpenDecisionClick,
+) -> AppResult<bool> {
+    let started = std::time::Instant::now();
+    let pending = resolve_open_view(state, install, &click);
+    tokio::pin!(pending);
+    let ready = tokio::time::timeout(OPEN_FAST_PATH_BUDGET, &mut pending)
+        .await
+        .ok();
+    match ready {
+        Some(Ok(Some(view))) => {
+            let opened = api::views_open(&install.token, &click.trigger_id, view).await?;
+            tracing::info!(
+                install = %install.id,
+                deferred = false,
+                elapsed_ms = started.elapsed().as_millis(),
+                "Slack decision modal opened"
+            );
+            Ok(opened)
+        }
+        Some(Ok(None)) => Ok(false),
+        Some(Err(error)) => Err(error),
+        None => {
+            let Some(opened) = api::views_open_response(
+                &install.token,
+                &click.trigger_id,
+                render_loading_modal(),
+            )
+            .await?
+            else {
+                return Ok(false);
+            };
+            tracing::info!(
+                install = %install.id,
+                deferred = true,
+                elapsed_ms = started.elapsed().as_millis(),
+                "Slack decision modal placeholder opened"
+            );
+            let Some(view_id) = opened["view"]["id"].as_str().filter(|s| !s.is_empty()) else {
+                return Ok(false);
+            };
+            let hash = opened["view"]["hash"].as_str().filter(|s| !s.is_empty());
+            let view = match pending.await {
+                Ok(Some(view)) => view,
+                Ok(None) => render_unauthorized_modal(),
+                Err(error) => {
+                    let _ = api::views_update_with_hash(
+                        &install.token,
+                        view_id,
+                        hash,
+                        render_unavailable_modal(),
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
+            let updated =
+                api::views_update_with_hash(&install.token, view_id, hash, view).await?;
+            tracing::info!(
+                install = %install.id,
+                elapsed_ms = started.elapsed().as_millis(),
+                "Slack decision modal ready"
+            );
+            Ok(updated)
+        }
+    }
 }
 
 /// Handles an in-modal Accept / Accept & build / Reject click, updating the open modal in place
