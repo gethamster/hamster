@@ -403,6 +403,20 @@ async fn connection(state: &AppState, id: Uuid) -> AppResult<Grant> {
         .bind(id).bind(state.config.smoke_token.is_some()).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)
 }
 
+/// Checks the captured member connection without synchronizing its hosted role.
+pub async fn connection_matches(
+    state: &AppState,
+    id: Uuid,
+    actor: Uuid,
+    org: Uuid,
+) -> AppResult<bool> {
+    match connection(state, id).await {
+        Ok(grant) => Ok(grant.actor_id == actor && grant.org_id == org),
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// When the connection's sign-in ends. A connection lasts 30 days and does not renew, so its
 /// client reconnects after this time. `None` when the connection is no longer live.
 pub async fn expires_at(

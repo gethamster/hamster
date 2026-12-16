@@ -1399,6 +1399,128 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
     .await
 }
 
+async fn review_share(
+    state: &AppState,
+    sender: &Grant,
+    recipient: &Grant,
+    document: Uuid,
+    read: &Value,
+    note: &str,
+) -> anyhow::Result<Value> {
+    use crate::system_mcp::events::observe::{describe, finish_summary};
+    use crate::thread_conversation::{
+        self,
+        operations::{ShareDocument, Sharer, share_document},
+    };
+
+    let share = share_document(
+        state,
+        Sharer {
+            actor: sender.actor_id,
+            org: sender.org_id,
+            project: sender.project_id,
+        },
+        read,
+        ShareDocument {
+            id: document,
+            operation_id: Uuid::new_v4().to_string(),
+            member_id: recipient.actor_id,
+            note: Some(note.to_owned()),
+        },
+    )
+    .await?;
+    assert_eq!(share["asked"], "review");
+    let mut conn = state.pool.acquire().await?;
+    let (entry, _, _) =
+        thread_conversation::entry(&mut conn, sender.org_id, uuid(&share["entryId"]).unwrap())
+            .await?
+            .expect("stored Share");
+    let mut data = json!({"entryId": entry["entryId"], "about": entry["about"], "by": entry["by"],
+        "to": entry["to"], "body": entry["body"], "data": entry["data"], "line": entry["summary"],
+        "studioUrl": format!("https://s/#doc={document}")});
+    describe(
+        "thread.activity",
+        "review_requested",
+        &mut data,
+        recipient.actor_id,
+    );
+    finish_summary(&mut data);
+    Ok(json!({"name": "thread.activity", "data": data}))
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_decision_hides_own_review() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_review_after_relink", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let sam = events::member(&state, "Sam").await?;
+        let alex = roleplay_eval::teammate(&state, &sam, "Alex").await?;
+        let blair = roleplay_eval::teammate(&state, &sam, "Blair").await?;
+        let install = app(&pool, &alex).await?;
+        let alex_link = link(&pool, install, "USHARED", &alex).await?;
+        let document =
+            events::propose(&state, &sam, "review-the-proposal", "Review the proposal").await?;
+        let decision = json!({"name": "decision.requested", "data": {
+            "change": "requested", "documentId": document, "revision": "r1",
+            "title": "Alex's decision", "awaited": true, "decideWith": {"tool": "update"}
+        }});
+        let read =
+            events::knowledge(&state, &sam, "knowledge.get", json!({"id": document})).await?;
+        let review = review_share(&state, &sam, &alex, document, &read, "Alex's review").await?;
+        record(&state, &chat_subscription(&alex), &decision.to_string()).await?;
+        record(&state, &chat_subscription(&alex), &review.to_string()).await?;
+        let alex_pending = waiting(&state, install, "USHARED", &alex).await?;
+        assert_eq!(alex_pending.total, 1);
+        assert!(alex_pending.text.contains("Alex's decision"));
+
+        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
+            .bind(alex_link)
+            .execute(&pool)
+            .await?;
+        link(&pool, install, "USHARED", &blair).await?;
+        let review = review_share(&state, &sam, &blair, document, &read, "Blair's review").await?;
+        for _ in 0..2 {
+            record(&state, &chat_subscription(&blair), &review.to_string()).await?;
+        }
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"quiet\":true}' WHERE target_id=$1")
+            .bind(document)
+            .execute(&pool)
+            .await?;
+        let blair_pending = waiting(&state, install, "USHARED", &blair).await?;
+        let summary = Prompt {
+            id: Uuid::new_v4(),
+            install,
+            user: "USHARED".into(),
+            kind: "overflow".into(),
+            target: Uuid::nil(),
+            request: "summary".into(),
+            detail: json!({}),
+            state: "open".into(),
+        };
+        assert_eq!(
+            (
+                blair_pending.total,
+                show_here(&state, &blair, &summary).await?
+            ),
+            (2, (2, false))
+        );
+        assert!(blair_pending.text.contains("Review the proposal"));
+        assert!(
+            blair_pending.text.contains("Alex's decision"),
+            "non-review pending is unchanged"
+        );
+        let rows: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT kind, detail ? 'quiet' FROM chat_prompts WHERE target_id=$1 ORDER BY kind",
+        )
+        .bind(document)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(rows, [("proposal".into(), false), ("review".into(), false)]);
+        Ok(())
+    })
+    .await
+}
+
 /// Past the hourly limit an item is still recorded, without a post of its own, and the member
 /// gets one summary row instead of a "more wait" post each hour. A settling event closes the
 /// quiet item like any other and marks a posted summary for a fresh render.
@@ -2669,20 +2791,34 @@ async fn postgres_a_document_review_is_recorded_once_and_not_as_a_notice() -> an
 async fn postgres_the_waiting_summary_counts_reviews() -> anyhow::Result<()> {
     studio_db::test_util::isolated("chat_prompt_review_summary", |pool| async move {
         let state = events::state_for(pool.clone()).await?;
-        let bob = events::member(&state, "Bob").await?;
+        let sam = events::member(&state, "Sam").await?;
+        let bob = roleplay_eval::teammate(&state, &sam, "Bob").await?;
         let install = app(&pool, &bob).await?;
         link(&pool, install, "UBOB", &bob).await?;
-        let document = Uuid::new_v4();
-        let item = items(&document_review_activity(
-            document, "rev-1", true, false, "document",
-        ))
-        .remove(0);
+        let document = events::propose(&state, &sam, "legacy-review", "Legacy review").await?;
+        let read = events::knowledge(&state, &sam, "knowledge.get", json!({"id": document})).await?;
+        let review = review_share(&state, &sam, &bob, document, &read, "Legacy review").await?;
+        let item = items(&review).remove(0);
         insert(&pool, install, "UBOB", &item).await?;
         let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 1);
         assert!(text.contains("1 review"), "{text}");
         // The item links to the review it waits on.
-        assert!(text.contains("• [Review](https://s/#doc):"), "{text}");
+        assert!(text.contains(&format!("• [Review](https://s/#doc={document}):")), "{text}");
+        let next = roleplay_eval::teammate(&state, &sam, "Next reviewer").await?;
+        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE install_id=$1").bind(install).execute(&pool).await?;
+        link(&pool, install, "UBOB", &next).await?;
+        let addressed = review_share(&state, &sam, &next, document, &read, "Addressed review").await?;
+        let sub = chat_subscription(&next);
+        record(&state, &sub, &addressed.to_string()).await?;
+        let outcomes = || sqlx::query_as::<_, (bool, String, Option<String>)>("SELECT detail ? 'firstRecipient',state,detail->'outcome'->>'answer' FROM chat_prompts WHERE kind='review' AND target_id=$1 ORDER BY 1")
+            .bind(document).fetch_all(&pool);
+        assert_eq!(outcomes().await?, [(false, "open".into(), None), (true, "open".into(), None)]);
+        for (change, legacy) in [("withdrawn", (false, "open".into(), None)), ("accepted", (false, "closed".into(), Some("Accepted".into())))] {
+            let event = json!({"name":"decision.requested","data":{"change":change,"standing":"gone","documentId":document}});
+            record(&state, &sub, &event.to_string()).await?;
+            assert_eq!(outcomes().await?, [legacy, (true, "closed".into(), Some("Withdrawn".into()))]);
+        }
         Ok(())
     })
     .await
@@ -7574,7 +7710,8 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
     studio_db::test_util::isolated("chat_prompt_alignment_review_guard", |pool| async move {
         crate::variables::sealed::register(&pool);
         let state = events::state_for(pool.clone()).await?;
-        let bob = events::member(&state, "Bob").await?;
+        let alice = events::member(&state, "Alice").await?;
+        let bob = roleplay_eval::teammate(&state, &alice, "Bob").await?;
         let install_id = app(&pool, &bob).await?;
         let token_ref =
             crate::variables::secret_store::store(install_id, Uuid::new_v4(), "xoxb-test").await?;
@@ -7702,8 +7839,9 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
         assert!(closed_ts.is_none());
 
         // 3. If an unposted Alignment card fails closed, the held `kind == "review"` DM is released.
-        let doc_fallback = Uuid::new_v4();
-        let rev_fallback = Uuid::new_v4();
+        let doc_fallback = events::propose(&state, &alice, "alignment-fallback", "Alignment fallback review").await?;
+        let read = events::knowledge(&state, &alice, "knowledge.get", json!({"id": doc_fallback})).await?;
+        let rev_fallback = uuid(&read["revision"]).unwrap();
         let fallback_card_id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO slack_alignment_cards \
@@ -7719,12 +7857,8 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
         .execute(&pool)
         .await?;
 
-        record(
-            &state,
-            &subscription,
-            &review_event(doc_fallback, rev_fallback, "Fallback review"),
-        )
-        .await?;
+        let review = review_share(&state, &alice, &bob, doc_fallback, &read, "Fallback review").await?;
+        record(&state, &subscription, &review.to_string()).await?;
         assert!(
             !post_next(&state).await?,
             "fallback review DM must stay held while alignment card is unposted"
@@ -7733,9 +7867,14 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
             .bind(fallback_card_id)
             .execute(&pool)
             .await?;
+        let review_due = |delay| sqlx::query("UPDATE chat_prompts SET updated_at=now()+make_interval(secs=>$3) WHERE install_id=$1 AND target_id=$2 AND kind='review'")
+            .bind(install_id).bind(doc_fallback).bind(delay).execute(&pool);
+        review_due(180.0_f64).await?;
+        assert!(!post_next(&state).await?, "a released review still must be due");
+        review_due(-1.0_f64).await?;
         assert!(
             post_next(&state).await?,
-            "closing unposted alignment card must release held review DM"
+            "closing unposted alignment card must release a due review DM"
         );
         let fallback_ts: Option<String> = sqlx::query_scalar(
             "SELECT message_ts FROM chat_prompts WHERE install_id=$1 AND target_id=$2 AND kind='review'",
@@ -7747,14 +7886,10 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
         assert!(fallback_ts.is_some(), "released review DM must post to Slack");
 
         // 4. Targeted `kind == "review"` DM without an Alignment card sends normally.
-        let doc_targeted = Uuid::new_v4();
-        let rev_targeted = Uuid::new_v4();
-        record(
-            &state,
-            &subscription,
-            &review_event(doc_targeted, rev_targeted, "Targeted doc review"),
-        )
-        .await?;
+        let doc_targeted = events::propose(&state, &alice, "alignment-targeted", "Alignment targeted review").await?;
+        let read = events::knowledge(&state, &alice, "knowledge.get", json!({"id": doc_targeted})).await?;
+        let review = review_share(&state, &alice, &bob, doc_targeted, &read, "Targeted doc review").await?;
+        record(&state, &subscription, &review.to_string()).await?;
         assert!(
             post_next(&state).await?,
             "targeted review DM without an alignment card must post normally"

@@ -1966,14 +1966,35 @@ async fn manifest_at(
         .flatten()
         .ok_or(AppError::NotFound)?,
     };
-    let reference: Value = sqlx::query_scalar(
+    let reference = manifest_reference(state, project, revision)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    Ok((
+        revision,
+        read_manifest(storage, project, revision, reference).await?,
+    ))
+}
+
+async fn manifest_reference(
+    state: &AppState,
+    project: Uuid,
+    revision: Uuid,
+) -> AppResult<Option<Value>> {
+    Ok(sqlx::query_scalar(
         "SELECT manifest_ref FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2",
     )
     .bind(project)
     .bind(revision)
     .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError::NotFound)?;
+    .await?)
+}
+
+async fn read_manifest(
+    storage: &Storage,
+    project: Uuid,
+    revision: Uuid,
+    reference: Value,
+) -> AppResult<Manifest> {
     let reference: ObjectRef = serde_json::from_value(reference).map_err(anyhow::Error::from)?;
     let manifest: Manifest =
         serde_json::from_slice(&storage.read(&reference).await?).map_err(anyhow::Error::from)?;
@@ -1985,7 +2006,43 @@ async fn manifest_at(
             "Published manifest identity mismatch.".into(),
         ));
     }
-    Ok((revision, manifest))
+    Ok(manifest)
+}
+
+pub(crate) async fn published_readable_candidates(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    member: Uuid,
+    ids: Vec<Uuid>,
+) -> AppResult<Option<(Uuid, Vec<Uuid>)>> {
+    let visible = readable_by_all(state, org, project, &[member], ids).await?;
+    if visible.is_empty() {
+        return Ok(Some((Uuid::nil(), Vec::new())));
+    }
+    let Some(revision) = head(state, project).await? else {
+        return Ok(Some((Uuid::nil(), Vec::new())));
+    };
+    let reference = manifest_reference(state, project, revision).await?;
+    let load = async {
+        let reference = reference.ok_or(AppError::NotFound)?;
+        read_manifest(&Storage::configured()?, project, revision, reference).await
+    };
+    match load.await {
+        Ok(manifest) => {
+            let present = manifest
+                .files
+                .into_iter()
+                .map(|file| file.id)
+                .filter(|id| visible.contains(id))
+                .collect();
+            Ok(Some((revision, present)))
+        }
+        Err(error) => {
+            tracing::warn!(%project, %revision, %error, "review manifest could not be read");
+            Ok(None)
+        }
+    }
 }
 
 /// Public filesystem API uses the same opaque grant and live authority as System MCP.
