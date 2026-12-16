@@ -7,6 +7,7 @@ pub mod authz;
 pub mod coding_subscriptions;
 pub mod config;
 pub mod sandbox_access;
+pub mod settings;
 
 pub use studio_core::{error, http};
 

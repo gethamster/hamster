@@ -172,10 +172,25 @@ fn reject_legacy_login() -> AppResult<()> {
     }
     Ok(())
 }
+pub(super) async fn profile<'db>(
+    db: impl sqlx::PgExecutor<'db>,
+    user: Uuid,
+    lock: bool,
+) -> AppResult<(String, Option<String>)> {
+    let mut query = sqlx::QueryBuilder::new("SELECT name, email FROM users WHERE active AND id = ");
+    query.push_bind(user);
+    if lock {
+        query.push(" FOR UPDATE");
+    }
+    query
+        .build_query_as()
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::Unauthorized)
+}
+
 pub(super) struct AuthenticatedSession {
     pub user: CurrentUser,
-    pub name: String,
-    pub email: Option<String>,
     pub csrf_token: String,
     pub login_kind: String,
     pub expires_at: chrono::DateTime<chrono::Utc>,
@@ -194,7 +209,7 @@ pub(super) async fn authenticated_session(
     let token = cookie(headers, &cookie_name(state, "session"))?;
     let configured_issuer = identity::IdentityConfig::from_env()?.map(|c| c.issuer);
     let row = sqlx::query(
-        "SELECT s.id, s.user_id, u.name, u.email, s.csrf_token, s.login_kind, s.expires_at, \
+        "SELECT s.id, s.user_id, s.csrf_token, s.login_kind, s.expires_at, \
                 u.google_subject, s.provider_session_id, s.provider_verified_at, \
                 e.subject AS identity_subject, e.issuer AS identity_issuer, \
                 CASE WHEN s.login_kind IN ('oidc','recovery') \
@@ -271,8 +286,6 @@ pub(super) async fn authenticated_session(
             user_id,
             session_id,
         },
-        name: row.get("name"),
-        email: row.get("email"),
         csrf_token,
         login_kind: kind,
         expires_at: row.get("expires_at"),
@@ -754,9 +767,10 @@ pub(super) async fn session_with_auth(
     auth: &AuthenticatedSession,
     headers: &HeaderMap,
 ) -> AppResult<Response> {
-    let (organizations, mut projects) = tokio::try_join!(
+    let (organizations, mut projects, (name, email)) = tokio::try_join!(
         state.authz.accessible_organizations(auth.user.user_id),
         state.authz.accessible_projects(auth.user.user_id),
+        profile(&state.pool, auth.user.user_id, false),
     )?;
     if let Some(maintenance) = crate::config::feedback_maintenance_project() {
         let id = maintenance.to_string();
@@ -777,7 +791,7 @@ pub(super) async fn session_with_auth(
         &auth.login_kind,
         env_dashboard_origin.as_deref(),
     );
-    let mut value = json!({"user":{"id":auth.user.user_id,"name":auth.name,"email":auth.email},"csrfToken":auth.csrf_token,"organizations":organizations,"projects":projects,"canManageInstance":auth.is_installation_admin,"federationMode":state.config.federation.mode});
+    let mut value = json!({"user":{"id":auth.user.user_id,"name":name,"email":email},"csrfToken":auth.csrf_token,"organizations":organizations,"projects":projects,"canManageInstance":auth.is_installation_admin,"federationMode":state.config.federation.mode});
     if hosted_account {
         value["hostedAccount"] = json!(true);
         if let Some(url) = account_site_profile_url {

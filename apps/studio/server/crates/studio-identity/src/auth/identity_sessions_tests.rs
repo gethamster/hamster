@@ -25,8 +25,6 @@ async fn load_auth_session(pool: &PgPool, user: CurrentUser) -> AppResult<Authen
     .ok_or(AppError::Unauthorized)?;
     Ok(AuthenticatedSession {
         user,
-        name: row.get("name"),
-        email: row.get("email"),
         csrf_token: row.get("csrf_token"),
         login_kind: row.get("login_kind"),
         expires_at: row.get("expires_at"),

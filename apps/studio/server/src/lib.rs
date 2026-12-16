@@ -37,6 +37,7 @@ pub mod providers;
 pub mod proxy_child;
 mod release_health;
 pub(crate) mod repeated_warning;
+mod settings;
 pub mod signal_discovery;
 pub mod source;
 pub mod system_mcp;
@@ -451,6 +452,7 @@ pub fn router(state: AppState) -> Router {
         .merge(health_routes(counters.clone()))
         .route("/readyz", get(move || ready(pool.clone())))
         .merge(auth::router())
+        .merge(settings::router())
         .merge(system_updates::router())
         .merge(agent_access::router())
         .merge(system_mcp::router(state.clone()))

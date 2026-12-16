@@ -1,6 +1,10 @@
 //! Identity administration guarded by the same organization policy as Studio resources.
 use super::identity::{IdentityConfig, ZitadelClient, member_profile, segment};
 use super::*;
+use crate::settings::{
+    Authority, Caller, Definition, InputValue, Resolution, SafeValue, Scope, Target, ValueKind,
+    Visibility,
+};
 use axum::extract::Path;
 use axum::routing::patch;
 use reqwest::Method as HttpMethod;
@@ -1062,6 +1066,67 @@ pub(crate) fn zitadel_profile_for_update(name: &str) -> Value {
     json!({"givenName": given, "familyName": family, "displayName": name})
 }
 
+pub const SETTINGS: &[Definition] = &[
+    Definition {
+        visibility: Visibility::Hidden,
+        key: "profile/display-name",
+        scope: Scope::Personal,
+        page: "profile",
+        label: "Display name",
+        search_words: &["my name", "profile name"],
+        kind: ValueKind::Text {
+            max_chars: Some(MAX_DISPLAY_NAME_CHARS),
+        },
+        resolve: |state, caller| {
+            Box::pin(async move {
+                let (name, _) = match super::profile(&state.pool, caller.actor(), false).await {
+                    Ok(profile) => profile,
+                    Err(AppError::Unauthorized) => return Ok(Resolution::Refused),
+                    Err(error) => return Err(error),
+                };
+                let value = SafeValue::Text(name);
+                Ok(if caller.is_browser() {
+                    Resolution::Changeable { value }
+                } else {
+                    Resolution::Readable { value }
+                })
+            })
+        },
+        change: Some(|state, caller, value, expected| {
+            Box::pin(async move {
+                let (InputValue::Text(value), InputValue::Text(expected)) = (value, expected)
+                else {
+                    return Err(AppError::Invalid("Enter a display name as text.".into()));
+                };
+                change_display_name(state, caller, &value, Some(&expected)).await?;
+                Ok(())
+            })
+        }),
+    },
+    Definition {
+        visibility: Visibility::Hidden,
+        key: "profile/email",
+        scope: Scope::Personal,
+        page: "profile",
+        label: "Email",
+        search_words: &["email address"],
+        kind: ValueKind::Text { max_chars: None },
+        resolve: |state, caller| {
+            Box::pin(async move {
+                let (_, email) = match super::profile(&state.pool, caller.actor(), false).await {
+                    Ok(profile) => profile,
+                    Err(AppError::Unauthorized) => return Ok(Resolution::Refused),
+                    Err(error) => return Err(error),
+                };
+                Ok(Resolution::Readable {
+                    value: email.map_or(SafeValue::Absent, SafeValue::Text),
+                })
+            })
+        },
+        change: None,
+    },
+];
+
 /// Self-service display name update for the signed-in member.
 /// Works for both ZITADEL-backed and local/dev sessions with no re-authentication required.
 /// When ZITADEL is configured and the member has a linked `external_identities` row for the
@@ -1072,15 +1137,40 @@ async fn update_profile(
     u: CurrentUser,
     Json(i): Json<UpdateProfile>,
 ) -> AppResult<Json<Value>> {
-    let name = validate_display_name(&i.name)?;
+    let caller = Caller {
+        authority: Authority::Browser(u),
+        target: Target::Personal,
+    };
+    let name = change_display_name(&s, caller, &i.name, None).await?;
+    Ok(Json(json!({ "name": name })))
+}
+
+async fn change_display_name(
+    state: &AppState,
+    caller: Caller<'_>,
+    raw: &str,
+    expected: Option<&str>,
+) -> AppResult<String> {
+    let name = validate_display_name(raw)?;
+    let Authority::Browser(user) = caller.authority else {
+        return Err(AppError::Forbidden);
+    };
+    let actor = user.user_id;
+    let mut tx = state.pool.begin().await?;
+    let (current, _) = super::profile(&mut *tx, actor, true).await?;
+    if expected.is_some_and(|expected| expected != current) {
+        return Err(AppError::Conflict(
+            "Your display name changed. Read it again before saving.".into(),
+        ));
+    }
     if let Some(config) = IdentityConfig::from_env()? {
         let z = ZitadelClient::new(config)?;
         let sub: Option<String> = sqlx::query_scalar(
             "SELECT subject FROM external_identities WHERE user_id = $1 AND issuer = $2 LIMIT 1",
         )
-        .bind(u.user_id)
+        .bind(actor)
         .bind(&z.config.issuer)
-        .fetch_optional(&s.pool)
+        .fetch_optional(&mut *tx)
         .await?;
         if let Some(sub) = sub {
             let profile = zitadel_profile_for_update(&name);
@@ -1093,21 +1183,22 @@ async fn update_profile(
         }
     }
     let updated = sqlx::query("UPDATE users SET name = $2 WHERE id = $1 AND active")
-        .bind(u.user_id)
+        .bind(actor)
         .bind(&name)
-        .execute(&s.pool)
+        .execute(&mut *tx)
         .await?;
     if updated.rows_affected() != 1 {
         return Err(AppError::Unauthorized);
     }
+    tx.commit().await?;
     super::identity::audit_identity(
-        &s,
-        u.user_id,
+        state,
+        actor,
         "identity.profile.update",
         json!({ "outcome": "success" }),
     )
     .await?;
-    Ok(Json(json!({ "name": name })))
+    Ok(name)
 }
 async fn password_policy(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
     let (z, _) = own_subject_read(&s, &u).await?;
