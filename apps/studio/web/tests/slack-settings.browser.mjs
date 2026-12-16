@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { liveToastWith } from './toasts.mjs';
 
 // Settings → Organization → Agents → Slack against a mocked Studio: each state of an organization's app,
 // what the token form sends, that an app Studio made needs no Verify step, and where Update goes.
@@ -281,7 +282,7 @@ async function run(theme) {
     assert.equal(await refreshChannelsBtn.count(), 1, 'single shared Refresh channels button');
 
     // Auto-saving Two-way sync refreshes thread-list state (clearing stale problem and updating unlinked),
-    // shows inline Applying… while in flight (disabling pickers to prevent overlapping saves), then shows Saved.
+    // shows inline Applying… while in flight (disabling pickers to prevent overlapping saves), then shows a success toast.
     threadList = { channel: 'C1', options: [{ id: 'C1', name: 'private-list' }], problem: 'Stale problem banner', unlinked: 0 };
     await open();
     await slack.getByText('Stale problem banner').waitFor();
@@ -294,7 +295,8 @@ async function run(theme) {
     assert.equal(await refreshChannelsBtn.isDisabled(), true, 'Refresh channels disables while save is in flight');
     await refreshedAfterOff;
     writeDelay = 0;
-    await threadListSection.getByRole('status').filter({ hasText: 'Saved' }).waitFor();
+    await liveToastWith(page, 'Two-way sync channel saved.');
+    assert.equal(await threadListSection.getByRole('status').filter({ hasText: 'Saved' }).count(), 0, 'no inline Saved indicator in Two-way sync');
     await slack.getByText('Stale problem banner').waitFor({ state: 'hidden' });
     assert.equal(await slack.getByText('Stale problem banner').count(), 0, 'auto-saving refreshes thread-list state and clears stale problem');
     assert.equal(await threadListControl.isDisabled(), false, 'picker re-enables after save completes');
@@ -305,7 +307,8 @@ async function run(theme) {
     await threadListControl.selectOption('C1');
     await refreshedAfterOn;
     await slack.getByText(/1 unlinked member can read but not comment/).waitFor();
-    await threadListSection.getByRole('status').filter({ hasText: 'Saved' }).waitFor();
+    await liveToastWith(page, 'Two-way sync channel saved.');
+    assert.equal(await threadListSection.getByRole('status').filter({ hasText: 'Saved' }).count(), 0, 'no inline Saved indicator after enabling Two-way sync');
 
     // Validation error on default selection shows role="alert" and reverts the dropdown to last saved value.
     threadListWriteError = { code: 400, message: 'Invite the app to #platform-threads before selecting it.' };
@@ -424,7 +427,8 @@ async function run(theme) {
     const refreshedAfterAlignDefault = page.waitForResponse(response => new URL(response.url()).pathname === alignmentPath && response.request().method() === 'GET');
     await alignmentControl.selectOption('C1');
     await refreshedAfterAlignDefault;
-    await alignmentSection.getByRole('status').filter({ hasText: 'Saved' }).waitFor();
+    await liveToastWith(page, 'Alignment channel saved.');
+    assert.equal(await alignmentSection.getByRole('status').filter({ hasText: 'Saved' }).count(), 0, 'no inline Saved indicator in Alignment channel');
     assert.deepEqual(writes.at(-1), {
       path: alignmentPath,
       method: 'PUT',
