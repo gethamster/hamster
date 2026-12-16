@@ -232,12 +232,14 @@ try {
   const claude = { name: 'Claude', scope: 'personal', category: 'Subscription' };
   settings = { ...complete, unusable: [claude], installationDefault: null };
   await open();
-  await dialog.getByText('Model providers unavailable', { exact: true }).waitFor();
+  await dialog.getByText('No API-key providers connected', { exact: true }).waitFor();
   settings = { ...complete, unusable: [claude], connections: [{ ...connection, id: 'shared', scope: 'instance' }],
     defaults: [{ ...personalDefault, scope: 'instance', connectionId: 'shared' }] };
   await open();
   await defaultModel.getByText('particle-ai/particle-1', { exact: true }).waitFor();
   await defaultModel.getByText('Inherited from instance', { exact: true }).waitFor();
+  assert.equal(await dialog.getByText('No API-key providers connected', { exact: true }).count(), 0, 'a personal Claude subscription does not trigger a warning when instance OpenRouter is usable');
+  assert.equal(await dialog.getByText('Using organization default models', { exact: true }).count(), 0, 'a personal Claude subscription does not trigger a notice when instance OpenRouter is usable');
   assert.equal(await dialog.getByText('Model providers unavailable', { exact: true }).count(), 0, 'a personal Claude subscription does not trigger a warning when instance OpenRouter is usable');
 
   const transportMessage = refusals.sentences.hosted_provider_transport_not_configured;
