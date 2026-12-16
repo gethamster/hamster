@@ -84,6 +84,30 @@ pub(super) struct Snapshot {
     pub(super) complete: bool,
 }
 
+impl Snapshot {
+    /// Returns a view of this snapshot with any snoozed row keys removed, leaving
+    /// `team`, `complete`, and the underlying unsnoozed snapshot untouched.
+    pub(super) fn without_snoozed(&self, snoozed: &std::collections::HashSet<String>) -> Self {
+        if snoozed.is_empty() {
+            return self.clone();
+        }
+        let keep = |rows: &[Row]| {
+            rows.iter()
+                .filter(|r| !snoozed.contains(&r.key))
+                .cloned()
+                .collect()
+        };
+        Self {
+            needs: keep(&self.needs),
+            building: keep(&self.building),
+            shipped: keep(&self.shipped),
+            mine: keep(&self.mine),
+            team: self.team.clone(),
+            complete: self.complete,
+        }
+    }
+}
+
 /// Which of Shape, Build, Review and Live a thread's stage words belong to, and whether its
 /// work stopped and needs someone.
 pub(super) fn stage_of(stage: &str, state: &str) -> (usize, bool) {

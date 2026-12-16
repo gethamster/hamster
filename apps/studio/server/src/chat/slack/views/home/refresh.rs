@@ -93,8 +93,10 @@ pub(super) fn update_hash(install: Uuid, user: &str, hash: &str) {
     }
 }
 
-/// Something the member behind `connection` follows changed: redraw their Home soon.
+/// Something the member behind `connection` follows changed: evict their cached Home snapshots
+/// and redraw their Home soon.
 pub(crate) async fn changed(state: &AppState, connection: Uuid) {
+    super::cache::evict_connection(connection);
     let linked: Vec<(Uuid, String)> = match sqlx::query_as(
         "SELECT install_id, external_user_id FROM chat_links WHERE connection_id=$1 AND revoked_at IS NULL",
     )
