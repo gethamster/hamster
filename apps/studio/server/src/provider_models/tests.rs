@@ -695,6 +695,45 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_chief_uses_platform_particle_instead_of_the_compiled_bedrock_model()
+-> anyhow::Result<()> {
+    with_roles("chief_platform_particle", async |roles| {
+        let policy = std::env::var("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON")?;
+        // Like direct_provider_env, this runs in an isolated test process.
+        unsafe {
+            std::env::remove_var("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON");
+            std::env::set_var("STUDIO_MODEL_INTERACTIVE_POLICY_JSON", policy);
+            std::env::set_var("STUDIO_MODEL_BROKER_AUTHORITY", "x".repeat(40));
+            std::env::set_var("STUDIO_MODEL_TENANT_ID", "model-settings-test");
+            std::env::set_var(
+                "STUDIO_OPENROUTER_BINDING_JSON",
+                json!({
+                    "tenant_id":"model-settings-test","platform_connection":"derived",
+                    "binding":{"model_id":"particle-ai/particle-1"}
+                })
+                .to_string(),
+            );
+        }
+        let args = json!({"role":"discovery","packagedReasoningCapable":true,
+            "model":{"provider":"bedrock","modelId":"us.anthropic.claude-sonnet-4-6"}});
+        let reply = selection::native(&roles.state, &roles.chief, &args).await?;
+        let choice = &reply["selection"];
+        assert_eq!(choice["provider"], "openrouter");
+        assert_eq!(choice["modelId"], "particle-ai/particle-1");
+        assert!(choice["maxOutputTokens"].as_u64().is_some());
+        assert!(choice.get("connectionId").is_none());
+        assert!(
+            selection::selected(&roles.state, &roles.chief)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_chief_uses_the_saved_discovery_model() -> anyhow::Result<()> {
     with_roles("chief_discovery_model", async |roles| {
         roles.save("system", "default-model").await?;

@@ -444,6 +444,27 @@ pub(crate) async fn native(
         selected.reasoning_effort = applied.effort;
         selected.max_output_tokens = Some(applied.max_output_tokens);
     }
+    // A signed AWS definition may have been compiled with Bedrock. Returning
+    // no selection would run that frozen fallback even when Studio will only
+    // admit the installation's OpenRouter model. Leave provider credentials
+    // and budget authorization with the platform, as for any packaged call.
+    if selection.is_none()
+        && let Some(config) = crate::model_access::platform::from_env()?
+        && config.provider() == crate::model_access::platform::ROUTER
+    {
+        let provider = config.name();
+        let model = config.binding.model_id;
+        let applied = resolve_reasoning(state, context, work, personal, provider, &model).await?;
+        let window = super::catalog::advertised_window(provider, &model).await;
+        let mut response = json!({"selection": {
+            "provider": provider, "modelId": model, "contextWindowTokens": window,
+            "reasoningEffort": applied.effort, "maxOutputTokens": applied.max_output_tokens
+        }});
+        if args["webSearchCapable"] == true {
+            response["webSearch"] = json!(crate::web_research::builtin_enabled(state).await?);
+        }
+        return Ok(response);
+    }
     // An agent names its packaged model so the window (and reasoning when opt-in) follows
     // what that model advertises when no Settings choice applies.
     let packaged = &args["model"];
