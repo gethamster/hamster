@@ -40,14 +40,11 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
 
   const fetchData = useCallback(async (signal?: AbortSignal): Promise<LoadedData> => {
     if (page === 'access') {
-      const [options, overview] = await Promise.all([
-        request<ProjectAccessOptions>(`${base}/projects/${encodeURIComponent(projectId)}/access-options`, { signal }),
-        canManageOrganization ? request<AdminData>(base, { signal }) : Promise.resolve(null),
-      ]);
-      return { kind: 'access', data: { projects: [options.project], members: options.members, groups: options.groups, roles: options.roles, tiers: options.tiers, resources: overview?.resources ?? [] } };
+      const options = await request<ProjectAccessOptions>(`${base}/projects/${encodeURIComponent(projectId)}/access-options`, { signal });
+      return { kind: 'access', data: { projects: [options.project], members: options.members, groups: options.groups, roles: options.roles, tiers: options.tiers, resources: options.resources ?? [] } };
     }
     return { kind: 'organization', data: await request<AdminData>(base, { signal }) };
-  }, [base, page, projectId, canManageOrganization]);
+  }, [base, page, projectId]);
 
   const query = useQuery<LoadedData | null>({
     queryKey,

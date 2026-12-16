@@ -4,6 +4,7 @@ pub mod api;
 pub mod assistant;
 pub mod files;
 pub mod markdown;
+pub mod update_notice;
 pub mod verify;
 pub(crate) mod views;
 
@@ -414,13 +415,19 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
         notes.push("Clicking an unfurled Hamster link in Slack can open full details in Slack's side panel.");
     }
     if installed < MANIFEST_VERSION_STREAMS && latest >= MANIFEST_VERSION_STREAMS {
-        notes.push("Chief shows answers as they form. Use Stop to cancel your current question.");
+        notes.push(concat!(
+            studio_core::product_name!(),
+            " shows answers as they form. Use Stop to cancel your current question."
+        ));
     }
     if installed < MANIFEST_VERSION_HOME && latest >= MANIFEST_VERSION_HOME {
         notes.push("See your work in Slack Home and send requests from shortcuts or messages.");
     }
     if installed < MANIFEST_VERSION_ASSISTANT && latest >= MANIFEST_VERSION_ASSISTANT {
-        notes.push("Chief works in Slack's agent split pane with suggested prompts and live thinking status.");
+        notes.push(concat!(
+            studio_core::product_name!(),
+            " works in Slack's agent split pane with suggested prompts and live thinking status."
+        ));
     }
     if notes.is_empty() {
         notes.push("Slack scopes and event settings stay in sync with Hamster.");
@@ -985,6 +992,7 @@ fn image_block(image: &super::media::Image) -> Value {
 /// (Slack's `markdown_text` cannot sit beside blocks), then one `image` block per image, with
 /// its caption as alt text and title. `None` when there are no images or the text is longer
 /// than a `markdown` block holds; the post then goes as text alone.
+#[cfg(test)]
 pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option<Vec<Value>> {
     if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
         return None;
@@ -1019,10 +1027,10 @@ pub(crate) fn ask_reply_blocks(
     feedback: Option<super::feedback::FeedbackTarget>,
 ) -> Option<Vec<Value>> {
     let cue = project_cue.map(str::trim).filter(|s| !s.is_empty());
-    let action = action.filter(|button| {
-        !button.label.trim().is_empty() && !button.url.trim().is_empty()
-    });
-    let mut blocks = markdown::render_native_markdown_and_table_blocks(text, api::MARKDOWN_TEXT_MAX)?;
+    let action =
+        action.filter(|button| !button.label.trim().is_empty() && !button.url.trim().is_empty());
+    let mut blocks =
+        markdown::render_native_markdown_and_table_blocks(text, api::MARKDOWN_TEXT_MAX)?;
     blocks.extend(images.iter().map(image_block));
     let mut action_elements: Vec<Value> = Vec::new();
     if let Some(button) = action {
@@ -1424,7 +1432,9 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             }
             click
         }
-        SlackWebhookPayload::Unsupported { raw, .. } => return views::interaction(Value::Object(raw)),
+        SlackWebhookPayload::Unsupported { raw, .. } => {
+            return views::interaction(Value::Object(raw));
+        }
         SlackWebhookPayload::ViewSubmission(view) => {
             if view.callback_id == super::notice::review::KIND {
                 return super::notice::review::submission(&view);
@@ -1740,7 +1750,10 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             .and_then(|c| c.get("selected_options"))
             .and_then(Value::as_array)
         {
-            for option in selected.iter().take(super::card_render::SOURCE_INLINE_MAX_REPOS) {
+            for option in selected
+                .iter()
+                .take(super::card_render::SOURCE_INLINE_MAX_REPOS)
+            {
                 if let Some(repo) = option
                     .get("value")
                     .and_then(Value::as_str)
@@ -3205,9 +3218,7 @@ pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
         workspace: call.team_id,
         // Only Slack's own address is ever called back (or the exact configured loopback
         // STUDIO_SLACK_API_URL stub in local/eval runs).
-        later: call
-            .response_url
-            .filter(|url| allowed_response_url(url)),
+        later: call.response_url.filter(|url| allowed_response_url(url)),
     })
 }
 
@@ -3308,7 +3319,13 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
 
 /// File ids on a Slack event. At most ten, in order, with empty and repeated ids left out.
 pub(crate) fn shared_files(event: &Value) -> Vec<SharedFile> {
-    let Some(files) = event["files"].as_array() else {
+    shared_files_from_value(event.get("files"))
+}
+
+/// File ids from a Slack `files` JSON array. At most ten, in order, with empty and repeated ids
+/// left out.
+pub(crate) fn shared_files_from_value(files_value: Option<&Value>) -> Vec<SharedFile> {
+    let Some(files) = files_value.and_then(Value::as_array) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -3401,8 +3418,18 @@ mod tests {
         let member = json!({"team_id": "T1", "is_restricted": false, "is_ultra_restricted": false, "deleted": false, "is_bot": false});
         assert!(super::is_proven_member(&member, "T1"));
         assert!(!super::is_proven_member(&member, "T2"), "another workspace");
-        assert!(!super::is_proven_member(&member, ""), "no install workspace known");
-        for flag in ["is_restricted", "is_ultra_restricted", "is_stranger", "deleted", "is_bot", "is_app_user"] {
+        assert!(
+            !super::is_proven_member(&member, ""),
+            "no install workspace known"
+        );
+        for flag in [
+            "is_restricted",
+            "is_ultra_restricted",
+            "is_stranger",
+            "deleted",
+            "is_bot",
+            "is_app_user",
+        ] {
             let mut user = member.clone();
             user[flag] = json!(true);
             assert!(!super::is_proven_member(&user, "T1"), "{flag}");
@@ -4013,6 +4040,36 @@ mod tests {
     }
 
     #[test]
+    fn manifest_update_notes_never_mention_chief() {
+        let all_notes = super::update_notes(0, MANIFEST_VERSION);
+        assert!(
+            all_notes.contains(&concat!(
+                studio_core::product_name!(),
+                " shows answers as they form. Use Stop to cancel your current question."
+            )),
+            "expected streaming note with product name: {all_notes:?}"
+        );
+        assert!(
+            all_notes.contains(&concat!(
+                studio_core::product_name!(),
+                " works in Slack's agent split pane with suggested prompts and live thinking status."
+            )),
+            "expected split-pane note with product name: {all_notes:?}"
+        );
+
+        for installed in 0..=MANIFEST_VERSION {
+            for latest in installed..=MANIFEST_VERSION {
+                for note in super::update_notes(installed, latest) {
+                    assert!(
+                        !note.to_ascii_lowercase().contains("chief"),
+                        "customer-facing Slack manifest update note ({installed} -> {latest}) must not mention Chief: {note:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn entity_details_requested_extracts_valid_events_and_rejects_malformed() {
         let valid = json!({
             "type": "event_callback",
@@ -4312,7 +4369,9 @@ mod tests {
             &[],
             Some(&action),
             Some("System"),
-            Some(super::super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
+            Some(super::super::feedback::FeedbackTarget::ChiefAnswer(
+                invocation,
+            )),
         )
         .expect("reply with action and feedback builds Block Kit payload");
 
@@ -4361,7 +4420,9 @@ mod tests {
             &[],
             None,
             None,
-            Some(super::super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
+            Some(super::super::feedback::FeedbackTarget::ChiefAnswer(
+                invocation,
+            )),
         )
         .expect("reply with GFM tables builds native table block");
         assert_eq!(table_blocks[0]["type"], "markdown");
@@ -4470,8 +4531,8 @@ mod tests {
             }
         });
         let (_, envelope) = action(&form(save)).expect("save click parsed");
-        let parsed =
-            crate::chat::worker::SourceSelectClick::of(&envelope).expect("SourceSelectClick parsed");
+        let parsed = crate::chat::worker::SourceSelectClick::of(&envelope)
+            .expect("SourceSelectClick parsed");
         assert_eq!(parsed.user, "U1");
         assert_eq!(parsed.conversation, "D1");
         assert_eq!(parsed.message_ts, "1700.1");
@@ -4598,7 +4659,10 @@ mod tests {
                     "action_ts": "1700.14"
                 }]
             });
-            assert!(action(&form(bad)).is_none(), "value {bad_val} must be rejected");
+            assert!(
+                action(&form(bad)).is_none(),
+                "value {bad_val} must be rejected"
+            );
         }
     }
 
@@ -4606,10 +4670,8 @@ mod tests {
     async fn ttl_cache_hit_expiry_and_invalidation() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let cache = TtlSingleFlightCache::<Uuid, Vec<(String, String)>>::new(
-            Duration::from_millis(40),
-            16,
-        );
+        let cache =
+            TtlSingleFlightCache::<Uuid, Vec<(String, String)>>::new(Duration::from_millis(40), 16);
         let install_a = Uuid::new_v4();
         let install_b = Uuid::new_v4();
         let calls = AtomicUsize::new(0);
@@ -4817,15 +4879,45 @@ mod tests {
     #[tokio::test]
     async fn ttl_cache_evicts_oldest_when_at_capacity() {
         let cache = TtlSingleFlightCache::<u32, u32>::new(Duration::from_secs(60), 2);
-        assert_eq!(cache.get_or_try_insert(1, || async { Ok(10) }).await.unwrap(), 10);
+        assert_eq!(
+            cache
+                .get_or_try_insert(1, || async { Ok(10) })
+                .await
+                .unwrap(),
+            10
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
-        assert_eq!(cache.get_or_try_insert(2, || async { Ok(20) }).await.unwrap(), 20);
+        assert_eq!(
+            cache
+                .get_or_try_insert(2, || async { Ok(20) })
+                .await
+                .unwrap(),
+            20
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
-        assert_eq!(cache.get_or_try_insert(3, || async { Ok(30) }).await.unwrap(), 30);
+        assert_eq!(
+            cache
+                .get_or_try_insert(3, || async { Ok(30) })
+                .await
+                .unwrap(),
+            30
+        );
 
         // Key 1 was oldest and should have been evicted; keys 2 and 3 remain cached.
-        assert_eq!(cache.get_or_try_insert(1, || async { Ok(100) }).await.unwrap(), 100);
-        assert_eq!(cache.get_or_try_insert(3, || async { Ok(300) }).await.unwrap(), 30);
+        assert_eq!(
+            cache
+                .get_or_try_insert(1, || async { Ok(100) })
+                .await
+                .unwrap(),
+            100
+        );
+        assert_eq!(
+            cache
+                .get_or_try_insert(3, || async { Ok(300) })
+                .await
+                .unwrap(),
+            30
+        );
     }
 
     #[tokio::test]
@@ -5122,8 +5214,10 @@ mod tests {
         let thread_id = Uuid::new_v4();
 
         // 1. Chief native markdown/table reply containing a quoted requirement and two knowledge doc links.
-        let doc_url_1 = format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{decision_id}");
-        let doc_url_2 = format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{thread_id}");
+        let doc_url_1 =
+            format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{decision_id}");
+        let doc_url_2 =
+            format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{thread_id}");
         let chief_blocks = ask_reply_blocks(
             &format!("Demo teammate wrote:\n> Please add a delay.\n\nSee [Latency guide]({doc_url_1}) and [Rollout notes]({doc_url_2}).\n\n| Step | Status |\n| --- | --- |\n| Build | Ready |"),
             &[],
@@ -5203,10 +5297,8 @@ mod tests {
             markdown::find_quote_indent(&json!({"channel": "C1", "blocks": notice_blocks})),
             None
         );
-        let prompt_card = super::super::notice::question_prompt(
-            super::super::Provider::Slack,
-            &question_data,
-        );
+        let prompt_card =
+            super::super::notice::question_prompt(super::super::Provider::Slack, &question_data);
         let prompt_blocks = card_blocks(&prompt_card, MANIFEST_VERSION);
         assert_eq!(
             markdown::find_quote_indent(&json!({"channel": "C1", "blocks": prompt_blocks})),

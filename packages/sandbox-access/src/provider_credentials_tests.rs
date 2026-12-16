@@ -25,10 +25,13 @@ async fn live_export_is_scoped_to_the_calling_studio() {
             ..Default::default()
         },
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fixture");
+    let address = listener.local_addr().expect("fixture address");
     let app = crate::router(fixture.app.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server =
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve fixture") });
     let client = reqwest::Client::new();
     for (subject, body, expected) in [
         (
@@ -78,13 +81,13 @@ async fn live_export_is_scoped_to_the_calling_studio() {
             .json(&body)
             .send()
             .await
-            .unwrap();
+            .expect("send request");
         assert_eq!(response.status(), expected);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        let value = response.text().await.unwrap();
+        let value = response.text().await.expect("response body");
         if expected == StatusCode::OK {
             assert_eq!(
-                serde_json::from_str::<serde_json::Value>(&value).unwrap()["value"],
+                serde_json::from_str::<serde_json::Value>(&value).expect("provider response")["value"],
                 "fixture-private-key"
             );
         } else {

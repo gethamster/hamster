@@ -11,7 +11,10 @@ async fn stub_slack() -> (String, Calls) {
 
 type RefuseUpdate = std::sync::Arc<std::sync::Mutex<Option<(sqlx::PgPool, Uuid, &'static str)>>>;
 
-async fn stub_slack_with_fault(fail_update: std::sync::Arc<std::sync::atomic::AtomicBool>, refuse_update: RefuseUpdate) -> (String, Calls) {
+async fn stub_slack_with_fault(
+    fail_update: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    refuse_update: RefuseUpdate,
+) -> (String, Calls) {
     use std::sync::atomic::Ordering;
     let calls = Calls::default();
     let seen = calls.clone();
@@ -42,14 +45,20 @@ async fn stub_slack_with_fault(fail_update: std::sync::Arc<std::sync::atomic::At
                 calls.push((method, sent));
                 calls.len()
             };
-            let refusal = if is_update { refuse_update.lock().unwrap().take() } else { None };
+            let refusal = if is_update {
+                refuse_update.lock().unwrap().take()
+            } else {
+                None
+            };
             if let Some((pool, id, change)) = refusal {
-                sqlx::query(change)
-                    .bind(id).execute(&pool).await.unwrap();
+                sqlx::query(change).bind(id).execute(&pool).await.unwrap();
                 return axum::Json(json!({"ok": false, "error": "cant_update_message"}));
             }
-            axum::Json(if failed { json!({"ok": false, "error": "internal_error"}) }
-                else { json!({"ok": true, "channel": "D1", "ts": format!("{n}.000100")}) })
+            axum::Json(if failed {
+                json!({"ok": false, "error": "internal_error"})
+            } else {
+                json!({"ok": true, "channel": "D1", "ts": format!("{n}.000100")})
+            })
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -367,11 +376,18 @@ async fn postgres_show_them_here_gives_what_waited_a_card_per_sender() -> anyhow
 
 async fn wait_until_blocked(pool: &sqlx::PgPool, blocker: i32) -> anyhow::Result<()> {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
-            .bind(blocker).fetch_one(pool).await?
-        { tokio::task::yield_now().await; }
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocker)
+        .fetch_one(pool)
+        .await?
+        {
+            tokio::task::yield_now().await;
+        }
         Ok::<_, sqlx::Error>(())
-    }).await??;
+    })
+    .await??;
     Ok(())
 }
 
@@ -382,23 +398,32 @@ async fn while_review_read_waits<T>(
     id: Uuid,
 ) -> anyhow::Result<(T, bool)> {
     let mut barrier = pool.begin().await?;
-    sqlx::query("LOCK TABLE knowledge_file_heads IN ACCESS EXCLUSIVE MODE").execute(&mut *barrier).await?;
-    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *barrier).await?;
-    tokio::try_join!(
-        async { Ok::<_, anyhow::Error>(read.await?) },
-        async {
-            wait_until_blocked(pool, blocker).await?;
-            let changed = sqlx::query(change).bind(id).execute(&mut *barrier).await?.rows_affected() == 1;
-            barrier.commit().await?;
-            Ok(changed)
-        }
-    )
+    sqlx::query("LOCK TABLE knowledge_file_heads IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *barrier)
+        .await?;
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *barrier)
+        .await?;
+    tokio::try_join!(async { Ok::<_, anyhow::Error>(read.await?) }, async {
+        wait_until_blocked(pool, blocker).await?;
+        let changed = sqlx::query(change)
+            .bind(id)
+            .execute(&mut *barrier)
+            .await?
+            .rows_affected()
+            == 1;
+        barrier.commit().await?;
+        Ok(changed)
+    })
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and loopback knowledge storage"]
 async fn postgres_review_recovers_after_relink() -> anyhow::Result<()> {
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
     let fail_update = Arc::new(AtomicBool::new(false));
     let refuse_update = RefuseUpdate::default();
     let (slack, calls) = stub_slack_with_fault(fail_update.clone(), refuse_update.clone()).await;
@@ -1051,6 +1076,7 @@ async fn postgres_a_reply_under_a_grouped_card_takes_every_message_on_it() -> an
             token: String::new(),
             project_id: None,
             app_version: 5,
+            managed: true,
         };
         // Two cards from Ana, three messages and two, each already posted.
         let mut cards = Vec::new();

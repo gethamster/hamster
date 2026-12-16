@@ -41,6 +41,10 @@ const BEFORE_MOBILE_LIGHT_ID = uuid(8);
 const AFTER_MOBILE_LIGHT_ID = uuid(9);
 const BEFORE_MOBILE_DARK_ID = uuid(10);
 const AFTER_MOBILE_DARK_ID = uuid(11);
+const BEFORE_WIDE_ID = uuid(12);
+const AFTER_WIDE_ID = uuid(13);
+const BEFORE_MISMATCH_PORTRAIT_ID = uuid(14);
+const AFTER_MISMATCH_WIDE_ID = uuid(15);
 
 const svgImage = (title, accent, rows, { dark = false, width = 1440, height = 900 } = {}) => {
   const bg = dark ? '#09090b' : '#fafafa';
@@ -99,6 +103,10 @@ const MEDIA_PAYLOADS = new Map([
   [AFTER_MOBILE_DARK_ID, { contentType: 'image/svg+xml', body: svgImage('After · Mobile Dark', '#34d399', [0.94, 0.78, 0.78, 0.86, 0.68, 0.9, 0.72, 0.64], { dark: true, width: 390, height: 844 }) }],
   [EVIDENCE_ID, { contentType: 'text/html; charset=utf-8', body: Buffer.from('<html><body>evidence.html</body></html>') }],
   [REVIEW_SHOT_ID, { contentType: 'image/svg+xml', body: svgImage('Dark Theme Check', '#3b82f6', [0.58, 0.84, 0.68, 0.52], { dark: true, width: 1440, height: 900 }) }],
+  [BEFORE_WIDE_ID, { contentType: 'image/svg+xml', body: svgImage('Before · Wide Strip', '#71717a', [0.85, 0.65, 0.72], { dark: false, width: 1400, height: 460 }) }],
+  [AFTER_WIDE_ID, { contentType: 'image/svg+xml', body: svgImage('After · Wide Strip', '#10b981', [0.92, 0.8, 0.6], { dark: false, width: 1400, height: 460 }) }],
+  [BEFORE_MISMATCH_PORTRAIT_ID, { contentType: 'image/svg+xml', body: svgImage('Before · Portrait', '#71717a', [0.85, 0.62, 0.78, 0.54, 0.7, 0.64], { dark: false, width: 390, height: 844 }) }],
+  [AFTER_MISMATCH_WIDE_ID, { contentType: 'image/svg+xml', body: svgImage('After · Wide Banner', '#10b981', [0.9, 0.74, 0.62], { dark: false, width: 1400, height: 460 }) }],
 ]);
 
 function makeActiveThread() {
@@ -242,6 +250,27 @@ function makeHeavySettledThread() {
       sourceChanges: changes,
       questions: [],
     },
+  };
+}
+
+function makeBeforeAfterModesThread() {
+  const base = makeActiveThread();
+  return {
+    ...base,
+    version: 20,
+    title: 'Before/After comparison modes — wide, standard, and mismatched pairs',
+    executionBrief: 'Verify opaque Split overlay, aspect-ratio Split gating, and smart Stacked defaults for wide horizontal pairs.',
+    media: [
+      // 1. Standard matching 16:10 landscape pair
+      { id: BEFORE_DESKTOP_LIGHT_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'before', pair: 'pair-a-standard', caption: 'Standard 16:10 desktop layout', by: 'Jordan Lee', byId: 'u-jordan', at: t(70), width: 1440, height: 900 },
+      { id: AFTER_DESKTOP_LIGHT_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'after', pair: 'pair-a-standard', caption: 'Standard 16:10 desktop layout', by: 'Jordan Lee', byId: 'u-jordan', at: t(70.5), width: 1440, height: 900 },
+      // 2. Wide horizontal pair (>= 2:1) — omits metadata dimensions to also verify onLoad naturalWidth/naturalHeight fallback
+      { id: BEFORE_WIDE_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'before', pair: 'pair-b-wide', caption: 'Wide horizontal Slack banner', by: 'Jordan Lee', byId: 'u-jordan', at: t(70.2) },
+      { id: AFTER_WIDE_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'after', pair: 'pair-b-wide', caption: 'Wide horizontal Slack banner', by: 'Jordan Lee', byId: 'u-jordan', at: t(70.3) },
+      // 3. Mismatched pair (portrait Before + wide landscape After)
+      { id: BEFORE_MISMATCH_PORTRAIT_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'before', pair: 'pair-c-mismatched', caption: 'Mismatched portrait before + wide banner after', by: 'Jordan Lee', byId: 'u-jordan', at: t(70.1), width: 390, height: 844 },
+      { id: AFTER_MISMATCH_WIDE_ID, kind: 'image', mediaType: 'image/svg+xml', side: 'after', pair: 'pair-c-mismatched', caption: 'Mismatched portrait before + wide banner after', by: 'Jordan Lee', byId: 'u-jordan', at: t(70.15), width: 1400, height: 460 },
+    ],
   };
 }
 
@@ -435,7 +464,24 @@ try {
     if (ovScroller) ovScroller.scrollTop = 180;
   });
   const rectBefore = await measureChrome();
-  assert.ok(rectBefore.tabs && rectBefore.h1 && rectBefore.tabs.top >= rectBefore.h1.bottom - 2, `Underline tabs sit on Row 2 below H1 (${JSON.stringify(rectBefore)})`);
+  assert.ok(rectBefore.tabs && rectBefore.h1 && rectBefore.tabs.top >= rectBefore.h1.bottom - 2, `Tabs sit on Row 2 below H1 (${JSON.stringify(rectBefore)})`);
+  const row2Layout = await page.evaluate(() => {
+    const tabs = document.querySelector('[data-thread-view]')?.getBoundingClientRect();
+    const chip = document.querySelector('[data-thread-project-chip]')?.getBoundingClientRect();
+    const overviewMetaCount = document.querySelectorAll('[data-thread-overview] [data-overview-section="context"] div').length;
+    if (!tabs || !chip) return null;
+    return {
+      tabsRight: Math.round(tabs.right),
+      chipLeft: Math.round(chip.left),
+      tabsCenterY: Math.round((tabs.top + tabs.bottom) / 2),
+      chipCenterY: Math.round((chip.top + chip.bottom) / 2),
+      overviewMetaCount,
+    };
+  });
+  assert.ok(row2Layout, 'Row 2 tabs and Project chip both render');
+  assert.ok(row2Layout.tabsRight < row2Layout.chipLeft, `Tabs sit directly left of Project chip (${JSON.stringify(row2Layout)})`);
+  assert.ok(Math.abs(row2Layout.tabsCenterY - row2Layout.chipCenterY) <= 2, `Tabs and Project chip share vertical center (${JSON.stringify(row2Layout)})`);
+  assert.equal(row2Layout.overviewMetaCount, 0, 'No duplicate metadata row inside ThreadOverview');
   await page.locator('[data-thread-view-tab="timeline"]').click();
   await page.locator('[data-timeline-bar]').waitFor();
   const rectTimeline = await measureChrome();
@@ -763,6 +809,114 @@ try {
   await capture(page, 'overview-heavy-light.png');
   await setTheme(page, 'dark');
   await capture(page, 'overview-heavy-dark.png');
+
+  // 3. Before/After Split gating, opaque Split overlay, and Stacked smart-default verification.
+  currentThread = makeBeforeAfterModesThread();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await setTheme(page, 'light');
+  await page.goto('about:blank');
+  await page.goto(`${base}/#thread=${THREAD_ID}`);
+  await overview.waitFor();
+  if (await closeWorkBtn.isVisible()) await closeWorkBtn.click();
+
+  const baCard = overview.locator('[data-visual-card="asbuilt"]');
+  await baCard.waitFor();
+
+  // Pair 1: Standard 16:10 matching pair defaults to Side-by-side and offers Side-by-side, Stacked, and Split.
+  assert.equal(await baCard.getAttribute('data-ba-pair-id'), 'pair-a-standard');
+  assert.equal(await baCard.getAttribute('data-ba-mode'), 'side-by-side');
+  assert.equal(await baCard.getAttribute('data-ba-can-split'), 'true');
+  assert.equal(await baCard.locator('[data-ba-toggle="side-by-side"]').count(), 1);
+  assert.equal(await baCard.locator('[data-ba-toggle="stacked"]').count(), 1);
+  assert.equal(await baCard.locator('[data-ba-toggle="split"]').count(), 1);
+
+  // Switch to Split and verify the clipped Before overlay has an opaque bg-surface-subtle background (no bleed-through).
+  await baCard.locator('[data-ba-toggle="split"]').click();
+  assert.equal(await baCard.getAttribute('data-ba-mode'), 'split');
+  const splitOverlayBg = await baCard.locator('[data-ba-split-before]').evaluate(el => {
+    const bg = getComputedStyle(el).backgroundColor;
+    const stageBg = getComputedStyle(el.closest('[data-ba-stage="split"]')).backgroundColor;
+    return { bg, stageBg };
+  });
+  assert.ok(
+    splitOverlayBg.bg && splitOverlayBg.bg !== 'rgba(0, 0, 0, 0)' && splitOverlayBg.bg !== 'transparent',
+    `Split Before overlay must have an opaque background (${JSON.stringify(splitOverlayBg)})`,
+  );
+  assert.equal(splitOverlayBg.bg, splitOverlayBg.stageBg, 'Split Before overlay matches bg-surface-subtle');
+  await baCard.locator('[data-ba-slider]').fill('58');
+  await baCard.scrollIntoViewIfNeeded();
+  await capture(page, 'ba-standard-split-light.png');
+  await setTheme(page, 'dark');
+  const splitOverlayBgDark = await baCard.locator('[data-ba-split-before]').evaluate(el => getComputedStyle(el).backgroundColor);
+  assert.ok(splitOverlayBgDark && splitOverlayBgDark !== 'rgba(0, 0, 0, 0)', 'Split Before overlay stays opaque in dark theme');
+  await capture(page, 'ba-standard-split-dark.png');
+  await setTheme(page, 'light');
+
+  // Switch to wide horizontal pair (>= 2:1, with metadata dimensions omitted to test onLoad fallback):
+  // Must automatically default to Stacked (Before full-width on top, After full-width below) and allow Side-by-side & Split.
+  await baCard.locator('[data-ba-pair-next]').click();
+  assert.equal(await baCard.getAttribute('data-ba-pair-id'), 'pair-b-wide');
+  await page.waitForFunction(() => {
+    const card = document.querySelector('[data-visual-card="asbuilt"]');
+    return card?.getAttribute('data-ba-mode') === 'stacked' && card?.getAttribute('data-ba-can-split') === 'true';
+  });
+  const stackedGeometry = await baCard.evaluate(card => {
+    const stage = card.querySelector('[data-ba-stage="stacked"]')?.getBoundingClientRect();
+    const beforePane = card.querySelector('[data-ba-pane="before"]')?.getBoundingClientRect();
+    const afterPane = card.querySelector('[data-ba-pane="after"]')?.getBoundingClientRect();
+    if (!stage || !beforePane || !afterPane) return null;
+    return {
+      stageW: Math.round(stage.width),
+      beforeW: Math.round(beforePane.width),
+      afterW: Math.round(afterPane.width),
+      beforeH: Math.round(beforePane.height),
+      afterH: Math.round(afterPane.height),
+      afterBelowBefore: afterPane.top >= beforePane.bottom - 2,
+    };
+  });
+  assert.ok(stackedGeometry, 'Stacked geometry exists');
+  assert.equal(stackedGeometry.afterBelowBefore, true, `Stacked renders After below Before (${JSON.stringify(stackedGeometry)})`);
+  assert.ok(
+    Math.abs(stackedGeometry.stageW - stackedGeometry.beforeW) <= 2 && Math.abs(stackedGeometry.stageW - stackedGeometry.afterW) <= 2,
+    `Stacked panes span full card width (${JSON.stringify(stackedGeometry)})`,
+  );
+  await baCard.scrollIntoViewIfNeeded();
+  await capture(page, 'ba-wide-stacked-light.png');
+  await setTheme(page, 'dark');
+  await capture(page, 'ba-wide-stacked-dark.png');
+
+  // Verify 390px narrow mobile viewport has 0 horizontal overflow on Stacked mode in Light & Dark.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.documentElement.scrollWidth <= window.innerWidth, null, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'Wide stacked pair at 390px: no horizontal overflow');
+  await baCard.scrollIntoViewIfNeeded();
+  await setTheme(page, 'light');
+  await capture(page, 'ba-wide-stacked-narrow-light.png');
+  await setTheme(page, 'dark');
+  await capture(page, 'ba-wide-stacked-narrow-dark.png');
+  await setTheme(page, 'light');
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  // Toggle wide pair to Side-by-side and Split cleanly (stay in Split to test fallback on next pair).
+  await baCard.locator('[data-ba-toggle="side-by-side"]').click();
+  assert.equal(await baCard.getAttribute('data-ba-mode'), 'side-by-side');
+  await baCard.locator('[data-ba-toggle="split"]').click();
+  assert.equal(await baCard.getAttribute('data-ba-mode'), 'split');
+
+  // Switch to mismatched pair (portrait Before + wide landscape After) while in Split mode:
+  // Split button must hide AND mode must automatically fall back to Side-by-side (never stuck in Split).
+  await baCard.locator('[data-ba-pair-next]').click();
+  assert.equal(await baCard.getAttribute('data-ba-pair-id'), 'pair-c-mismatched');
+  assert.equal(await baCard.getAttribute('data-ba-can-split'), 'false');
+  assert.equal(await baCard.locator('[data-ba-toggle="split"]').count(), 0, 'Split toggle hidden for mismatched aspect ratios');
+  assert.equal(await baCard.getAttribute('data-ba-mode'), 'side-by-side', 'Mismatched pair falls back from Split to Side-by-side');
+  await baCard.scrollIntoViewIfNeeded();
+  await capture(page, 'ba-mismatched-light.png');
+  await setTheme(page, 'dark');
+  await capture(page, 'ba-mismatched-dark.png');
+  await setTheme(page, 'light');
+  await baCard.locator('[data-ba-toggle="stacked"]').click();
+  assert.equal(await baCard.getAttribute('data-ba-mode'), 'stacked');
 
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
   assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);

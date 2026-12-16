@@ -269,11 +269,7 @@ pub(crate) fn rank_suggestions(
 ) -> Vec<SuggestedTeammate> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for candidate in knowledge
-        .into_iter()
-        .chain(threads)
-        .chain(named)
-    {
+    for candidate in knowledge.into_iter().chain(threads).chain(named) {
         if excluded.contains(&candidate.member_id)
             || !readable.contains(&candidate.member_id)
             || !seen.insert(candidate.member_id)
@@ -404,29 +400,24 @@ pub(crate) async fn suggest_teammates(
 
     // (a) Authors/deciders of related accepted decisions/features in the same `applies_to` domain
     //     (filtered to documents readable by all active org members to prevent private title leaks).
-    let knowledge = knowledge_owner_suggestions(state, org, project, &all_ids, conversation_text, &names)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "offer_thread knowledge teammate suggestions skipped");
-            Vec::new()
-        });
+    let knowledge =
+        knowledge_owner_suggestions(state, org, project, &all_ids, conversation_text, &names)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "offer_thread knowledge teammate suggestions skipped");
+                Vec::new()
+            });
 
     // (b) Owners of recently finished (Done / Closed) related threads readable by all active
     //     org members (matching `ambient/retrieve.rs::thread_candidates` so restricted titles
     //     never leak onto a public Slack channel).
-    let threads = finished_thread_owner_suggestions(
-        state,
-        org,
-        project,
-        &all_ids,
-        conversation_text,
-        &names,
-    )
-    .await
-    .unwrap_or_else(|error| {
-        tracing::warn!(%error, "offer_thread finished-thread teammate suggestions skipped");
-        Vec::new()
-    });
+    let threads =
+        finished_thread_owner_suggestions(state, org, project, &all_ids, conversation_text, &names)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "offer_thread finished-thread teammate suggestions skipped");
+                Vec::new()
+            });
 
     // (c) Linked teammates explicitly named in the brainstorm who haven't spoken yet.
     let linked_members: Vec<(Uuid, String, Option<String>)> = member_rows
@@ -436,11 +427,7 @@ pub(crate) async fn suggest_teammates(
     let named = find_named_teammates(conversation_text, &linked_members);
 
     Ok(rank_suggestions(
-        knowledge,
-        threads,
-        named,
-        &excluded,
-        &readable,
+        knowledge, threads, named, &excluded, &readable,
     ))
 }
 
@@ -681,8 +668,15 @@ pub(crate) async fn post_offer(
         .collect::<Vec<_>>()
         .join("\n");
     let (title, brief) = distill_draft(raw_messages);
-    let suggestions =
-        suggest_teammates(state, org, project, install_id, &conversation_text, speakers).await?;
+    let suggestions = suggest_teammates(
+        state,
+        org,
+        project,
+        install_id,
+        &conversation_text,
+        speakers,
+    )
+    .await?;
     let offer_id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO chat_thread_offers(id,install_id,org_id,project_id,decision_id,conversation_id,thread_id,title,brief,speakers,suggestions) \
@@ -724,11 +718,13 @@ pub(crate) async fn post_offer(
     };
     match post_result {
         Ok((_, message_ts)) => {
-            sqlx::query("UPDATE chat_thread_offers SET message_ts=$2, updated_at=now() WHERE id=$1")
-                .bind(offer_id)
-                .bind(&message_ts)
-                .execute(&state.pool)
-                .await?;
+            sqlx::query(
+                "UPDATE chat_thread_offers SET message_ts=$2, updated_at=now() WHERE id=$1",
+            )
+            .bind(offer_id)
+            .bind(&message_ts)
+            .execute(&state.pool)
+            .await?;
             let detail = json!({
                 "offerId": offer_id,
                 "messageTs": message_ts,
@@ -748,11 +744,14 @@ pub(crate) async fn post_offer(
             tracing::warn!(%install_id, %offer_id, %error, "ambient offer_thread post failed");
             // Remove the unposted row? Keep it dismissed? Removing allows retry only if desired,
             // but keeping fail-closed (one attempt per thread) matches ambient restraint.
-            sqlx::query("UPDATE chat_thread_offers SET state='dismissed', updated_at=now() WHERE id=$1")
-                .bind(offer_id)
-                .execute(&state.pool)
-                .await?;
-            let failure = json!({"failure": error.to_string().chars().take(500).collect::<String>()});
+            sqlx::query(
+                "UPDATE chat_thread_offers SET state='dismissed', updated_at=now() WHERE id=$1",
+            )
+            .bind(offer_id)
+            .execute(&state.pool)
+            .await?;
+            let failure =
+                json!({"failure": error.to_string().chars().take(500).collect::<String>()});
             sqlx::query(
                 "UPDATE chat_decisions SET posted=false, detail=detail||jsonb_build_object('post',$2::jsonb) WHERE id=$1",
             )
@@ -810,7 +809,10 @@ pub(crate) async fn handle_reaction_feedback(
     let Some(decision_id) = decision_id else {
         return Ok(false);
     };
-    let note = format!("offer_reaction:{}", reaction.trim().chars().take(64).collect::<String>());
+    let note = format!(
+        "offer_reaction:{}",
+        reaction.trim().chars().take(64).collect::<String>()
+    );
     record_calibration_label(pool, decision_id, "not_helpful", &note, None).await?;
     Ok(true)
 }
@@ -903,8 +905,7 @@ pub(crate) async fn handle_click(
         .unwrap_or_else(|| click.message_ts.clone());
     let title: String = row.get("title");
     let brief: String = row.get("brief");
-    let speakers: Vec<Speaker> =
-        serde_json::from_value(row.get("speakers")).unwrap_or_default();
+    let speakers: Vec<Speaker> = serde_json::from_value(row.get("speakers")).unwrap_or_default();
     let suggestions: Vec<SuggestedTeammate> =
         serde_json::from_value(row.get("suggestions")).unwrap_or_default();
     let current_state: String = row.get("state");
@@ -1100,8 +1101,14 @@ pub(crate) async fn handle_click(
         .bind(speaker.member_id)
         .execute(&mut *tx)
         .await?;
-        thread_conversation::subscribe(&mut tx, org_id, thread_id, &[speaker.member_id], Reason::Added)
-            .await?;
+        thread_conversation::subscribe(
+            &mut tx,
+            org_id,
+            thread_id,
+            &[speaker.member_id],
+            Reason::Added,
+        )
+        .await?;
     }
 
     // If Start & loop in was clicked, add each readable suggested teammate via `participant_added`
@@ -1114,7 +1121,13 @@ pub(crate) async fn handle_click(
             }
             let can_read = state
                 .authz
-                .filter_actors_in_tx(&mut tx, org_id, thread_id, vec![suggestion.member_id], "read")
+                .filter_actors_in_tx(
+                    &mut tx,
+                    org_id,
+                    thread_id,
+                    vec![suggestion.member_id],
+                    "read",
+                )
                 .await?;
             if can_read.is_empty() {
                 continue;
@@ -1207,13 +1220,9 @@ pub(crate) async fn handle_click(
         &message,
     )
     .await;
-    if let Err(error) = crate::chat::thread_list::ensure_origin_feed(
-        state,
-        install.id,
-        active.actor_id,
-        project_id,
-    )
-    .await
+    if let Err(error) =
+        crate::chat::thread_list::ensure_origin_feed(state, install.id, active.actor_id, project_id)
+            .await
     {
         tracing::warn!(%error, offer_id = %click.offer_id, "origin conversation feed not started yet");
     }
@@ -1331,44 +1340,42 @@ async fn ingest_offer_files(
         );
         return;
     }
-    let files = match load_ambient_files(&state.pool, install.id, conversation_id, slack_thread_id)
-        .await
-    {
-        Ok(files) if !files.is_empty() => files,
-        Ok(_) => return,
-        Err(error) => {
-            tracing::warn!(
-                %offer_id,
-                install_id = %install.id,
-                %error,
-                "could not load ambient Slack files for offer"
-            );
-            return;
-        }
-    };
-    let grant = match worker::grant_for_project(state, install, click_message, active, project_id)
-        .await
-    {
-        Ok(Some(grant)) if grant.org_id == org_id && grant.project_id == project_id => grant,
-        Ok(Some(_)) => {
-            tracing::warn!(
-                %offer_id,
-                install_id = %install.id,
-                "ambient offer file ingestion skipped: grant scope mismatch"
-            );
-            return;
-        }
-        Ok(None) => return,
-        Err(error) => {
-            tracing::warn!(
-                %offer_id,
-                install_id = %install.id,
-                %error,
-                "could not resolve project grant for ambient Slack file ingestion"
-            );
-            return;
-        }
-    };
+    let files =
+        match load_ambient_files(&state.pool, install.id, conversation_id, slack_thread_id).await {
+            Ok(files) if !files.is_empty() => files,
+            Ok(_) => return,
+            Err(error) => {
+                tracing::warn!(
+                    %offer_id,
+                    install_id = %install.id,
+                    %error,
+                    "could not load ambient Slack files for offer"
+                );
+                return;
+            }
+        };
+    let grant =
+        match worker::grant_for_project(state, install, click_message, active, project_id).await {
+            Ok(Some(grant)) if grant.org_id == org_id && grant.project_id == project_id => grant,
+            Ok(Some(_)) => {
+                tracing::warn!(
+                    %offer_id,
+                    install_id = %install.id,
+                    "ambient offer file ingestion skipped: grant scope mismatch"
+                );
+                return;
+            }
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(
+                    %offer_id,
+                    install_id = %install.id,
+                    %error,
+                    "could not resolve project grant for ambient Slack file ingestion"
+                );
+                return;
+            }
+        };
 
     let mut media_ids: Vec<Uuid> = Vec::new();
     let mut fallback_links = String::new();
@@ -1479,7 +1486,9 @@ fn slack_thread_permalink(workspace_id: &str, channel_id: &str, thread_ts: &str)
     if workspace_id.is_empty() {
         format!("https://slack.com/archives/{channel_id}/p{ts_digits}")
     } else {
-        format!("https://app.slack.com/client/{workspace_id}/{channel_id}/thread/{channel_id}-{thread_ts}")
+        format!(
+            "https://app.slack.com/client/{workspace_id}/{channel_id}/thread/{channel_id}-{thread_ts}"
+        )
     }
 }
 
@@ -1495,7 +1504,10 @@ mod tests {
         assert!(meets_local_prefilter(3, rich));
         assert!(!meets_local_prefilter(1, rich));
         assert!(!meets_local_prefilter(0, rich));
-        assert!(!meets_local_prefilter(2, "sounds good let us ship it tomorrow"));
+        assert!(!meets_local_prefilter(
+            2,
+            "sounds good let us ship it tomorrow"
+        ));
     }
 
     #[test]
@@ -1691,8 +1703,7 @@ mod tests {
         let mock_slack = Router::new().route(
             "/{method}",
             post(
-                move |axum::extract::Path(method): axum::extract::Path<String>,
-                      body: String| {
+                move |axum::extract::Path(method): axum::extract::Path<String>, body: String| {
                     let rec = rec.clone();
                     async move {
                         let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
@@ -1778,6 +1789,7 @@ mod tests {
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: 9,
+                    managed: true,
                 };
 
                 // Helper to insert a decision + open offer row.
@@ -2167,8 +2179,7 @@ mod tests {
         let pdf_bytes = b"%PDF-1.4\n%fake-pdf".to_vec();
 
         let requested_files: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
         let req_clone = requested_files.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -2418,6 +2429,7 @@ mod tests {
                     token: "xoxb-test-secret".into(),
                     project_id: Some(project),
                     app_version: 9,
+                    managed: true,
                 };
 
                 handle_click(
@@ -2453,7 +2465,7 @@ mod tests {
                     "SELECT m.caption, m.media_type FROM media_attachments a \
                      JOIN media m ON m.id = a.media_id \
                      WHERE a.target_kind='thread' AND a.target_id=$1 AND a.removed_at IS NULL AND m.state='ready' \
-                     ORDER BY a.attached_at, a.id",
+                     ORDER BY m.caption",
                 )
                 .bind(tid.to_string())
                 .fetch_all(&pool)
@@ -2639,6 +2651,7 @@ mod tests {
                     token: "xoxb-test-secret".into(),
                     project_id: Some(project),
                     app_version: 9,
+                    managed: true,
                 };
 
                 handle_click(

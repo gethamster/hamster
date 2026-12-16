@@ -305,8 +305,10 @@ pub fn combine_with_offer(
     } else {
         "stay_silent"
     };
-    let citation_engages =
-        !candidates.is_empty() && engage_p >= t.engage && welcome_ok && citation_mode != "stay_silent";
+    let citation_engages = !candidates.is_empty()
+        && engage_p >= t.engage
+        && welcome_ok
+        && citation_mode != "stay_silent";
     let best_id = best.filter(|(_, p)| *p > 0.0).map(|(c, _)| c.id.clone());
     if citation_engages {
         return Verdict {

@@ -404,7 +404,12 @@ async fn connection(state: &AppState, id: Uuid) -> AppResult<Grant> {
 }
 
 /// Checks the captured member connection without synchronizing its hosted role.
-pub async fn connection_matches(state: &AppState, id: Uuid, actor: Uuid, org: Uuid) -> AppResult<bool> {
+pub async fn connection_matches(
+    state: &AppState,
+    id: Uuid,
+    actor: Uuid,
+    org: Uuid,
+) -> AppResult<bool> {
     match connection(state, id).await {
         Ok(grant) => Ok(grant.actor_id == actor && grant.org_id == org),
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(false),

@@ -684,25 +684,58 @@ class WorkFileTest(Base):
         reason = self.run_hook("stop")["reason"]
         self.assertIn("are on the thread, but not on the change", reason)
 
-    def test_media_text_turns_raw_output_into_a_page_the_instance_accepts(self):
+    def test_media_text_is_removed_and_points_to_evidence_template(self):
+        import contextlib
         import importlib.util
         spec = importlib.util.spec_from_file_location(
             "kit_media", hooks.KIT_ROOT / "skills" / hooks.SKILL / "scripts" / "media.py")
         media = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(media)
-        out = self.repo / "out.txt"
-        out.write_text("running 2 tests\n\x1b]0;title\x07\x1b]8;;https://x.test\x1b\\"
-                       "\x1b[32mtest a ... ok\x1b[0m\x1b]8;;\x1b\\\n<b>&x</b>\n")
-        made = media.text_page(str(out), "cargo test <store>")
-        self.assertEqual(made["type"], "text/html")
-        page = Path(made["file"]).read_text()
-        self.assertTrue(page.startswith("<!doctype html>"))
-        self.assertIn("<title>cargo test &lt;store&gt;</title>", page)
-        self.assertIn("<pre>running 2 tests\ntest a ... ok\n&lt;b&gt;&amp;x&lt;/b&gt;</pre>", page)
-        self.assertIn(f"size={len(page.encode())}&sha256=", made["query"])
-        out.write_text(" \n")
-        with self.assertRaises(media.Refused):
-            media.text_page(str(out), "empty")
+        self.assertFalse(hasattr(media, "text_page"))
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = media.main(["text", "out.txt", "--caption", "cargo test"])
+        self.assertNotEqual(code, 0)
+        message = stderr.getvalue()
+        self.assertIn("templates/evidence.html", message)
+        self.assertIn("media.py describe", message)
+        self.assertIn("image/png", message)
+
+    def test_media_describe_warns_on_pre_dump_and_escaped_data_images_without_breaking_json(self):
+        import contextlib
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "kit_media", hooks.KIT_ROOT / "skills" / hooks.SKILL / "scripts" / "media.py")
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+
+        # Clean evidence template produces valid JSON and zero warnings.
+        template = hooks.KIT_ROOT / "skills" / hooks.SKILL / "templates" / "evidence.html"
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = media.main(["describe", str(template)])
+        self.assertEqual(code, 0)
+        parsed = json.loads(stdout.getvalue())
+        self.assertEqual(parsed["type"], "text/html")
+        self.assertEqual(stderr.getvalue(), "")
+
+        # Raw <pre> dump with escaped <img src="data:..."> warns on stderr while keeping valid JSON on stdout.
+        dump = self.repo / "dump.html"
+        dump.write_text(
+            '<!doctype html><html><body><pre>&lt;img src="data:image/png;base64,iVBORw0KGgo="&gt;</pre></body></html>\n',
+            encoding="utf-8",
+        )
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = media.main(["describe", str(dump)])
+        self.assertEqual(code, 0)
+        parsed = json.loads(stdout.getvalue())
+        self.assertEqual(parsed["type"], "text/html")
+        self.assertIn("sha256", parsed)
+        warn = stderr.getvalue()
+        self.assertIn("escaped `<img src=\"data:...\">`", warn)
+        self.assertIn("templates/evidence.html", warn)
+        self.assertIn("image/png", warn)
 
     def test_code_files_leave_out_screens_prose_tests_and_inert_files(self):
         names = ["crates/adam-session/src/session/delivery_state.rs",

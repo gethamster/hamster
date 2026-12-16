@@ -331,7 +331,9 @@ async fn project(
     let current_project_id: Uuid = row.get("project_id");
     let projects = super::project_routing::readable_rows(state, actor_id, org_id, None).await?;
     if projects.is_empty() {
-        return Ok("You don't have read access to any active projects in this organization.".into());
+        return Ok(
+            "You don't have read access to any active projects in this organization.".into(),
+        );
     }
     let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
         return Ok(format_project_list(&projects, current_project_id));

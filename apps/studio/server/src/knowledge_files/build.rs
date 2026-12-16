@@ -188,9 +188,8 @@ pub(crate) async fn accept(
         // Sandbox knowledge reads take a path in the thread snapshot, not a
         // document id or a project revision. Keep the path quoted as data.
         let path = json!(graph.nodes[&accepted].path);
-        let brief = format!(
-            "{brief} Read the accepted decision in the knowledge snapshot at path {path}."
-        );
+        let brief =
+            format!("{brief} Read the accepted decision in the knowledge snapshot at path {path}.");
         let outcome =
             team_work::start_in_thread(&scoped, grant, thread, &key, &title, &brief, None).await;
         result["buildStatus"] = json!(match outcome {

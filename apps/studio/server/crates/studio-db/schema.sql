@@ -1208,6 +1208,7 @@ CREATE TABLE public.chat_installs (
     thread_list_connection uuid,
     origin_feedback boolean DEFAULT true NOT NULL,
     alignment_channel text,
+    update_notified_version bigint DEFAULT 0 NOT NULL,
     CONSTRAINT chat_installs_alignment_channel_check CHECK (((alignment_channel IS NULL) OR ((char_length(alignment_channel) >= 1) AND (char_length(alignment_channel) <= 256)))),
     CONSTRAINT chat_installs_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
     CONSTRAINT chat_installs_app_user_id_check CHECK (((char_length(app_user_id) >= 1) AND (char_length(app_user_id) <= 256))),
@@ -3405,6 +3406,7 @@ CREATE TABLE public.projects (
     delivery_docker text DEFAULT 'automatic'::text NOT NULL,
     delivery_size text DEFAULT 'standard'::text NOT NULL,
     delivery_largest_size text DEFAULT 'large'::text NOT NULL,
+    github_intake jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT projects_connection_pair CHECK ((((backend_tenant_id IS NULL) AND (backend_project_id IS NULL)) OR ((backend_tenant_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_tenant_id)) > 0) AND (backend_project_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_project_id)) > 0))))
 );
 
@@ -3614,8 +3616,10 @@ CREATE TABLE public.signals_discovery_jobs (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     analysis_outcome text,
     no_start_reason text,
+    github_thread_id uuid,
+    github_repository_id bigint,
+    github_subject text,
     CONSTRAINT signals_discovery_jobs_analysis_outcome_check CHECK ((analysis_outcome = ANY (ARRAY['suggested'::text, 'insufficient_evidence'::text, 'failed'::text]))),
-    CONSTRAINT signals_discovery_jobs_kind_check CHECK ((kind = ANY (ARRAY['incident'::text, 'feedback'::text, 'trace'::text, 'metric'::text]))),
     CONSTRAINT signals_discovery_jobs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'suggested'::text, 'insufficient_evidence'::text, 'thread_pending'::text, 'started'::text, 'failed'::text])))
 );
 
@@ -6627,7 +6631,7 @@ ALTER TABLE public.model_connections
 CASE provider
     WHEN 'openrouter.chat'::text THEN 'openrouter-'::text
     ELSE 'tuara-'::text
-END || replace((id)::text, '-'::text, ''::text)))), false) OR ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text])) AND (enrollment_id IS NOT NULL) AND (google_subject IS NOT NULL) AND (exchange_verified_at IS NOT NULL) AND (inference_verified_at IS NOT NULL)))) NOT VALID;
+END || replace((id)::text, '-'::text, ''::text)))), false) OR ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text])) AND (enrollment_id IS NOT NULL) AND (google_subject IS NOT NULL) AND (exchange_verified_at IS NOT NULL) AND (inference_verified_at IS NOT NULL)) OR COALESCE(((provider = 'anthropic.messages'::text) AND (ownership = 'platform'::text) AND ((provider_binding ->> 'kind'::text) = 'bedrock'::text) AND (jsonb_typeof((provider_binding -> 'region'::text)) = 'string'::text) AND (jsonb_typeof((provider_binding -> 'model_id'::text)) = 'string'::text)), false))) NOT VALID;
 
 --
 -- Name: model_connections model_connections_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6943,6 +6947,13 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.signals_discovery_cursors
     ADD CONSTRAINT signals_discovery_cursors_pkey PRIMARY KEY (project_id);
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_kind_check CHECK ((kind = ANY (ARRAY['incident'::text, 'feedback'::text, 'trace'::text, 'metric'::text, 'github'::text]))) NOT VALID;
 
 --
 -- Name: signals_discovery_jobs signals_discovery_jobs_no_start_reason_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -8400,6 +8411,18 @@ CREATE INDEX resources_parent ON public.resources USING btree (org_id, parent_id
 --
 
 CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, project_id, kind, id);
+
+--
+-- Name: signals_discovery_github_repo; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX signals_discovery_github_repo ON public.signals_discovery_jobs USING btree (project_id, github_repository_id, created_at DESC) WHERE (kind = 'github'::text);
+
+--
+-- Name: signals_discovery_github_subject; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX signals_discovery_github_subject ON public.signals_discovery_jobs USING btree (project_id, github_repository_id, github_subject, created_at DESC) WHERE (kind = 'github'::text);
 
 --
 -- Name: signals_discovery_jobs_due; Type: INDEX; Schema: public; Owner: -
@@ -11226,6 +11249,13 @@ ALTER TABLE ONLY public.signals_discovery_cursors
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id) ON DELETE SET NULL;
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_github_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_github_thread_id_fkey FOREIGN KEY (github_thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
 
 --
 -- Name: signals_discovery_jobs signals_discovery_jobs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

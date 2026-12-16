@@ -1826,6 +1826,8 @@ mod tests {
             let (github, api) = GitHub::serve().await?;
             let mut cells = 0;
             for authorization in ["good", "missing", "unknown"] {
+                // Each authority has independent reach despite reusing installation IDs.
+                crate::github::cache::invalidate_all();
                 let holder = crate::github::access::tests::SandboxAccessStandIn::serve(&api).await?;
                 // Keep the installation connected even when this member's identity is missing.
                 holder.link(Uuid::new_v4());
@@ -2150,6 +2152,8 @@ mod tests {
                     crate::github::access::Client::new(holder.unavailable().await?),
                 ),
             );
+            // Exercise the offline authority, without reusing the previous installation listing.
+            crate::github::cache::invalidate_all();
             let failed = execute_with(&state, Ok(&offline), &grant, LIST_OPERATION, &Value::Null).await?;
             assert_eq!(failed["githubMemberAuthorized"], Value::Null);
             assert_eq!(failed["mustConnectGitHub"], false);

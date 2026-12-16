@@ -33,6 +33,9 @@ SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 # Reviewed qualification source participates in the same authored identity as
 # Rust and native agent sources; this is not a general Python payload allowance.
 QUALIFICATION_SOURCE_FILES = frozenset({"evals/fixtures/synthetic_oauth_provider.py"})
+# A non-Rust file under src/ is authored source only when Rust under src/ compiles it in
+# by literal path (include_str!("validation/verdict_sqlite.py")); any other is refused.
+EMBEDDED_SOURCE = re.compile(r'include_str!\(\s*"([^"\\]+)"\s*\)')
 HASH = re.compile(r"^[0-9a-f]{64}$")
 IDENTITY_PREFIX = "shared/identity/"
 # The agent kit's thread-writing rules, which the coding session's guide includes
@@ -174,8 +177,21 @@ def authored_source(root, name):
     return root / name
 
 
+def embedded_sources(src):
+    """The files under `src` that a Rust file under it embeds with include_str!."""
+    src = src.absolute()
+    found = set()
+    for source in sorted(src.rglob("*.rs")) if src.is_dir() else ():
+        for target in EMBEDDED_SOURCE.findall(source.read_text(encoding="utf-8")):
+            path = pathlib.Path(os.path.normpath(source.parent / target))
+            if path.is_relative_to(src):
+                found.add(path)
+    return found
+
+
 def source_files(root, generated=False):
     paths = [root / name for name in SOURCE_FILES]
+    embedded = embedded_sources(root / "src")
     for name in SOURCE_ROOTS:
         for path in sorted((root / name).rglob("*")):
             if name == "delivery" and ".adam" in path.relative_to(root).parts:
@@ -192,6 +208,7 @@ def source_files(root, generated=False):
                     continue
                 require(path.suffix in (".rs", ".md", ".toml") or path.name in (".gitignore", "LICENSE")
                         or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
+                        or (name == "src" and pathlib.Path(os.path.normpath(path.absolute())) in embedded)
                         or (name == "vendor" and path.name in ("LICENSE.txt", "NOTICE.txt"))
                         or (name == "extensions" and path.name == "Cargo.lock")
                         or (name == "sandbox" and (path.suffix in (".sh", ".js") or path.name == "contract"))
@@ -299,7 +316,7 @@ def valid_execution(execution):
     if (set(execution) not in (fields, fields | {"sandboxBackend"})
             or execution.get("sandboxBackend", "docker") not in ("docker", "process", "ax", "openshell")
             or execution.get("profile") not in ("studio", "local")
-            or execution.get("modelProvider") not in ("chatgpt", "openai", "anthropic", "openrouter", "tuara", "vertex")
+            or execution.get("modelProvider") not in ("chatgpt", "openai", "anthropic", "openrouter", "tuara", "vertex", "bedrock")
             or not valid_model_id(execution.get("modelId"), execution.get("modelProvider"))
             or type(execution.get("contextWindowTokens")) is not int
             or not 4096 <= execution["contextWindowTokens"] <= 2_000_000):
@@ -829,7 +846,7 @@ def main():
                                            "to deliver in the sandbox agent; Linux packages only")
     package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")
     package.add_argument("--execution-profile", choices=("studio", "local"), default="studio")
-    package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "openrouter", "tuara", "vertex"), default="chatgpt")
+    package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "openrouter", "tuara", "vertex", "bedrock"), default="chatgpt")
     package.add_argument("--model-id")
     package.add_argument("--context-window", type=int, default=32768)
     for command in ("verify", "launch"):
@@ -841,7 +858,7 @@ def main():
     args = parser.parse_args()
     if args.command == "build":
         if args.model_id is None:
-            args.model_id = {"openrouter": "openai/gpt-oss-120b", "tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5", "vertex": VERTEX_MODELS[0]}.get(args.model_provider, "gpt-6.1-sol")
+            args.model_id = {"openrouter": "openai/gpt-oss-120b", "tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5", "vertex": VERTEX_MODELS[0], "bedrock": "us.anthropic.claude-sonnet-5-5"}.get(args.model_provider, "gpt-6.1-sol")
         require(4096 <= args.context_window <= 2_000_000, "Invalid model context window")
         require(valid_model_id(args.model_id, args.model_provider), "Invalid configured model identifier")
         build(args)

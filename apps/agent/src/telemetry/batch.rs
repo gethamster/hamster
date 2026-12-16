@@ -15,8 +15,13 @@ use tokio::sync::mpsc;
 type ScopeKey = (String, String, String, String, Option<String>);
 
 enum Message {
-    Span { client: StudioClient, span: Value },
-    Flush { ack: std_mpsc::SyncSender<()> },
+    Span {
+        client: Box<StudioClient>,
+        span: Value,
+    },
+    Flush {
+        ack: std_mpsc::SyncSender<()>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,7 +57,10 @@ impl TelemetryBatcher {
         self.pending.fetch_add(1, Ordering::AcqRel);
         if self
             .sender
-            .try_send(Message::Span { client, span })
+            .try_send(Message::Span {
+                client: Box::new(client),
+                span,
+            })
             .is_err()
         {
             self.pending.fetch_sub(1, Ordering::AcqRel);
@@ -208,7 +216,7 @@ async fn run_worker(
 
         match next {
             Some(Message::Span { client, span }) => {
-                let key = buffer.push(client, span);
+                let key = buffer.push(*client, span);
                 if buffer.len_for(&key) >= config.max_batch_size
                     && let Some(batch) = buffer.take_key(&key)
                 {
@@ -218,7 +226,7 @@ async fn run_worker(
                 loop {
                     match receiver.try_recv() {
                         Ok(Message::Span { client, span }) => {
-                            let key = buffer.push(client, span);
+                            let key = buffer.push(*client, span);
                             if buffer.len_for(&key) >= config.max_batch_size
                                 && let Some(batch) = buffer.take_key(&key)
                             {
@@ -243,7 +251,7 @@ async fn run_worker(
                 while let Ok(msg) = receiver.try_recv() {
                     match msg {
                         Message::Span { client, span } => {
-                            buffer.push(client, span);
+                            buffer.push(*client, span);
                         }
                         Message::Flush { ack: extra } => {
                             flush_batches(

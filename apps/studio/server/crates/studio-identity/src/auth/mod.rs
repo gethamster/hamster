@@ -243,7 +243,8 @@ pub(super) async fn authenticated_session(
     if kind == "smoke" && state.config.smoke_token.is_none() {
         return Err(AppError::Unauthorized);
     }
-    if kind == "federation" && !federation::identity_session_active(state, session_id, user_id).await?
+    if kind == "federation"
+        && !federation::identity_session_active(state, session_id, user_id).await?
     {
         return Err(AppError::Unauthorized);
     }
@@ -328,10 +329,18 @@ pub fn sign_in_return(path: &str) -> Option<&str> {
 /// `/projects/<uuid>/knowledge/<uuid>`, `/projects/<uuid>/incidents/<uuid>`) with optional query.
 fn canonical_studio_return(path: &str) -> Option<&str> {
     let printable = path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
-    if path.len() > 4096 || !path.starts_with('/') || path.starts_with("//") || !printable || path.contains('#') {
+    if path.len() > 4096
+        || !path.starts_with('/')
+        || path.starts_with("//")
+        || !printable
+        || path.contains('#')
+    {
         return None;
     }
-    let pathname = path.split_once('?').map_or(path, |(p, _)| p).trim_end_matches('/');
+    let pathname = path
+        .split_once('?')
+        .map_or(path, |(p, _)| p)
+        .trim_end_matches('/');
     let segments: Vec<&str> = pathname.split('/').filter(|s| !s.is_empty()).collect();
     let valid = match segments.as_slice() {
         ["threads", id] => Uuid::try_parse(id).is_ok(),
@@ -344,7 +353,9 @@ fn canonical_studio_return(path: &str) -> Option<&str> {
                     match kind {
                         "submission" => Uuid::try_parse(rest).is_ok(),
                         "thread" => match rest.split_once(':') {
-                            Some((t, r)) => Uuid::try_parse(t).is_ok() && Uuid::try_parse(r).is_ok(),
+                            Some((t, r)) => {
+                                Uuid::try_parse(t).is_ok() && Uuid::try_parse(r).is_ok()
+                            }
                             None => Uuid::try_parse(rest).is_ok(),
                         },
                         "github" => rest.split_once(':').is_some_and(|(repo, num)| {
@@ -972,7 +983,9 @@ mod tests {
         assert!(ok(&format!("/threads/{id}")));
         assert!(ok(&format!("/threads/{id}?doc={proj}")));
         assert!(ok(&format!("/projects/{proj}/changes/submission:{id}")));
-        assert!(ok(&format!("/projects/{proj}/changes/submission%3A{id}?file=src/lib.rs")));
+        assert!(ok(&format!(
+            "/projects/{proj}/changes/submission%3A{id}?file=src/lib.rs"
+        )));
         assert!(ok(&format!("/projects/{proj}/changes/github:9:42")));
         assert!(ok(&format!("/projects/{proj}/knowledge/{id}")));
         assert!(ok(&format!("/projects/{proj}/incidents/{id}")));

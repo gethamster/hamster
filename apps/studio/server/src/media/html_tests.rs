@@ -126,11 +126,13 @@ async fn postgres_an_html_page_is_served_in_its_shell_with_its_picture() -> anyh
 
 const TEXT_PAGE: &[u8] = b"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>cargo gc test</title><style>body{margin:0;padding:12px;font:12px/1.5 monospace}</style></head><body><pre>running 2 tests\ntest alpha ... ok\ntest beta &lt;html&gt; ... ok\n\ntest result: ok. 2 passed; 0 failed</pre></body></html>\n";
 const STYLED_REPORT_PAGE: &[u8] = b"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Validation Report</title><style>body{font-family:system-ui}.card{padding:8px}</style></head><body><h1>Validation Report</h1><div class=\"card\">All 12 checks passed</div><table><tr><th>Check</th><th>Status</th></tr><tr><td>media::text_preview</td><td>PASS</td></tr></table><script>console.log('ignored')</script></body></html>\n";
-const EMPTY_PAGE: &[u8] = b"<!doctype html><html><body><canvas id=\"c\"></canvas><script>draw()</script></body></html>";
+const EMPTY_PAGE: &[u8] =
+    b"<!doctype html><html><body><canvas id=\"c\"></canvas><script>draw()</script></body></html>";
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
-async fn postgres_text_html_generates_server_preview_and_respects_explicit_poster() -> anyhow::Result<()> {
+async fn postgres_text_html_generates_server_preview_and_respects_explicit_poster()
+-> anyhow::Result<()> {
     studio_db::test_util::isolated("media_html_text_preview", |pool| async move {
         let (owner, reader) = (Uuid::new_v4(), Uuid::new_v4());
         let authz = crate::authz::Authorization::new(pool.clone()).await?;
@@ -205,13 +207,12 @@ async fn postgres_text_html_generates_server_preview_and_respects_explicit_poste
         assert_eq!(report_slack.media_type, MediaType::Jpeg);
         assert_eq!(report_slack.size as usize, report_preview.bytes.len());
 
-        // 4. Completely empty poster-less HTML with no text and empty caption leaves preview_object as None.
+        // 4. New uploads need a caption. An empty historical page without
+        // a caption has no content from which to generate a preview.
         let mut empty_new = new(org, project, owner, EMPTY_PAGE, "text/html", None, vec![on]);
-        empty_new.caption = String::new();
-        let empty_item = create(&state, empty_new).await?;
-        let empty_item = finish(&state, empty_item.id, owner, EMPTY_PAGE.to_vec()).await?;
-        assert!(empty_item.preview_object.is_none(), "empty HTML with no caption must not auto-render");
-        assert!(matches!(read(&state, reader, empty_item.id, Rendition::Preview).await, Err(AppError::NotFound)));
+        empty_new.caption.clear();
+        assert!(matches!(create(&state, empty_new).await, Err(AppError::Invalid(_))));
+        assert!(super::text_preview::render(EMPTY_PAGE, "").is_none());
 
         // 5. Sweeper cleans up preview_object when the text-output HTML is deleted.
         let preview_ref = text_item.preview_object.clone().unwrap();

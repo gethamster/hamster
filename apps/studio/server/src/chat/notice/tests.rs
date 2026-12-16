@@ -327,7 +327,10 @@ fn question_splits_compact_live_card_from_lightweight_thread_prompt() {
     );
     let short_json = serde_json::to_string(&short).unwrap();
     assert!(short_json.contains("Keep the old export?"), "{short_json}");
-    assert!(!short_json.contains("> Keep the old export?"), "{short_json}");
+    assert!(
+        !short_json.contains("> Keep the old export?"),
+        "{short_json}"
+    );
     assert!(
         short_json.contains("Reply in this thread to answer."),
         "{short_json}"
@@ -517,6 +520,7 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         token: "xoxb-test".into(),
         project_id: None,
         app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
+        managed: true,
     };
     let origin = Origin {
         install,
@@ -714,6 +718,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             token: "xoxb-test".into(),
             project_id: None,
             app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
+            managed: true,
         };
         let dm_origin = Origin {
             install: install_id,

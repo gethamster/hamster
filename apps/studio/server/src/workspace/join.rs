@@ -96,7 +96,7 @@ pub(crate) async fn join_in_tx(
     }
     // A Closed thread takes no new work: new work starts a new thread that follows from it
     // (decision 3b0dca1d). Joining a Done thread is allowed and reopens it.
-    if let Some(reason) = super::lifecycle::closed_as(&mut **tx, thread).await? {
+    if let Some(reason) = super::lifecycle::closed_as(tx, thread).await? {
         return Err(AppError::Conflict(format!(
             "This thread is closed ({reason}). Start the new work as a new thread that follows from it: ask Chief to open one and name this thread. Its owner or a project admin can reopen it instead."
         )));
@@ -226,49 +226,6 @@ pub(crate) async fn joined(
     Ok(json!({"threadId":thread,"joined":true,"role":role,"record":record,"involved":involved}))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_record_names_what_the_session_said() {
-        assert_eq!(
-            record("Ada", Some("oss-system"), Some("ada/checkout")),
-            "Ada is working on this from a local session on oss-system ada/checkout."
-        );
-        assert_eq!(
-            record("Ada", None, Some("ada/checkout")),
-            "Ada is working on this from a local session on ada/checkout."
-        );
-        assert_eq!(
-            record("Ada", None, None),
-            "Ada is working on this from a local session."
-        );
-    }
-
-    #[test]
-    fn a_session_takes_only_its_three_fields() {
-        let got = session(
-            &json!({"repository":" oss-system ","branch":"ada/x","note":"Fix the cart.","extra":null}),
-        );
-        assert!(got.is_err(), "an unknown field is refused even when null");
-        let got =
-            session(&json!({"repository":" oss-system ","branch":"ada/x","note":"Fix the cart."}))
-                .unwrap();
-        assert_eq!(
-            got,
-            json!({"repository":"oss-system","branch":"ada/x","note":"Fix the cart."})
-        );
-        assert_eq!(session(&json!({})).unwrap(), json!({}));
-        assert_eq!(session(&json!({"note":null})).unwrap(), json!({}));
-        assert!(session(&json!({"branch":"two words"})).is_err());
-        assert!(session(&json!({"branch":""})).is_err());
-        assert!(session(&json!({"branch":"x".repeat(256)})).is_err());
-        assert!(session(&json!({"note":"y".repeat(4001)})).is_err());
-        assert!(session(&json!("text")).is_err());
-    }
-}
-
 /// Marks a record thread finished: the session says its work is done. The thread reads Done once no
 /// change on it is open (`team_work::outside_attention`); a later `joined` entry reopens it.
 pub(crate) async fn finish_in_tx(
@@ -321,4 +278,47 @@ pub(crate) async fn finish_in_tx(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_record_names_what_the_session_said() {
+        assert_eq!(
+            record("Ada", Some("oss-system"), Some("ada/checkout")),
+            "Ada is working on this from a local session on oss-system ada/checkout."
+        );
+        assert_eq!(
+            record("Ada", None, Some("ada/checkout")),
+            "Ada is working on this from a local session on ada/checkout."
+        );
+        assert_eq!(
+            record("Ada", None, None),
+            "Ada is working on this from a local session."
+        );
+    }
+
+    #[test]
+    fn a_session_takes_only_its_three_fields() {
+        let got = session(
+            &json!({"repository":" oss-system ","branch":"ada/x","note":"Fix the cart.","extra":null}),
+        );
+        assert!(got.is_err(), "an unknown field is refused even when null");
+        let got =
+            session(&json!({"repository":" oss-system ","branch":"ada/x","note":"Fix the cart."}))
+                .unwrap();
+        assert_eq!(
+            got,
+            json!({"repository":"oss-system","branch":"ada/x","note":"Fix the cart."})
+        );
+        assert_eq!(session(&json!({})).unwrap(), json!({}));
+        assert_eq!(session(&json!({"note":null})).unwrap(), json!({}));
+        assert!(session(&json!({"branch":"two words"})).is_err());
+        assert!(session(&json!({"branch":""})).is_err());
+        assert!(session(&json!({"branch":"x".repeat(256)})).is_err());
+        assert!(session(&json!({"note":"y".repeat(4001)})).is_err());
+        assert!(session(&json!("text")).is_err());
+    }
 }

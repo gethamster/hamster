@@ -15,7 +15,10 @@ fn verify_signature_accepts_github_documented_example_and_generated_digest() {
     assert_eq!(sign_payload(secret, body), expected);
     assert_eq!(verify_signature(Some(secret), Some(expected), body), Ok(()));
     // Uppercase hex is also valid hex for the same digest.
-    let upper = format!("sha256={}", expected.strip_prefix("sha256=").unwrap().to_uppercase());
+    let upper = format!(
+        "sha256={}",
+        expected.strip_prefix("sha256=").unwrap().to_uppercase()
+    );
     assert_eq!(verify_signature(Some(secret), Some(&upper), body), Ok(()));
 }
 
@@ -46,7 +49,11 @@ fn verify_signature_fails_closed_on_missing_bad_malformed_or_unconfigured() {
         Err(VerifyError::InvalidSignature)
     );
     assert_eq!(
-        verify_signature(Some(secret), Some(good.strip_prefix("sha256=").unwrap()), body),
+        verify_signature(
+            Some(secret),
+            Some(good.strip_prefix("sha256=").unwrap()),
+            body
+        ),
         Err(VerifyError::InvalidSignature)
     );
     assert_eq!(
@@ -189,7 +196,11 @@ async fn send_webhook(
     response.status()
 }
 
-async fn thread_attention(pool: &PgPool, thread: Uuid, viewer: Uuid) -> anyhow::Result<Option<Value>> {
+async fn thread_attention(
+    pool: &PgPool,
+    thread: Uuid,
+    viewer: Uuid,
+) -> anyhow::Result<Option<Value>> {
     let mut conn = pool.acquire().await?;
     let (mut attention, _) =
         crate::team_work::attention::projections_in_tx(&mut conn, &[thread], viewer).await?;
@@ -675,12 +686,9 @@ mod hosted_jwt_tests {
             let rng = ring::rand::SystemRandom::new();
             let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &rng)
                 .expect("generate P-384 key");
-            let pair = EcdsaKeyPair::from_pkcs8(
-                &ECDSA_P384_SHA384_FIXED_SIGNING,
-                pkcs8.as_ref(),
-                &rng,
-            )
-            .expect("parse P-384 key");
+            let pair =
+                EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                    .expect("parse P-384 key");
             let pub_bytes = pair.public_key().as_ref();
             assert_eq!(pub_bytes.len(), 97);
             assert_eq!(pub_bytes[0], 0x04);
@@ -707,12 +715,9 @@ mod hosted_jwt_tests {
             let rng = ring::rand::SystemRandom::new();
             let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
                 .expect("generate P-256 key");
-            let pair = EcdsaKeyPair::from_pkcs8(
-                &ECDSA_P256_SHA256_FIXED_SIGNING,
-                pkcs8.as_ref(),
-                &rng,
-            )
-            .expect("parse P-256 key");
+            let pair =
+                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                    .expect("parse P-256 key");
             let pub_bytes = pair.public_key().as_ref();
             assert_eq!(pub_bytes.len(), 65);
             assert_eq!(pub_bytes[0], 0x04);
@@ -971,14 +976,19 @@ mod hosted_jwt_tests {
         for i in 0..25 {
             let unknown_kid = format!("random-kid-{i}");
             let err = cache
-                .key_with(origin, &unknown_kid, t_flood + Duration::from_millis(i), || {
-                    let fetches = fetches.clone();
-                    let m = k1_map.clone();
-                    async move {
-                        fetches.fetch_add(1, Ordering::SeqCst);
-                        Ok(m)
-                    }
-                })
+                .key_with(
+                    origin,
+                    &unknown_kid,
+                    t_flood + Duration::from_millis(i),
+                    || {
+                        let fetches = fetches.clone();
+                        let m = k1_map.clone();
+                        async move {
+                            fetches.fetch_add(1, Ordering::SeqCst);
+                            Ok(m)
+                        }
+                    },
+                )
                 .await
                 .err()
                 .expect("unknown kid must fail");
@@ -1037,6 +1047,45 @@ mod hosted_jwt_tests {
     }
 
     #[tokio::test]
+    async fn hosted_finding_requires_signed_metadata_and_delivery() {
+        let key = TestEcKey::generate("github");
+        let jwks = serde_json::to_vec(&json!({"keys":[key.jwk]})).unwrap();
+        let origin = spawn_jwks_server(
+            Arc::new(tokio::sync::RwLock::new((StatusCode::OK, jwks))),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let hosted = HostedWebhookConfig {
+            origin: origin.clone(),
+            tenant_id: "team".into(),
+        };
+        let now = Utc::now().timestamp();
+        let mut claims = sample_event_claims(&origin, "team", now, "token-1");
+        claims["event"] = json!({
+            "type":"issues","action":"opened","installation_id":42,"repository_id":9,
+            "number":42,"delivery_id":"delivery-1","finding":{"title":"Parser",
+            "author":"octo","url":"https://github.com/owner/repo/issues/42","state":"open"}
+        });
+        let keys = JwksCache::new();
+        let replays = ReplayCache::new();
+        let token = key.sign_event(&claims);
+        let (_, verified) = verify_event_token(&hosted, &keys, &replays, now, token.as_bytes())
+            .await
+            .unwrap();
+        assert!(!verified.sync);
+        assert_eq!(verified.delivery.unwrap().id, "delivery-1");
+        claims["jti"] = json!("token-2");
+        claims["event"]["finding"]["body"] = json!("raw body");
+        let token = key.sign_event(&claims);
+        assert_eq!(
+            verify_event_token(&hosted, &keys, &replays, now, token.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::InvalidToken)
+        );
+    }
+
+    #[tokio::test]
     async fn verify_event_token_enforces_claims_typ_aud_exp_replay_and_jwks() {
         let key = TestEcKey::generate("kid-main");
         let wrong_key = TestEcKey::generate("kid-main");
@@ -1066,11 +1115,10 @@ mod hosted_jwt_tests {
         assert!(sync.title.is_none());
 
         // 2. Replayed jti is rejected; releasing after a transient error allows a retry.
-        let replay_err =
-            verify_event_token(&hosted, &jwks, &replays, now, valid_token.as_bytes())
-                .await
-                .err()
-                .expect("replayed jti must fail");
+        let replay_err = verify_event_token(&hosted, &jwks, &replays, now, valid_token.as_bytes())
+            .await
+            .err()
+            .expect("replayed jti must fail");
         assert_eq!(replay_err, EventTokenError::ReplayedJti);
         replays.release("delivery-1");
         assert!(
@@ -1534,3 +1582,6 @@ mod hosted_jwt_tests {
         .await
     }
 }
+
+#[path = "webhook/intake_tests.rs"]
+mod intake_tests;

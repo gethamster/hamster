@@ -3,29 +3,23 @@
 Your team's {productName}. Every project path acts in one project: this connection's home project, or
 another project it covers when the path starts with `projects/<project>/` (see `projects`).
 People, invitations and instance-wide role grants here are for this instance, not the organization that owns your instances and billing. If it is unclear which one the person means, ask before inviting someone or changing their access.
-You have five tools: `read`, `search`, `create`,
-`update` and `message`. Each takes a `path` naming a thing; `create`, `update`,
-`search` and `message` also take a freeform Markdown `body` where a path says so. This
-ontology is the whole contract: every path that exists, what each verb does on it, and what
-comes back. The tools name operations, not kinds of documents: your team's knowledge types
-are its own.
-When one of these tools errors, misleads you or lacks what the task needs, report it once per
-problem with `create feedback/hamster?kind=<kind>&about=tool`. Use `&tool=<tool and path>` when you know it.
-A refusal whose `recovery` you can follow, or `not_configured`, is not such a problem. Use `create feedback` when the
-person asks to share feedback with this project, and `create feedback/hamster?kind=<kind>&about=tool|product`
-for their words about {productName} itself or your tool trouble (see `feedback`).
+Use five tools. Each takes a noun `path` and, where specified, a Markdown `body`.
+The paths here define operations. Your team defines its own knowledge types.
 
-- `create` makes something new; each tool's description lists what.
-- `read` reads one thing or lists a collection; `search` finds by words or by a request. Neither changes anything.
-- `update` changes or ends something that exists (see below).
-- `message` sends a message to an agent conversation, or word for word to teammates.
+Report each tool error, misleading result or missing capability once with
+`create feedback/hamster?kind=<kind>&about=tool`. Add `&tool=<tool and path>` when known.
+Skip `not_configured` and refusals with a recovery you can follow. Use `create feedback` when the
+person asks to share feedback with this project. For their words about {productName} itself use
+`create feedback/hamster?kind=<kind>&about=product`. For the two `feedback/hamster` reports,
+put the report text in the body (see `feedback`).
 
-The verbs are the only actions. A step on something that exists is a noun under it, not a new
-verb: `update changes/<changeId>/approval` approves, `update incidents/<incidentId>/closure`
-closes, and `create threads/<threadId>/deliveries/retries` adds a retry. `update` moves a thing
-to its next state, including its end state (`cancellation`, `removal`, `revocation`); `create`
-adds a new record under it. There is no `delete`. A `q` that is one filter of a listing,
-as in `signals/traces`, stays on `read`; `search` is for finding by words across a collection.
+- `read` gets a record or listing, including listings filtered with `q` such as `signals/traces`.
+- `search` finds by words or request. Both `read` and `search` leave records unchanged.
+- `create` adds a record, including a retry at `threads/<threadId>/deliveries/retries`.
+- `update` changes an existing record, including `changes/<changeId>/approval` and
+  `incidents/<incidentId>/closure`. End records with `cancellation`, `removal` or `revocation`.
+  There is no `delete`.
+- `message` sends to an agent conversation or word for word to teammates.
 
 ## How to call
 
@@ -472,7 +466,7 @@ If `githubUnavailable` is true, GitHub cannot be checked now; this does not prov
 | create | `source/project` | the project name | An admin of this instance creates a project in this instance, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
 | create | `source/our-git/repositories?key=<key>[&branch=<branch>]` | the repository name: 1 to 64 letters, digits, hyphens or underscores | A member who can merge Git changes in the project creates a repository in Our Git with a first commit, enrolls it and selects it for the project, in one call. Omit `branch` for `main`; set it only when the person names another base branch. The key names the creation, so a retry with the same key applies once. The result has `repository` (its full name), `repositoryId`, `baseBranch` and `sourceReady`. Refused: `not_configured` when Our Git is not available on this installation, `conflict` when the repository name is taken or the project uses GitHub (switching is a {productName} Settings step). |
 | update | `source/export?kind=<github\|gitlab\|bitbucket\|gitea>&remote=<HTTPS address>` | none, or the access token | Exports the project's selected Our Git repository to an empty repository on another Git host (no README). Both forms check the host kind and the address (HTTPS, no user name or password in it, a public host), and need an Our Git repository and `exportAvailable`. Without a body it stores nothing and does not contact the other host: it returns `state` `waiting_for_token`, `kind`, `remote`, `host`, `connectUrl` and `guidance`. Send the person `connectUrl` first: they check the host, paste an access token that can write repository contents and pull requests, and save. Repeating that call changes nothing. Say once that they can paste the token in chat instead and that it then stays in the chat's history, so a token for this one repository with a short expiry is best. With the token as body, the call reads the repository on the other host with it, stores it and starts the first push; the result is the export with `state` `pending`. A token for the address already connected replaces the stored one; another address is refused with `conflict` until `update source/export/removal`. After either form, `read source?wait=export&remote=<same address>`. Never put the token in a path or an address, and never repeat it. |
-| update | `source/export/removal` | none | Removes the selected repository's export and revokes its stored access token. The repository on the other host is not changed. The result says with `removed` whether there was an export. Repeating it changes nothing more. |
+| update | `source/export/removal` | none | Removes the selected repository's export and revokes its stored access token, as removing it in Source settings does. It is the repository `source/export` and `source/export/mode` act on: with several selected Our Git repositories, the first by name. Other repositories' exports are not changed, and neither is the repository on the other host. The result says with `removed` whether there was an export. Repeating it changes nothing more. |
 | update | `source/export/mode?mode=<mirror_only\|two_way>` | none | Sets the selected repository's export sync mode (`mirror_only` or `two_way`). Admin only (`manage_org`). Switching to `two_way` lets commits made on the other Git host come back into Our Git automatically without force (skipping review in {productName}) and wakes any diverged target at once. Repeating it with the same mode changes nothing more. |
 | update | `source/export/import` | none | Non-destructively imports commits from the other Git host's base branch into Our Git when the export is `diverged`. Requires `git_merge` on the project and repository. Fast-forwards Our Git when the remote is strictly ahead, or creates a clean two-parent merge commit and fast-forwards the remote when both sides moved. On a conflict, pushes the remote tip to `hamster/reconcile-export-<sha12>` in Our Git and returns the conflicting paths and branch in `import` and `guidance`. Refused with `conflict` when the target is not diverged, already syncing, or has unrelated history. |
 | read | `source/repositories` | none | Only members who can merge Git changes in the project (Contributors and admins). `available` includes the member's push-access snapshot with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. Follow the returned authorization guidance before refreshing the snapshot, then read again. `mustConnectGitHub`, `connectStep` and `githubNextStep` describe missing member authorization. `waiting` gives each selected repository's `fullName`, stable `reason` and structured `nextStep`; a surviving binder repairs their own authorization. If that binder was deleted, an authorized member names the repository again in one `update source/repositories` call. `unreachableAccounts` contains sanitized per-account `installationId`, `account`, `reason`, `retryable` and structured `nextStep`. `repositoriesComplete: false` means a lookup failed: an empty `available` is not proof there are no repositories. Follow recovery before treating an empty list as empty. `newRepository` gives each connected account's `account`, `installationId`, `createUrl` (GitHub's new-repository page for that account; add `&name=<name>` to fill in the name the person gave) and `shareWithAppUrl` (where the person adds a repository to the GitHub App). Once GitHub connects and the person named no repository, ask once whether the project uses an existing repository or a new one, offering `createUrl` for the new one. After they create it, read again: a repository added to a connected installation appears when GitHub confirms the member can push to it. If it is still missing, give `shareWithAppUrl`, read again, and only then follow `newRepositoryRefresh` (a new GitHub authorization). Saving an empty repository adds its first commit. Reads expose no raw upstream errors and never mint authorization links. |

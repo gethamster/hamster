@@ -1283,7 +1283,10 @@ pub(crate) async fn native_comment_change(
     };
     let scoped_op = match context.conversation_id {
         Some(conversation) => {
-            format!("chief:{conversation}:comment:{}:{operation_id}", context.actor_id)
+            format!(
+                "chief:{conversation}:comment:{}:{operation_id}",
+                context.actor_id
+            )
         }
         None => format!("comment:{}:{operation_id}", context.actor_id),
     };

@@ -51,6 +51,45 @@ const POST_GRACE_SECS: i64 = 60;
 const SELF_ACCEPT_DELETE_WINDOW_SECS: i64 = 180;
 /// Short TTL for cached `(install_id, channel_id)` health and membership checks in `post_next`.
 const CHANNEL_HEALTH_TTL: Duration = Duration::from_secs(60);
+/// Maximum characters for a revision change note / reason in a Slack alignment thread reply.
+const MAX_DIFF_REASON_CHARS: usize = 240;
+/// Maximum characters for an old/new proposal title in a Slack alignment thread reply.
+const MAX_DIFF_TITLE_CHARS: usize = 120;
+/// Maximum characters for a single Markdown section heading in a revision diff summary.
+const MAX_DIFF_SECTION_CHARS: usize = 60;
+/// Maximum number of changed Markdown sections listed explicitly before summarizing the remainder.
+const MAX_DIFF_SECTIONS: usize = 5;
+/// Maximum stored changed sections in `detail.revisionDiff` so the remainder count stays bounded.
+const MAX_STORED_DIFF_SECTIONS: usize = 12;
+/// Hard bound on the formatted Slack revision thread reply (well under Slack's 4,000-char limit).
+const MAX_REVISION_REPLY_CHARS: usize = 2000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SectionDiff {
+    heading: String,
+    added: i64,
+    removed: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct RevisionDiff {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title_before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<SectionDiff>,
+    lines_added: i64,
+    lines_removed: i64,
+}
 
 /// Exponential retry backoff (seconds) for transient Slack 429/5xx failures: 5s, 10s, 20s, 40s,
 /// 80s... capped at 300s.
@@ -490,8 +529,8 @@ async fn set(
     if let Some(install) = &install {
         for channel_id in &channels_to_validate {
             if !previous_channels.contains(channel_id) {
-                let _ = slack::api::post(&install.token, channel_id, None, FIRST_ATTACH_MESSAGE)
-                    .await;
+                let _ =
+                    slack::api::post(&install.token, channel_id, None, FIRST_ATTACH_MESSAGE).await;
             }
         }
     }
@@ -626,7 +665,8 @@ async fn on_files_published_inner(
     // 2. Collect newly published or revised proposed documents.
     let mut changed_proposals = Vec::new();
     for &(id, content) in proposed {
-        if base_by_id.get(&id).copied() == Some(content) {
+        let old_content = base_by_id.get(&id).copied();
+        if old_content == Some(content) {
             continue;
         }
         let Ok(concept) = okf::parse(content) else {
@@ -636,7 +676,7 @@ async fn on_files_published_inner(
             continue;
         }
         let revises = concept.links.iter().any(|link| link.rel == okf::REVISES);
-        changed_proposals.push((id, concept, revises));
+        changed_proposals.push((id, concept, revises, old_content, content));
     }
     if changed_proposals.is_empty() {
         return Ok(());
@@ -655,13 +695,9 @@ async fn on_files_published_inner(
         return Ok(());
     }
 
-    let org_wide = audience::resource_permission_for_all_active_members(
-        state,
-        org_id,
-        project_id,
-        "read",
-    )
-    .await?;
+    let org_wide =
+        audience::resource_permission_for_all_active_members(state, org_id, project_id, "read")
+            .await?;
     let mut targets: Vec<(Uuid, Option<String>, String)> = Vec::new();
     for (install_id, default_ch) in installs {
         if let Some(channel_id) = resolve_channel_for_project(
@@ -681,20 +717,18 @@ async fn on_files_published_inner(
     }
 
     let approvers = project_approvers(&state.pool, org_id, project_id).await?;
-    let actor_name: Option<String> =
-        sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
-            .bind(actor_id)
-            .fetch_optional(&state.pool)
-            .await?;
-    let project_name: Option<String> =
-        sqlx::query_scalar("SELECT name FROM projects WHERE id=$1")
-            .bind(project_id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let actor_name: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+        .bind(actor_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let project_name: Option<String> = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1")
+        .bind(project_id)
+        .fetch_optional(&state.pool)
+        .await?;
     let origin = super::public_origin(state);
 
     let mut woke = false;
-    for (doc_id, concept, revises) in changed_proposals {
+    for (doc_id, concept, revises, old_content, new_content) in changed_proposals {
         match classify_decision_audience(&concept.deciders, &approvers) {
             DecisionAudience::Team => {
                 let link = format!(
@@ -702,6 +736,14 @@ async fn on_files_published_inner(
                     origin.trim_end_matches('/')
                 );
                 let thread_info = proposal_thread_info(&state.pool, doc_id, &origin).await?;
+                let revision_diff = match old_content {
+                    Some(old) => {
+                        let versions =
+                            proposal_revision_versions(&state.pool, org_id, doc_id, revision).await;
+                        Some(build_revision_diff(old, new_content, versions))
+                    }
+                    None => None,
+                };
                 for (install_id, default_ch, channel_id) in &targets {
                     let multi_project = channel_serves_multiple_projects(
                         &state.pool,
@@ -729,6 +771,7 @@ async fn on_files_published_inner(
                         channel_id,
                         &detail,
                         actor_name.as_deref(),
+                        revision_diff.as_ref(),
                     )
                     .await?;
                     woke = true;
@@ -769,15 +812,8 @@ pub(crate) async fn on_proposal_decided(
     action: &str,
     rationale: &str,
 ) {
-    if let Err(error) = on_proposal_decided_inner(
-        pool,
-        project_id,
-        document_id,
-        actor_id,
-        action,
-        rationale,
-    )
-    .await
+    if let Err(error) =
+        on_proposal_decided_inner(pool, project_id, document_id, actor_id, action, rationale).await
     {
         tracing::warn!(%error, %project_id, %document_id, "alignment channel decision hook failed");
     }
@@ -806,10 +842,12 @@ async fn on_proposal_decided_inner(
     .await?;
 
     let actor_name = match actor_id {
-        Some(id) => sqlx::query_scalar::<_, String>("SELECT name FROM users WHERE id=$1")
-            .bind(id)
-            .fetch_optional(pool)
-            .await?,
+        Some(id) => {
+            sqlx::query_scalar::<_, String>("SELECT name FROM users WHERE id=$1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+        }
         None => None,
     };
     let is_accept = matches!(
@@ -953,12 +991,262 @@ fn build_card_detail(
         "link": link,
         "revises": revises,
         "proposedById": proposer_id.to_string(),
+        "version": 1,
         "card": card,
     });
     if let Some(url) = thread_url {
         detail["threadUrl"] = json!(url);
     }
     detail
+}
+
+/// Looks up the recorded `(from, to)` version numbers from `thread_activity` for this
+/// publication, if the proposal belongs to a workspace thread.
+async fn proposal_revision_versions(
+    pool: &PgPool,
+    org_id: Uuid,
+    doc_id: Uuid,
+    revision: Uuid,
+) -> Option<(u64, u64)> {
+    let row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT (data->>'from')::bigint, (data->>'to')::bigint \
+         FROM thread_activity \
+         WHERE org_id=$1 AND kind='revision' AND subject_kind='document' \
+           AND subject_id=$2 AND data->>'revision'=$3 \
+         ORDER BY created_at DESC \
+         LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(doc_id.to_string())
+    .bind(revision.to_string())
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    match row {
+        Some((Some(from), Some(to))) if from > 0 && to > 0 => Some((from as u64, to as u64)),
+        _ => None,
+    }
+}
+
+fn line_diff_counts(old_text: &str, new_text: &str) -> (i64, i64) {
+    fn count(text: &str) -> HashMap<&str, i64> {
+        let mut counts = HashMap::<&str, i64>::new();
+        for line in text.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
+            *counts.entry(line).or_default() += 1;
+        }
+        counts
+    }
+    let before = count(old_text);
+    let after = count(new_text);
+    let added: i64 = after
+        .iter()
+        .map(|(line, n)| (n - before.get(line).copied().unwrap_or(0)).max(0))
+        .sum();
+    let removed: i64 = before
+        .iter()
+        .map(|(line, n)| (n - after.get(line).copied().unwrap_or(0)).max(0))
+        .sum();
+    (added, removed)
+}
+
+fn markdown_sections(body: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![(String::new(), String::new())];
+    for line in body.lines() {
+        // Level-1 heading is the document title, not a section.
+        if line.starts_with("##") {
+            out.push((
+                line.trim_start_matches('#').trim().to_owned(),
+                String::new(),
+            ));
+        } else if let Some(last) = out.last_mut() {
+            last.1.push_str(line.trim_end());
+            last.1.push('\n');
+        }
+    }
+    out
+}
+
+fn document_title(text: &str) -> Option<String> {
+    okf::parse(text)
+        .ok()
+        .map(|c| c.title.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            text.lines()
+                .find(|l| l.starts_with("# "))
+                .map(|l| l[2..].trim().to_owned())
+                .filter(|t| !t.is_empty())
+        })
+}
+
+/// Computes a compact, serializable diff between a proposal's previous and new Markdown revisions.
+fn build_revision_diff(old: &str, new: &str, versions: Option<(u64, u64)>) -> RevisionDiff {
+    let body = |text: &str| {
+        okf::split(text)
+            .map(|(_, body)| body)
+            .unwrap_or_else(|_| text.to_owned())
+    };
+    let (old_body, new_body) = (body(old), body(new));
+    let (lines_added, lines_removed) = line_diff_counts(&old_body, &new_body);
+
+    let old_sections = markdown_sections(&old_body);
+    let new_sections = markdown_sections(&new_body);
+    let mut sections = Vec::new();
+    for (heading, text) in &new_sections {
+        if heading.is_empty() {
+            continue;
+        }
+        let prev = old_sections
+            .iter()
+            .find(|(h, _)| h == heading)
+            .map(|(_, t)| t.as_str());
+        if prev.map(str::trim) == Some(text.trim()) {
+            continue;
+        }
+        let (mut added, removed) = line_diff_counts(prev.unwrap_or(""), text);
+        if prev.is_none() && added == 0 && removed == 0 {
+            added = 1;
+        }
+        if added > 0 || removed > 0 {
+            sections.push(SectionDiff {
+                heading: heading.clone(),
+                added,
+                removed,
+            });
+        }
+    }
+    for (heading, text) in &old_sections {
+        if heading.is_empty() || new_sections.iter().any(|(h, _)| h == heading) {
+            continue;
+        }
+        let (_, mut removed) = line_diff_counts(text, "");
+        if removed == 0 {
+            removed = 1;
+        }
+        sections.push(SectionDiff {
+            heading: heading.clone(),
+            added: 0,
+            removed,
+        });
+    }
+    sections.truncate(MAX_STORED_DIFF_SECTIONS);
+
+    let (title_before, title_after) = (document_title(old), document_title(new));
+    let (title_before, title_after) = if title_before != title_after {
+        (title_before, title_after)
+    } else {
+        (None, None)
+    };
+
+    let reason = okf::change_note(new)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    RevisionDiff {
+        from_version: versions.map(|(from, _)| from),
+        to_version: versions.map(|(_, to)| to),
+        reason,
+        title_before,
+        title_after,
+        sections,
+        lines_added,
+        lines_removed,
+    }
+}
+
+fn clean_single_line_mrkdwn(raw: &str, max_chars: usize) -> String {
+    let stripped = slack::markdown::strip_quote_indents(raw);
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    let bounded = slack::cut(&collapsed, max_chars);
+    slack::escaped(&bounded)
+}
+
+/// Formats the Slack thread reply posted after an Alignment card is refreshed in place.
+/// Always quote-free (`find_quote_indent == None`) and gracefully falls back when prior
+/// revision diff metadata is unavailable.
+fn format_revision_reply(detail: &Value) -> String {
+    let name = detail["updatedByName"]
+        .as_str()
+        .map(|n| clean_single_line_mrkdwn(n, 80))
+        .filter(|n| !n.is_empty());
+
+    let diff: Option<RevisionDiff> = detail
+        .get("revisionDiff")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+    let Some(diff) = diff else {
+        return match name {
+            Some(name) => format!("*Proposal updated by {name}.*"),
+            None => "*Proposal updated.*".to_owned(),
+        };
+    };
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut header = match name {
+        Some(name) => format!("*Proposal updated by {name}*"),
+        None => "*Proposal updated*".to_owned(),
+    };
+    if let (Some(from), Some(to)) = (diff.from_version, diff.to_version) {
+        header.push_str(&format!(" (v{from} → v{to})"));
+    }
+    lines.push(header);
+
+    if let Some(reason) = diff
+        .reason
+        .as_deref()
+        .map(|r| clean_single_line_mrkdwn(r, MAX_DIFF_REASON_CHARS))
+        .filter(|r| !r.is_empty())
+    {
+        lines.push(format!("Reason: {reason}"));
+    }
+
+    if let (Some(before), Some(after)) = (
+        diff.title_before
+            .as_deref()
+            .map(|t| clean_single_line_mrkdwn(t, MAX_DIFF_TITLE_CHARS))
+            .filter(|t| !t.is_empty()),
+        diff.title_after
+            .as_deref()
+            .map(|t| clean_single_line_mrkdwn(t, MAX_DIFF_TITLE_CHARS))
+            .filter(|t| !t.is_empty()),
+    ) && before != after
+    {
+        lines.push(format!("Title: {before} → {after}"));
+    }
+
+    if !diff.sections.is_empty() {
+        let mut parts: Vec<String> = diff
+            .sections
+            .iter()
+            .take(MAX_DIFF_SECTIONS)
+            .map(|section| {
+                let heading = clean_single_line_mrkdwn(&section.heading, MAX_DIFF_SECTION_CHARS);
+                format!("{heading} (+{} / −{})", section.added, section.removed)
+            })
+            .collect();
+        let remaining = diff.sections.len().saturating_sub(MAX_DIFF_SECTIONS);
+        if remaining > 0 {
+            parts.push(format!("and {remaining} more"));
+        }
+        lines.push(format!("Changed: {}", parts.join(", ")));
+    } else if diff.lines_added > 0 || diff.lines_removed > 0 {
+        lines.push(format!(
+            "Changed: (+{} / −{} lines)",
+            diff.lines_added, diff.lines_removed
+        ));
+    }
+
+    if let Some(url) = detail["link"]
+        .as_str()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        lines.push(format!("<{url}|Open in {PRODUCT_NAME}>"));
+    }
+
+    slack::cut(&lines.join("\n"), MAX_REVISION_REPLY_CHARS)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -971,6 +1259,7 @@ async fn upsert_open_card(
     channel_id: &str,
     detail: &Value,
     updated_by_name: Option<&str>,
+    revision_diff: Option<&RevisionDiff>,
 ) -> AppResult<Uuid> {
     let existing: Option<(Uuid, Option<String>, Value)> = sqlx::query_as(
         "SELECT id, message_ts, detail \
@@ -993,10 +1282,25 @@ async fn upsert_open_card(
         if let Some(has_replies) = old_detail.get("hasReplies") {
             merged["hasReplies"] = has_replies.clone();
         }
+        let prev_version = old_detail["version"].as_u64().unwrap_or(1);
+        let next_version = revision_diff
+            .and_then(|d| d.to_version)
+            .unwrap_or(prev_version + 1);
+        merged["version"] = json!(next_version);
         if message_ts.is_some() {
             merged["needsRefresh"] = json!(true);
             if let Some(name) = updated_by_name.map(str::trim).filter(|n| !n.is_empty()) {
                 merged["updatedByName"] = json!(name);
+            }
+            if let Some(diff) = revision_diff {
+                let mut diff = diff.clone();
+                if diff.from_version.is_none() || diff.to_version.is_none() {
+                    diff.from_version = Some(prev_version);
+                    diff.to_version = Some(next_version);
+                }
+                if let Ok(val) = serde_json::to_value(&diff) {
+                    merged["revisionDiff"] = val;
+                }
             }
         }
         sqlx::query(
@@ -1152,13 +1456,9 @@ async fn check_post_audience(
         return Ok(AudienceVerdict::Stopped(stop));
     }
 
-    let org_wide = audience::resource_permission_for_all_active_members(
-        state,
-        org_id,
-        project_id,
-        "read",
-    )
-    .await?;
+    let org_wide =
+        audience::resource_permission_for_all_active_members(state, org_id, project_id, "read")
+            .await?;
 
     if !org_wide {
         // Strict restricted-project guard: fail closed if ANY human is unlinked, channel is
@@ -1284,12 +1584,12 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
 }
 
 async fn install_org_id(pool: &PgPool, install_id: Uuid) -> AppResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
+    Ok(
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install_id)
+            .fetch_optional(pool)
+            .await?,
     )
-    .bind(install_id)
-    .fetch_optional(pool)
-    .await?)
 }
 
 async fn post_card_with_install(
@@ -1458,7 +1758,7 @@ async fn claim_next_refresh(pool: &PgPool) -> AppResult<Option<CardRow>> {
 }
 
 /// Polls posted open cards that were revised (`v1 -> v2`), updates the Slack card in place, and
-/// posts one concise thread reply (`"Proposal updated by <Name>."`).
+/// posts one concise thread reply summarizing what changed.
 pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
     let Some(card) = claim_next_refresh(&state.pool).await? else {
         return Ok(false);
@@ -1483,15 +1783,9 @@ async fn refresh_card_with_install(
     let (fallback, blocks) = render_open_card(card.id, &card.detail);
     match slack::api::update_blocks(&install.token, &card.channel_id, ts, &fallback, blocks).await {
         Ok(true) => {
-            let note = match card.detail["updatedByName"]
-                .as_str()
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-            {
-                Some(name) => format!("Proposal updated by {name}."),
-                None => "Proposal updated.".to_owned(),
-            };
-            let _ = slack::api::post(&install.token, &card.channel_id, Some(ts), &note).await;
+            let note = format_revision_reply(&card.detail);
+            let _ =
+                slack::api::post_mrkdwn(&install.token, &card.channel_id, Some(ts), &note).await;
             clear_refresh(pool, card.id).await?;
         }
         Ok(false) => {
@@ -1503,7 +1797,7 @@ async fn refresh_card_with_install(
                 sqlx::query(
                     "UPDATE slack_alignment_cards \
                      SET state='closed', \
-                         detail=(detail - 'needsRefresh' - 'updatedByName' - 'claimedUntil' - 'nextAttemptAt'), \
+                         detail=(detail - 'needsRefresh' - 'updatedByName' - 'revisionDiff' - 'claimedUntil' - 'nextAttemptAt'), \
                          updated_at=now() \
                      WHERE id=$1",
                 )
@@ -1522,7 +1816,7 @@ async fn refresh_card_with_install(
 async fn clear_refresh(pool: &PgPool, id: Uuid) -> AppResult<()> {
     sqlx::query(
         "UPDATE slack_alignment_cards \
-         SET detail = (detail - 'needsRefresh' - 'updatedByName' - 'claimedUntil' - 'nextAttemptAt'), \
+         SET detail = (detail - 'needsRefresh' - 'updatedByName' - 'revisionDiff' - 'claimedUntil' - 'nextAttemptAt'), \
              updated_at = now() \
          WHERE id = $1",
     )
@@ -1593,8 +1887,7 @@ async fn settle_card_with_install(
             Ok(replies) if replies.len() <= 1 => {
                 match slack::api::delete_message(&install.token, &card.channel_id, ts).await {
                     Ok(
-                        slack::api::DeleteOutcome::Deleted
-                        | slack::api::DeleteOutcome::AlreadyGone,
+                        slack::api::DeleteOutcome::Deleted | slack::api::DeleteOutcome::AlreadyGone,
                     ) => {
                         mark_outcome_deleted(pool, card.id).await?;
                         return Ok(());
@@ -1857,15 +2150,19 @@ pub(crate) async fn handle_click(
 
     // 3. Cross-org fail-closed check.
     let Some(install_org) = install_org_id(&state.pool, install.id).await? else {
-        let _ = worker::tell(install, &msg, "This Slack installation is no longer active.").await;
+        let _ = worker::tell(
+            install,
+            &msg,
+            "This Slack installation is no longer active.",
+        )
+        .await;
         return Ok(true);
     };
-    let project_row: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT org_id, name FROM projects WHERE id=$1 AND archived_at IS NULL",
-    )
-    .bind(card.project_id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let project_row: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT org_id, name FROM projects WHERE id=$1 AND archived_at IS NULL")
+            .bind(card.project_id)
+            .fetch_optional(&state.pool)
+            .await?;
     let Some((project_org, project_name)) = project_row else {
         let _ = worker::tell(install, &msg, "This project is no longer available.").await;
         return Ok(true);
@@ -1905,8 +2202,7 @@ pub(crate) async fn handle_click(
     }
 
     // 6. Pending-revision (`REVISES`) guard BEFORE `begin_click_pending`.
-    if let Ok(graph) =
-        knowledge_files::current_graph(state, grant.actor_id, card.project_id).await
+    if let Ok(graph) = knowledge_files::current_graph(state, grant.actor_id, card.project_id).await
         && graph
             .outgoing(card.document_id)
             .any(|edge| edge.rel == okf::REVISES)
@@ -1989,14 +2285,7 @@ pub(crate) async fn handle_click(
             let mut outcome =
                 build_outcome_json(&click.action, "", actor_name.as_deref(), Some(&click.user));
             outcome["event"] = json!(event_id);
-            finalize_settled_card(
-                &state.pool,
-                install,
-                &card,
-                &click.message_ts,
-                outcome,
-            )
-            .await?;
+            finalize_settled_card(&state.pool, install, &card, &click.message_ts, outcome).await?;
         }
         Err(AppError::Conflict(_) | AppError::ConflictWithRecovery { .. }) => {
             // Decided elsewhere mid-click: re-read live standing & receipt and settle in place
@@ -2004,14 +2293,7 @@ pub(crate) async fn handle_click(
             let outcome = live_settled_outcome(state, &grant, card.project_id, card.document_id)
                 .await
                 .unwrap_or_else(|| build_outcome_json("withdrawn", "", None, None));
-            finalize_settled_card(
-                &state.pool,
-                install,
-                &card,
-                &click.message_ts,
-                outcome,
-            )
-            .await?;
+            finalize_settled_card(&state.pool, install, &card, &click.message_ts, outcome).await?;
         }
         Err(AppError::Invalid(_)) => {
             clear_click_pending(&state.pool, card.id, event_id).await?;
@@ -2071,18 +2353,13 @@ async fn finalize_settled_card(
     }
     let question = updated_detail["text"].as_str().unwrap_or("Team decision");
     let (fallback, blocks) = slack::outcome_blocks(question, &updated_detail);
-    let shown = match slack::api::update_blocks(
-        &install.token,
-        &card.channel_id,
-        ts,
-        &fallback,
-        blocks,
-    )
-    .await
-    {
-        Ok(_) => true,
-        Err(error) => is_permanent_slack_error(&error.to_string()),
-    };
+    let shown =
+        match slack::api::update_blocks(&install.token, &card.channel_id, ts, &fallback, blocks)
+            .await
+        {
+            Ok(_) => true,
+            Err(error) => is_permanent_slack_error(&error.to_string()),
+        };
     sqlx::query(
         "UPDATE slack_alignment_cards \
          SET state='settled', \
@@ -2133,7 +2410,12 @@ async fn live_settled_outcome(
         Some((n, r)) => (Some(n), r),
         None => (None, String::new()),
     };
-    Some(build_outcome_json(action, &rationale, name.as_deref(), None))
+    Some(build_outcome_json(
+        action,
+        &rationale,
+        name.as_deref(),
+        None,
+    ))
 }
 
 fn already_settled_notice(detail: &Value) -> String {
@@ -2405,14 +2687,30 @@ mod tests {
 
     #[test]
     fn permanent_slack_error_detects_stop_reasons_and_missing_message() {
-        assert!(is_permanent_slack_error("Slack refused chat.update: channel_not_found"));
-        assert!(is_permanent_slack_error("Slack refused chat.update: not_in_channel"));
-        assert!(is_permanent_slack_error("Slack refused chat.update: is_archived"));
-        assert!(is_permanent_slack_error("Slack refused chat.update: message_not_found"));
-        assert!(is_permanent_slack_error("Slack refused chat.delete (cant_delete_message)."));
-        assert!(is_permanent_slack_error("Slack refused conversations.replies (missing_scope)."));
-        assert!(is_permanent_slack_error("Slack refused conversations.replies (thread_not_found)."));
-        assert!(!is_permanent_slack_error("Slack refused chat.update: ratelimited"));
+        assert!(is_permanent_slack_error(
+            "Slack refused chat.update: channel_not_found"
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused chat.update: not_in_channel"
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused chat.update: is_archived"
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused chat.update: message_not_found"
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused chat.delete (cant_delete_message)."
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused conversations.replies (missing_scope)."
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused conversations.replies (thread_not_found)."
+        ));
+        assert!(!is_permanent_slack_error(
+            "Slack refused chat.update: ratelimited"
+        ));
     }
 
     async fn expire_post_grace(pool: &PgPool, card_id: Uuid) -> AppResult<()> {
@@ -2438,10 +2736,227 @@ mod tests {
         assert_eq!(backoff_secs(20), 300);
     }
 
+    #[test]
+    fn revision_reply_formats_title_sections_reason_versions_and_link_quote_free() {
+        let old = "\
+---
+type: decision
+title: \"Adopt Shared Cache\"
+supabuild:
+  status: proposed
+  deciders: [\"team\"]
+---
+## Context
+Services currently compute rates independently.
+
+## Decision
+Use a single Redis cluster.
+Keep TTL at 5 minutes.
+Allow stale reads on timeout.
+
+## Consequences
+Lower p99 latency.
+";
+        let new = "\
+---
+type: decision
+title: \"Adopt Shared Redis Cache\"
+supabuild:
+  status: proposed
+  deciders: [\"team\"]
+  change_note: \"Clarified fallback behavior and reduced TTL to 60s.\"
+---
+## Context
+Services currently compute rates independently.
+
+## Decision
+Use a regional Redis cluster with replica failover.
+Keep TTL at 60 seconds.
+Fall back to Postgres on timeout.
+Emit cache_fallback metric.
+
+## Consequences
+Lower p99 latency with bounded staleness.
+";
+        let diff = build_revision_diff(old, new, Some((1, 2)));
+        let detail = json!({
+            "updatedByName": "Edwin",
+            "link": "https://foundry.tryhamster.dev/projects/p1/knowledge/d1",
+            "revisionDiff": diff,
+        });
+
+        let reply = format_revision_reply(&detail);
+        assert_eq!(
+            reply,
+            concat!(
+                "*Proposal updated by Edwin* (v1 → v2)\n",
+                "Reason: Clarified fallback behavior and reduced TTL to 60s.\n",
+                "Title: Adopt Shared Cache → Adopt Shared Redis Cache\n",
+                "Changed: Decision (+4 / −3), Consequences (+1 / −1)\n",
+                "<https://foundry.tryhamster.dev/projects/p1/knowledge/d1|Open in Hamster>",
+            )
+        );
+        assert_eq!(
+            slack::markdown::find_quote_indent(&json!({"text": reply})),
+            None
+        );
+    }
+
+    #[test]
+    fn revision_reply_falls_back_to_line_delta_without_headings() {
+        let old = "\
+---
+type: decision
+title: \"Keep Plain Format\"
+supabuild:
+  status: proposed
+---
+Line one.
+Line two.
+";
+        let new = "\
+---
+type: decision
+title: \"Keep Plain Format\"
+supabuild:
+  status: proposed
+---
+Line one.
+Line two updated.
+Line three added.
+";
+        let diff = build_revision_diff(old, new, Some((2, 3)));
+        let detail = json!({
+            "updatedByName": "Alex",
+            "link": "https://foundry.tryhamster.dev/projects/p1/knowledge/d2",
+            "revisionDiff": diff,
+        });
+
+        let reply = format_revision_reply(&detail);
+        assert_eq!(
+            reply,
+            concat!(
+                "*Proposal updated by Alex* (v2 → v3)\n",
+                "Changed: (+2 / −1 lines)\n",
+                "<https://foundry.tryhamster.dev/projects/p1/knowledge/d2|Open in Hamster>",
+            )
+        );
+        assert_eq!(
+            slack::markdown::find_quote_indent(&json!({"text": reply})),
+            None
+        );
+    }
+
+    #[test]
+    fn revision_reply_gracefully_falls_back_without_prior_diff() {
+        let with_name = format_revision_reply(&json!({
+            "updatedByName": "Sam",
+            "link": "https://foundry.tryhamster.dev/projects/p1/knowledge/d3",
+        }));
+        assert_eq!(with_name, "*Proposal updated by Sam.*");
+        assert_eq!(
+            slack::markdown::find_quote_indent(&json!({"text": with_name})),
+            None
+        );
+
+        let without_name = format_revision_reply(&json!({}));
+        assert_eq!(without_name, "*Proposal updated.*");
+        assert_eq!(
+            slack::markdown::find_quote_indent(&json!({"text": without_name})),
+            None
+        );
+    }
+
+    #[test]
+    fn revision_reply_truncates_long_reason_caps_sections_and_strips_quotes() {
+        let long_reason = format!("> Quoted lead\n{}", "detail ".repeat(60));
+        let old = "\
+---
+type: decision
+title: \"Old > Title\"
+supabuild:
+  status: proposed
+---
+## Sec 1
+a
+## Sec 2
+b
+## Sec 3
+c
+## Sec 4
+d
+## Sec 5
+e
+## Sec 6
+f
+## Sec 7
+g
+";
+        let new = format!(
+            "\
+---
+type: decision
+title: \"New Title\"
+supabuild:
+  status: proposed
+  change_note: {}
+---
+## Sec 1
+a2
+## Sec 2
+b2
+## Sec 3
+c2
+## Sec 4
+d2
+## Sec 5
+e2
+## Sec 6
+f2
+## Sec 7
+g2
+",
+            serde_json::to_string(&long_reason).unwrap()
+        );
+        let diff = build_revision_diff(old, &new, Some((1, 2)));
+        let detail = json!({
+            "updatedByName": "Edwin",
+            "revisionDiff": diff,
+        });
+
+        let reply = format_revision_reply(&detail);
+        let reason_line = reply
+            .lines()
+            .find(|l| l.starts_with("Reason: "))
+            .expect("reason line present");
+        let reason_body = reason_line.trim_start_matches("Reason: ");
+        assert!(
+            reason_body.chars().count() <= MAX_DIFF_REASON_CHARS + 10,
+            "reason should be bounded near {MAX_DIFF_REASON_CHARS} chars, got {}",
+            reason_body.chars().count()
+        );
+        assert!(
+            reason_body.ends_with('…'),
+            "long reason should be truncated with ellipsis: {reason_body}"
+        );
+        assert!(
+            reply.contains("Changed: Sec 1 (+1 / −1), Sec 2 (+1 / −1), Sec 3 (+1 / −1), Sec 4 (+1 / −1), Sec 5 (+1 / −1), and 2 more"),
+            "sections should cap at {MAX_DIFF_SECTIONS} with remainder count: {reply}"
+        );
+        assert_eq!(
+            slack::markdown::find_quote_indent(&json!({"text": reply})),
+            None
+        );
+    }
+
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_alignment_channel_suite() -> anyhow::Result<()> {
-        use axum::{body::Bytes, http::StatusCode, routing::{post, put}};
+        use axum::{
+            body::Bytes,
+            http::StatusCode,
+            routing::{post, put},
+        };
         use std::sync::Arc;
 
         // Subprocess-isolate env vars (`STUDIO_SLACK_API_URL`, `SYSTEM_KNOWLEDGE_S3_*`).
@@ -2622,7 +3137,10 @@ mod tests {
 
         unsafe {
             std::env::set_var("STUDIO_SLACK_API_URL", &base_url);
-            std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", "https://foundry.tryhamster.dev");
+            std::env::set_var(
+                "STUDIO_CHAT_PUBLIC_ORIGIN",
+                "https://foundry.tryhamster.dev",
+            );
             std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", &base_url);
             std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
             std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
@@ -2765,6 +3283,7 @@ mod tests {
                     token: "xoxb-test".into(),
                     project_id: Some(project),
                     app_version: 8,
+                    managed: true,
                 };
 
                 // ── 1. Direct hook publish (v1) + post + v1->v2 refresh ──────────────────────

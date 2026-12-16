@@ -21,8 +21,8 @@ pub(crate) mod lesson_uses;
 mod lesson_uses_smoke;
 mod lessons;
 pub(crate) mod maintenance;
-pub use maintenance::run as run_maintenance;
 pub(crate) use decisions::{SameDecision, find_same_decision};
+pub use maintenance::run as run_maintenance;
 #[cfg(test)]
 mod lifecycle_smoke;
 mod normalize;
@@ -974,7 +974,14 @@ pub(crate) async fn get_project_document_native_with_storage(
         grant: None,
         native: Some(context),
     };
-    execute_authorized(state, &authority, "knowledge.get", &json!({ "id": id }), storage).await
+    execute_authorized(
+        state,
+        &authority,
+        "knowledge.get",
+        &json!({ "id": id }),
+        storage,
+    )
+    .await
 }
 
 /// Native history reads use the same project, file and audience authority as
@@ -1116,7 +1123,10 @@ async fn execute_authorized(
             authorize(state, grant, "read").await?;
             empty_read(operation)
         }
-        "knowledge.search" | "knowledge.list" | "knowledge.neighbors" | "knowledge.lesson_index" => {
+        "knowledge.search"
+        | "knowledge.list"
+        | "knowledge.neighbors"
+        | "knowledge.lesson_index" => {
             retrieval::execute(state, grant, operation, args, storage).await
         }
         "knowledge.get" => {
@@ -1956,17 +1966,35 @@ async fn manifest_at(
         .flatten()
         .ok_or(AppError::NotFound)?,
     };
-    let reference = manifest_reference(state, project, revision).await?.ok_or(AppError::NotFound)?;
-    Ok((revision, read_manifest(storage, project, revision, reference).await?))
+    let reference = manifest_reference(state, project, revision)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    Ok((
+        revision,
+        read_manifest(storage, project, revision, reference).await?,
+    ))
 }
 
-async fn manifest_reference(state: &AppState, project: Uuid, revision: Uuid) -> AppResult<Option<Value>> {
+async fn manifest_reference(
+    state: &AppState,
+    project: Uuid,
+    revision: Uuid,
+) -> AppResult<Option<Value>> {
     Ok(sqlx::query_scalar(
         "SELECT manifest_ref FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2",
-    ).bind(project).bind(revision).fetch_optional(&state.pool).await?)
+    )
+    .bind(project)
+    .bind(revision)
+    .fetch_optional(&state.pool)
+    .await?)
 }
 
-async fn read_manifest(storage: &Storage, project: Uuid, revision: Uuid, reference: Value) -> AppResult<Manifest> {
+async fn read_manifest(
+    storage: &Storage,
+    project: Uuid,
+    revision: Uuid,
+    reference: Value,
+) -> AppResult<Manifest> {
     let reference: ObjectRef = serde_json::from_value(reference).map_err(anyhow::Error::from)?;
     let manifest: Manifest =
         serde_json::from_slice(&storage.read(&reference).await?).map_err(anyhow::Error::from)?;
@@ -2002,8 +2030,12 @@ pub(crate) async fn published_readable_candidates(
     };
     match load.await {
         Ok(manifest) => {
-            let present = manifest.files.into_iter().map(|file| file.id)
-                .filter(|id| visible.contains(id)).collect();
+            let present = manifest
+                .files
+                .into_iter()
+                .map(|file| file.id)
+                .filter(|id| visible.contains(id))
+                .collect();
             Ok(Some((revision, present)))
         }
         Err(error) => {

@@ -35,9 +35,18 @@ pub fn router() -> Router<AppState> {
             "/api/v1/projects/{project}/knowledge/documents/{id}/shares",
             post(share),
         )
-        .route("/api/v1/projects/{project}/knowledge/maintenance", get(maintenance::settings).put(maintenance::update))
-        .route("/api/v1/projects/{project}/knowledge/maintenance/run", post(maintenance::run_now))
-        .route("/api/v1/projects/{project}/knowledge/maintenance/{review}/undo", post(maintenance::undo))
+        .route(
+            "/api/v1/projects/{project}/knowledge/maintenance",
+            get(maintenance::settings).put(maintenance::update),
+        )
+        .route(
+            "/api/v1/projects/{project}/knowledge/maintenance/run",
+            post(maintenance::run_now),
+        )
+        .route(
+            "/api/v1/projects/{project}/knowledge/maintenance/{review}/undo",
+            post(maintenance::undo),
+        )
         .route(
             "/api/v1/projects/{project}/knowledge/decisions",
             post(decide),
@@ -618,7 +627,10 @@ fn versions_lazy(mut history: Vec<Value>, found: &Value, receipts: &Value) -> Va
 }
 
 type ManifestCacheKey = (String, String, String, String);
-type ManifestCache = Mutex<(HashMap<ManifestCacheKey, Arc<Manifest>>, VecDeque<ManifestCacheKey>)>;
+type ManifestCache = Mutex<(
+    HashMap<ManifestCacheKey, Arc<Manifest>>,
+    VecDeque<ManifestCacheKey>,
+)>;
 static PARSED_MANIFESTS: OnceLock<ManifestCache> = OnceLock::new();
 const MAX_PARSED_MANIFESTS: usize = 512;
 

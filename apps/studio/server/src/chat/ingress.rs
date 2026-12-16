@@ -808,6 +808,7 @@ mod tests {
                     token: "xoxb-test-token".into(),
                     project_id: None,
                     app_version: 13,
+                    managed: true,
                 }))
             },
         )
@@ -909,7 +910,10 @@ mod tests {
                 "tab": "home"
             }
         });
-        assert_eq!(super::ingress_prewarm(&home["event"]), (Some("U_HOME"), true));
+        assert_eq!(
+            super::ingress_prewarm(&home["event"]),
+            (Some("U_HOME"), true)
+        );
 
         let started = serde_json::json!({
             "type": "event_callback",

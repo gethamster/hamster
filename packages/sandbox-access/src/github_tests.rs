@@ -1851,15 +1851,25 @@ async fn sync_refreshes_member_installations_and_reach_from_stored_token() {
     assert_eq!(synced.account.login, "writer");
     assert_eq!(synced.installations.len(), 1);
     assert_eq!(synced.installations[0].id, 7);
-    assert!(broker.record("tenant-a").links[&MEMBER].reach.contains_key(&7));
+    assert!(
+        broker.record("tenant-a").links[&MEMBER]
+            .reach
+            .contains_key(&7)
+    );
 
     // Unlinked member returns member_not_linked.
-    let missing_path = wire::path(wire::route::MEMBER_SYNC, &[("member", &STRANGER.to_string())]);
+    let missing_path = wire::path(
+        wire::route::MEMBER_SYNC,
+        &[("member", &STRANGER.to_string())],
+    );
     let (status, refused) = broker
         .studio("tenant-a", Method::POST, &missing_path, Value::Null)
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
-    assert_eq!(refused["error"]["code"], wire::Refusal::MemberNotLinked.code());
+    assert_eq!(
+        refused["error"]["code"],
+        wire::Refusal::MemberNotLinked.code()
+    );
 }
 
 #[tokio::test]

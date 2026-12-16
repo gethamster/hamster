@@ -326,9 +326,11 @@ pub(crate) async fn readers(
     project: Uuid,
     conversation: &str,
 ) -> AppResult<Vec<Uuid>> {
-    Ok(readers_with_fallback(state, install, org, project, conversation)
-        .await?
-        .readers)
+    Ok(
+        readers_with_fallback(state, install, org, project, conversation)
+            .await?
+            .readers,
+    )
 }
 
 /// Every active member who can read `project`, up to 501 so that a larger set refuses reads.
@@ -413,14 +415,14 @@ pub(crate) async fn actor_reads_project(
     org_id: Uuid,
     project_id: Uuid,
 ) -> AppResult<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT authz_permission_valid($1,$2,$3,'read',false,ARRAY[]::uuid[])",
+    Ok(
+        sqlx::query_scalar("SELECT authz_permission_valid($1,$2,$3,'read',false,ARRAY[]::uuid[])")
+            .bind(org_id)
+            .bind(actor)
+            .bind(project_id)
+            .fetch_one(&state.pool)
+            .await?,
     )
-    .bind(org_id)
-    .bind(actor)
-    .bind(project_id)
-    .fetch_one(&state.pool)
-    .await?)
 }
 
 /// Batched lookup of live linked members for `users` on `install` in a single SQL query.
@@ -679,6 +681,7 @@ mod tests {
             token: "xoxb-test".into(),
             project_id: None,
             app_version: 0,
+            managed: true,
         };
         assert!(
             !super::conversation_is_external(&install, "C_PLAIN_PRIVATE").await,
@@ -798,8 +801,7 @@ mod tests {
         use uuid::Uuid;
 
         const CHILD: &str = "STUDIO_AUDIENCE_BATCH_TEST_CHILD";
-        let test_name =
-            "chat::audience::tests::postgres_linked_actors_batching_and_concurrent_is_bot_short_circuit";
+        let test_name = "chat::audience::tests::postgres_linked_actors_batching_and_concurrent_is_bot_short_circuit";
         if std::env::var(CHILD).as_deref() != Ok(test_name) {
             let output = tokio::process::Command::new(std::env::current_exe()?)
                 .args([test_name, "--exact", "--ignored", "--nocapture"])
@@ -896,6 +898,7 @@ mod tests {
                 token: "xoxb-test".into(),
                 project_id: Some(m1.project_id),
                 app_version: 1,
+                managed: true,
             };
 
             // 2. people_from_ids handles linked + concurrent bots, short-circuits on unlinked human,

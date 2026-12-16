@@ -215,10 +215,7 @@ where
                                     crate::prototype_poster::capture_base64(html).await
                                 && let Some(obj) = args.as_object_mut()
                             {
-                                obj.insert(
-                                    "posterBase64".into(),
-                                    JsonValue::String(poster_b64),
-                                );
+                                obj.insert("posterBase64".into(), JsonValue::String(poster_b64));
                             }
                         }
                         if name == "team_complete" {
@@ -704,7 +701,7 @@ fn native_tool_definitions(
             "create_prototype",
             "media.create",
             Artifacts,
-            "Create one self-contained interactive HTML prototype (mockup, wireframe, calculator, comparison matrix, or UI flow) attached to this conversation and optionally to a project thread. Provide a clear one-line caption (1-200 chars), complete UTF-8 HTML starting with `<!doctype html>` (<= 512 KiB, inline CSS/JS/SVG, no fetch(), dark-mode aware via :root[data-theme=\"dark\"] and prefers-color-scheme, sized to content), optional threadId (required for shared Slack channels or team visibility), and optional operationId for idempotent retries. Returns lightweight metadata including mediaId, url, and previewUrl. At most 3 calls per turn and 20 live prototypes per conversation."
+            "Create one self-contained interactive HTML prototype (mockup, wireframe, calculator, comparison matrix, or UI flow) attached to this conversation and optionally to a project thread. First judge whether the request is about an existing product surface in a connected repository: if it is, inspect the actual UI components, layout, and styles first (`research_list` -> `research_search` -> `research_read`) so the prototype matches the real layout, terminology, and chrome; if the request is unrelated to the connected repositories (such as a greenfield idea, external concept, or standalone mockup), skip repo inspection and design directly from the request. Separately, whenever screenshots are attached to the message or shared earlier in the thread, use judgment to identify which ones are actually relevant to the requested surface or change — examine those closely and preserve their existing layout, sections, and visual structure (applying only the requested changes instead of inventing unrelated chrome, tabs, or sections), while ignoring unrelated images from earlier in the thread. Provide a clear one-line caption (1-200 chars), complete UTF-8 HTML starting with `<!doctype html>` (<= 512 KiB, inline CSS/JS/SVG, no fetch(), dark-mode aware via :root[data-theme=\"dark\"] and prefers-color-scheme, sized to content), optional threadId (required for shared Slack channels or team visibility), and optional operationId for idempotent retries. Returns lightweight metadata including mediaId, url, and previewUrl. At most 3 calls per turn and 20 live prototypes per conversation."
         );
         tool!(
             SharePrototype,
@@ -1561,7 +1558,10 @@ mod chief_catalog_tests {
         let prop_desc = schema["properties"]["codingAgent"]["description"]
             .as_str()
             .expect("codingAgent property description");
-        assert!(prop_desc.contains("Strictly omit it otherwise"), "{prop_desc}");
+        assert!(
+            prop_desc.contains("Strictly omit it otherwise"),
+            "{prop_desc}"
+        );
         assert!(
             prop_desc.contains("Never ask the member which coding agent to use"),
             "{prop_desc}"

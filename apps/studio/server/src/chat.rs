@@ -741,44 +741,6 @@ impl Provider {
         }
     }
 
-    /// Posts `text` as [`Provider::post`] does, with `images` shown inline below it. Where the
-    /// provider cannot show them (the text is too long to sit beside images, or it refuses an
-    /// image, for example one it could not fetch), posts `text` alone: the text already
-    /// carries each item's caption and link.
-    pub(crate) async fn post_with_images(
-        self,
-        install: &Install,
-        conversation: &str,
-        thread: Option<&str>,
-        text: &str,
-        images: &[media::Image],
-    ) -> AppResult<()> {
-        match self {
-            Provider::Slack => {
-                if let Some(blocks) = slack::image_blocks(text, images) {
-                    match slack::api::post_blocks(
-                        &install.token,
-                        conversation,
-                        thread,
-                        text,
-                        blocks,
-                    )
-                    .await
-                    {
-                        Ok(_) => return Ok(()),
-                        // Nothing was posted. The text already carries each link, so the reply
-                        // still goes out when Slack cannot fetch an image.
-                        Err(error) if slack::refused_blocks(&error) => {
-                            tracing::warn!(%error, install = %install.id, "chat media posted as links: Slack refused the images");
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                slack::api::post(&install.token, conversation, thread, text).await
-            }
-        }
-    }
-
     /// Live sharing and closed-audience flags for `conversation` from one `conversations.info`
     /// call. Never cached across turns.
     async fn channel_info(
@@ -842,11 +804,15 @@ impl Provider {
         };
         Ok(lines
             .into_iter()
-            .filter(|(user, _, bot)| !bot || *user == install.app_user_id)
-            .map(|(user, text, _)| addressee::Turn {
-                bot: user == install.app_user_id,
-                user,
-                text,
+            .filter(|reply| !reply.bot || reply.user == install.app_user_id)
+            .map(|reply| {
+                let bot = reply.user == install.app_user_id;
+                addressee::Turn {
+                    bot,
+                    user: reply.user,
+                    text: reply.text,
+                    files: if bot { Vec::new() } else { reply.files },
+                }
             })
             .collect())
     }
@@ -1031,10 +997,12 @@ pub(crate) struct Install {
     pub project_id: Option<Uuid>,
     /// The manifest version of an app Studio made; 0 for one made by hand.
     pub app_version: i64,
+    /// Whether Hamster created and manages this app (`app_id IS NOT NULL`).
+    pub managed: bool,
 }
 
 pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Install>> {
-    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id,coalesce(app_version,0)::bigint AS app_version FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id,coalesce(app_version,0)::bigint AS app_version,app_id IS NOT NULL AS managed FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
@@ -1054,6 +1022,7 @@ pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Inst
         token: crate::variables::secret_store::read(id, &reference).await?,
         project_id: row.get("project_id"),
         app_version: row.get("app_version"),
+        managed: row.get("managed"),
     }))
 }
 

@@ -141,7 +141,7 @@ async fn mark_current(
     version: i64,
 ) -> AppResult<bool> {
     let updated = sqlx::query(
-        "UPDATE chat_installs SET app_version=$2, updated_at=now() WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM chat_setups WHERE org_id=$3 AND provider=$4 AND expires_at>now())",
+        "UPDATE chat_installs SET app_version=$2, update_notified_version=GREATEST(update_notified_version, $2), updated_at=now() WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM chat_setups WHERE org_id=$3 AND provider=$4 AND expires_at>now())",
     )
     .bind(install)
     .bind(version)
@@ -179,6 +179,13 @@ mod tests {
             assert_eq!(version, 1);
             sqlx::query("DELETE FROM chat_setups").execute(&pool).await?;
             assert!(super::mark_current(&pool, install, org, "slack", 2).await?);
+            let notified: i64 = sqlx::query_scalar(
+                "SELECT update_notified_version FROM chat_installs WHERE id=$1",
+            )
+            .bind(install)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(notified, 2);
             Ok(())
         })
         .await

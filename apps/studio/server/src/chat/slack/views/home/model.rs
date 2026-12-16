@@ -1,0 +1,156 @@
+//! What Home shows, read from live records before any Slack shape is chosen.
+use super::charts::{Kind, STAGES};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Person {
+    pub(super) id: Option<Uuid>,
+    pub(super) name: String,
+}
+
+/// What a row's primary button does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Primary {
+    /// Opens the read-only review modal for this row.
+    Review,
+    /// Opens Hamster at the row's link (answering stays there).
+    Link(&'static str),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Row {
+    /// Stable within a person's Home: what Snooze and Review name.
+    pub(super) key: String,
+    pub(super) kind: Kind,
+    pub(super) title: String,
+    pub(super) person: Option<Person>,
+    /// What the person row is doing: "waiting", "asked", "proposed", "merged".
+    pub(super) role: &'static str,
+    pub(super) at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(super) facts: Vec<String>,
+    pub(super) url: String,
+    pub(super) primary: Option<Primary>,
+    pub(super) thread: Option<Uuid>,
+    pub(super) change: Option<String>,
+    pub(super) document: Option<(Uuid, Uuid)>,
+    /// Index into [`STAGES`] for work in flight.
+    pub(super) stage: Option<usize>,
+    pub(super) stalled: bool,
+    /// For a thread the member may close: whether it is closed now (its menu offers Reopen).
+    pub(super) closable: Option<bool>,
+    /// Images and pages attached to the row's thread or change, shown as its preview.
+    pub(super) evidence: usize,
+}
+
+impl Row {
+    pub(super) fn new(key: String, kind: Kind, title: &str, url: String) -> Self {
+        Self {
+            key,
+            kind,
+            title: title.trim().to_owned(),
+            person: None,
+            role: "",
+            at: None,
+            facts: Vec::new(),
+            url,
+            primary: None,
+            thread: None,
+            change: None,
+            document: None,
+            stage: None,
+            stalled: false,
+            closable: None,
+            evidence: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Teammate {
+    pub(super) person: Person,
+    pub(super) building: usize,
+    pub(super) reviewing: usize,
+    pub(super) shipped: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Snapshot {
+    pub(super) needs: Vec<Row>,
+    pub(super) building: Vec<Row>,
+    pub(super) shipped: Vec<Row>,
+    pub(super) mine: Vec<Row>,
+    pub(super) team: Vec<Teammate>,
+    /// Whether every source of "needs you" answered.
+    pub(super) complete: bool,
+}
+
+/// Which of Shape, Build, Review and Live a thread's stage words belong to, and whether its
+/// work stopped and needs someone.
+pub(super) fn stage_of(stage: &str, state: &str) -> (usize, bool) {
+    let stage_l = stage.to_ascii_lowercase();
+    let stalled = state == "Needs you"
+        && ["failed", "paused", "cancelled", "attention", "restricted"]
+            .iter()
+            .any(|w| stage_l.contains(w));
+    let index = if stage_l.contains("merged") || stage_l.contains("released") {
+        3
+    } else if stage_l.contains("review") || stage_l.contains("held") || stage_l.contains("merging")
+    {
+        2
+    } else if stage_l.contains("shape") || stage == "Open" {
+        0
+    } else {
+        1
+    };
+    (index.min(STAGES.len() - 1), stalled)
+}
+
+/// "4 min", "3 h", "2 d": how long ago `at` was.
+pub(super) fn age(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
+    let minutes = (now - at).num_minutes().max(0);
+    match minutes {
+        0 => "just now".to_owned(),
+        1..=59 => format!("{minutes} min"),
+        60..=2879 => format!("{} h", minutes / 60),
+        _ => format!("{} d", minutes / 1440),
+    }
+}
+
+/// "updated 4 min ago" (or "updated just now").
+pub(super) fn freshness(
+    at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    match age(at, now).as_str() {
+        "just now" => "updated just now".to_owned(),
+        other => format!("updated {other} ago"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_words_map_to_four_steps() {
+        assert_eq!(stage_of("Shape the idea", "Open"), (0, false));
+        assert_eq!(stage_of("In progress", "Working"), (1, false));
+        assert_eq!(stage_of("Execution failed", "Needs you"), (1, true));
+        assert_eq!(stage_of("Review the change", "Needs you"), (2, false));
+        assert_eq!(stage_of("Merging the change", "Working"), (2, false));
+        assert_eq!(stage_of("Merged", "Done"), (3, false));
+    }
+
+    #[test]
+    fn ages_read_short() {
+        let now = chrono::Utc::now();
+        assert_eq!(age(now, now), "just now");
+        assert_eq!(age(now - chrono::Duration::minutes(4), now), "4 min");
+        assert_eq!(age(now - chrono::Duration::hours(5), now), "5 h");
+        assert_eq!(age(now - chrono::Duration::days(3), now), "3 d");
+        assert_eq!(
+            freshness(now - chrono::Duration::minutes(4), now),
+            "updated 4 min ago"
+        );
+    }
+}

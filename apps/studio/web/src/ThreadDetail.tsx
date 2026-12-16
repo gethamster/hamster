@@ -89,12 +89,13 @@ import { WorkDrawer } from "./components/WorkDrawer";
 import { MilestoneBadge } from "./components/MilestoneBadge";
 import { ComposerMilestonePicker, type ExplicitCommentMilestone } from "./components/ComposerMilestonePicker";
 import { ThreadOverview } from "./components/ThreadOverview";
-import { deriveVisualAids } from "./thread-overview.mjs";
+import { deriveThreadContext, deriveVisualAids } from "./thread-overview.mjs";
 import {
   isKeyMediaCard,
   isKeyTimelineEvent,
   messageMilestone,
   resolveMilestoneMessageIndex,
+  shortDate,
   threadMilestones,
   type MilestoneTarget,
 } from "./thread-milestones.mjs";
@@ -867,12 +868,29 @@ export function Detail({
     <div className="thread-work-body flex min-h-0 flex-1 flex-col overflow-auto">{workBody}</div>
   </PageTabs></div>;
 
+  const threadContext = useMemo(
+    () => (conversation.id === thread.id ? deriveThreadContext(thread, projects) : null),
+    [conversation.id, thread, projects],
+  );
+  const headerMetaParts = useMemo(
+    () =>
+      threadContext
+        ? ([
+            threadContext.starter ? `Started by ${threadContext.starter}` : null,
+            threadContext.originLabel,
+            threadContext.updatedAt ? `Updated ${shortDate(threadContext.updatedAt)}` : null,
+          ].filter(Boolean) as string[])
+        : [],
+    [threadContext],
+  );
+  const hasHeaderMeta = Boolean(threadContext?.projectName || headerMetaParts.length > 0);
+
   const threadViewTabs = canShowOverview ? (
     <div
       role="tablist"
       aria-label="Thread view"
       data-thread-view
-      className="flex items-center gap-5 border-b border-border/60"
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-pill border border-border bg-surface-subtle p-0.5"
     >
       <button
         type="button"
@@ -882,8 +900,8 @@ export function Detail({
         onClick={() => setSurfaceMode("overview")}
         className={
           surfaceMode === "overview"
-            ? "-mb-px border-b-2 border-foreground pb-2 text-xs font-medium whitespace-nowrap text-foreground transition-colors"
-            : "-mb-px border-b-2 border-transparent pb-2 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
+            ? "h-6 rounded-pill bg-surface-panel px-2.5 text-xs font-medium whitespace-nowrap text-foreground shadow-xs transition-colors"
+            : "h-6 rounded-pill px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
         }
       >
         Overview
@@ -896,8 +914,8 @@ export function Detail({
         onClick={() => setSurfaceMode("timeline")}
         className={
           surfaceMode === "timeline"
-            ? "-mb-px inline-flex items-center gap-1.5 border-b-2 border-foreground pb-2 text-xs font-medium whitespace-nowrap text-foreground transition-colors"
-            : "-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent pb-2 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
+            ? "inline-flex h-6 items-center gap-1.5 rounded-pill bg-surface-panel px-2.5 text-xs font-medium whitespace-nowrap text-foreground shadow-xs transition-colors"
+            : "inline-flex h-6 items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
         }
       >
         <span>Full timeline</span>
@@ -905,6 +923,42 @@ export function Detail({
           {timelineEntryCount}
         </span>
       </button>
+    </div>
+  ) : null;
+
+  const headerRow2 = (threadViewTabs || hasHeaderMeta) ? (
+    <div
+      data-thread-header-row2
+      className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border/60 pb-2.5 text-xs text-muted-foreground"
+    >
+      {threadViewTabs}
+      {threadViewTabs && hasHeaderMeta && (
+        <span
+          aria-hidden="true"
+          data-thread-header-separator
+          className="hidden h-3.5 w-px shrink-0 bg-border sm:inline-block"
+        />
+      )}
+      {threadContext?.projectName && (
+        <span
+          data-thread-project-chip
+          className="inline-flex shrink-0 items-center rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground"
+        >
+          {threadContext.projectName}
+        </span>
+      )}
+      {headerMetaParts.map((part, index) => (
+        <Fragment key={part}>
+          {index > 0 && (
+            <span aria-hidden="true" className="text-muted-foreground/60">
+              ·
+            </span>
+          )}
+          <span data-thread-header-meta-part className="whitespace-nowrap">
+            {part}
+          </span>
+        </Fragment>
+      ))}
     </div>
   ) : null;
 
@@ -955,7 +1009,7 @@ export function Detail({
               </>
             }
           >
-            {threadViewTabs && <div className="mt-2">{threadViewTabs}</div>}
+            {headerRow2}
           </PageHeader>
           {conversation.id === thread.id && <ThreadStanding help={helpWaiting(thread)} holds={activeHolds(thread)} />}
           {conversation.id === thread.id && <RemainingWork items={remainingWork(thread)} />}

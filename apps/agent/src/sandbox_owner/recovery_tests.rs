@@ -1045,7 +1045,7 @@ async fn capacity_wait_stays_starting() {
         .and(body_partial_json(json!({"action":"desired"})))
         .respond_with(move |_: &wiremock::Request| {
             let poll = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let environments = if poll % 2 == 0 {
+            let environments = if poll.is_multiple_of(2) {
                 json!([{
                     "kind":"workspace","projectId":"project-1","organizationId":"org-1",
                     "want":"run","phase":"requested","generation":0
@@ -4069,7 +4069,7 @@ async fn a_thread_that_ends_before_its_step_up_starts_drops_the_move() {
     let mut retire = desired("retire", "lost");
     retire["sandboxId"] = SANDBOX.into();
     h.owner.converge(&retire).await.unwrap();
-    assert!(h.owner.store.records.get(THREAD).is_none());
+    assert!(!h.owner.store.records.contains_key(THREAD));
     assert_eq!(h.sent("retired").await.len(), 1);
     assert!(h.placement.created_templates.lock().unwrap().is_empty());
     assert!(h.placement.calls().contains(&format!("delete {NAME}")));

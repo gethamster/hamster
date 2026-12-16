@@ -86,10 +86,9 @@ pub(crate) fn feedback_buttons_block(target: FeedbackTarget) -> Value {
             "Mark this Chief answer as helpful",
             "Mark this Chief answer as not helpful",
         ),
-        FeedbackTarget::AmbientDecision(_) => (
-            "Mark this note as helpful",
-            "Mark this note as not helpful",
-        ),
+        FeedbackTarget::AmbientDecision(_) => {
+            ("Mark this note as helpful", "Mark this note as not helpful")
+        }
     };
     json!({
         "type": "context_actions",
@@ -722,6 +721,7 @@ mod tests {
                 provider: super::super::Provider::Slack,
                 app_user_id: "UBOT".into(),
                 app_version: super::super::slack::MANIFEST_VERSION,
+                managed: true,
                 token: "xoxb-test".into(),
             };
 

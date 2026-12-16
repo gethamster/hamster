@@ -524,8 +524,10 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             } else {
                 None
             };
-            if rotation.is_some() && generation == current {
-                let binding = rotation.as_ref().unwrap().binding;
+            if let Some(rotation) = &rotation
+                && generation == current
+            {
+                let binding = rotation.binding;
                 // The original transaction committed but its reply was lost.
                 tx.commit().await?;
                 return minion::activation_identity(state, json!({"bindingId":binding,"key":binding_key(&secret()?, binding)?,"projectId":project,"generation":generation})).await;

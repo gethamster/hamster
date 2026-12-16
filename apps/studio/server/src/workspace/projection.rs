@@ -334,8 +334,7 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
                 .await?;
             let conversation_entries =
                 crate::thread_conversation::thread_entries(&mut conn, id, None, 200).await?;
-            let following =
-                crate::thread_conversation::subscription(&mut conn, id, actor).await?;
+            let following = crate::thread_conversation::subscription(&mut conn, id, actor).await?;
             let origin_row = thread_origin(&mut conn, org, id).await?;
             let initial_questions = if evidence.is_none() {
                 Some(project_questions(&mut *conn, id).await?)
@@ -784,7 +783,8 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     ));
     let follows_from_fut = Box::pin(super::lifecycle::follows_from(state, actor, id));
     let team_work_fut = Box::pin(async {
-        let mut team_work = crate::team_work::status_with(state, actor, org, id, Some(view)).await?;
+        let mut team_work =
+            crate::team_work::status_with(state, actor, org, id, Some(view)).await?;
         if let Some(project) = project_id {
             crate::team_work::add_source_changes(state, actor, org, project, id, &mut team_work)
                 .await;

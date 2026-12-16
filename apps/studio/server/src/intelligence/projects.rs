@@ -154,16 +154,11 @@ impl AllowedProjects {
         }
 
         let active_ids: Vec<Uuid> = active_rows.iter().map(|(id, _, _)| *id).collect();
-        let permitted_ids: HashSet<Uuid> = permitted_by_all_actors(
-            &mut *conn,
-            org_id,
-            &active_ids,
-            &recipients,
-            "read",
-        )
-        .await?
-        .into_iter()
-        .collect();
+        let permitted_ids: HashSet<Uuid> =
+            permitted_by_all_actors(&mut *conn, org_id, &active_ids, &recipients, "read")
+                .await?
+                .into_iter()
+                .collect();
 
         let mut allowed: Vec<AllowedProject> = active_rows
             .into_iter()
@@ -821,8 +816,7 @@ pub(crate) async fn search_with_storage(
             let Some(proj) = project_map.get(&hit.project_id) else {
                 continue;
             };
-            let studio_url =
-                crate::system_mcp::links::change(origin, proj.id, &hit.id.to_string());
+            let studio_url = crate::system_mcp::links::change(origin, proj.id, &hit.id.to_string());
             change_results.push(json!({
                 "kind": "change",
                 "id": hit.id,
@@ -973,8 +967,9 @@ pub(crate) async fn read_with_storage(
     args: Value,
     storage: &Storage,
 ) -> AppResult<Value> {
-    let input: ReadInput = serde_json::from_value(args)
-        .map_err(|_| AppError::Invalid("Provide projectId, kind (knowledge or thread), and id.".into()))?;
+    let input: ReadInput = serde_json::from_value(args).map_err(|_| {
+        AppError::Invalid("Provide projectId, kind (knowledge or thread), and id.".into())
+    })?;
     let allowed = AllowedProjects::load(state, ctx).await?;
     // No-oracle rule: disallowed projectId returns the exact same `NotFound` as a nonexistent id.
     let proj = allowed.get(input.project_id).ok_or(AppError::NotFound)?;

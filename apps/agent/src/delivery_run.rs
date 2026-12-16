@@ -2908,17 +2908,20 @@ pub(crate) async fn run<E: Effects>(
 
 /// Whether a built-in coding session can start here: Studio offers it (`hostedCoding`), and
 /// this agent can send the session's calls as its own go ([`crate::native_coding::route`]):
-/// hosted Vertex calls through the sandbox relay or OpenShell's Vertex provider, or the
+/// hosted Vertex or Bedrock calls through the sandbox relay, OpenShell's Vertex provider, or the
 /// thread's Delivery model with the sandbox's credential (self-hosted installs).
 fn hosted_coding() -> bool {
     crate::provider_environment::hosted_coding() && hosted_route(|name| std::env::var(name).ok())
 }
 
-/// The relay sends only the hosted Vertex model's calls; the other routes send any.
+/// The relay sends only the configured hosted model; other routes use the Delivery model.
 fn hosted_route(read: impl Fn(&str) -> Option<String>) -> bool {
     match crate::native_coding::route(&read) {
         crate::native_coding::Route::Relay => {
-            read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref() == Some("vertex")
+            matches!(
+                read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref(),
+                Some("vertex" | "bedrock")
+            )
         }
         crate::native_coding::Route::Gateway | crate::native_coding::Route::Delivery => true,
     }

@@ -437,8 +437,14 @@ async fn load_one(
         .filter(|name| !name.is_empty())
         .unwrap_or(&file.name);
     let permalink = https_permalink(meta["permalink"].as_str().unwrap_or(""));
-    let mimetype = meta["mimetype"].as_str().map(str::trim).filter(|s| !s.is_empty());
-    let filetype = meta["filetype"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let mimetype = meta["mimetype"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let filetype = meta["filetype"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let size = meta["size"].as_u64();
 
     let candidate = candidate_kind(name, mimetype, filetype);
@@ -506,7 +512,13 @@ async fn load_one(
     } else {
         download(token, &file.id, url, download_cap, reject_html).await?
     };
-    Ok(classified(file, meta, body, remaining_text_files, remaining_text_bytes))
+    Ok(classified(
+        file,
+        meta,
+        body,
+        remaining_text_files,
+        remaining_text_bytes,
+    ))
 }
 
 enum Body {
@@ -527,8 +539,14 @@ fn classified(
         .filter(|name| !name.is_empty())
         .unwrap_or(&file.name);
     let permalink = https_permalink(meta["permalink"].as_str().unwrap_or(""));
-    let mimetype = meta["mimetype"].as_str().map(str::trim).filter(|s| !s.is_empty());
-    let filetype = meta["filetype"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let mimetype = meta["mimetype"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let filetype = meta["filetype"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let size = meta["size"].as_u64();
     match body {
         Body::Bytes(bytes) => classify(
@@ -697,6 +715,14 @@ fn file_extension(name: &str) -> Option<String> {
         return None;
     }
     Some(ext.to_ascii_lowercase())
+}
+
+/// True when `name` has an extension matching one of Studio's supported image formats
+/// (PNG, JPEG, WebP, GIF).
+#[must_use]
+pub(crate) fn is_supported_image_name(name: &str) -> bool {
+    file_extension(name)
+        .is_some_and(|ext| matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif"))
 }
 
 fn candidate_kind(name: &str, mimetype: Option<&str>, filetype: Option<&str>) -> CandidateKind {
@@ -1127,8 +1153,16 @@ async fn download_with_base(
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .map(|raw| raw.split(';').next().unwrap_or(raw).trim().to_ascii_lowercase())
-            .is_some_and(|essence| matches!(essence.as_str(), "text/html" | "application/xhtml+xml"))
+            .map(|raw| {
+                raw.split(';')
+                    .next()
+                    .unwrap_or(raw)
+                    .trim()
+                    .to_ascii_lowercase()
+            })
+            .is_some_and(|essence| {
+                matches!(essence.as_str(), "text/html" | "application/xhtml+xml")
+            })
     {
         tracing::warn!(file_id, "slack file download returned HTML login page");
         return Ok(Body::Unavailable);
@@ -1433,19 +1467,29 @@ mod tests {
         };
         let evicted = format_chief_attachments(&[tf_a, tf_b], &[], 700);
         assert!(evicted.len() <= 700);
-        assert!(evicted.contains("first.json"), "evicted file must be named in notice");
-        assert!(evicted.contains("second.json"), "overflow file must be named in notice");
+        assert!(
+            evicted.contains("first.json"),
+            "evicted file must be named in notice"
+        );
+        assert!(
+            evicted.contains("second.json"),
+            "overflow file must be named in notice"
+        );
         assert!(!evicted.contains("slack.com/files"));
 
         // Tight budget must never exceed max_bytes
-        let tiny = format_chief_attachments(&[], &[UnsupportedFile {
-            file_id: "F1".into(),
-            name: "archive.zip".into(),
-            media_type: Some("application/zip".into()),
-            size: Some(99),
-            reason: UnsupportedReason::BinaryOrUnsupportedType,
-            permalink: "https://team.slack.com/files/U/F1/archive.zip".into(),
-        }], 120);
+        let tiny = format_chief_attachments(
+            &[],
+            &[UnsupportedFile {
+                file_id: "F1".into(),
+                name: "archive.zip".into(),
+                media_type: Some("application/zip".into()),
+                size: Some(99),
+                reason: UnsupportedReason::BinaryOrUnsupportedType,
+                permalink: "https://team.slack.com/files/U/F1/archive.zip".into(),
+            }],
+            120,
+        );
         assert!(tiny.len() <= 120);
     }
 
@@ -1511,7 +1555,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_loopback_file_downloads_with_the_bot_token_and_rejects_html_and_disallowed_redirects()
-    {
+     {
         use axum::http::{HeaderValue, StatusCode, header};
         use axum::response::IntoResponse;
         use axum::{Router, routing::get};

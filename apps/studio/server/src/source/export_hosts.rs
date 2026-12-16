@@ -120,29 +120,28 @@ fn path_segments(remote: &url::Url) -> Option<Vec<&str>> {
 fn parse_bitbucket_server(remote: &url::Url) -> AppResult<HostApi> {
     let origin = &remote[..url::Position::BeforePath];
     let mut segments = path_segments(remote).ok_or_else(unsupported)?;
-    let (prefix_segs, project, repo) = if segments.len() >= 3
-        && segments[segments.len() - 3].eq_ignore_ascii_case("scm")
-    {
-        let n = segments.len();
-        (&segments[..n - 3], segments[n - 2], segments[n - 1])
-    } else {
-        if segments.len() >= 5
-            && segments
-                .last()
-                .is_some_and(|s| s.eq_ignore_ascii_case("browse"))
-        {
-            segments.pop();
-        }
-        if segments.len() >= 4
-            && segments[segments.len() - 4].eq_ignore_ascii_case("projects")
-            && segments[segments.len() - 2].eq_ignore_ascii_case("repos")
-        {
+    let (prefix_segs, project, repo) =
+        if segments.len() >= 3 && segments[segments.len() - 3].eq_ignore_ascii_case("scm") {
             let n = segments.len();
-            (&segments[..n - 4], segments[n - 3], segments[n - 1])
+            (&segments[..n - 3], segments[n - 2], segments[n - 1])
         } else {
-            return Err(unsupported());
-        }
-    };
+            if segments.len() >= 5
+                && segments
+                    .last()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("browse"))
+            {
+                segments.pop();
+            }
+            if segments.len() >= 4
+                && segments[segments.len() - 4].eq_ignore_ascii_case("projects")
+                && segments[segments.len() - 2].eq_ignore_ascii_case("repos")
+            {
+                let n = segments.len();
+                (&segments[..n - 4], segments[n - 3], segments[n - 1])
+            } else {
+                return Err(unsupported());
+            }
+        };
     let prefix = if prefix_segs.is_empty() {
         String::new()
     } else {
@@ -197,7 +196,10 @@ pub(super) fn candidates(kind: Kind, remote: &url::Url) -> AppResult<Vec<HostApi
                     let prefix = segments[..split].join("/");
                     let project_path = segments[split..].join("/");
                     list.push(HostApi::Gitlab {
-                        base: format!("{origin}/{prefix}/api/v4/projects/{}", encoded(&project_path)),
+                        base: format!(
+                            "{origin}/{prefix}/api/v4/projects/{}",
+                            encoded(&project_path)
+                        ),
                     });
                 }
             }
@@ -250,7 +252,12 @@ pub(super) fn find_call(api: &HostApi, branch: &str, page: usize) -> Call {
 }
 
 /// The open pull request from `branch` in a `find` response.
-pub(super) fn found(api: &HostApi, remote: &url::Url, branch: &str, response: &Value) -> Option<Pull> {
+pub(super) fn found(
+    api: &HostApi,
+    remote: &url::Url,
+    branch: &str,
+    response: &Value,
+) -> Option<Pull> {
     let list = match api {
         HostApi::BitbucketCloud { .. } | HostApi::BitbucketServer { .. } => &response["values"],
         _ => response,
@@ -573,7 +580,10 @@ impl<'a> Client<'a> {
     /// Find an open pull request for `branch`. For Gitea / Forgejo, paginates across
     /// up to `GITEA_MAX_PAGES` pages of `GITEA_PAGE_LIMIT` items, stopping early on a
     /// match or short page.
-    pub(super) async fn find_open(&mut self, branch: &str) -> AppResult<Result<Option<Pull>, Response>> {
+    pub(super) async fn find_open(
+        &mut self,
+        branch: &str,
+    ) -> AppResult<Result<Option<Pull>, Response>> {
         let max_pages = if self.kind == Kind::Gitea {
             GITEA_MAX_PAGES
         } else {
@@ -586,7 +596,8 @@ impl<'a> Client<'a> {
             if !response.status.is_success() {
                 return Ok(Err(response));
             }
-            if let Some(found_pull) = found(self.active_api(), self.remote, branch, &response.json) {
+            if let Some(found_pull) = found(self.active_api(), self.remote, branch, &response.json)
+            {
                 return Ok(Ok(Some(found_pull)));
             }
             if self.kind == Kind::Gitea {
@@ -628,8 +639,13 @@ impl<'a> Client<'a> {
         if let HostApi::BitbucketServer { base, .. } = self.active_api().clone() {
             let get_url = format!("{base}/pull-requests/{number}");
             for attempt in 0..2 {
-                let current =
-                    send(self.kind, self.token, get(get_url.clone()), self.development).await?;
+                let current = send(
+                    self.kind,
+                    self.token,
+                    get(get_url.clone()),
+                    self.development,
+                )
+                .await?;
                 if !current.status.is_success() {
                     return Ok(current);
                 }
@@ -655,15 +671,17 @@ impl<'a> Client<'a> {
         if let HostApi::BitbucketServer { base, .. } = self.active_api().clone() {
             let get_url = format!("{base}/pull-requests/{number}");
             for attempt in 0..2 {
-                let current =
-                    send(self.kind, self.token, get(get_url.clone()), self.development).await?;
+                let current = send(
+                    self.kind,
+                    self.token,
+                    get(get_url.clone()),
+                    self.development,
+                )
+                .await?;
                 if !current.status.is_success() {
                     return Ok(current);
                 }
-                if matches!(
-                    current.json["state"].as_str(),
-                    Some("MERGED" | "DECLINED")
-                ) {
+                if matches!(current.json["state"].as_str(), Some("MERGED" | "DECLINED")) {
                     return Ok(current);
                 }
                 let version = current.json["version"].as_u64();

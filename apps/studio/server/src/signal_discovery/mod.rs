@@ -1,4 +1,5 @@
 //! Studio-owned Signals analysis jobs and the links from their evidence to Threads.
+pub(crate) mod github;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
@@ -32,6 +33,10 @@ const REFERENCE_LIMIT: usize = 2_048;
 
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/github",
+            get(github::read).put(github::save),
+        )
         .route(
             "/api/v1/organizations/{org}/projects/{project}/telemetry/suggestions",
             get(suggestions),
@@ -80,6 +85,12 @@ async fn start_feedback(
     ))
 }
 
+// GitHub deliveries can share a Thread. Keep the ordinary suggestion index
+// and the incident worker's thread_id semantics unchanged.
+const SUGGESTION: &str = "SELECT id, org_id, project_id, kind, incident_id, title, summary,
+    reference, analysis_input, state, conversation_id, dispatched_at, created_at, start_actor_id,
+    COALESCE(github_thread_id,thread_id) AS thread_id, analysis_outcome FROM signals_discovery_jobs";
+
 /// Discovery's suggested threads from the project's Signals evidence, newest first.
 pub(crate) async fn suggestions_for(
     state: &AppState,
@@ -88,10 +99,10 @@ pub(crate) async fn suggestions_for(
     project: Uuid,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "read").await?;
-    let jobs = sqlx::query_as::<_, Job>(
-        "SELECT * FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND kind<>'incident'
-         ORDER BY created_at DESC,id DESC LIMIT 100",
-    )
+    let jobs = sqlx::query_as::<_, Job>(&format!(
+        "{SUGGESTION} WHERE org_id=$1 AND project_id=$2 AND kind<>'incident'
+         ORDER BY created_at DESC,id DESC LIMIT 100"
+    ))
     .bind(org)
     .bind(project)
     .fetch_all(&state.pool)
@@ -149,10 +160,10 @@ pub(crate) async fn start_suggested(
         .authz
         .check_in_tx(&mut tx, actor, org, project, "create")
         .await?;
-    let job = sqlx::query_as::<_, Job>(
-        "SELECT * FROM signals_discovery_jobs WHERE id=$1 AND org_id=$2 AND project_id=$3
-         AND kind<>'incident' FOR UPDATE",
-    )
+    let job = sqlx::query_as::<_, Job>(&format!(
+        "{SUGGESTION} WHERE id=$1 AND org_id=$2 AND project_id=$3
+         AND kind<>'incident' FOR UPDATE"
+    ))
     .bind(id)
     .bind(org)
     .bind(project)
@@ -820,9 +831,8 @@ async fn record_incident(
     .bind(refused.map(NoStart::key))
     .execute(&state.pool)
     .await?;
-    let refused = refused.and_then(|reason| {
-        reason.notice(state.config.origin(), job.project_id, job.incident_id?)
-    });
+    let refused = refused
+        .and_then(|reason| reason.notice(state.config.origin(), job.project_id, job.incident_id?));
     Ok(match (notice, refused) {
         (Some(notice), Some(refused)) => Some(format!("{refused}\n\n{notice}")),
         (notice, refused) => notice.or(refused),
@@ -852,9 +862,9 @@ impl NoStart {
 
     fn notice(self, origin: &str, project: Uuid, incident: Uuid) -> Option<String> {
         let reason = match self {
-            Self::Capacity => format!(
-                "The project already has {OPEN_WORK_LIMIT} incidents' work open."
-            ),
+            Self::Capacity => {
+                format!("The project already has {OPEN_WORK_LIMIT} incidents' work open.")
+            }
             Self::Permission(permission) => format!(
                 "You need the project's {permission} permission. Ask a project admin for access."
             ),
@@ -898,7 +908,10 @@ fn signals_no_start_notice_names_the_reason_and_links_the_incident() {
             ))
         );
     }
-    assert_eq!(NoStart::NoRepository.notice(origin, project, incident), None);
+    assert_eq!(
+        NoStart::NoRepository.notice(origin, project, incident),
+        None
+    );
 }
 
 /// Whether the project has a repository selected in Source. Start work needs one to change
@@ -994,7 +1007,7 @@ async fn job_visible(state: &AppState, job: &Job) -> AppResult<bool> {
             Err(error) => Err(error),
         };
     }
-    Ok(job.kind == "feedback" || job.reference["scope"] == "product")
+    Ok(matches!(job.kind.as_str(), "feedback" | "github") || job.reference["scope"] == "product")
 }
 
 fn clipped(text: &str, max: usize) -> String {

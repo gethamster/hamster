@@ -121,7 +121,8 @@ pub fn release_object(configured: &str, relative: &str) -> Result<String> {
         return Ok(value);
     }
     let (bucket, _) = object_uri(configured)?;
-    let value = format!("gs://{bucket}/releases/{relative}");
+    let scheme = object_scheme(configured)?;
+    let value = format!("{scheme}://{bucket}/releases/{relative}");
     object_uri(&value)?;
     Ok(value)
 }
@@ -133,14 +134,25 @@ pub fn channel_object(configured: &str, channel: &str) -> Result<String> {
         return Ok(format!("{PUBLIC_RELEASE_ORIGIN}/channels/{channel}.json"));
     }
     let (bucket, _) = object_uri(configured)?;
-    Ok(format!("gs://{bucket}/channels/{channel}.json"))
+    Ok(format!(
+        "{}://{bucket}/channels/{channel}.json",
+        object_scheme(configured)?
+    ))
+}
+
+fn object_scheme(uri: &str) -> Result<&str> {
+    match uri.split_once("://").map(|(scheme, _)| scheme) {
+        Some(scheme @ ("gs" | "s3")) => Ok(scheme),
+        _ => anyhow::bail!("artifact URI must name a GCS or S3 object"),
+    }
 }
 
 pub fn object_uri(uri: &str) -> Result<(&str, &str)> {
+    object_scheme(uri)?;
     let (bucket, key) = uri
-        .strip_prefix("gs://")
-        .and_then(|s| s.split_once('/'))
-        .ok_or_else(|| anyhow::anyhow!("artifact URI must name a GCS object"))?;
+        .split_once("://")
+        .and_then(|(_, object)| object.split_once('/'))
+        .ok_or_else(|| anyhow::anyhow!("artifact URI must name a GCS or S3 object"))?;
     ensure!(bucket_name(bucket), "invalid artifact bucket");
     ensure!(
         !key.is_empty()
@@ -180,7 +192,7 @@ pub fn public_object(uri: &str) -> Result<&str> {
 
 /// Validate a release artifact location without granting a transport new hosts.
 pub fn artifact_uri(uri: &str) -> Result<()> {
-    if uri.starts_with("gs://") {
+    if uri.starts_with("gs://") || uri.starts_with("s3://") {
         object_uri(uri)?;
     } else if public_object(uri).is_err() {
         github_asset(uri)?;
@@ -208,7 +220,7 @@ pub fn github_asset(uri: &str) -> Result<(&str, &str)> {
 
 /// Resolve an immutable release asset, including signed historical object names.
 pub fn release_asset(uri: &str) -> Result<(&str, &str)> {
-    let key = if uri.starts_with("gs://") {
+    let key = if uri.starts_with("gs://") || uri.starts_with("s3://") {
         object_uri(uri)?.1
     } else if let Ok(key) = public_object(uri) {
         key
@@ -230,7 +242,7 @@ pub fn release_asset(uri: &str) -> Result<(&str, &str)> {
 /// name: `releases/components/<component>/<target>/<commit>/<sha256>/<file>`. Only a
 /// release directory reads it, by filename; the caller still verifies the signed digest.
 pub fn component_asset(uri: &str) -> Result<&str> {
-    let key = if uri.starts_with("gs://") {
+    let key = if uri.starts_with("gs://") || uri.starts_with("s3://") {
         object_uri(uri)?.1
     } else {
         public_object(uri)?
@@ -337,6 +349,37 @@ fn valid_compute_image(value: &str) -> bool {
         return false;
     };
     identifier(project) && identifier(image)
+}
+
+#[cfg(test)]
+mod s3_tests {
+    use super::*;
+
+    #[test]
+    fn s3_locations_keep_their_provider_and_immutable_identity() {
+        let configured = "s3://test-artifacts/channels/stable.json";
+        assert_eq!(
+            channel_object(configured, "tracks").unwrap(),
+            "s3://test-artifacts/channels/tracks.json"
+        );
+        assert_eq!(
+            release_object(configured, "r1/manifest.json").unwrap(),
+            "s3://test-artifacts/releases/r1/manifest.json"
+        );
+        assert_eq!(
+            release_asset("s3://test-artifacts/releases/r1/studio.tgz").unwrap(),
+            ("r1", "studio.tgz")
+        );
+        assert!(artifact_uri("s3://test-artifacts/releases/r1/studio.tgz").is_ok());
+        for bad in [
+            "s3://test-artifacts/../key",
+            "s3://test-artifacts/key?query",
+            "s3://../key",
+            "s3://test-artifacts/a//b",
+        ] {
+            assert!(artifact_uri(bad).is_err(), "{bad}");
+        }
+    }
 }
 
 #[cfg(test)]

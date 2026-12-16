@@ -172,10 +172,11 @@ mod tests {
              esac\n",
             store = dir.display()
         );
-        std::fs::write(&cli, script).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&cli, script).expect("write image CLI");
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
+            .expect("make CLI executable");
         let archive = dir.join("thread.tar");
-        std::fs::write(&archive, THREAD).unwrap();
+        std::fs::write(&archive, THREAD).expect("write test archive");
         LocalImages {
             docker_cli: cli,
             docker_socket: dir.join("docker.sock"),
@@ -190,44 +191,53 @@ mod tests {
     // One test, so the process-wide load lock is not shared between tests running at once.
     #[tokio::test]
     async fn the_first_create_starts_one_load_tags_it_and_answers_preparing_until_it_is_done() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("test directory");
         let images = fake_docker(dir.path());
         let loads = || std::fs::read_to_string(dir.path().join("loads")).unwrap_or_default();
-        images.ensure("sha256:workspace").await.unwrap();
+        images
+            .ensure("sha256:workspace")
+            .await
+            .expect("workspace image");
         assert_eq!(loads(), "", "an image without an archive is never loaded");
 
         let started = std::time::Instant::now();
-        let first = images.ensure(THREAD).await.unwrap_err();
+        let first = images
+            .ensure(THREAD)
+            .await
+            .expect_err("first import must fail");
         assert_eq!(first.1, "sandbox_image_preparing");
         assert!(
             started.elapsed() < std::time::Duration::from_millis(400),
             "the create does not wait for the load"
         );
-        let again = images.ensure(THREAD).await.unwrap_err();
+        let again = images.ensure(THREAD).await.expect_err("retry must fail");
         assert_eq!(
             again.1, "sandbox_image_preparing",
             "a create during the load"
         );
         until_free().await;
-        images.ensure(THREAD).await.unwrap();
+        images.ensure(THREAD).await.expect("thread image");
         assert_eq!(
             loads(),
             "load\n",
             "one load for both creates, none once present"
         );
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("tags")).unwrap(),
+            std::fs::read_to_string(dir.path().join("tags")).expect("read tags"),
             format!("{THREAD} hamster-local/sandbox:{}\n", &THREAD[7..]),
             "the loaded image is tagged, so a dangling-image prune keeps it"
         );
 
         // An archive that does not hold the image never lets the create through.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("test directory");
         let images = fake_docker(dir.path());
-        std::fs::write(&images.archives[THREAD], "sha256:other").unwrap();
+        std::fs::write(&images.archives[THREAD], "sha256:other").expect("write mismatched archive");
         assert!(images.ensure(THREAD).await.is_err());
         until_free().await;
-        let refused = images.ensure(THREAD).await.unwrap_err();
+        let refused = images
+            .ensure(THREAD)
+            .await
+            .expect_err("reject mismatched digest");
         assert_eq!(refused.1, "sandbox_image_preparing");
     }
 

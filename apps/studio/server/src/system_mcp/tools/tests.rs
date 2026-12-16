@@ -49,7 +49,7 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
 
         let ask = call(Verb::Create, "discovery?key=failed-route", Some("Do the work"));
         let waiting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
-        assert!(waiting.to_string().contains("waiting"), "{waiting}");
+        assert_eq!(waiting.to_string(), crate::team_work::workspace::REQUESTED);
         assert!(!waiting.to_string().contains("is starting") && !waiting.to_string().contains("minute"), "{waiting}");
         let waiting = outcome(&ask, Err(waiting));
         assert_eq!(waiting["structuredContent"]["error"]["status"], 503);

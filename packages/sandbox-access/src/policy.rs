@@ -1104,7 +1104,10 @@ mod tests {
                 ("AttachSandboxProvider", attach.encode_to_vec()),
                 ("DetachSandboxProvider", detach.encode_to_vec()),
             ] {
-                let operation = owner(method).unwrap().accept(&bytes).unwrap();
+                let operation = owner(method)
+                    .expect("method has an owner")
+                    .accept(&bytes)
+                    .expect("accept operation");
                 assert_eq!(operation.providers, [provider]);
             }
         }

@@ -65,7 +65,9 @@ struct CachedContext {
     context: AssistantContext,
 }
 
-static ASSISTANT_CONTEXT_CACHE: LazyLock<Mutex<HashMap<(Uuid, String, String), CachedContext>>> =
+type ContextKey = (Uuid, String, String);
+
+static ASSISTANT_CONTEXT_CACHE: LazyLock<Mutex<HashMap<ContextKey, CachedContext>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Parses a verified Slack `assistant_thread_started` or `assistant_thread_context_changed`
@@ -427,9 +429,7 @@ async fn resolve_channel_hint(
         Ok(Ok(channel))
             if channel["is_member"] == json!(true) && !super::is_shared_channel(&channel) =>
         {
-            channel["name"]
-                .as_str()
-                .and_then(sanitize_channel_name)
+            channel["name"].as_str().and_then(sanitize_channel_name)
         }
         _ => None,
     };
@@ -557,12 +557,7 @@ mod tests {
         let scoped = suggested_prompts(Some("checkout"));
         assert_eq!(scoped.len(), 4);
         assert_eq!(scoped[0]["title"], "Decisions for #checkout");
-        assert!(
-            scoped[0]["message"]
-                .as_str()
-                .unwrap()
-                .contains("#checkout")
-        );
+        assert!(scoped[0]["message"].as_str().unwrap().contains("#checkout"));
 
         assert_eq!(
             format_thread_title("  What did we\ndecide   about checkout?  ").as_deref(),
@@ -687,6 +682,7 @@ mod tests {
                 provider: Provider::Slack,
                 app_user_id: "UBOT".into(),
                 app_version: MANIFEST_VERSION_ASSISTANT,
+                managed: true,
                 token: "xoxb-test".into(),
             };
 

@@ -381,7 +381,8 @@ async fn postgres_automatic_operations_project_retires_with_its_history() -> any
 /// not block workspace image upgrades or idle sleep.
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; run alone; real Pg, mocked harness; no model calls"]
-async fn postgres_workspace_transcript_sync_excludes_team_work_conversations() -> anyhow::Result<()> {
+async fn postgres_workspace_transcript_sync_excludes_team_work_conversations() -> anyhow::Result<()>
+{
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
     let identity = crate::identity_fixture::Fixture::start().await?;
     identity.enable_management();

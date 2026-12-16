@@ -711,8 +711,25 @@ pub fn within(requested: &Permissions, granted: &Permissions) -> bool {
     })
 }
 
+fn public_webhook_url(origins: &[String]) -> Option<String> {
+    origins.iter().find_map(|origin| {
+        let parsed = url::Url::parse(origin).ok()?;
+        if parsed.scheme() != "https" {
+            return None;
+        }
+        let host = parsed.host_str()?;
+        if matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+            return None;
+        }
+        Some(format!(
+            "{}/api/v1/github/webhook",
+            origin.trim_end_matches('/')
+        ))
+    })
+}
+
 /// The App System needs, as a GitHub App manifest: read and write code and pull
-/// requests, no webhooks. Its callbacks are `<origin>/api/v1/github/callback`
+/// requests, with signed events for public HTTPS origins. Its callbacks are `<origin>/api/v1/github/callback`
 /// for each of `origins`, the first is its homepage, and GitHub returns the
 /// manifest code to `redirect_url`.
 pub fn manifest(name: &str, origins: &[String], redirect_url: &str, public: bool) -> Value {
@@ -720,7 +737,7 @@ pub fn manifest(name: &str, origins: &[String], redirect_url: &str, public: bool
         .iter()
         .map(|origin| format!("{origin}/api/v1/github/callback"))
         .collect();
-    json!({
+    let mut app = json!({
         "name": name,
         "url": origins.first(),
         "redirect_url": redirect_url,
@@ -730,13 +747,26 @@ pub fn manifest(name: &str, origins: &[String], redirect_url: &str, public: bool
         // Multi-origin Apps keep it off and connect installations through OAuth.
         "request_oauth_on_install": origins.len() == 1,
         "public": public,
-        // No webhook: System polls nothing and receives no events. GitHub rejects a
-        // manifest whose hook URL is not on the public Internet, even an inactive one,
-        // so a local-only App (origin localhost) failed to create.
         // Approving a pull request in Studio needs its checks and commit statuses read.
         "default_permissions": {"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"},
         "default_events": [],
-    })
+    });
+    // GitHub rejects even inactive localhost hooks. Only request the extra
+    // read permissions where Studio can actually receive events.
+    if let Some(url) = public_webhook_url(origins) {
+        app["hook_attributes"] = json!({"url": url, "active": true});
+        app["default_permissions"]["issues"] = json!("read");
+        app["default_permissions"]["actions"] = json!("read");
+        app["default_events"] = json!([
+            "pull_request",
+            "pull_request_review",
+            "issues",
+            "issue_comment",
+            "workflow_run",
+            "check_run"
+        ]);
+    }
+    app
 }
 
 /// Where a browser posts [`manifest`] to create the App on GitHub at `web`,
@@ -1477,7 +1507,8 @@ impl App {
             .await?
             .items;
         use futures::stream::{self, StreamExt};
-        let checked: Vec<Result<Option<(usize, u64, BTreeSet<u64>, Installation)>>> =
+        type InstallationReach = (usize, u64, BTreeSet<u64>, Installation);
+        let checked: Vec<Result<Option<InstallationReach>>> =
             stream::iter(listed.into_iter().enumerate())
                 .map(|(index, item)| {
                     let id = item.id;

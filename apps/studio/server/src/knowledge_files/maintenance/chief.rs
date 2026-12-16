@@ -985,8 +985,13 @@ async fn publish(
                     "Choose a pair from this review for the document note.",
                 ));
             }
-            let body = clauses::note(graph, source, target, change.before.as_deref().unwrap_or_default(), after)
-                .ok_or_else(||invalid("For a note, cite one conflicting older passage and one newer passage, for example @2 and ?@3. Skip uncertain conflicts."))?;
+            let body = clauses::note(
+                graph,
+                source,
+                target,
+                change.before.as_deref().unwrap_or_default(),
+                after,
+            )?;
             notes.push((target.id, source.id, body));
             continue;
         }
