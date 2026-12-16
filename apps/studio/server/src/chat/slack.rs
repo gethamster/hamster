@@ -1994,8 +1994,9 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             }),
         ));
     }
+    let base_action_id = action_id.split(':').next().unwrap_or(action_id);
     if matches!(
-        action_id,
+        base_action_id,
         CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
             | CHIEF_CARD_DECISION_REJECT_ACTION_ID
             | CHIEF_CARD_CHANGE_APPROVE_ACTION_ID
@@ -2038,6 +2039,15 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 })
             })
             .unwrap_or_default();
+        let block_id = click
+            .raw
+            .get("actions")
+            .and_then(Value::as_array)
+            .and_then(|actions| actions.first())
+            .and_then(|first| first.get("block_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
         return Some((
             id,
             json!({
@@ -2045,7 +2055,9 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 "user": click.user_id,
                 "conversation": conversation,
                 "messageTs": message_ts,
-                "actionId": action_id,
+                "threadTs": click.thread_ts.as_deref().unwrap_or_default(),
+                "blockId": block_id,
+                "actionId": base_action_id,
                 "value": value,
                 "title": card_title,
                 "linkUrl": link_url,

@@ -43,6 +43,7 @@ pub(crate) const OPEN_DOCUMENT_ACTION_ID: &str = "open_document";
 #[must_use]
 pub(crate) fn is_open_document_action_id(action_id: &str) -> bool {
     action_id == slack::OPEN_DECISION_ACTION_ID
+        || action_id.starts_with("open_decision:")
         || action_id == OPEN_DOCUMENT_ACTION_ID
         || action_id.starts_with("open_document:")
 }

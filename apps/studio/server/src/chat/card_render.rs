@@ -18,6 +18,17 @@ pub(crate) const SOURCE_INLINE_MAX_REPOS: usize = 10;
 /// `threads`, `guidance`). Larger lists link directly to Hamster.
 pub(crate) const READ_CARD_MAX_ROWS: usize = 5;
 
+/// Block ID on the assistant split-pane status table's inline actions row.
+/// Clicks originating from this block post a concise thread reply confirmation instead of
+/// overwriting the multi-row status `table` block.
+pub(crate) const ASSISTANT_STATUS_ACTIONS_BLOCK_ID: &str = "assistant_status_actions";
+
+/// Maximum data rows rendered in a Slack native `table` block for split-pane status replies.
+pub(crate) const STATUS_TABLE_MAX_ROWS: usize = 8;
+
+/// Maximum quick action buttons placed alongside the `Open in Hamster` link button (total ≤ 5).
+const STATUS_TABLE_MAX_QUICK_ACTIONS: usize = 4;
+
 /// Slack Block Kit plain-text button label limit.
 const SLACK_BUTTON_LABEL_MAX: usize = 75;
 
@@ -1097,6 +1108,268 @@ pub fn change_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Opt
     ])
 }
 
+/// One row in the Slack assistant split-pane native `table` status card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StatusTableRow {
+    pub(crate) title: String,
+    pub(crate) url: Option<String>,
+    pub(crate) status: String,
+    pub(crate) owner: String,
+}
+
+/// One fail-closed quick action button placed below the split-pane status `table`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StatusQuickAction {
+    AcceptDecision {
+        label: String,
+        project_id: Uuid,
+        doc_id: Uuid,
+        revision: Uuid,
+    },
+    ReviewDecision {
+        label: String,
+        project_id: Uuid,
+        doc_id: Uuid,
+        revision: Option<Uuid>,
+    },
+    ApproveChange {
+        label: String,
+        project_id: Uuid,
+        change_id: String,
+        head_sha: String,
+    },
+}
+
+/// Sanitizes plain text for Slack `table` cells (`raw_text` or `rich_text` link text):
+/// strips control characters, collapses whitespace, neutralizes broadcast mentions
+/// (`@channel`, `@here`, `@everyone`, `<!channel>`, `<!here>`, `<!everyone>`, `<!subteam`),
+/// and bounds display length.
+fn sanitize_table_cell(raw: &str, max_chars: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = collapsed.chars().collect();
+    let mut out = String::with_capacity(collapsed.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '@' {
+            let rest: String = chars[i + 1..]
+                .iter()
+                .collect::<String>()
+                .to_ascii_lowercase();
+            let word = ["channel", "here", "everyone"]
+                .into_iter()
+                .find(|word| rest.starts_with(word));
+            if let Some(word) = word {
+                let after = chars.get(i + 1 + word.len()).copied();
+                if after.is_none_or(|ch| !ch.is_ascii_alphanumeric()) {
+                    out.push('@');
+                    out.push('\u{200b}');
+                    i += 1;
+                    continue;
+                }
+            }
+        } else if c == '<' && chars.get(i + 1) == Some(&'!') {
+            out.push('<');
+            out.push('\u{200b}');
+            i += 1;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    plain_text_cut(&out, max_chars)
+}
+
+/// Renders a Slack Block Kit split-pane status reply:
+/// - Section header (+ optional subtitle)
+/// - One native Slack `"type": "table"` block (3 columns: `Item | Status | Owner`, capped at 8
+///   data rows, wrapped left-aligned `column_settings`, `rich_text` link in `Item` when
+///   `CardLink::is_safe_http()`, broadcast-neutralized `raw_text` in `Status`/`Owner`)
+/// - `"type": "actions"` with `block_id: "assistant_status_actions"` (max 5 elements: up to 4
+///   quick action buttons reusing existing verified action IDs + optional `safe_open_button`).
+pub(crate) fn assistant_status_blocks(
+    heading: &str,
+    subtitle: Option<&str>,
+    rows: &[StatusTableRow],
+    actions: &[StatusQuickAction],
+    studio_url: Option<&str>,
+) -> Vec<Value> {
+    let mut header = format!("*{}*", mrkdwn_inline(heading, 140));
+    if let Some(sub) = subtitle.map(str::trim).filter(|s| !s.is_empty()) {
+        header.push('\n');
+        header.push_str(&mrkdwn_inline(sub, 240));
+    }
+    if rows.is_empty() {
+        header.push_str("\nAll caught up — nothing waiting on you right now.");
+    }
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": super::slack::api::bounded_section(&header)},
+    })];
+
+    if !rows.is_empty() {
+        let mut table_rows = Vec::with_capacity(rows.len().min(STATUS_TABLE_MAX_ROWS) + 1);
+        table_rows.push(json!([
+            {"type": "raw_text", "text": "Item"},
+            {"type": "raw_text", "text": "Status"},
+            {"type": "raw_text", "text": "Owner"},
+        ]));
+        for row in rows.iter().take(STATUS_TABLE_MAX_ROWS) {
+            let safe_title = {
+                let s = sanitize_table_cell(&row.title, 80);
+                if s.is_empty() { "Untitled".to_owned() } else { s }
+            };
+            let item_cell = if let Some(candidate) = row.url.as_deref() {
+                let link = CardLink {
+                    url: candidate.trim().to_owned(),
+                    label: safe_title.clone(),
+                };
+                if link.is_safe_http() {
+                    json!({
+                        "type": "rich_text",
+                        "elements": [{
+                            "type": "rich_text_section",
+                            "elements": [{
+                                "type": "link",
+                                "url": link.url,
+                                "text": safe_title,
+                            }],
+                        }],
+                    })
+                } else {
+                    json!({"type": "raw_text", "text": safe_title})
+                }
+            } else {
+                json!({"type": "raw_text", "text": safe_title})
+            };
+            let safe_status = {
+                let s = sanitize_table_cell(&row.status, 36);
+                if s.is_empty() { "—".to_owned() } else { s }
+            };
+            let safe_owner = {
+                let s = sanitize_table_cell(&row.owner, 32);
+                if s.is_empty() { "—".to_owned() } else { s }
+            };
+            table_rows.push(json!([
+                item_cell,
+                {"type": "raw_text", "text": safe_status},
+                {"type": "raw_text", "text": safe_owner},
+            ]));
+        }
+        blocks.push(json!({
+            "type": "table",
+            "column_settings": [
+                {"align": "left", "is_wrapped": true},
+                {"align": "left", "is_wrapped": true},
+                {"align": "left", "is_wrapped": true},
+            ],
+            "rows": table_rows,
+        }));
+    }
+
+    let mut elements: Vec<Value> = Vec::new();
+    let mut action_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    let mut unique_action_id = |base: &'static str| -> String {
+        let count = action_counts.entry(base).or_insert(0);
+        let id = if *count == 0 {
+            base.to_owned()
+        } else {
+            format!("{base}:{count}")
+        };
+        *count += 1;
+        id
+    };
+    for action in actions {
+        if elements.len() >= STATUS_TABLE_MAX_QUICK_ACTIONS {
+            break;
+        }
+        match action {
+            StatusQuickAction::AcceptDecision {
+                label,
+                project_id,
+                doc_id,
+                revision,
+            } => {
+                let value = format!("{project_id}:{doc_id}:{revision}");
+                elements.push(json!({
+                    "type": "button",
+                    "action_id": unique_action_id(super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID),
+                    "style": "primary",
+                    "text": {"type": "plain_text", "text": plain_text_cut(label.trim(), SLACK_BUTTON_LABEL_MAX)},
+                    "value": value,
+                }));
+            }
+            StatusQuickAction::ReviewDecision {
+                label,
+                project_id,
+                doc_id,
+                revision,
+            } => {
+                let value = match revision {
+                    Some(rev) => format!("{project_id}:{doc_id}:{rev}"),
+                    None => format!("{project_id}:{doc_id}"),
+                };
+                elements.push(json!({
+                    "type": "button",
+                    "action_id": unique_action_id(super::slack::OPEN_DECISION_ACTION_ID),
+                    "text": {"type": "plain_text", "text": plain_text_cut(label.trim(), SLACK_BUTTON_LABEL_MAX)},
+                    "value": value,
+                }));
+            }
+            StatusQuickAction::ApproveChange {
+                label,
+                project_id,
+                change_id,
+                head_sha,
+            } => {
+                let cid = change_id.trim();
+                let sha = head_sha.trim();
+                if cid.is_empty() || sha.is_empty() {
+                    continue;
+                }
+                let value = format!("{project_id}:{cid}:{sha}");
+                if value.len() > 256 {
+                    continue;
+                }
+                elements.push(json!({
+                    "type": "button",
+                    "action_id": unique_action_id(super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID),
+                    "style": "primary",
+                    "text": {"type": "plain_text", "text": plain_text_cut(label.trim(), SLACK_BUTTON_LABEL_MAX)},
+                    "value": value,
+                }));
+            }
+        }
+    }
+    if let Some(url) = studio_url {
+        let link = CardLink {
+            url: url.trim().to_owned(),
+            label: format!("Open in {PRODUCT_NAME}"),
+        };
+        if link.is_safe_http() {
+            elements.push(safe_open_button(&link, "open_link"));
+        }
+    }
+    if !elements.is_empty() {
+        blocks.push(json!({
+            "type": "actions",
+            "block_id": ASSISTANT_STATUS_ACTIONS_BLOCK_ID,
+            "elements": elements,
+        }));
+    }
+
+    blocks
+}
+
 /// Renders the settled in-place Slack Block Kit card after an inline Approve / Request changes
 /// click on a Chief reply Change card.
 pub(crate) fn change_settled_blocks(
@@ -1917,6 +2190,125 @@ mod tests {
         assert_eq!(
             compact_lead_for_card(wall, &card),
             "Here is the proposed decision from Max on ranked search:"
+        );
+    }
+
+    #[test]
+    fn assistant_status_blocks_renders_native_table_neutralizes_broadcasts_and_caps_rows_and_actions()
+    {
+        let project = Uuid::new_v4();
+        let mut rows = Vec::new();
+        for i in 0..10 {
+            rows.push(StatusTableRow {
+                title: format!("Item {i}"),
+                url: if i == 0 {
+                    Some(format!("https://studio.example/projects/{project}/knowledge/{i}"))
+                } else if i == 1 {
+                    Some("javascript:alert(1)".to_owned())
+                } else {
+                    None
+                },
+                status: if i == 0 {
+                    "Waiting on @channel <!here>".to_owned()
+                } else {
+                    "Open".to_owned()
+                },
+                owner: if i == 0 {
+                    "@everyone".to_owned()
+                } else {
+                    "Edwin".to_owned()
+                },
+            });
+        }
+        let mut actions = Vec::new();
+        // Invalid ApproveChange (empty head_sha) and >256-byte value must be skipped.
+        actions.push(StatusQuickAction::ApproveChange {
+            label: "Skip empty sha".into(),
+            project_id: project,
+            change_id: "submission:abc".into(),
+            head_sha: String::new(),
+        });
+        actions.push(StatusQuickAction::ApproveChange {
+            label: "Skip long value".into(),
+            project_id: project,
+            change_id: "x".repeat(240),
+            head_sha: "deadbeef".into(),
+        });
+        for i in 0..5 {
+            actions.push(StatusQuickAction::AcceptDecision {
+                label: format!("Accept {i}"),
+                project_id: project,
+                doc_id: Uuid::new_v4(),
+                revision: Uuid::new_v4(),
+            });
+        }
+
+        let blocks = assistant_status_blocks(
+            "Status for #checkout",
+            Some("Waiting on you."),
+            &rows,
+            &actions,
+            Some("https://studio.example/#knowledge"),
+        );
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0]["type"], "section");
+        assert_eq!(blocks[1]["type"], "table");
+        assert_eq!(blocks[1]["column_settings"].as_array().unwrap().len(), 3);
+        assert_eq!(blocks[1]["column_settings"][0]["align"], "left");
+        assert_eq!(blocks[1]["column_settings"][0]["is_wrapped"], true);
+
+        // Header + 8 capped data rows = 9 rows total.
+        let table_rows = blocks[1]["rows"].as_array().unwrap();
+        assert_eq!(table_rows.len(), STATUS_TABLE_MAX_ROWS + 1);
+        assert_eq!(table_rows[0][0]["text"], "Item");
+        assert_eq!(table_rows[0][1]["text"], "Status");
+        assert_eq!(table_rows[0][2]["text"], "Owner");
+
+        // Row 0 has safe HTTP URL -> rich_text link; row 1 has javascript: -> raw_text fallback.
+        assert_eq!(table_rows[1][0]["type"], "rich_text");
+        assert_eq!(table_rows[1][0]["elements"][0]["elements"][0]["type"], "link");
+        assert_eq!(table_rows[2][0]["type"], "raw_text");
+
+        // Broadcast mentions neutralized in raw_text cells.
+        let status0 = table_rows[1][1]["text"].as_str().unwrap();
+        let owner0 = table_rows[1][2]["text"].as_str().unwrap();
+        assert!(!status0.contains("@channel") && !status0.contains("<!here>"));
+        assert!(!owner0.contains("@everyone"));
+
+        // Actions block has assistant_status_actions block_id and max 5 elements (4 quick + 1 open_link).
+        assert_eq!(blocks[2]["type"], "actions");
+        assert_eq!(blocks[2]["block_id"], ASSISTANT_STATUS_ACTIONS_BLOCK_ID);
+        let els = blocks[2]["elements"].as_array().unwrap();
+        assert_eq!(els.len(), 5);
+        assert_eq!(
+            els[0]["action_id"],
+            super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
+        );
+        assert_eq!(
+            els[1]["action_id"],
+            format!("{}:1", super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID)
+        );
+        assert_eq!(els[4]["action_id"], "open_link");
+        let unique_ids: HashSet<&str> = els
+            .iter()
+            .filter_map(|e| e["action_id"].as_str())
+            .collect();
+        assert_eq!(unique_ids.len(), els.len(), "every Slack action_id must be unique");
+
+        // Empty rows renders no table block.
+        let empty = assistant_status_blocks(
+            "What's waiting on me",
+            None,
+            &[],
+            &[],
+            Some("https://studio.example/#knowledge"),
+        );
+        assert!(empty.iter().all(|b| b["type"] != "table"));
+        assert!(
+            empty[0]["text"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("All caught up")
         );
     }
 }
