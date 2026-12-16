@@ -29,7 +29,7 @@ fn key(install: Uuid, bytes: &[u8]) -> Key {
     (install, Sha256::digest(bytes).into())
 }
 
-fn remembered(key: &Key) -> Option<String> {
+pub(super) fn remembered(key: &Key) -> Option<String> {
     let mut cache = UPLOADED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -41,7 +41,7 @@ fn remembered(key: &Key) -> Option<String> {
     })
 }
 
-fn remember(key: Key, file: &str) {
+pub(super) fn remember(key: Key, file: &str) {
     let mut cache = UPLOADED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -67,19 +67,14 @@ pub(super) fn forget(install: Uuid) {
     cache.files.retain(|(owner, _), _| *owner != install);
 }
 
-/// The Slack file id for `bytes`, uploading them the first time.
-pub(super) async fn file(
+async fn upload_file(
     token: &str,
-    install: Uuid,
+    key: Key,
     bytes: Vec<u8>,
     name: &str,
     media_type: &str,
     alt: &str,
 ) -> AppResult<String> {
-    let key = key(install, &bytes);
-    if let Some(file) = remembered(&key) {
-        return Ok(file);
-    }
     let length = bytes.len() as u64;
     let stream =
         futures::stream::once(
@@ -107,6 +102,22 @@ pub(super) async fn file(
     Ok(id)
 }
 
+/// The Slack file id for `bytes`, uploading them the first time.
+pub(super) async fn file(
+    token: &str,
+    install: Uuid,
+    bytes: Vec<u8>,
+    name: &str,
+    media_type: &str,
+    alt: &str,
+) -> AppResult<String> {
+    let key = key(install, &bytes);
+    if let Some(file) = remembered(&key) {
+        return Ok(file);
+    }
+    upload_file(token, key, bytes, name, media_type, alt).await
+}
+
 /// A PNG the app drew, as a Slack file id.
 pub(super) async fn png(
     token: &str,
@@ -116,6 +127,23 @@ pub(super) async fn png(
     alt: &str,
 ) -> AppResult<String> {
     file(token, install, bytes, name, "image/png", alt).await
+}
+
+/// A pre-encoded PNG with a precomputed SHA-256 digest, avoiding re-hashing and cloning on warm
+/// hits while still recovering automatically after [`forget`].
+pub(super) async fn png_cached(
+    token: &str,
+    install: Uuid,
+    sha256: [u8; 32],
+    bytes: &[u8],
+    name: &str,
+    alt: &str,
+) -> AppResult<String> {
+    let key = (install, sha256);
+    if let Some(file) = remembered(&key) {
+        return Ok(file);
+    }
+    upload_file(token, key, bytes.to_vec(), name, "image/png", alt).await
 }
 
 /// An image block showing an uploaded file.
@@ -142,5 +170,43 @@ mod tests {
         assert!(remembered(&key(Uuid::new_v4(), b"pulse")).is_none());
         forget(install);
         assert!(remembered(&k).is_none());
+    }
+
+    #[tokio::test]
+    async fn png_cached_hits_memory_and_clears_on_forget() {
+        let install = Uuid::new_v4();
+        let icon = super::super::charts::kind_icon_cached(super::super::charts::Kind::Build);
+        remember((install, icon.sha256), "F_ICON_1");
+        let file = png_cached(
+            "invalid-token",
+            install,
+            icon.sha256,
+            &icon.bytes,
+            "build.png",
+            "Building",
+        )
+        .await
+        .expect("warm cache hit must not call Slack");
+        assert_eq!(file, "F_ICON_1");
+
+        forget(install);
+        assert!(
+            remembered(&(install, icon.sha256)).is_none(),
+            "forget must evict cached kind icon so next upload recovers"
+        );
+        // Re-populating (as a fresh upload does) restores the warm path.
+        remember((install, icon.sha256), "F_ICON_2");
+        let recovered = png_cached(
+            "invalid-token",
+            install,
+            icon.sha256,
+            &icon.bytes,
+            "build.png",
+            "Building",
+        )
+        .await
+        .expect("recovered cache hit");
+        assert_eq!(recovered, "F_ICON_2");
+        forget(install);
     }
 }

@@ -6,6 +6,8 @@
 //! width (drawn at twice the size for sharp screens) and no label is smaller than 12 points.
 pub(super) use super::canvas::Rgba;
 use super::canvas::{Canvas, Weight, alpha, rgb};
+use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
 
 const SCALE: f32 = 2.0;
 const WIDTH: f32 = 560.0;
@@ -22,10 +24,10 @@ pub(super) const GREEN: Rgba = rgb(0x2bd98b);
 /// Names the stages a thread moves through, in order.
 pub(super) const STAGES: [&str; 4] = ["Shape", "Build", "Review", "Live"];
 
-pub(super) struct Pulse<'a> {
-    pub(super) project: &'a str,
-    pub(super) person: &'a str,
-    pub(super) date: &'a str,
+pub(super) struct Pulse {
+    pub(super) project: String,
+    pub(super) person: String,
+    pub(super) date: String,
     pub(super) needs: usize,
     pub(super) oldest: Option<String>,
     pub(super) building: usize,
@@ -55,7 +57,7 @@ fn heading(c: &mut Canvas, title: &str, note: &str, note_color: Rgba) {
 }
 
 /// The top of Home: three counts, then the seven-day merged trend across the full width.
-pub(super) fn pulse(p: &Pulse<'_>) -> Vec<u8> {
+pub(super) fn pulse(p: &Pulse) -> Vec<u8> {
     let mut c = surface(300.0);
     heading(
         &mut c,
@@ -162,8 +164,8 @@ pub(super) fn pulse(p: &Pulse<'_>) -> Vec<u8> {
     c.png()
 }
 
-pub(super) struct Build<'a> {
-    pub(super) title: &'a str,
+pub(super) struct Build {
+    pub(super) title: String,
     /// Index into [`STAGES`] of the current stage.
     pub(super) stage: usize,
     pub(super) detail: String,
@@ -171,7 +173,7 @@ pub(super) struct Build<'a> {
 
 /// The Building tab's pipeline: one lane per thread, its title on a line of its own and its
 /// stage track across the full width beneath.
-pub(super) fn pipeline(builds: &[Build<'_>]) -> Vec<u8> {
+pub(super) fn pipeline(builds: &[Build]) -> Vec<u8> {
     let lane = 84.0;
     let height = 52.0 + lane * builds.len().max(1) as f32 + 8.0;
     let mut c = surface(height);
@@ -200,7 +202,7 @@ pub(super) fn pipeline(builds: &[Build<'_>]) -> Vec<u8> {
         let stage_width = c.text_width(stage, 13.0, Weight::Bold);
         c.text_right((WIDTH - PAD, y + 26.0), stage, 13.0, Weight::Bold, BLUE);
         let title = c.fit(
-            build.title,
+            &build.title,
             15.0,
             Weight::Bold,
             WIDTH - 2.0 * PAD - stage_width - 16.0,
@@ -351,6 +353,26 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    pub(super) const ALL: [Kind; 6] = [
+        Self::Decision,
+        Self::Change,
+        Self::Question,
+        Self::Build,
+        Self::Shipped,
+        Self::Thread,
+    ];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Decision => 0,
+            Self::Change => 1,
+            Self::Question => 2,
+            Self::Build => 3,
+            Self::Shipped => 4,
+            Self::Thread => 5,
+        }
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Decision => "Decision",
@@ -374,8 +396,32 @@ impl Kind {
     }
 }
 
+/// Static PNG bytes and their SHA-256 digest, encoded once per process.
+pub(super) struct CachedPng {
+    pub(super) bytes: Vec<u8>,
+    pub(super) sha256: [u8; 32],
+}
+
+static KIND_ICONS: LazyLock<[CachedPng; 6]> = LazyLock::new(|| {
+    Kind::ALL.map(|kind| {
+        let bytes = render_kind_icon(kind);
+        let sha256 = Sha256::digest(&bytes).into();
+        CachedPng { bytes, sha256 }
+    })
+});
+
+/// Pre-encoded kind icon PNG bytes and SHA-256 digest (never re-encoded on CPU).
+pub(super) fn kind_icon_cached(kind: Kind) -> &'static CachedPng {
+    &KIND_ICONS[kind.index()]
+}
+
 /// A rounded tile with a glyph for each kind of row.
+#[cfg(test)]
 pub(super) fn kind_icon(kind: Kind) -> Vec<u8> {
+    kind_icon_cached(kind).bytes.clone()
+}
+
+fn render_kind_icon(kind: Kind) -> Vec<u8> {
     let white = rgb(0xffffff);
     let mut c = Canvas::new(48.0, 48.0, 2.0);
     let tile = match kind {
@@ -437,21 +483,21 @@ mod tests {
             .map(|(d, n)| (d.to_string(), n))
             .collect();
         let pulse_png = pulse(&Pulse {
-            project: "System",
-            person: "Max",
-            date: "Tue 16 Dec",
+            project: "System".into(),
+            person: "Max".into(),
+            date: "Tue 16 Dec".into(),
             needs: 4,
             oldest: Some("2 d".into()),
             building: 3,
-            freshest: Some("4 min ago".into()),
+            freshest: Some("< 1 h ago".into()),
             merged_today: 4,
             week,
         });
         assert_eq!(decodes(&pulse_png), (1120, 600));
         let builds = [Build {
-            title: "Deliveries fail with the model refused",
+            title: "Deliveries fail with the model refused".into(),
             stage: 1,
-            detail: "updated 4 min ago".into(),
+            detail: "updated < 1 h ago".into(),
         }];
         assert_eq!(decodes(&pipeline(&builds)).0, 1120);
         let days = (0..14)
@@ -467,5 +513,47 @@ mod tests {
         assert_eq!(decodes(&kind_icon(Kind::Change)), (96, 96));
         assert_eq!(initials("Edwin Chow"), "EC");
         assert_eq!(initials("max"), "M");
+    }
+
+    #[test]
+    fn kind_icons_are_cached_in_lazy_lock_with_matching_sha256() {
+        for kind in Kind::ALL {
+            let first = kind_icon_cached(kind);
+            let second = kind_icon_cached(kind);
+            assert!(std::ptr::eq(first, second), "{kind:?} must not re-encode");
+            let digest: [u8; 32] = Sha256::digest(&first.bytes).into();
+            assert_eq!(first.sha256, digest);
+            assert_eq!(decodes(&first.bytes), (96, 96));
+        }
+    }
+
+    #[test]
+    fn pulse_and_pipeline_pngs_are_byte_identical_across_sub_hour_minute_ticks() {
+        let now = chrono::Utc::now();
+        let t_4m = now - chrono::Duration::minutes(4);
+        let t_47m = now - chrono::Duration::minutes(47);
+        let make_pulse = |at| {
+            pulse(&Pulse {
+                project: "System".into(),
+                person: "Edwin".into(),
+                date: "Wed 17 Dec".into(),
+                needs: 2,
+                oldest: Some(super::super::model::chart_age(at, now)),
+                building: 1,
+                freshest: Some(format!("{} ago", super::super::model::chart_age(at, now))),
+                merged_today: 1,
+                week: vec![("W".into(), 1)],
+            })
+        };
+        assert_eq!(make_pulse(t_4m), make_pulse(t_47m));
+
+        let make_pipeline = |at| {
+            pipeline(&[Build {
+                title: "Slack Home perf".into(),
+                stage: 1,
+                detail: format!("Edwin · {}", super::super::model::chart_freshness(at, now)),
+            }])
+        };
+        assert_eq!(make_pipeline(t_4m), make_pipeline(t_47m));
     }
 }

@@ -14,6 +14,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// Evidence images shown at most, and the largest one uploaded.
@@ -60,16 +61,55 @@ async fn readable(
 /// The thread's Our Git submissions as media targets, so evidence attached only to a change
 /// shows with its thread, as Home's evidence count counts it.
 pub(super) async fn submission_targets(state: &AppState, thread: Uuid) -> Vec<TargetRef> {
-    sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM source_submissions WHERE thread_id=$1 ORDER BY created_at DESC LIMIT 10",
+    submission_targets_for_threads(state, &[thread])
+        .await
+        .remove(&thread)
+        .unwrap_or_default()
+}
+
+/// Batched version of [`submission_targets`] for many threads at once (up to 10 newest per thread).
+pub(super) async fn submission_targets_for_threads(
+    state: &AppState,
+    threads: &[Uuid],
+) -> HashMap<Uuid, Vec<TargetRef>> {
+    if threads.is_empty() {
+        return HashMap::new();
+    }
+    let rows = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT thread_id, id FROM (
+            SELECT thread_id, id,
+                   ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY created_at DESC) AS rn
+            FROM source_submissions
+            WHERE thread_id = ANY($1)
+         ) ranked
+         WHERE rn <= 10
+         ORDER BY thread_id, rn",
     )
-    .bind(thread)
+    .bind(threads)
     .fetch_all(&state.pool)
     .await
-    .unwrap_or_default()
-    .into_iter()
-    .map(|id| TargetRef::Change(format!("submission:{id}")))
-    .collect()
+    .unwrap_or_default();
+    let mut by_thread: HashMap<Uuid, Vec<TargetRef>> = HashMap::new();
+    for (thread_id, submission_id) in rows {
+        by_thread
+            .entry(thread_id)
+            .or_default()
+            .push(TargetRef::Change(format!("submission:{submission_id}")));
+    }
+    by_thread
+}
+
+fn decode_sha256(hex_str: &str) -> Option<[u8; 32]> {
+    let mut sha = [0u8; 32];
+    hex::decode_to_slice(hex_str, &mut sha).ok()?;
+    Some(sha)
+}
+
+/// Returns the already-uploaded Slack file id for `resolved` if its SHA-256 is remembered for
+/// `install_id`, avoiding an object-storage read.
+fn cached_slack_image(install_id: Uuid, resolved: &media::SlackImageObject) -> Option<String> {
+    let sha = decode_sha256(resolved.object.sha256())?;
+    images::remembered(&(install_id, sha))
 }
 
 /// The targets in order, each once (a change row's change is also one of its thread's
@@ -126,7 +166,22 @@ pub(super) async fn evidence_files(
     shown.retain(|m| matches!(m.kind, media::Kind::Image | media::Kind::Html));
     shown.reverse(); // the newest evidence first
     first_usable(shown, limit, |item| async move {
-        let streamed = match media::stream_slack_image(state, &item).await {
+        let caption = if item.caption.trim().is_empty() {
+            "Evidence".to_owned()
+        } else {
+            item.caption.clone()
+        };
+        let resolved = match media::slack_image_object(state, &item).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                tracing::info!(%error, "Slack review skipped an evidence image");
+                return None;
+            }
+        };
+        if let Some(file) = cached_slack_image(install.id, &resolved) {
+            return Some((file, caption));
+        }
+        let streamed = match media::stream_slack_image_object(item.id, &resolved).await {
             Ok(s) if s.size <= IMAGE_BYTES => s,
             Ok(_) => return None,
             Err(error) => {
@@ -139,11 +194,6 @@ pub(super) async fn evidence_files(
             return None;
         };
         let bytes: Vec<u8> = chunks.concat();
-        let caption = if item.caption.trim().is_empty() {
-            "Evidence".to_owned()
-        } else {
-            item.caption.clone()
-        };
         let name = format!(
             "evidence-{}.{}",
             item.id,
@@ -400,6 +450,94 @@ pub(in crate::chat::slack::views) async fn form(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_slack_image_hits_pre_stream_for_png_webp_and_html_previews() {
+        let install = Uuid::new_v4();
+        let orig_sha = "11".repeat(32);
+        let preview_sha = "22".repeat(32);
+        let make_ref = |sha: &str| -> crate::knowledge_files::storage::ObjectRef {
+            serde_json::from_value(json!({
+                "store": "s3",
+                "key": format!("k/{sha}"),
+                "version": "v1",
+                "sha256": sha,
+            }))
+            .expect("object ref")
+        };
+        let make_item = |media_type: media::MediaType,
+                         size: i64,
+                         object: Option<&str>,
+                         preview: Option<&str>| media::Item {
+            id: Uuid::new_v4(),
+            org: Uuid::new_v4(),
+            project: Uuid::new_v4(),
+            uploader: Uuid::new_v4(),
+            kind: media_type.kind(),
+            media_type,
+            size,
+            sha256: orig_sha.clone(),
+            width: Some(100),
+            height: Some(100),
+            caption: "Evidence".into(),
+            poster: None,
+            state: media::State::Ready,
+            created_at: Utc::now(),
+            ready_at: Some(Utc::now()),
+            object: object.map(make_ref),
+            preview_object: preview.map(make_ref),
+        };
+
+        let orig_bytes = decode_sha256(&orig_sha).unwrap();
+        let preview_bytes = decode_sha256(&preview_sha).unwrap();
+        images::remember((install, orig_bytes), "F_ORIG");
+        images::remember((install, preview_bytes), "F_PREVIEW");
+
+        // PNG uses original object.
+        let png = make_item(media::MediaType::Png, 1024, Some(&orig_sha), Some(&preview_sha));
+        let resolved_png = media::direct_slack_image_object(&png).expect("png object");
+        assert_eq!(resolved_png.media_type, media::MediaType::Png);
+        assert_eq!(
+            cached_slack_image(install, &resolved_png).as_deref(),
+            Some("F_ORIG")
+        );
+
+        // WebP with preview uses preview_object (JPEG) even when original size > IMAGE_BYTES.
+        let webp = make_item(
+            media::MediaType::Webp,
+            (IMAGE_BYTES + 1024) as i64,
+            Some(&orig_sha),
+            Some(&preview_sha),
+        );
+        let resolved_webp = media::direct_slack_image_object(&webp).expect("webp preview");
+        assert_eq!(resolved_webp.media_type, media::MediaType::Jpeg);
+        assert_eq!(
+            cached_slack_image(install, &resolved_webp).as_deref(),
+            Some("F_PREVIEW")
+        );
+
+        // HTML with preview_object uses preview_object (JPEG) even when original size > IMAGE_BYTES.
+        let html = make_item(
+            media::MediaType::Html,
+            (IMAGE_BYTES + 1024) as i64,
+            Some(&orig_sha),
+            Some(&preview_sha),
+        );
+        let resolved_html = media::direct_slack_image_object(&html).expect("html preview");
+        assert_eq!(resolved_html.media_type, media::MediaType::Jpeg);
+        assert_eq!(
+            cached_slack_image(install, &resolved_html).as_deref(),
+            Some("F_PREVIEW")
+        );
+
+        // Video is skipped.
+        let video = make_item(media::MediaType::Mp4, 1024, Some(&orig_sha), Some(&preview_sha));
+        assert!(media::direct_slack_image_object(&video).is_none());
+
+        images::forget(install);
+        assert!(cached_slack_image(install, &resolved_png).is_none());
+        assert!(cached_slack_image(install, &resolved_webp).is_none());
+    }
 
     #[tokio::test]
     async fn skipped_evidence_does_not_use_up_the_limit() {

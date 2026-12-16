@@ -38,15 +38,65 @@ pub(super) struct Read {
     pub(super) merges: Vec<Merge>,
 }
 
-/// Readable threads of the project touched in the last [`DAYS`], newest first, with the
-/// same summary and team-work projection Studio's thread list uses.
-async fn project_threads(state: &AppState, grant: &Grant) -> AppResult<Vec<Value>> {
+struct HydratedThreads {
+    project: Vec<Value>,
+    personal: Vec<Value>,
+}
+
+/// Splits unified thread summaries back into project threads (14d cutoff) and personal threads
+/// (no 14d cutoff, with `joinedLocally` attached), preserving each list's order and preventing
+/// older personal threads from leaking into project-wide views (`building`, `team`).
+fn split_threads(
+    summaries: Vec<Value>,
+    project_ids: &[Uuid],
+    personal_rows: &[(Uuid, bool)],
+) -> HydratedThreads {
+    let by_id: HashMap<Uuid, Value> = summaries
+        .into_iter()
+        .filter_map(|t| Some((uuid(&t["id"])?, t)))
+        .collect();
+    let project = project_ids
+        .iter()
+        .filter_map(|id| by_id.get(id).cloned())
+        .collect();
+    let personal = personal_rows
+        .iter()
+        .filter_map(|(id, joined)| {
+            let mut thread = by_id.get(id)?.clone();
+            thread["joinedLocally"] = json!(*joined);
+            Some(thread)
+        })
+        .collect();
+    HydratedThreads { project, personal }
+}
+
+/// Readable threads of the project touched in the last [`DAYS`] and the member's own threads
+/// (without the [`DAYS`] cutoff), hydrated in one repeatable-read transaction so
+/// `summaries_in_tx` and `team_work::status::add_to_summaries` run once on their union.
+async fn hydrate_threads(state: &AppState, grant: &Grant) -> AppResult<HydratedThreads> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
         .await?;
     sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
-    let ids: Vec<Uuid> = sqlx::query_scalar(
+    let personal_rows: Vec<(Uuid, bool)> = sqlx::query_as(
+        "WITH mine AS MATERIALIZED (
+            SELECT r.id,r.updated_at, EXISTS(SELECT 1 FROM audit_events e
+                WHERE e.org_id=$1 AND e.actor_id=$2 AND e.resource_id=r.id AND e.action='local_session'
+                AND e.created_at>now()-make_interval(days=>$4)) AS joined
+            FROM resources r JOIN workspace_thread_members m ON m.thread_id=r.id AND m.user_id=$2
+            WHERE r.org_id=$1 AND r.project_id=$3
+        ) SELECT id,joined FROM mine WHERE id IN (
+            SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT id FROM mine),'read') allowed(id)
+        ) ORDER BY updated_at DESC,id LIMIT 60",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .bind(grant.project_id)
+    .bind(crate::workspace::overlap::ACTIVE_DAYS)
+    .fetch_all(&mut *tx)
+    .await?;
+    let project_ids: Vec<Uuid> = sqlx::query_scalar(
         "WITH recent AS MATERIALIZED (
             SELECT r.id,r.updated_at FROM resources r JOIN workspace_threads t ON t.id=r.id
             WHERE r.org_id=$1 AND r.project_id=$3 AND r.updated_at>now()-make_interval(days=>$4)
@@ -60,11 +110,22 @@ async fn project_threads(state: &AppState, grant: &Grant) -> AppResult<Vec<Value
     .bind(DAYS as i32)
     .fetch_all(&mut *tx)
     .await?;
+    let mut seen = HashSet::with_capacity(project_ids.len() + personal_rows.len());
+    let mut union_ids = Vec::with_capacity(project_ids.len() + personal_rows.len());
+    for id in project_ids
+        .iter()
+        .copied()
+        .chain(personal_rows.iter().map(|(id, _)| *id))
+    {
+        if seen.insert(id) {
+            union_ids.push(id);
+        }
+    }
     let mut summaries =
-        crate::workspace::summaries_in_tx(state, &mut tx, grant.actor_id, &ids).await?;
+        crate::workspace::summaries_in_tx(state, &mut tx, grant.actor_id, &union_ids).await?;
     tx.commit().await?;
     crate::team_work::status::add_to_summaries(state, grant.actor_id, &mut summaries).await;
-    Ok(summaries)
+    Ok(split_threads(summaries, &project_ids, &personal_rows))
 }
 
 /// Changes merged in the last [`DAYS`] on threads the member can read.
@@ -231,19 +292,18 @@ fn change_facts(passed_all: Option<&(usize, usize)>, media: Option<&usize>) -> V
 pub(super) async fn read(
     state: &AppState,
     grant: &Grant,
-    personal: &[Value],
     snoozed: &HashSet<String>,
 ) -> AppResult<Read> {
     let origin = state.config.origin();
     let project = grant.project_id;
-    let (decisions, threads, changes, merged) = tokio::try_join!(
+    let (decisions, hydrated, changes, merged) = tokio::try_join!(
         worker::run(
             state,
             grant,
             "collaboration.decisions",
             json!({"group":"mine","limit":30})
         ),
-        project_threads(state, grant),
+        hydrate_threads(state, grant),
         async {
             Ok(
                 crate::source::changes_as_member(state, grant, &[], Some(40), None)
@@ -256,9 +316,11 @@ pub(super) async fn read(
         },
         merges(state, grant),
     )?;
+    let threads = hydrated.project;
+    let personal = hydrated.personal;
     let all_threads: Vec<Uuid> = threads
         .iter()
-        .chain(personal)
+        .chain(&personal)
         .filter_map(|t| uuid(&t["id"]))
         .collect::<HashSet<_>>()
         .into_iter()
@@ -275,7 +337,7 @@ pub(super) async fn read(
     )?;
     let by_id: HashMap<Uuid, &Value> = threads
         .iter()
-        .chain(personal)
+        .chain(&personal)
         .filter_map(|t| Some((uuid(&t["id"])?, t)))
         .collect();
 
@@ -375,7 +437,7 @@ pub(super) async fn read(
         covered.extend(thread);
         needs.push(row);
     }
-    for thread in personal {
+    for thread in &personal {
         let Some(id) = uuid(&thread["id"]) else {
             continue;
         };
@@ -542,6 +604,40 @@ fn team(threads: &[Value], merged: &[Merge]) -> Vec<Teammate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_threads_preserves_order_joined_locally_and_14d_cutoff() {
+        let shared = Uuid::new_v4();
+        let recent_only = Uuid::new_v4();
+        let old_personal = Uuid::new_v4();
+        let summaries = vec![
+            json!({"id": old_personal, "title": "Old personal"}),
+            json!({"id": shared, "title": "Shared"}),
+            json!({"id": recent_only, "title": "Recent project"}),
+        ];
+        let project_ids = [recent_only, shared];
+        let personal_rows = [(shared, true), (old_personal, false)];
+
+        let hydrated = split_threads(summaries, &project_ids, &personal_rows);
+
+        let project_out: Vec<Uuid> = hydrated
+            .project
+            .iter()
+            .filter_map(|t| uuid(&t["id"]))
+            .collect();
+        assert_eq!(project_out, vec![recent_only, shared]);
+        assert!(
+            hydrated.project.iter().all(|t| t.get("joinedLocally").is_none()),
+            "project threads must not get personal joinedLocally flags"
+        );
+
+        let personal_out: Vec<(Uuid, bool)> = hydrated
+            .personal
+            .iter()
+            .filter_map(|t| Some((uuid(&t["id"])?, t["joinedLocally"].as_bool()?)))
+            .collect();
+        assert_eq!(personal_out, vec![(shared, true), (old_personal, false)]);
+    }
 
     #[test]
     fn the_team_counts_builds_reviews_and_merges_per_person() {
