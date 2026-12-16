@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { request, type ThreadCommand } from "./api";
 import { userMessage } from "./api-errors.mjs";
@@ -155,10 +156,10 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
           {REASONS.map(([value, label]) => <label key={value} className="flex items-center gap-2 text-sm">
             <input type="radio" name={`close-reason-${threadId}`} value={value} checked={reason === value} onChange={() => void chooseReason(value)} />{label}
           </label>)}
-          {reason === "replaced" && <select aria-label="The thread that replaces it" className="h-8 w-full min-w-0 max-w-full rounded-md border bg-background px-2 text-sm" value={replacedBy} onChange={event => setReplacedBy(event.target.value)}>
+          {reason === "replaced" && <NativeSelect size="sm" aria-label="The thread that replaces it" wrapperClassName="w-full min-w-0 max-w-full" className="rounded-md bg-background" value={replacedBy} onChange={event => setReplacedBy(event.target.value)}>
             <option value="">{threads ? "Choose the thread" : "Loading threads…"}</option>
             {(threads ?? []).map(thread => <option key={thread.id} value={thread.id}>{thread.title}</option>)}
-          </select>}
+          </NativeSelect>}
         </fieldset>}
         <div className="grid gap-1">
           <Label htmlFor={`closure-note-${threadId}`}>{closed ? "Reason" : "Note (optional)"}</Label>
