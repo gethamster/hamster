@@ -5,7 +5,7 @@ use super::blocks::{Art, Avatar, Tab};
 use super::charts::{self, Kind};
 use super::data::{DAYS, Merge};
 use super::images;
-use super::model::{Person, Row, Snapshot, age};
+use super::model::{Person, Row, Snapshot, Teammate, chart_age, chart_freshness};
 use crate::AppState;
 use crate::agent_access::Grant;
 use crate::media::TargetRef;
@@ -20,6 +20,8 @@ use uuid::Uuid;
 
 /// Slack profiles (photo and time zone) are read again after this long.
 const PROFILE_LIFE: std::time::Duration = std::time::Duration::from_secs(3600);
+/// Maximum number of Slack profiles retained in memory.
+const MAX_PROFILES: usize = 2048;
 
 #[derive(Clone)]
 pub(super) struct Profile {
@@ -30,6 +32,29 @@ pub(super) struct Profile {
 /// Slack profiles read, and when, per install and Slack user.
 type Profiles = HashMap<(Uuid, String), (Profile, Instant)>;
 static PROFILES: LazyLock<Mutex<Profiles>> = LazyLock::new(Mutex::default);
+
+fn store_profile(
+    profiles: &mut Profiles,
+    key: (Uuid, String),
+    profile: Profile,
+    now: Instant,
+    max_entries: usize,
+) {
+    if !profiles.contains_key(&key) && profiles.len() >= max_entries {
+        profiles.retain(|_, (_, at)| now.saturating_duration_since(*at) < PROFILE_LIFE);
+        while profiles.len() >= max_entries {
+            let Some(oldest) = profiles
+                .iter()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            profiles.remove(&oldest);
+        }
+    }
+    profiles.insert(key, (profile, now));
+}
 
 /// A Slack member's photo and time zone offset (seconds), from `users.info`.
 pub(super) async fn profile(install: &Install, user: &str) -> Profile {
@@ -56,26 +81,23 @@ pub(super) async fn profile(install: &Install, user: &str) -> Profile {
             }
         }
     };
-    PROFILES
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(key, (profile.clone(), Instant::now()));
+    store_profile(
+        &mut PROFILES.lock().unwrap_or_else(|p| p.into_inner()),
+        key,
+        profile.clone(),
+        Instant::now(),
+        MAX_PROFILES,
+    );
     profile
 }
 
-fn people(snapshot: &Snapshot) -> BTreeSet<(String, Option<Uuid>)> {
-    [
-        &snapshot.needs,
-        &snapshot.building,
-        &snapshot.shipped,
-        &snapshot.mine,
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|r| r.person.clone())
-    .chain(snapshot.team.iter().map(|m| m.person.clone()))
-    .map(|Person { id, name }| (name, id))
-    .collect()
+fn people(shown: &[Row], team: &[Teammate]) -> BTreeSet<(String, Option<Uuid>)> {
+    shown
+        .iter()
+        .filter_map(|r| r.person.as_ref())
+        .chain(team.iter().take(5).map(|m| &m.person))
+        .map(|Person { id, name }| (name.clone(), *id))
+        .collect()
 }
 
 async fn upload(install: &Install, png: Vec<u8>, name: &str, alt: &str) -> Option<String> {
@@ -88,40 +110,53 @@ async fn upload(install: &Install, png: Vec<u8>, name: &str, alt: &str) -> Optio
     }
 }
 
-/// Uploads the kind icons and avatars this view uses.
-pub(super) async fn art(state: &AppState, install: &Install, snapshot: &Snapshot) -> Art {
-    let kinds = [
-        Kind::Decision,
-        Kind::Change,
-        Kind::Question,
-        Kind::Build,
-        Kind::Shipped,
-        Kind::Thread,
-    ];
-    let icons = futures::future::join_all(kinds.iter().map(|kind| async move {
-        let file = upload(
-            install,
-            charts::kind_icon(*kind),
-            &format!("{}.png", kind.key()),
+/// Uploads the kind icons and avatars this view uses (scoped to the active tab's shown rows
+/// and the top 5 teammates shown in the team strip).
+pub(super) async fn art(
+    state: &AppState,
+    install: &Install,
+    shown: &[Row],
+    team: &[Teammate],
+) -> Art {
+    let icons = futures::future::join_all(Kind::ALL.iter().map(|kind| async move {
+        let icon = charts::kind_icon_cached(*kind);
+        let name = format!("{}.png", kind.key());
+        let file = match images::png_cached(
+            &install.token,
+            install.id,
+            icon.sha256,
+            &icon.bytes,
+            &name,
             kind.label(),
         )
-        .await;
+        .await
+        {
+            Ok(file) => Some(file),
+            Err(error) => {
+                tracing::warn!(%error, name, "Slack Home image was not uploaded");
+                None
+            }
+        };
         file.map(|f| (kind.key(), f))
     }))
     .await;
-    let people: Vec<_> = people(snapshot).into_iter().collect();
+    let people: Vec<_> = people(shown, team).into_iter().collect();
     let ids: Vec<Uuid> = people.iter().filter_map(|(_, id)| *id).collect();
-    let linked: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
-        "SELECT DISTINCT ON (actor_id) actor_id, external_user_id FROM chat_links
-         WHERE install_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL ORDER BY actor_id, created_at DESC",
-    )
-    .bind(install.id)
-    .bind(&ids)
-    .fetch_all(&state.pool)
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .collect();
+    let linked: HashMap<Uuid, String> = if ids.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT DISTINCT ON (actor_id) actor_id, external_user_id FROM chat_links
+             WHERE install_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL ORDER BY actor_id, created_at DESC",
+        )
+        .bind(install.id)
+        .bind(&ids)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+    };
     let avatars = futures::future::join_all(people.iter().map(|(name, id)| {
         let slack = id.and_then(|id| linked.get(&id).cloned());
         async move {
@@ -194,13 +229,13 @@ pub(super) async fn pulse(
         .iter()
         .filter_map(|r| r.at)
         .min()
-        .map(|at| age(at, now));
+        .map(|at| chart_age(at, now));
     let freshest = snapshot
         .building
         .iter()
         .filter_map(|r| r.at)
         .max()
-        .map(|at| format!("{} ago", age(at, now)).replace("just now ago", "just now"));
+        .map(|at| format!("{} ago", chart_age(at, now)));
     let week: Vec<(String, usize)> = per_day(merges, today, 7, header.offset)
         .into_iter()
         .map(|(day, merged)| (letter(day), merged.len()))
@@ -209,25 +244,29 @@ pub(super) async fn pulse(
     let date = (now + Duration::seconds(i64::from(header.offset)))
         .format("%a %-d %b")
         .to_string();
-    let png = charts::pulse(&charts::Pulse {
-        project: header.project,
-        person: header.person,
-        date: &date,
-        needs: snapshot.needs.len(),
-        oldest: oldest.clone(),
-        building: snapshot.building.len(),
-        freshest,
-        merged_today,
-        week: week.clone(),
-    });
+    let week_total: usize = week.iter().map(|d| d.1).sum();
     let alt = format!(
         "{} need you{}, {} building now, {} merged today, {} merged in the last 7 days",
         snapshot.needs.len(),
-        oldest.map(|o| format!(" (oldest {o})")).unwrap_or_default(),
+        oldest.as_deref().map(|o| format!(" (oldest {o})")).unwrap_or_default(),
         snapshot.building.len(),
         merged_today,
-        week.iter().map(|d| d.1).sum::<usize>()
+        week_total
     );
+    let input = charts::Pulse {
+        project: header.project.to_owned(),
+        person: header.person.to_owned(),
+        date,
+        needs: snapshot.needs.len(),
+        oldest,
+        building: snapshot.building.len(),
+        freshest,
+        merged_today,
+        week,
+    };
+    let png = tokio::task::spawn_blocking(move || charts::pulse(&input))
+        .await
+        .ok()?;
     let file = upload(install, png, "pulse.png", &alt).await?;
     Some(images::block(&file, &alt))
 }
@@ -243,16 +282,16 @@ pub(super) async fn tab_chart(
     let now = Utc::now();
     let (png, alt) = match tab {
         Tab::Building if !snapshot.building.is_empty() => {
-            let builds: Vec<charts::Build<'_>> = snapshot
+            let builds: Vec<charts::Build> = snapshot
                 .building
                 .iter()
                 .take(6)
                 .map(|r| charts::Build {
-                    title: &r.title,
+                    title: r.title.clone(),
                     stage: r.stage.unwrap_or(1),
                     detail: [
                         r.person.as_ref().map(|p| p.name.clone()),
-                        r.at.map(|at| super::model::freshness(at, now)),
+                        r.at.map(|at| chart_freshness(at, now)),
                     ]
                     .into_iter()
                     .flatten()
@@ -265,7 +304,10 @@ pub(super) async fn tab_chart(
                 .map(|b| format!("{}: {}", b.title, charts::STAGES[b.stage.min(3)]))
                 .collect::<Vec<_>>()
                 .join("; ");
-            (charts::pipeline(&builds), alt)
+            let png = tokio::task::spawn_blocking(move || charts::pipeline(&builds))
+                .await
+                .ok()?;
+            (png, alt)
         }
         Tab::Shipped if !merges.is_empty() => {
             let today = local(now, offset);
@@ -304,14 +346,15 @@ pub(super) async fn tab_chart(
                 })
                 .collect();
             let alt = format!("{} changes merged in the last {DAYS} days", merges.len());
-            (
-                charts::shipped(&charts::Shipped {
-                    days,
-                    total: merges.len(),
-                    people,
-                }),
-                alt,
-            )
+            let input = charts::Shipped {
+                days,
+                total: merges.len(),
+                people,
+            };
+            let png = tokio::task::spawn_blocking(move || charts::shipped(&input))
+                .await
+                .ok()?;
+            (png, alt)
         }
         _ => return None,
     };
@@ -326,14 +369,27 @@ pub(super) async fn previews(
     grant: &Grant,
     rows: &[Row],
 ) -> HashMap<String, (String, String)> {
+    let thread_ids: Vec<Uuid> = rows
+        .iter()
+        .filter(|r| r.evidence > 0)
+        .filter_map(|r| r.thread)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if thread_ids.is_empty() {
+        return HashMap::new();
+    }
+    let submissions = super::review::submission_targets_for_threads(state, &thread_ids).await;
     let found =
         futures::future::join_all(rows.iter().filter(|r| r.evidence > 0).filter_map(|row| {
             let thread = row.thread?;
             let mut targets = vec![TargetRef::Thread(thread)];
             targets.extend(row.change.clone().map(TargetRef::Change));
+            if let Some(subs) = submissions.get(&thread) {
+                targets.extend(subs.iter().cloned());
+            }
+            let targets = super::review::unique(targets);
             Some(async move {
-                targets.extend(super::review::submission_targets(state, thread).await);
-                let targets = super::review::unique(targets);
                 let files = super::review::evidence_files(
                     state,
                     install,
@@ -349,4 +405,69 @@ pub(super) async fn previews(
         }))
         .await;
     found.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn people_scopes_to_shown_rows_and_top_five_team() {
+        let mut shown_row = Row::new("t:1".into(), Kind::Build, "Shown", "https://h.test".into());
+        shown_row.person = Some(Person {
+            id: Some(Uuid::new_v4()),
+            name: "Shown Person".into(),
+        });
+        let team: Vec<Teammate> = (0..7)
+            .map(|i| Teammate {
+                person: Person {
+                    id: Some(Uuid::new_v4()),
+                    name: format!("Mate {i}"),
+                },
+                building: 1,
+                reviewing: 0,
+                shipped: 0,
+            })
+            .collect();
+        let names: BTreeSet<String> = people(&[shown_row], &team)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(names.contains("Shown Person"));
+        for i in 0..5 {
+            assert!(names.contains(&format!("Mate {i}")));
+        }
+        assert!(!names.contains("Mate 5"));
+        assert!(!names.contains("Mate 6"));
+    }
+
+    #[test]
+    fn profile_cache_evicts_oldest_when_capped() {
+        let install = Uuid::new_v4();
+        let mut profiles = Profiles::new();
+        let t0 = Instant::now();
+        let p = Profile {
+            photo: None,
+            offset: 0,
+        };
+        store_profile(&mut profiles, (install, "U1".into()), p.clone(), t0, 2);
+        store_profile(
+            &mut profiles,
+            (install, "U2".into()),
+            p.clone(),
+            t0 + std::time::Duration::from_secs(1),
+            2,
+        );
+        store_profile(
+            &mut profiles,
+            (install, "U3".into()),
+            p,
+            t0 + std::time::Duration::from_secs(2),
+            2,
+        );
+        assert_eq!(profiles.len(), 2);
+        assert!(!profiles.contains_key(&(install, "U1".into())));
+        assert!(profiles.contains_key(&(install, "U2".into())));
+        assert!(profiles.contains_key(&(install, "U3".into())));
+    }
 }

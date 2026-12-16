@@ -127,6 +127,28 @@ pub(super) fn freshness(
     }
 }
 
+/// Coarse relative age for chart PNGs: buckets `< 1 h` so the PNG SHA-256 stays stable across
+/// minute ticks (exact relative ages stay in Slack mrkdwn text via [`age`]).
+pub(super) fn chart_age(
+    at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let minutes = (now - at).num_minutes().max(0);
+    match minutes {
+        0..=59 => "< 1 h".to_owned(),
+        60..=2879 => format!("{} h", minutes / 60),
+        _ => format!("{} d", minutes / 1440),
+    }
+}
+
+/// Coarse freshness label for chart PNGs ("updated < 1 h ago", "updated 3 h ago").
+pub(super) fn chart_freshness(
+    at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    format!("updated {} ago", chart_age(at, now))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +161,42 @@ mod tests {
         assert_eq!(stage_of("Review the change", "Needs you"), (2, false));
         assert_eq!(stage_of("Merging the change", "Working"), (2, false));
         assert_eq!(stage_of("Merged", "Done"), (3, false));
+    }
+
+    #[test]
+    fn chart_ages_coarse_bucket_under_one_hour_while_text_ages_stay_exact() {
+        let now = chrono::Utc::now();
+        for mins in [0, 1, 4, 30, 59] {
+            let at = now - chrono::Duration::minutes(mins);
+            assert_eq!(chart_age(at, now), "< 1 h", "mins={mins}");
+            assert_eq!(
+                chart_freshness(at, now),
+                "updated < 1 h ago",
+                "mins={mins}"
+            );
+        }
+        assert_eq!(
+            chart_age(now - chrono::Duration::minutes(60), now),
+            "1 h"
+        );
+        assert_eq!(
+            chart_age(now - chrono::Duration::hours(5), now),
+            "5 h"
+        );
+        assert_eq!(
+            chart_age(now - chrono::Duration::days(3), now),
+            "3 d"
+        );
+        assert_eq!(
+            chart_freshness(now - chrono::Duration::hours(2), now),
+            "updated 2 h ago"
+        );
+        // Exact mrkdwn ages stay minute-accurate.
+        assert_eq!(age(now - chrono::Duration::minutes(4), now), "4 min");
+        assert_eq!(
+            freshness(now - chrono::Duration::minutes(4), now),
+            "updated 4 min ago"
+        );
     }
 
     #[test]

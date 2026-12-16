@@ -125,8 +125,9 @@ pub(crate) use member_link::{
     issue_for as issue_member_links_for,
 };
 pub(crate) use read::{
-    Rendition, Served, Streamed, is_document_navigation, read, readable, stream_original,
-    stream_slack_image,
+    Rendition, Served, SlackImageObject, Streamed, direct_slack_image_object,
+    is_document_navigation, read, readable, slack_image_object, stream_original,
+    stream_slack_image, stream_slack_image_object,
 };
 pub(crate) use store::{
     Imported, NewMedia, copy_for_thread, create, create_with_id, finish, import, thread_copy_id,

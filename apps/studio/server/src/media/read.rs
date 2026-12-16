@@ -54,6 +54,70 @@ pub(crate) async fn stream_original(item: &Item) -> AppResult<Streamed> {
     stream_object(item.id, object, item.media_type).await
 }
 
+/// The exact stored object and media type that [`stream_slack_image`] streams for an item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlackImageObject {
+    pub(crate) object: crate::knowledge_files::storage::ObjectRef,
+    pub(crate) media_type: super::MediaType,
+}
+
+/// Resolves the stored object for an item when no poster lookup is needed (images and HTML
+/// items that already have their own `preview_object`).
+pub(crate) fn direct_slack_image_object(item: &Item) -> Option<SlackImageObject> {
+    match item.kind {
+        Kind::Image => {
+            if item.media_type == super::MediaType::Webp
+                && let Some(preview) = item.preview_object.clone()
+            {
+                return Some(SlackImageObject {
+                    object: preview,
+                    media_type: super::MediaType::Jpeg,
+                });
+            }
+            Some(SlackImageObject {
+                object: item.object.clone()?,
+                media_type: item.media_type,
+            })
+        }
+        Kind::Html => item.preview_object.clone().map(|preview| SlackImageObject {
+            object: preview,
+            media_type: super::MediaType::Jpeg,
+        }),
+        Kind::Video => None,
+    }
+}
+
+/// Resolves the exact stored object and media type that [`stream_slack_image`] would stream,
+/// without opening an object-storage stream.
+pub(crate) async fn slack_image_object(
+    state: &AppState,
+    item: &Item,
+) -> AppResult<SlackImageObject> {
+    if let Some(resolved) = direct_slack_image_object(item) {
+        return Ok(resolved);
+    }
+    match item.kind {
+        Kind::Html => {
+            let preview = poster_preview(state, item.poster)
+                .await?
+                .ok_or(AppError::NotFound)?;
+            Ok(SlackImageObject {
+                object: preview,
+                media_type: super::MediaType::Jpeg,
+            })
+        }
+        Kind::Image | Kind::Video => Err(AppError::NotFound),
+    }
+}
+
+/// Streams a previously resolved [`SlackImageObject`] from object storage.
+pub(crate) async fn stream_slack_image_object(
+    media: Uuid,
+    resolved: &SlackImageObject,
+) -> AppResult<Streamed> {
+    stream_object(media, &resolved.object, resolved.media_type).await
+}
+
 /// Streams image bytes suitable for native Slack upload (`files.getUploadURLExternal`):
 /// - PNG, JPEG, and GIF images stream their original bytes.
 /// - WebP images stream their JPEG preview when present (falling back to original WebP) so all
@@ -61,26 +125,8 @@ pub(crate) async fn stream_original(item: &Item) -> AppResult<Streamed> {
 /// - HTML pages stream their own server-rendered JPEG preview when present, otherwise their
 ///   poster's JPEG preview.
 pub(crate) async fn stream_slack_image(state: &AppState, item: &Item) -> AppResult<Streamed> {
-    match item.kind {
-        Kind::Image => {
-            if item.media_type == super::MediaType::Webp
-                && let Some(preview) = item.preview_object.as_ref()
-            {
-                return stream_object(item.id, preview, super::MediaType::Jpeg).await;
-            }
-            stream_original(item).await
-        }
-        Kind::Html => {
-            let preview = match item.preview_object.clone() {
-                Some(preview) => preview,
-                None => poster_preview(state, item.poster)
-                    .await?
-                    .ok_or(AppError::NotFound)?,
-            };
-            stream_object(item.id, &preview, super::MediaType::Jpeg).await
-        }
-        Kind::Video => Err(AppError::NotFound),
-    }
+    let resolved = slack_image_object(state, item).await?;
+    stream_slack_image_object(item.id, &resolved).await
 }
 
 /// The preview object of an item's ready poster, if one is set and ready.

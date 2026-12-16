@@ -41,13 +41,23 @@ pub(crate) async fn on_target(
     .bind(project)
     .fetch_all(&state.pool)
     .await?;
-    let mut shown = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let attachment = access::attachment(row);
-        shown.push(Shown {
-            media: super::item(state, attachment.media_id).await?,
-            attachment,
-        });
+    let attachments: Vec<Attachment> = rows.iter().map(access::attachment).collect();
+    if attachments.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = attachments.iter().map(|a| a.media_id).collect();
+    let items: std::collections::HashMap<Uuid, Item> = super::items(state, &ids)
+        .await?
+        .into_iter()
+        .map(|item| (item.id, item))
+        .collect();
+    let mut shown = Vec::with_capacity(attachments.len());
+    for attachment in attachments {
+        let media = items
+            .get(&attachment.media_id)
+            .cloned()
+            .ok_or(AppError::NotFound)?;
+        shown.push(Shown { media, attachment });
     }
     Ok(shown)
 }
