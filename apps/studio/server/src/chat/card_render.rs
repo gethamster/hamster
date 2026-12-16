@@ -26,11 +26,17 @@ pub(crate) const ASSISTANT_STATUS_ACTIONS_BLOCK_ID: &str = "assistant_status_act
 /// Maximum data rows rendered in a Slack native `table` block for split-pane status replies.
 pub(crate) const STATUS_TABLE_MAX_ROWS: usize = 8;
 
-/// Maximum quick action buttons placed alongside the `Open in Hamster` link button (total ≤ 5).
-const STATUS_TABLE_MAX_QUICK_ACTIONS: usize = 4;
-
-/// Slack Block Kit plain-text button label limit.
+/// Slack Block Kit plain-text button and `static_select` option label limit.
 const SLACK_BUTTON_LABEL_MAX: usize = 75;
+
+/// Slack Block Kit `static_select` option `value` byte limit.
+const SLACK_OPTION_VALUE_MAX: usize = 150;
+
+/// Slack Block Kit maximum options allowed in a `static_select` element.
+pub(crate) const SLACK_SELECT_MAX_OPTIONS: usize = 100;
+
+/// Slack Block Kit maximum blocks allowed in a single message.
+pub(crate) const SLACK_MAX_BLOCKS: usize = 50;
 
 /// Exhaustive Slack rendering mode per [`CardKind`].
 ///
@@ -1108,36 +1114,205 @@ pub fn change_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Opt
     ])
 }
 
+/// Column layout mode for the Slack assistant split-pane native `table` status card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatusTableMode {
+    /// "What's waiting on me": `# | Item | Type` (drops redundant "Waiting on you" status).
+    WaitingOnMe,
+    /// "Status for #channel": `# | Item | Status`.
+    ChannelStatus,
+}
+
 /// One row in the Slack assistant split-pane native `table` status card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StatusTableRow {
     pub(crate) title: String,
     pub(crate) url: Option<String>,
-    pub(crate) status: String,
-    pub(crate) owner: String,
+    /// Third column text: `Type` in [`StatusTableMode::WaitingOnMe`] (`Proposal`, `Change`,
+    /// `Question`, `Thread`) or `Status` in [`StatusTableMode::ChannelStatus`].
+    pub(crate) detail: String,
 }
 
-/// One fail-closed quick action button placed below the split-pane status `table`.
+/// One fail-closed quick action for a row in the split-pane status `table`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StatusQuickAction {
     AcceptDecision {
-        label: String,
+        row_number: usize,
+        title: String,
         project_id: Uuid,
         doc_id: Uuid,
         revision: Uuid,
     },
     ReviewDecision {
-        label: String,
+        row_number: usize,
+        title: String,
         project_id: Uuid,
         doc_id: Uuid,
         revision: Option<Uuid>,
     },
     ApproveChange {
-        label: String,
+        row_number: usize,
+        title: String,
         project_id: Uuid,
         change_id: String,
         head_sha: String,
     },
+}
+
+/// Decoded option value from the split-pane status table's `static_select` dropdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParsedStatusSelectAction {
+    AcceptDecision { row_number: usize, value: String },
+    ApproveChange { row_number: usize, value: String },
+    ReviewDecision { row_number: usize, value: String },
+}
+
+impl ParsedStatusSelectAction {
+    pub(crate) fn row_number(&self) -> usize {
+        match self {
+            Self::AcceptDecision { row_number, .. }
+            | Self::ApproveChange { row_number, .. }
+            | Self::ReviewDecision { row_number, .. } => *row_number,
+        }
+    }
+
+    fn to_single_button(&self) -> Value {
+        match self {
+            Self::AcceptDecision { row_number, value } => json!({
+                "type": "button",
+                "action_id": super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID,
+                "style": "primary",
+                "text": {"type": "plain_text", "text": plain_text_cut(&format!("Accept #{row_number}"), SLACK_BUTTON_LABEL_MAX)},
+                "value": value,
+            }),
+            Self::ApproveChange { row_number, value } => json!({
+                "type": "button",
+                "action_id": super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID,
+                "style": "primary",
+                "text": {"type": "plain_text", "text": plain_text_cut(&format!("Approve #{row_number}"), SLACK_BUTTON_LABEL_MAX)},
+                "value": value,
+            }),
+            Self::ReviewDecision { row_number, value } => json!({
+                "type": "button",
+                "action_id": super::slack::OPEN_DECISION_ACTION_ID,
+                "text": {"type": "plain_text", "text": plain_text_cut(&format!("Review #{row_number}"), SLACK_BUTTON_LABEL_MAX)},
+                "value": value,
+            }),
+        }
+    }
+}
+
+/// Parses a `static_select` option value emitted by [`assistant_status_blocks`].
+/// Expected format: `<accept|approve|review>:<row_number>:<existing_action_value>`.
+#[must_use]
+pub(crate) fn parse_status_select_value(raw: &str) -> Option<ParsedStatusSelectAction> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > SLACK_OPTION_VALUE_MAX {
+        return None;
+    }
+    let (kind, rest) = trimmed.split_once(':')?;
+    let (row_str, payload) = rest.split_once(':')?;
+    let row_number = row_str.parse::<usize>().ok().filter(|&n| n >= 1)?;
+    let payload = payload.trim();
+    if payload.is_empty() {
+        return None;
+    }
+    match kind {
+        "accept" => Some(ParsedStatusSelectAction::AcceptDecision {
+            row_number,
+            value: payload.to_owned(),
+        }),
+        "approve" => Some(ParsedStatusSelectAction::ApproveChange {
+            row_number,
+            value: payload.to_owned(),
+        }),
+        "review" => Some(ParsedStatusSelectAction::ReviewDecision {
+            row_number,
+            value: payload.to_owned(),
+        }),
+        _ => None,
+    }
+}
+
+/// Extracts the 1-based row number from a single-item status button label such as `"Accept #1"`
+/// or `"Approve #2"`.
+#[must_use]
+pub(crate) fn parse_row_number_from_button_label(label: &str) -> Option<usize> {
+    let (_, rest) = label.rsplit_once('#')?;
+    rest.trim().parse::<usize>().ok().filter(|&n| n >= 1)
+}
+
+struct EncodedStatusAction {
+    parsed: ParsedStatusSelectAction,
+    option_text: String,
+    option_value: String,
+}
+
+fn encode_status_action(action: &StatusQuickAction) -> Option<EncodedStatusAction> {
+    let (kind_prefix, row_number, title, payload) = match action {
+        StatusQuickAction::AcceptDecision {
+            row_number,
+            title,
+            project_id,
+            doc_id,
+            revision,
+        } => (
+            "accept",
+            *row_number,
+            title.as_str(),
+            format!("{project_id}:{doc_id}:{revision}"),
+        ),
+        StatusQuickAction::ReviewDecision {
+            row_number,
+            title,
+            project_id,
+            doc_id,
+            revision,
+        } => {
+            let payload = match revision {
+                Some(rev) => format!("{project_id}:{doc_id}:{rev}"),
+                None => format!("{project_id}:{doc_id}"),
+            };
+            ("review", *row_number, title.as_str(), payload)
+        }
+        StatusQuickAction::ApproveChange {
+            row_number,
+            title,
+            project_id,
+            change_id,
+            head_sha,
+        } => {
+            let cid = change_id.trim();
+            let sha = head_sha.trim();
+            if cid.is_empty() || sha.is_empty() {
+                return None;
+            }
+            ("approve", *row_number, title.as_str(), format!("{project_id}:{cid}:{sha}"))
+        }
+    };
+    if row_number == 0 {
+        return None;
+    }
+    let option_value = format!("{kind_prefix}:{row_number}:{payload}");
+    if option_value.len() > SLACK_OPTION_VALUE_MAX {
+        return None;
+    }
+    let parsed = parse_status_select_value(&option_value)?;
+    let clean_title = sanitize_table_cell(title, SLACK_BUTTON_LABEL_MAX);
+    let display_title = if clean_title.is_empty() {
+        "Untitled".to_owned()
+    } else {
+        clean_title
+    };
+    let option_text = plain_text_cut(
+        &format!("#{row_number} · {display_title}"),
+        SLACK_BUTTON_LABEL_MAX,
+    );
+    Some(EncodedStatusAction {
+        parsed,
+        option_text,
+        option_value,
+    })
 }
 
 /// Sanitizes plain text for Slack `table` cells (`raw_text` or `rich_text` link text):
@@ -1188,16 +1363,28 @@ fn sanitize_table_cell(raw: &str, max_chars: usize) -> String {
     plain_text_cut(&out, max_chars)
 }
 
+fn build_status_select(options: Vec<Value>) -> Value {
+    json!({
+        "type": "static_select",
+        "action_id": super::slack::ASSISTANT_STATUS_ACTION_SELECT_ACTION_ID,
+        "placeholder": {"type": "plain_text", "text": "Accept item…"},
+        "options": options,
+    })
+}
+
 /// Renders a Slack Block Kit split-pane status reply:
 /// - Section header (+ optional subtitle)
-/// - One native Slack `"type": "table"` block (3 columns: `Item | Status | Owner`, capped at 8
-///   data rows, wrapped left-aligned `column_settings`, `rich_text` link in `Item` when
-///   `CardLink::is_safe_http()`, broadcast-neutralized `raw_text` in `Status`/`Owner`)
-/// - `"type": "actions"` with `block_id: "assistant_status_actions"` (max 5 elements: up to 4
-///   quick action buttons reusing existing verified action IDs + optional `safe_open_button`).
+/// - One native Slack `"type": "table"` block (3 compact columns: `# | Item | Type` for
+///   [`StatusTableMode::WaitingOnMe`] or `# | Item | Status` for [`StatusTableMode::ChannelStatus`],
+///   capped at [`STATUS_TABLE_MAX_ROWS`] data rows)
+/// - Single-row adaptive `"type": "actions"` bar (`block_id: "assistant_status_actions"`):
+///   - N == 0 actionable items: `[Open in Hamster]`
+///   - N == 1 actionable item: `[Accept #1]` / `[Approve #1]` / `[Review #1]` + `[Open in Hamster]`
+///   - N >= 2 actionable items: native `static_select` (`"Accept item…"`) + `[Open in Hamster]`
 pub(crate) fn assistant_status_blocks(
     heading: &str,
     subtitle: Option<&str>,
+    mode: StatusTableMode,
     rows: &[StatusTableRow],
     actions: &[StatusQuickAction],
     studio_url: Option<&str>,
@@ -1216,13 +1403,17 @@ pub(crate) fn assistant_status_blocks(
     })];
 
     if !rows.is_empty() {
+        let third_col_header = match mode {
+            StatusTableMode::WaitingOnMe => "Type",
+            StatusTableMode::ChannelStatus => "Status",
+        };
         let mut table_rows = Vec::with_capacity(rows.len().min(STATUS_TABLE_MAX_ROWS) + 1);
         table_rows.push(json!([
+            {"type": "raw_text", "text": "#"},
             {"type": "raw_text", "text": "Item"},
-            {"type": "raw_text", "text": "Status"},
-            {"type": "raw_text", "text": "Owner"},
+            {"type": "raw_text", "text": third_col_header},
         ]));
-        for row in rows.iter().take(STATUS_TABLE_MAX_ROWS) {
+        for (idx, row) in rows.iter().take(STATUS_TABLE_MAX_ROWS).enumerate() {
             let safe_title = {
                 let s = sanitize_table_cell(&row.title, 80);
                 if s.is_empty() { "Untitled".to_owned() } else { s }
@@ -1250,24 +1441,20 @@ pub(crate) fn assistant_status_blocks(
             } else {
                 json!({"type": "raw_text", "text": safe_title})
             };
-            let safe_status = {
-                let s = sanitize_table_cell(&row.status, 36);
-                if s.is_empty() { "—".to_owned() } else { s }
-            };
-            let safe_owner = {
-                let s = sanitize_table_cell(&row.owner, 32);
+            let safe_detail = {
+                let s = sanitize_table_cell(&row.detail, 36);
                 if s.is_empty() { "—".to_owned() } else { s }
             };
             table_rows.push(json!([
+                {"type": "raw_text", "text": (idx + 1).to_string()},
                 item_cell,
-                {"type": "raw_text", "text": safe_status},
-                {"type": "raw_text", "text": safe_owner},
+                {"type": "raw_text", "text": safe_detail},
             ]));
         }
         blocks.push(json!({
             "type": "table",
             "column_settings": [
-                {"align": "left", "is_wrapped": true},
+                {"align": "left", "is_wrapped": false},
                 {"align": "left", "is_wrapped": true},
                 {"align": "left", "is_wrapped": true},
             ],
@@ -1275,81 +1462,32 @@ pub(crate) fn assistant_status_blocks(
         }));
     }
 
-    let mut elements: Vec<Value> = Vec::new();
-    let mut action_counts: std::collections::HashMap<&str, usize> =
-        std::collections::HashMap::new();
-    let mut unique_action_id = |base: &'static str| -> String {
-        let count = action_counts.entry(base).or_insert(0);
-        let id = if *count == 0 {
-            base.to_owned()
-        } else {
-            format!("{base}:{count}")
-        };
-        *count += 1;
-        id
-    };
-    for action in actions {
-        if elements.len() >= STATUS_TABLE_MAX_QUICK_ACTIONS {
-            break;
+    let encoded: Vec<EncodedStatusAction> = actions
+        .iter()
+        .filter_map(encode_status_action)
+        .take(SLACK_SELECT_MAX_OPTIONS)
+        .collect();
+
+    let mut elements: Vec<Value> = Vec::with_capacity(2);
+    match encoded.as_slice() {
+        [] => {}
+        [single] => {
+            elements.push(single.parsed.to_single_button());
         }
-        match action {
-            StatusQuickAction::AcceptDecision {
-                label,
-                project_id,
-                doc_id,
-                revision,
-            } => {
-                let value = format!("{project_id}:{doc_id}:{revision}");
-                elements.push(json!({
-                    "type": "button",
-                    "action_id": unique_action_id(super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID),
-                    "style": "primary",
-                    "text": {"type": "plain_text", "text": plain_text_cut(label.trim(), SLACK_BUTTON_LABEL_MAX)},
-                    "value": value,
-                }));
-            }
-            StatusQuickAction::ReviewDecision {
-                label,
-                project_id,
-                doc_id,
-                revision,
-            } => {
-                let value = match revision {
-                    Some(rev) => format!("{project_id}:{doc_id}:{rev}"),
-                    None => format!("{project_id}:{doc_id}"),
-                };
-                elements.push(json!({
-                    "type": "button",
-                    "action_id": unique_action_id(super::slack::OPEN_DECISION_ACTION_ID),
-                    "text": {"type": "plain_text", "text": plain_text_cut(label.trim(), SLACK_BUTTON_LABEL_MAX)},
-                    "value": value,
-                }));
-            }
-            StatusQuickAction::ApproveChange {
-                label,
-                project_id,
-                change_id,
-                head_sha,
-            } => {
-                let cid = change_id.trim();
-                let sha = head_sha.trim();
-                if cid.is_empty() || sha.is_empty() {
-                    continue;
-                }
-                let value = format!("{project_id}:{cid}:{sha}");
-                if value.len() > 256 {
-                    continue;
-                }
-                elements.push(json!({
-                    "type": "button",
-                    "action_id": unique_action_id(super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID),
-                    "style": "primary",
-                    "text": {"type": "plain_text", "text": plain_text_cut(label.trim(), SLACK_BUTTON_LABEL_MAX)},
-                    "value": value,
-                }));
-            }
+        many => {
+            let options: Vec<Value> = many
+                .iter()
+                .map(|item| {
+                    json!({
+                        "text": {"type": "plain_text", "text": item.option_text},
+                        "value": item.option_value,
+                    })
+                })
+                .collect();
+            elements.push(build_status_select(options));
         }
     }
+
     if let Some(url) = studio_url {
         let link = CardLink {
             url: url.trim().to_owned(),
@@ -1367,7 +1505,187 @@ pub(crate) fn assistant_status_blocks(
         }));
     }
 
+    blocks.truncate(SLACK_MAX_BLOCKS);
     blocks
+}
+
+/// Updates an existing split-pane status message's Block Kit blocks in place after a fail-closed
+/// Accept or Approve completes:
+/// - Preserves the `table` block and marks the acted row's 3rd column as `outcome_label`
+///   (`"Accepted"` / `"Approved"`).
+/// - Updates the `"Waiting on you (<n>)"` header count if present.
+/// - Updates the single-row `assistant_status_actions` bar so the `static_select` drops the acted
+///   option, shrinks to `[Accept #<row>]` / `[Approve #<row>]` when 1 option remains, or keeps
+///   only `[Open in Hamster]` when 0 actionable items remain.
+pub(crate) fn update_assistant_status_blocks_after_action(
+    blocks: &[Value],
+    acted_row: Option<usize>,
+    selected_option_value: Option<&str>,
+    acted_action_value: &str,
+    outcome_label: &str,
+) -> Option<Vec<Value>> {
+    if blocks.is_empty() {
+        return None;
+    }
+    let mut updated = blocks.to_vec();
+    let mut resolved_row = acted_row;
+    if resolved_row.is_none()
+        && let Some(raw_opt) = selected_option_value
+        && let Some(parsed) = parse_status_select_value(raw_opt)
+    {
+        resolved_row = Some(parsed.row_number());
+    }
+
+    let mut found_actions = false;
+    for block in &mut updated {
+        if block.get("type").and_then(Value::as_str) == Some("actions")
+            && block.get("block_id").and_then(Value::as_str)
+                == Some(ASSISTANT_STATUS_ACTIONS_BLOCK_ID)
+        {
+            found_actions = true;
+            let existing = block
+                .get("elements")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let open_link = existing
+                .iter()
+                .find(|el| el.get("action_id").and_then(Value::as_str) == Some("open_link"))
+                .cloned();
+            let mut new_elements: Vec<Value> = Vec::with_capacity(2);
+
+            if let Some(select) = existing.iter().find(|el| {
+                el.get("type").and_then(Value::as_str) == Some("static_select")
+                    && el.get("action_id").and_then(Value::as_str)
+                        == Some(super::slack::ASSISTANT_STATUS_ACTION_SELECT_ACTION_ID)
+            }) {
+                let remaining: Vec<Value> = select
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|opts| {
+                        opts.iter()
+                            .filter(|opt| {
+                                let opt_val =
+                                    opt.get("value").and_then(Value::as_str).unwrap_or_default();
+                                if let Some(sel_val) = selected_option_value
+                                    && opt_val == sel_val
+                                {
+                                    return false;
+                                }
+                                if let Some(parsed) = parse_status_select_value(opt_val) {
+                                    let same_payload = match &parsed {
+                                        ParsedStatusSelectAction::AcceptDecision { value, .. }
+                                        | ParsedStatusSelectAction::ApproveChange { value, .. }
+                                        | ParsedStatusSelectAction::ReviewDecision {
+                                            value, ..
+                                        } => value == acted_action_value,
+                                    };
+                                    if same_payload {
+                                        if resolved_row.is_none() {
+                                            resolved_row = Some(parsed.row_number());
+                                        }
+                                        return false;
+                                    }
+                                }
+                                true
+                            })
+                            .take(SLACK_SELECT_MAX_OPTIONS)
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                match remaining.as_slice() {
+                    [] => {}
+                    [single] => {
+                        if let Some(val) = single.get("value").and_then(Value::as_str)
+                            && let Some(parsed) = parse_status_select_value(val)
+                        {
+                            new_elements.push(parsed.to_single_button());
+                        }
+                    }
+                    _ => {
+                        new_elements.push(build_status_select(remaining));
+                    }
+                }
+            }
+            // If it was a single action button (N == 1), it is now settled so 0 actions remain.
+
+            if let Some(open_btn) = open_link {
+                new_elements.push(open_btn);
+            }
+            block["elements"] = Value::Array(new_elements);
+        }
+    }
+
+    if !found_actions {
+        return None;
+    }
+
+    let safe_outcome = {
+        let s = sanitize_table_cell(outcome_label, 36);
+        if s.is_empty() {
+            "Done".to_owned()
+        } else {
+            s
+        }
+    };
+
+    let mut remaining_pending_rows: Option<usize> = None;
+    for block in &mut updated {
+        if block.get("type").and_then(Value::as_str) == Some("table")
+            && let Some(table_rows) = block.get_mut("rows").and_then(Value::as_array_mut)
+        {
+            if let Some(target_row) = resolved_row {
+                let target_str = target_row.to_string();
+                for row in table_rows.iter_mut().skip(1) {
+                    if let Some(cells) = row.as_array_mut()
+                        && cells.len() >= 3
+                        && cells[0].get("text").and_then(Value::as_str) == Some(target_str.as_str())
+                    {
+                        cells[2] = json!({"type": "raw_text", "text": safe_outcome});
+                        break;
+                    }
+                }
+            }
+            let pending = table_rows
+                .iter()
+                .skip(1)
+                .filter(|row| {
+                    let third = row
+                        .as_array()
+                        .and_then(|c| c.get(2))
+                        .and_then(|cell| cell.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    !matches!(third, "Accepted" | "Approved" | "Rejected")
+                })
+                .count();
+            remaining_pending_rows = Some(pending);
+        }
+    }
+
+    if let Some(pending) = remaining_pending_rows
+        && let Some(first) = updated.first_mut()
+        && first.get("type").and_then(Value::as_str) == Some("section")
+        && let Some(text) = first.pointer("/text/text").and_then(Value::as_str)
+        && let Some(rest) = text.strip_prefix("*Waiting on you (")
+        && let Some((_, tail)) = rest.split_once(")*")
+    {
+        let updated_header = format!("*Waiting on you ({pending})*{tail}");
+        first["text"]["text"] = Value::String(super::slack::api::bounded_section(&updated_header));
+    }
+
+    // Remove empty actions blocks (when no open_link existed and 0 actions remain).
+    updated.retain(|block| {
+        !(block.get("type").and_then(Value::as_str) == Some("actions")
+            && block
+                .get("elements")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty))
+    });
+    updated.truncate(SLACK_MAX_BLOCKS);
+    Some(updated)
 }
 
 /// Renders the settled in-place Slack Block Kit card after an inline Approve / Request changes
@@ -2194,111 +2512,200 @@ mod tests {
     }
 
     #[test]
-    fn assistant_status_blocks_renders_native_table_neutralizes_broadcasts_and_caps_rows_and_actions()
-    {
+    fn assistant_status_blocks_renders_compact_numbered_table_and_adaptive_action_bar() {
         let project = Uuid::new_v4();
         let mut rows = Vec::new();
         for i in 0..10 {
             rows.push(StatusTableRow {
-                title: format!("Item {i}"),
+                title: format!(
+                    "Item {i} {}",
+                    if i == 0 {
+                        "with an intentionally very long proposal title that exceeds Slack's seventy-five character option label limit"
+                    } else {
+                        "short"
+                    }
+                ),
                 url: if i == 0 {
-                    Some(format!("https://studio.example/projects/{project}/knowledge/{i}"))
+                    Some(format!(
+                        "https://studio.example/projects/{project}/knowledge/{i}"
+                    ))
                 } else if i == 1 {
                     Some("javascript:alert(1)".to_owned())
                 } else {
                     None
                 },
-                status: if i == 0 {
+                detail: if i == 0 {
                     "Waiting on @channel <!here>".to_owned()
                 } else {
                     "Open".to_owned()
                 },
-                owner: if i == 0 {
-                    "@everyone".to_owned()
-                } else {
-                    "Edwin".to_owned()
-                },
             });
         }
         let mut actions = Vec::new();
-        // Invalid ApproveChange (empty head_sha) and >256-byte value must be skipped.
+        // Invalid ApproveChange (empty head_sha) and >150-byte value must be skipped.
         actions.push(StatusQuickAction::ApproveChange {
-            label: "Skip empty sha".into(),
+            row_number: 1,
+            title: "Skip empty sha".into(),
             project_id: project,
             change_id: "submission:abc".into(),
             head_sha: String::new(),
         });
         actions.push(StatusQuickAction::ApproveChange {
-            label: "Skip long value".into(),
+            row_number: 2,
+            title: "Skip long value".into(),
             project_id: project,
-            change_id: "x".repeat(240),
+            change_id: "x".repeat(120),
             head_sha: "deadbeef".into(),
         });
-        for i in 0..5 {
+        // Add 105 valid actions to verify the 100-option Slack static_select cap.
+        for i in 1..=105 {
             actions.push(StatusQuickAction::AcceptDecision {
-                label: format!("Accept {i}"),
+                row_number: i,
+                title: format!(
+                    "Proposal {i} {}",
+                    "very long title ".repeat(6)
+                ),
                 project_id: project,
                 doc_id: Uuid::new_v4(),
                 revision: Uuid::new_v4(),
             });
         }
 
+        // 1. ChannelStatus mode: `# | Item | Status`, N >= 2 -> static_select + open_link on 1 row.
         let blocks = assistant_status_blocks(
             "Status for #checkout",
             Some("Waiting on you."),
+            StatusTableMode::ChannelStatus,
             &rows,
             &actions,
             Some("https://studio.example/#knowledge"),
         );
         assert_eq!(blocks.len(), 3);
+        assert!(blocks.len() <= SLACK_MAX_BLOCKS);
         assert_eq!(blocks[0]["type"], "section");
         assert_eq!(blocks[1]["type"], "table");
         assert_eq!(blocks[1]["column_settings"].as_array().unwrap().len(), 3);
-        assert_eq!(blocks[1]["column_settings"][0]["align"], "left");
-        assert_eq!(blocks[1]["column_settings"][0]["is_wrapped"], true);
+        assert_eq!(blocks[1]["column_settings"][0]["is_wrapped"], false);
+        assert_eq!(blocks[1]["column_settings"][1]["is_wrapped"], true);
 
         // Header + 8 capped data rows = 9 rows total.
         let table_rows = blocks[1]["rows"].as_array().unwrap();
         assert_eq!(table_rows.len(), STATUS_TABLE_MAX_ROWS + 1);
-        assert_eq!(table_rows[0][0]["text"], "Item");
-        assert_eq!(table_rows[0][1]["text"], "Status");
-        assert_eq!(table_rows[0][2]["text"], "Owner");
+        assert_eq!(table_rows[0][0]["text"], "#");
+        assert_eq!(table_rows[0][1]["text"], "Item");
+        assert_eq!(table_rows[0][2]["text"], "Status");
+        assert_eq!(table_rows[1][0]["text"], "1");
+        assert_eq!(table_rows[8][0]["text"], "8");
 
         // Row 0 has safe HTTP URL -> rich_text link; row 1 has javascript: -> raw_text fallback.
-        assert_eq!(table_rows[1][0]["type"], "rich_text");
-        assert_eq!(table_rows[1][0]["elements"][0]["elements"][0]["type"], "link");
-        assert_eq!(table_rows[2][0]["type"], "raw_text");
+        assert_eq!(table_rows[1][1]["type"], "rich_text");
+        assert_eq!(table_rows[1][1]["elements"][0]["elements"][0]["type"], "link");
+        assert_eq!(table_rows[2][1]["type"], "raw_text");
 
         // Broadcast mentions neutralized in raw_text cells.
-        let status0 = table_rows[1][1]["text"].as_str().unwrap();
-        let owner0 = table_rows[1][2]["text"].as_str().unwrap();
+        let status0 = table_rows[1][2]["text"].as_str().unwrap();
         assert!(!status0.contains("@channel") && !status0.contains("<!here>"));
-        assert!(!owner0.contains("@everyone"));
 
-        // Actions block has assistant_status_actions block_id and max 5 elements (4 quick + 1 open_link).
+        // Single-row actions block: static_select (capped at 100 options, <=75 char text, <=150 byte value) + open_link.
         assert_eq!(blocks[2]["type"], "actions");
         assert_eq!(blocks[2]["block_id"], ASSISTANT_STATUS_ACTIONS_BLOCK_ID);
         let els = blocks[2]["elements"].as_array().unwrap();
-        assert_eq!(els.len(), 5);
+        assert_eq!(els.len(), 2);
+        assert_eq!(els[0]["type"], "static_select");
         assert_eq!(
             els[0]["action_id"],
-            super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
+            super::super::slack::ASSISTANT_STATUS_ACTION_SELECT_ACTION_ID
         );
-        assert_eq!(
-            els[1]["action_id"],
-            format!("{}:1", super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID)
-        );
-        assert_eq!(els[4]["action_id"], "open_link");
+        assert_eq!(els[0]["placeholder"]["text"], "Accept item…");
+        let opts = els[0]["options"].as_array().unwrap();
+        assert_eq!(opts.len(), SLACK_SELECT_MAX_OPTIONS);
+        for opt in opts {
+            let label = opt["text"]["text"].as_str().unwrap();
+            let val = opt["value"].as_str().unwrap();
+            assert!(
+                label.chars().count() <= SLACK_BUTTON_LABEL_MAX,
+                "option label exceeds 75 chars: {label}"
+            );
+            assert!(
+                val.len() <= SLACK_OPTION_VALUE_MAX,
+                "option value exceeds 150 bytes: {val}"
+            );
+            assert!(label.starts_with('#'), "option must include row #: {label}");
+        }
+        assert_eq!(els[1]["action_id"], "open_link");
         let unique_ids: HashSet<&str> = els
             .iter()
             .filter_map(|e| e["action_id"].as_str())
             .collect();
         assert_eq!(unique_ids.len(), els.len(), "every Slack action_id must be unique");
 
-        // Empty rows renders no table block.
-        let empty = assistant_status_blocks(
-            "What's waiting on me",
+        // 2. WaitingOnMe mode with N == 1 decision -> `# | Item | Type`, `[Accept #1]` + `[Open in Hamster]`.
+        let one_row = vec![StatusTableRow {
+            title: "Use Postgres advisory locks".into(),
+            url: Some("https://studio.example/projects/p/knowledge/d".into()),
+            detail: "Proposal".into(),
+        }];
+        let one_action = vec![StatusQuickAction::AcceptDecision {
+            row_number: 1,
+            title: "Use Postgres advisory locks".into(),
+            project_id: project,
+            doc_id: Uuid::new_v4(),
+            revision: Uuid::new_v4(),
+        }];
+        let one_blocks = assistant_status_blocks(
+            "Waiting on you (1)",
             None,
+            StatusTableMode::WaitingOnMe,
+            &one_row,
+            &one_action,
+            Some("https://studio.example/#knowledge"),
+        );
+        let one_table = one_blocks[1]["rows"].as_array().unwrap();
+        assert_eq!(one_table[0][0]["text"], "#");
+        assert_eq!(one_table[0][1]["text"], "Item");
+        assert_eq!(one_table[0][2]["text"], "Type");
+        assert_eq!(one_table[1][2]["text"], "Proposal");
+        let one_els = one_blocks[2]["elements"].as_array().unwrap();
+        assert_eq!(one_els.len(), 2);
+        assert_eq!(one_els[0]["type"], "button");
+        assert_eq!(one_els[0]["text"]["text"], "Accept #1");
+        assert_eq!(
+            one_els[0]["action_id"],
+            super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
+        );
+        assert_eq!(one_els[1]["action_id"], "open_link");
+
+        // 3. WaitingOnMe mode with N == 1 change -> `[Approve #1]` + `[Open in Hamster]`.
+        let change_action = vec![StatusQuickAction::ApproveChange {
+            row_number: 1,
+            title: "Fix retry loop".into(),
+            project_id: project,
+            change_id: "chg-1".into(),
+            head_sha: "deadbeef".into(),
+        }];
+        let change_blocks = assistant_status_blocks(
+            "Waiting on you (1)",
+            None,
+            StatusTableMode::WaitingOnMe,
+            &[StatusTableRow {
+                title: "Fix retry loop".into(),
+                url: None,
+                detail: "Change".into(),
+            }],
+            &change_action,
+            Some("https://studio.example/#knowledge"),
+        );
+        assert_eq!(change_blocks[2]["elements"][0]["text"]["text"], "Approve #1");
+        assert_eq!(
+            change_blocks[2]["elements"][0]["action_id"],
+            super::super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID
+        );
+
+        // 4. N == 0 actionable items -> only `[Open in Hamster]`, no table when rows empty.
+        let empty = assistant_status_blocks(
+            "Waiting on you",
+            None,
+            StatusTableMode::WaitingOnMe,
             &[],
             &[],
             Some("https://studio.example/#knowledge"),
@@ -2310,5 +2717,132 @@ mod tests {
                 .unwrap()
                 .contains("All caught up")
         );
+        let empty_els = empty[1]["elements"].as_array().unwrap();
+        assert_eq!(empty_els.len(), 1);
+        assert_eq!(empty_els[0]["action_id"], "open_link");
+    }
+
+    #[test]
+    fn update_assistant_status_blocks_shrinks_dropdown_to_button_to_open_link() {
+        let project = Uuid::new_v4();
+        let d1 = Uuid::new_v4();
+        let r1 = Uuid::new_v4();
+        let d2 = Uuid::new_v4();
+        let r2 = Uuid::new_v4();
+        let d3 = Uuid::new_v4();
+        let r3 = Uuid::new_v4();
+
+        let rows = vec![
+            StatusTableRow {
+                title: "First proposal".into(),
+                url: None,
+                detail: "Proposal".into(),
+            },
+            StatusTableRow {
+                title: "Second proposal".into(),
+                url: None,
+                detail: "Proposal".into(),
+            },
+            StatusTableRow {
+                title: "Third proposal".into(),
+                url: None,
+                detail: "Proposal".into(),
+            },
+        ];
+        let actions = vec![
+            StatusQuickAction::AcceptDecision {
+                row_number: 1,
+                title: "First proposal".into(),
+                project_id: project,
+                doc_id: d1,
+                revision: r1,
+            },
+            StatusQuickAction::AcceptDecision {
+                row_number: 2,
+                title: "Second proposal".into(),
+                project_id: project,
+                doc_id: d2,
+                revision: r2,
+            },
+            StatusQuickAction::AcceptDecision {
+                row_number: 3,
+                title: "Third proposal".into(),
+                project_id: project,
+                doc_id: d3,
+                revision: r3,
+            },
+        ];
+        let initial = assistant_status_blocks(
+            "Waiting on you (3)",
+            None,
+            StatusTableMode::WaitingOnMe,
+            &rows,
+            &actions,
+            Some("https://studio.example/#knowledge"),
+        );
+
+        // Step 1: Accept #1 from static_select -> 2 options remain in static_select, row 1 = Accepted.
+        let sel1 = format!("accept:1:{project}:{d1}:{r1}");
+        let val1 = format!("{project}:{d1}:{r1}");
+        let after_1 = update_assistant_status_blocks_after_action(
+            &initial,
+            Some(1),
+            Some(&sel1),
+            &val1,
+            "Accepted",
+        )
+        .expect("after 1");
+        assert_eq!(after_1[0]["text"]["text"], "*Waiting on you (2)*");
+        assert_eq!(after_1[1]["rows"][1][2]["text"], "Accepted");
+        assert_eq!(after_1[1]["rows"][2][2]["text"], "Proposal");
+        assert_eq!(after_1[2]["elements"][0]["type"], "static_select");
+        assert_eq!(
+            after_1[2]["elements"][0]["options"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(after_1[2]["elements"][1]["action_id"], "open_link");
+
+        // Step 2: Accept #2 from static_select -> 1 option remains -> shrinks to `[Accept #3]` button!
+        let sel2 = format!("accept:2:{project}:{d2}:{r2}");
+        let val2 = format!("{project}:{d2}:{r2}");
+        let after_2 = update_assistant_status_blocks_after_action(
+            &after_1,
+            Some(2),
+            Some(&sel2),
+            &val2,
+            "Accepted",
+        )
+        .expect("after 2");
+        assert_eq!(after_2[0]["text"]["text"], "*Waiting on you (1)*");
+        assert_eq!(after_2[1]["rows"][1][2]["text"], "Accepted");
+        assert_eq!(after_2[1]["rows"][2][2]["text"], "Accepted");
+        assert_eq!(after_2[1]["rows"][3][2]["text"], "Proposal");
+        assert_eq!(after_2[2]["elements"][0]["type"], "button");
+        assert_eq!(after_2[2]["elements"][0]["text"]["text"], "Accept #3");
+        assert_eq!(
+            after_2[2]["elements"][0]["action_id"],
+            super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
+        );
+        assert_eq!(
+            after_2[2]["elements"][0]["value"],
+            format!("{project}:{d3}:{r3}")
+        );
+        assert_eq!(after_2[2]["elements"][1]["action_id"], "open_link");
+
+        // Step 3: Click `[Accept #3]` -> 0 actionable items remain -> only `[Open in Hamster]`.
+        let val3 = format!("{project}:{d3}:{r3}");
+        let after_3 = update_assistant_status_blocks_after_action(
+            &after_2,
+            Some(3),
+            None,
+            &val3,
+            "Accepted",
+        )
+        .expect("after 3");
+        assert_eq!(after_3[0]["text"]["text"], "*Waiting on you (0)*");
+        assert_eq!(after_3[1]["rows"][3][2]["text"], "Accepted");
+        let final_els = after_3[2]["elements"].as_array().unwrap();
+        assert_eq!(final_els.len(), 1);
+        assert_eq!(final_els[0]["action_id"], "open_link");
     }
 }
