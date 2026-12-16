@@ -167,8 +167,50 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             Path((org, project, format!("revision:{github}")))
         )
         .await,
+        Err(AppError::NotFound)
+    ));
+
+    let github_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'GitHub permissions','github-permissions')")
+        .bind(github_project).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(github_project).bind(org).bind(owner).execute(&pool).await?;
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,4242,'fixture','Organization',$2)")
+        .bind(org).bind(owner).execute(&pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,4242,42,'fixture/permissions','main',$3)")
+        .bind(github_project).bind(org).bind(owner).execute(&pool).await?;
+    let selected = Uuid::new_v4();
+    sqlx::query("INSERT INTO source_merged_revisions(id,project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) VALUES($1,$2,'github','42','refs/heads/main',$3,$4,'fixture:selected',now())")
+        .bind(selected).bind(github_project).bind("a".repeat(40)).bind("b".repeat(40))
+        .execute(&pool).await?;
+    assert!(matches!(
+        detail(
+            State(state.clone()),
+            reader,
+            Path((org, github_project, format!("revision:{selected}")))
+        )
+        .await,
         Err(AppError::Forbidden)
     ));
+    cache::set_reach(reader.user_id, 42, crate::github::repositories::Reach::Read);
+    assert!(matches!(
+        require_change(
+            &state,
+            reader.user_id,
+            org,
+            github_project,
+            &ChangeId::Revision(selected)
+        )
+        .await,
+        Ok(Permissions {
+            read: true,
+            github: true,
+            write: false,
+            merge: false,
+            ..
+        })
+    ));
+
     let changes = list(
         State(state.clone()),
         administrator,
