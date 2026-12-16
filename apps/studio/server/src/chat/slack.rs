@@ -1395,6 +1395,18 @@ pub(crate) const OPEN_DECISION_ACTION_ID: &str = "open_decision";
 pub(crate) const FLEXPANE_DECISION_ACCEPT_ACTION_ID: &str = "flexpane_decision_accept";
 /// Slack `action_id` for rejecting a proposed knowledge document from the Work Object Flexpane.
 pub(crate) const FLEXPANE_DECISION_REJECT_ACTION_ID: &str = "flexpane_decision_reject";
+/// Slack `action_id` for approving and merging a pending change from the Work Object Flexpane.
+pub(crate) const FLEXPANE_CHANGE_APPROVE_ACTION_ID: &str = "flexpane_change_approve";
+/// Slack `action_id` for rejecting a pending or held change from the Work Object Flexpane.
+pub(crate) const FLEXPANE_CHANGE_REJECT_ACTION_ID: &str = "flexpane_change_reject";
+/// Slack `action_id` for closing a thread from the Work Object Flexpane.
+pub(crate) const FLEXPANE_THREAD_CLOSE_ACTION_ID: &str = "flexpane_thread_close";
+/// Slack `action_id` for reopening a closed thread from the Work Object Flexpane.
+pub(crate) const FLEXPANE_THREAD_REOPEN_ACTION_ID: &str = "flexpane_thread_reopen";
+/// Slack `action_id` for opening the Comment modal on a thread from the Work Object Flexpane.
+pub(crate) const FLEXPANE_THREAD_COMMENT_ACTION_ID: &str = "flexpane_thread_comment";
+/// Slack `action_id` for opening the Close Incident modal from the Work Object Flexpane.
+pub(crate) const FLEXPANE_INCIDENT_CLOSE_ACTION_ID: &str = "flexpane_incident_close";
 /// Slack `action_id` for accepting a team-wide proposal on an Alignment Channel decision card.
 pub(crate) const ALIGNMENT_DECISION_ACCEPT_ACTION_ID: &str = "alignment_decision_accept";
 /// Slack `action_id` for rejecting a team-wide proposal on an Alignment Channel decision card.
@@ -1467,24 +1479,34 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
     // Work Object Flexpane actions arrive as `block_actions` without `channel` or `message`.
-    if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID
-        || action_id == FLEXPANE_DECISION_REJECT_ACTION_ID
-    {
+    if matches!(
+        action_id,
+        FLEXPANE_DECISION_ACCEPT_ACTION_ID
+            | FLEXPANE_DECISION_REJECT_ACTION_ID
+            | FLEXPANE_CHANGE_APPROVE_ACTION_ID
+            | FLEXPANE_CHANGE_REJECT_ACTION_ID
+            | FLEXPANE_THREAD_CLOSE_ACTION_ID
+            | FLEXPANE_THREAD_REOPEN_ACTION_ID
+    ) {
         // Fail closed on workspace identity: `ingress::click` checks `envelope["team"]`.
-        let team = click
+        let top_team = click
             .team_id
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                click
-                    .raw
-                    .get("user")
-                    .and_then(|u| u.get("team_id"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })?;
+            .filter(|s| !s.is_empty());
+        let user_team = click
+            .raw
+            .get("user")
+            .and_then(|u| u.get("team_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let (Some(a), Some(b)) = (top_team, user_team)
+            && a != b
+        {
+            return None;
+        }
+        let team = top_team.or(user_team)?;
         let trigger_id = click
             .raw
             .get("trigger_id")
@@ -1492,32 +1514,96 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
         let value = action.value.as_deref()?.trim();
-        let mut parts = value.split(':');
-        let project_id = Uuid::parse_str(parts.next()?).ok()?;
-        let doc_id = Uuid::parse_str(parts.next()?).ok()?;
-        let revision = Uuid::parse_str(parts.next()?).ok()?;
-        if parts.next().is_some() {
-            return None;
+
+        if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID
+            || action_id == FLEXPANE_DECISION_REJECT_ACTION_ID
+        {
+            let mut parts = value.split(':');
+            let project_id = Uuid::parse_str(parts.next()?).ok()?;
+            let doc_id = Uuid::parse_str(parts.next()?).ok()?;
+            let revision = Uuid::parse_str(parts.next()?).ok()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            let id = format!("wo_decision:{doc_id}:{clicked_at}:{}", click.user_id);
+            if id.len() > 128 {
+                return None;
+            }
+            let decision_action = if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID {
+                "accept"
+            } else {
+                "reject"
+            };
+            return Some((
+                id,
+                json!({
+                    "kind": super::unfurl::FlexpaneDecisionClick::KIND,
+                    "action": decision_action,
+                    "user": click.user_id,
+                    "triggerId": trigger_id,
+                    "projectId": project_id,
+                    "docId": doc_id,
+                    "revision": revision,
+                    "team": team,
+                }),
+            ));
         }
-        let id = format!("wo_decision:{doc_id}:{clicked_at}:{}", click.user_id);
+
+        if action_id == FLEXPANE_CHANGE_APPROVE_ACTION_ID
+            || action_id == FLEXPANE_CHANGE_REJECT_ACTION_ID
+        {
+            let mut parts = value.splitn(3, ':');
+            let project_id = Uuid::parse_str(parts.next()?).ok()?;
+            let submission_id = Uuid::parse_str(parts.next()?).ok()?;
+            let head_sha = parts.next()?.trim();
+            if head_sha.is_empty()
+                || head_sha.len() > 64
+                || !head_sha.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let id = format!("wo_change:{submission_id}:{clicked_at}:{}", click.user_id);
+            if id.len() > 128 {
+                return None;
+            }
+            let change_action = if action_id == FLEXPANE_CHANGE_APPROVE_ACTION_ID {
+                "approve"
+            } else {
+                "reject"
+            };
+            return Some((
+                id,
+                json!({
+                    "kind": super::unfurl::FlexpaneChangeClick::KIND,
+                    "action": change_action,
+                    "user": click.user_id,
+                    "triggerId": trigger_id,
+                    "projectId": project_id,
+                    "submissionId": submission_id,
+                    "headSha": head_sha,
+                    "team": team,
+                }),
+            ));
+        }
+
+        let thread_id = Uuid::parse_str(value).ok()?;
+        let id = format!("wo_thread:{thread_id}:{clicked_at}:{}", click.user_id);
         if id.len() > 128 {
             return None;
         }
-        let decision_action = if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID {
-            "accept"
+        let lifecycle_action = if action_id == FLEXPANE_THREAD_CLOSE_ACTION_ID {
+            "close"
         } else {
-            "reject"
+            "reopen"
         };
         return Some((
             id,
             json!({
-                "kind": super::unfurl::FlexpaneDecisionClick::KIND,
-                "action": decision_action,
+                "kind": super::unfurl::FlexpaneThreadLifecycleClick::KIND,
+                "action": lifecycle_action,
                 "user": click.user_id,
                 "triggerId": trigger_id,
-                "projectId": project_id,
-                "docId": doc_id,
-                "revision": revision,
+                "threadId": thread_id,
                 "team": team,
             }),
         ));
@@ -4642,6 +4728,116 @@ mod tests {
                 }]
             });
             assert!(action(&form(bad)).is_none(), "value {bad_val} must be rejected");
+        }
+
+        // Both team.id and user.team_id present and differing must fail closed.
+        let mismatched_team = json!({
+            "type": "block_actions",
+            "user": {"id": "U1", "team_id": "T2"},
+            "team": {"id": "T1"},
+            "trigger_id": "TRIG_MISMATCH",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_DECISION_ACCEPT_ACTION_ID,
+                "value": value,
+                "action_ts": "1700.15"
+            }]
+        });
+        assert!(action(&form(mismatched_team)).is_none());
+    }
+
+    #[test]
+    fn action_parses_flexpane_change_and_thread_lifecycle_clicks() {
+        let project_id = uuid::Uuid::new_v4();
+        let submission_id = uuid::Uuid::new_v4();
+        let thread_id = uuid::Uuid::new_v4();
+        let head_sha = "0123456789abcdef0123456789abcdef01234567";
+        let form = |payload: Value| {
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("payload", &payload.to_string())
+                .finish()
+                .into_bytes()
+        };
+
+        // Change approve with only user.team_id (no top-level team.id) succeeds.
+        let approve = json!({
+            "type": "block_actions",
+            "user": {"id": "U1", "team_id": "T1"},
+            "trigger_id": "TRIG_CH_APP",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_CHANGE_APPROVE_ACTION_ID,
+                "value": format!("{project_id}:{submission_id}:{head_sha}"),
+                "action_ts": "1700.20"
+            }]
+        });
+        let (id, env) = action(&form(approve)).expect("change approve parsed");
+        assert_eq!(id, format!("wo_change:{submission_id}:1700.20:U1"));
+        assert_eq!(env["team"], "T1");
+        let parsed = crate::chat::unfurl::FlexpaneChangeClick::of(&env).expect("FlexpaneChangeClick");
+        assert_eq!(parsed.action, "approve");
+        assert_eq!(parsed.project_id, project_id);
+        assert_eq!(parsed.submission_id, submission_id);
+        assert_eq!(parsed.head_sha, head_sha);
+
+        // Change reject with both team.id and user.team_id matching succeeds.
+        let reject = json!({
+            "type": "block_actions",
+            "user": {"id": "U2", "team_id": "T1"},
+            "team": {"id": "T1"},
+            "trigger_id": "TRIG_CH_REJ",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_CHANGE_REJECT_ACTION_ID,
+                "value": format!("{project_id}:{submission_id}:{head_sha}"),
+                "action_ts": "1700.21"
+            }]
+        });
+        let (_, env) = action(&form(reject)).expect("change reject parsed");
+        let parsed = crate::chat::unfurl::FlexpaneChangeClick::of(&env).expect("FlexpaneChangeClick");
+        assert_eq!(parsed.action, "reject");
+
+        // Non-hex or >64-char head_sha fails closed.
+        for bad_sha in ["not-hex!", "", &"a".repeat(65)] {
+            let bad = json!({
+                "type": "block_actions",
+                "user": {"id": "U1", "team_id": "T1"},
+                "trigger_id": "TRIG_BAD",
+                "actions": [{
+                    "type": "button",
+                    "action_id": FLEXPANE_CHANGE_APPROVE_ACTION_ID,
+                    "value": format!("{project_id}:{submission_id}:{bad_sha}"),
+                    "action_ts": "1700.22"
+                }]
+            });
+            assert!(
+                action(&form(bad)).is_none(),
+                "bad sha '{bad_sha}' must fail closed"
+            );
+        }
+
+        // Thread close and reopen clicks.
+        for (aid, expected) in [
+            (FLEXPANE_THREAD_CLOSE_ACTION_ID, "close"),
+            (FLEXPANE_THREAD_REOPEN_ACTION_ID, "reopen"),
+        ] {
+            let click = json!({
+                "type": "block_actions",
+                "user": {"id": "U1", "team_id": "T1"},
+                "trigger_id": "TRIG_TH",
+                "actions": [{
+                    "type": "button",
+                    "action_id": aid,
+                    "value": thread_id.to_string(),
+                    "action_ts": "1700.30"
+                }]
+            });
+            let (id, env) = action(&form(click)).expect("thread lifecycle click parsed");
+            assert_eq!(id, format!("wo_thread:{thread_id}:1700.30:U1"));
+            let parsed = crate::chat::unfurl::FlexpaneThreadLifecycleClick::of(&env)
+                .expect("FlexpaneThreadLifecycleClick");
+            assert_eq!(parsed.action, expected);
+            assert_eq!(parsed.thread_id, thread_id);
         }
     }
 

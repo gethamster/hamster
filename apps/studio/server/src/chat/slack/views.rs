@@ -1,6 +1,7 @@
 //! Private Slack surfaces. Only a signed interaction can open a view. Trigger IDs
 //! are exchanged immediately, never stored or left waiting behind a Chief turn.
 mod decision;
+mod flexpane;
 mod home;
 pub(in crate::chat) mod question;
 mod shortcut;
@@ -93,6 +94,14 @@ enum Request {
         cloud: Option<Uuid>,
         local: bool,
     },
+    ThreadComment {
+        project: Uuid,
+        thread: Uuid,
+    },
+    CloseIncident {
+        project: Uuid,
+        incident: Uuid,
+    },
 }
 
 fn modal(form: Form, title: &str, submit: &str, blocks: Vec<Value>) -> AppResult<Value> {
@@ -115,6 +124,8 @@ pub(super) fn handles(key: &str) -> bool {
             CARD | REVIEW
                 | GLOBAL
                 | question::TYPE
+                | super::FLEXPANE_THREAD_COMMENT_ACTION_ID
+                | super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
                 | home::SWITCH
                 | home::SET_DEFAULT_PROJECT
                 | home::THREAD_ACTION
@@ -122,6 +133,17 @@ pub(super) fn handles(key: &str) -> bool {
                 | home::OVERVIEW
                 | home::PROFILE
         )
+}
+
+fn team_id(raw: &Value) -> Option<&str> {
+    let top = word(&raw["team"]["id"]);
+    let user_team = word(&raw["user"]["team_id"]);
+    if let (Some(a), Some(b)) = (top, user_team)
+        && a != b
+    {
+        return None;
+    }
+    top.or(user_team)
 }
 
 /// Slack sends shortcuts, views and buttons to one URL. Other actions continue
@@ -134,10 +156,7 @@ pub(super) fn interaction(raw: Value) -> Option<(String, Value)> {
         "block_actions" => word(&raw["actions"][0]["action_id"]).filter(|key| handles(key))?,
         _ => return None,
     };
-    let team = word(&raw["team"]["id"])?;
-    if word(&raw["user"]["team_id"]).is_some_and(|other| other != team) {
-        return None;
-    }
+    let team = team_id(&raw)?;
     Some((
         INTERACTION.to_owned(),
         json!({"kind":INTERACTION,"action":action,"team":team,"user":word(&raw["user"]["id"])?,
@@ -222,7 +241,16 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
     let user = word(&event["user"]).ok_or(AppError::Forbidden)?;
     let raw = &event["raw"];
     let action = word(&event["action"]).ok_or(AppError::Forbidden)?;
-    if !matches!(action, GLOBAL | MESSAGE | CARD | REVIEW | question::TYPE) {
+    if !matches!(
+        action,
+        GLOBAL
+            | MESSAGE
+            | CARD
+            | REVIEW
+            | question::TYPE
+            | super::FLEXPANE_THREAD_COMMENT_ACTION_ID
+            | super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
+    ) {
         home::publish(state, &install, user, event).await?;
         tracing::info!(
             action,
@@ -332,7 +360,7 @@ async fn load(
         state,
         install.id,
         user,
-        word(&raw["team"]["id"]).ok_or(AppError::Forbidden)?,
+        team_id(raw).ok_or(AppError::Forbidden)?,
     )
     .await?;
     if raw["view"]["type"] == "home" {
@@ -347,6 +375,10 @@ async fn load(
         question::Target::from_click(raw)?
             .form(state, install, user, person.connection)
             .await
+    } else if action == super::FLEXPANE_THREAD_COMMENT_ACTION_ID {
+        flexpane::comment_form(state, install, user, &person, raw).await
+    } else if action == super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID {
+        flexpane::close_incident_form(state, install, user, &person, raw).await
     } else if matches!(action, GLOBAL | MESSAGE) {
         shortcut::form(state, install, user, &person, raw).await
     } else {
@@ -377,6 +409,8 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
         }
         Request::Start { source } => shortcut::fields(values, source.is_some()),
         Request::Decide { cloud, local, .. } => decision::fields(values, *cloud, *local),
+        Request::ThreadComment { .. } => flexpane::comment_fields(values),
+        Request::CloseIncident { .. } => flexpane::close_incident_fields(values),
     };
     let fields = match fields {
         Ok(fields) => fields,
@@ -434,7 +468,9 @@ pub(crate) async fn submit(
                 .await;
         }
         Request::Start { .. } => id(&fields["project"]).ok_or(AppError::Forbidden)?,
-        Request::Decide { project, .. } => *project,
+        Request::Decide { project, .. }
+        | Request::ThreadComment { project, .. }
+        | Request::CloseIncident { project, .. } => *project,
     };
     let user = &form.user;
     let grant = match grant(state, install.id, user, project, form.connection).await {
@@ -459,6 +495,15 @@ pub(crate) async fn submit(
         } => {
             decision::submit(
                 state, install, event_id, &grant, user, document, revision, cloud, fields,
+            )
+            .await
+        }
+        Request::ThreadComment { thread, .. } => {
+            flexpane::submit_comment(state, install, event_id, &grant, user, thread, fields).await
+        }
+        Request::CloseIncident { incident, .. } => {
+            flexpane::submit_close_incident(
+                state, install, event_id, &grant, user, incident, fields,
             )
             .await
         }
@@ -540,6 +585,93 @@ mod tests {
         assert_eq!(
             decision::fields(&values, Some(Uuid::nil()), true).unwrap()["action"],
             "local"
+        );
+    }
+
+    #[test]
+    fn flexpane_modal_actions_handle_user_team_id_fallback_and_validate_fields() {
+        let parse = |payload: Value| {
+            let body = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("payload", &payload.to_string())
+                .finish();
+            slack::action(body.as_bytes()).map(|(_, v)| v)
+        };
+        let thread_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        let incident_id = Uuid::new_v4();
+
+        // Flexpane block_actions may omit top-level team.id and only set user.team_id.
+        let comment_click = json!({
+            "type": "block_actions",
+            "user": {"id": "U1", "team_id": "T1"},
+            "trigger_id": "TRIG_COMMENT",
+            "actions": [{
+                "action_id": slack::FLEXPANE_THREAD_COMMENT_ACTION_ID,
+                "value": thread_id.to_string()
+            }]
+        });
+        let parsed = parse(comment_click).expect("comment modal click parsed without top-level team.id");
+        assert_eq!(parsed["action"], slack::FLEXPANE_THREAD_COMMENT_ACTION_ID);
+        assert_eq!(parsed["team"], "T1");
+
+        let incident_click = json!({
+            "type": "block_actions",
+            "user": {"id": "U1", "team_id": "T1"},
+            "trigger_id": "TRIG_INC",
+            "actions": [{
+                "action_id": slack::FLEXPANE_INCIDENT_CLOSE_ACTION_ID,
+                "value": format!("{project_id}:{incident_id}")
+            }]
+        });
+        let parsed = parse(incident_click).expect("incident modal click parsed without top-level team.id");
+        assert_eq!(parsed["action"], slack::FLEXPANE_INCIDENT_CLOSE_ACTION_ID);
+        assert_eq!(parsed["team"], "T1");
+
+        // Differing team.id and user.team_id must still fail closed.
+        let mismatched = json!({
+            "type": "block_actions",
+            "team": {"id": "T1"},
+            "user": {"id": "U1", "team_id": "T2"},
+            "trigger_id": "TRIG_MISMATCH",
+            "actions": [{
+                "action_id": slack::FLEXPANE_THREAD_COMMENT_ACTION_ID,
+                "value": thread_id.to_string()
+            }]
+        });
+        assert!(parse(mismatched).is_none());
+
+        // Missing both team.id and user.team_id must fail closed.
+        let no_team = json!({
+            "type": "block_actions",
+            "user": {"id": "U1"},
+            "trigger_id": "TRIG_NONE",
+            "actions": [{
+                "action_id": slack::FLEXPANE_INCIDENT_CLOSE_ACTION_ID,
+                "value": format!("{project_id}:{incident_id}")
+            }]
+        });
+        assert!(parse(no_team).is_none());
+
+        // Field validation for Thread Comment modal.
+        let empty_comment = json!({"comment":{"comment":{"value":"   "}}});
+        assert_eq!(flexpane::comment_fields(&empty_comment).unwrap_err().0, "comment");
+        let valid_comment = json!({"comment":{"comment":{"value":"Looks good, shipping now."}}});
+        assert_eq!(
+            flexpane::comment_fields(&valid_comment).unwrap()["text"],
+            "Looks good, shipping now."
+        );
+        let too_long_comment = json!({"comment":{"comment":{"value":"x".repeat(crate::integrations::conversations::MESSAGE_MAX + 1)}}});
+        assert_eq!(flexpane::comment_fields(&too_long_comment).unwrap_err().0, "comment");
+
+        // Field validation for Close Incident modal.
+        let empty_reason = json!({"reason":{"reason":{"value":"  "}}});
+        assert_eq!(flexpane::close_incident_fields(&empty_reason).unwrap_err().0, "reason");
+        let too_long_reason = json!({"reason":{"reason":{"value":"r".repeat(2049)}}});
+        assert_eq!(flexpane::close_incident_fields(&too_long_reason).unwrap_err().0, "reason");
+        let valid_reason = json!({"reason":{"reason":{"value":"Rolled back bad deploy."}}});
+        assert_eq!(
+            flexpane::close_incident_fields(&valid_reason).unwrap()["reason"],
+            "Rolled back bad deploy."
         );
     }
 }
