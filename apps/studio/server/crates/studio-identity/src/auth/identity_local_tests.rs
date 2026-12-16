@@ -1220,9 +1220,12 @@ async fn postgres_standalone_private_invitation_rejects_invalid_pending_and_pass
                 json!({"name":"Denied teammate","email":"denied@example.test"})).await?;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let error = private_invitation_json(response).await?.to_string().to_lowercase();
-            assert!(error.contains("enable") && error.contains("local authentication")
-                && error.contains("existing account"),
-                "policy refusal must explain enabling provider local authentication or inviting an existing account: {error}");
+            assert!(error.contains("existing account"), "{error}");
+            if z.config.hosted {
+                assert!(error.contains("tryhamster.dev") && !error.contains("enable local authentication"), "{error}");
+            } else {
+                assert!(error.contains("enable local authentication"), "{error}");
+            }
             let users_after = z.request(HttpMethod::POST, "/v2/users", Some(json!({}))).await?;
             assert_eq!(users_after["result"], users_before["result"],
                 "policy refusal must not create a provider user");

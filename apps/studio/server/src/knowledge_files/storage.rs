@@ -1,7 +1,8 @@
 //! S3 versions are opaque. No caller-supplied key or version crosses this boundary.
 use super::*;
 use object_store::{
-    BackoffConfig, ClientOptions, GetOptions, ObjectStore, RetryConfig, aws::AmazonS3Builder,
+    BackoffConfig, ClientOptions, GetOptions, ObjectStore, RetryConfig,
+    aws::{AmazonS3, AmazonS3Builder, AwsCredential, AwsCredentialProvider},
     path::Path,
 };
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -15,6 +16,7 @@ pub struct Storage {
     stream_store: Arc<dyn ObjectStore>,
     identity: String,
     configuration: Arc<Configuration>,
+    credentials: AwsCredentialProvider,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -24,6 +26,8 @@ struct Configuration {
     region: String,
     access_key: String,
     secret_key: String,
+    session_token: Option<String>,
+    credential_environment: Vec<(String, String)>,
 }
 
 // Retain one installation configuration. All values, including credentials, must
@@ -111,7 +115,14 @@ impl Storage {
                 region: "test".to_owned(),
                 access_key: String::new(),
                 secret_key: String::new(),
+                session_token: None,
+                credential_environment: Vec::new(),
             }),
+            credentials: Arc::new(object_store::StaticCredentialProvider::new(AwsCredential {
+                key_id: String::new(),
+                secret_key: String::new(),
+                token: None,
+            })),
         }
     }
     #[cfg(test)]
@@ -138,13 +149,39 @@ impl Storage {
                 AppError::Unavailable(format!("Configure {key} on the knowledge service."))
             })
         };
+        let region = std::env::var("SYSTEM_KNOWLEDGE_S3_REGION")
+            .or_else(|_| std::env::var("AWS_REGION"))
+            .or_else(|_| std::env::var("AWS_DEFAULT_REGION"))
+            .unwrap_or_else(|_| "us-east-1".into());
+        let access_key = std::env::var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY").unwrap_or_default();
+        let secret_key = std::env::var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY").unwrap_or_default();
+        if access_key.is_empty() != secret_key.is_empty() {
+            return Err(AppError::Invalid(
+                "Configure both knowledge storage credentials or neither.".into(),
+            ));
+        }
         Self::from_configuration(Configuration {
-            endpoint: env("SYSTEM_KNOWLEDGE_S3_ENDPOINT")?,
+            endpoint: std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT")
+                .unwrap_or_else(|_| format!("https://s3.{region}.amazonaws.com")),
             bucket: env("SYSTEM_KNOWLEDGE_S3_BUCKET")?,
-            region: std::env::var("SYSTEM_KNOWLEDGE_S3_REGION")
-                .unwrap_or_else(|_| "us-east-1".into()),
-            access_key: env("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY")?,
-            secret_key: env("SYSTEM_KNOWLEDGE_S3_SECRET_KEY")?,
+            region,
+            access_key,
+            secret_key,
+            session_token: std::env::var("SYSTEM_KNOWLEDGE_S3_SESSION_TOKEN").ok(),
+            credential_environment: [
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+                "AWS_SESSION_TOKEN",
+                "AWS_ROLE_ARN",
+                "AWS_WEB_IDENTITY_TOKEN_FILE",
+                "AWS_ROLE_SESSION_NAME",
+                "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+                "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+            ]
+            .into_iter()
+            .filter_map(|key| std::env::var(key).ok().map(|value| (key.into(), value)))
+            .collect(),
         })
     }
 
@@ -233,21 +270,26 @@ impl Storage {
                 "Hamster could not delete a stored file: it belongs to another store.".into(),
             ));
         }
+        let credentials = self.credentials.get_credential().await.map_err(|_| {
+            AppError::Unavailable("Knowledge storage credentials are unavailable.".into())
+        })?;
         let request = self.configuration.signed_version_delete(
             &reference.key,
             &reference.version,
             chrono::Utc::now(),
+            &credentials,
         )?;
         let failed =
             || AppError::Unavailable("Hamster could not delete a stored file. Try again.".into());
-        let response = purge_client()
+        let mut outgoing = purge_client()
             .delete(request.url)
             .header("x-amz-date", request.amz_date)
             .header("x-amz-content-sha256", EMPTY_SHA256)
-            .header(reqwest::header::AUTHORIZATION, request.authorization)
-            .send()
-            .await
-            .map_err(|_| failed())?;
+            .header(reqwest::header::AUTHORIZATION, request.authorization);
+        if let Some(token) = request.session_token {
+            outgoing = outgoing.header("x-amz-security-token", token);
+        }
+        let response = outgoing.send().await.map_err(|_| failed())?;
         match response.status().as_u16() {
             200 | 204 | 404 => {
                 // A purged version is not readable from the read cache either.
@@ -338,7 +380,8 @@ impl Storage {
                 );
                 AppError::Unavailable("Published knowledge version is unavailable.".into())
             })?;
-        let size = result.meta.size;
+        let size = usize::try_from(result.meta.size)
+            .map_err(|_| AppError::Unavailable("Knowledge file is too large to stream.".into()))?;
         let stream = futures::TryStreamExt::map_err(result.into_stream(), std::io::Error::other);
         Ok((size, Box::pin(stream)))
     }
@@ -398,6 +441,7 @@ fn purge_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(30))
@@ -411,6 +455,7 @@ struct VersionDelete {
     url: url::Url,
     amz_date: String,
     authorization: String,
+    session_token: Option<String>,
 }
 
 /// AWS URI encoding: every byte but the unreserved ones, and `/` when `slash` keeps it.
@@ -440,6 +485,7 @@ impl Configuration {
         key: &str,
         version: &str,
         now: chrono::DateTime<chrono::Utc>,
+        credentials: &AwsCredential,
     ) -> AppResult<VersionDelete> {
         use sha2::{Digest, Sha256};
         let invalid = || AppError::Invalid("Invalid storage endpoint.".into());
@@ -460,15 +506,28 @@ impl Configuration {
         url.set_query(Some(&query));
         let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
         let date = &amz_date[..8];
-        let canonical = format!(
-            "DELETE\n{path}\n{query}\nhost:{host}\nx-amz-content-sha256:{EMPTY_SHA256}\nx-amz-date:{amz_date}\n\nhost;x-amz-content-sha256;x-amz-date\n{EMPTY_SHA256}"
-        );
+        let mut headers =
+            format!("host:{host}\nx-amz-content-sha256:{EMPTY_SHA256}\nx-amz-date:{amz_date}\n");
+        let mut signed_headers = "host;x-amz-content-sha256;x-amz-date".to_owned();
+        if let Some(token) = &credentials.token {
+            if token.is_empty()
+                || token
+                    .bytes()
+                    .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+            {
+                return Err(AppError::Invalid("Invalid storage session token.".into()));
+            }
+            headers.push_str(&format!("x-amz-security-token:{token}\n"));
+            signed_headers.push_str(";x-amz-security-token");
+        }
+        let canonical =
+            format!("DELETE\n{path}\n{query}\n{headers}\n{signed_headers}\n{EMPTY_SHA256}");
         let scope = format!("{date}/{}/s3/aws4_request", self.region);
         let to_sign = format!(
             "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
             hex::encode(Sha256::digest(canonical.as_bytes()))
         );
-        let mut signing = hmac_sha256(format!("AWS4{}", self.secret_key).as_bytes(), date);
+        let mut signing = hmac_sha256(format!("AWS4{}", credentials.secret_key).as_bytes(), date);
         for part in [self.region.as_str(), "s3", "aws4_request"] {
             signing = hmac_sha256(&signing, part);
         }
@@ -477,9 +536,10 @@ impl Configuration {
             url,
             amz_date,
             authorization: format!(
-                "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}",
-                self.access_key
+                "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
+                credentials.key_id
             ),
+            session_token: credentials.token.clone(),
         })
     }
 
@@ -487,20 +547,32 @@ impl Configuration {
         &self,
         client_options: ClientOptions,
         retry: RetryConfig,
-    ) -> AppResult<Arc<dyn ObjectStore>> {
-        let store = AmazonS3Builder::new()
+    ) -> AppResult<Arc<AmazonS3>> {
+        let builder = if self.access_key.is_empty() {
+            AmazonS3Builder::from_env()
+        } else {
+            // Explicit object-store credentials must not inherit an unrelated AWS session token.
+            AmazonS3Builder::new()
+        };
+        let mut builder = builder
             .with_endpoint(&self.endpoint)
             .with_bucket_name(&self.bucket)
             .with_region(&self.region)
-            .with_access_key_id(&self.access_key)
-            .with_secret_access_key(&self.secret_key)
             .with_client_options(client_options)
             .with_retry(retry)
-            .with_virtual_hosted_style_request(false)
-            .build()
-            .map_err(|_| {
-                AppError::Unavailable("Knowledge object storage configuration failed.".into())
-            })?;
+            .with_skip_signature(false)
+            .with_virtual_hosted_style_request(false);
+        if !self.access_key.is_empty() {
+            builder = builder
+                .with_access_key_id(&self.access_key)
+                .with_secret_access_key(&self.secret_key);
+            if let Some(token) = &self.session_token {
+                builder = builder.with_token(token);
+            }
+        }
+        let store = builder.build().map_err(|_| {
+            AppError::Unavailable("Knowledge object storage configuration failed.".into())
+        })?;
         Ok(Arc::new(store))
     }
 
@@ -547,6 +619,7 @@ impl Configuration {
             },
         )?;
         Ok(Storage {
+            credentials: Arc::clone(store.credentials()),
             store,
             stream_store,
             identity: format!("{}/{}", self.endpoint.trim_end_matches('/'), self.bucket),
@@ -566,7 +639,59 @@ mod tests {
             region: "us-east-1".into(),
             access_key: "fixture-access".into(),
             secret_key: "fixture-secret".into(),
+            session_token: None,
+            credential_environment: Vec::new(),
         }
+    }
+
+    #[test]
+    fn version_delete_signs_temporary_credentials_and_opaque_version() {
+        let configured = configuration();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-05T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let credentials = AwsCredential {
+            key_id: "temporary-access".into(),
+            secret_key: "temporary-secret".into(),
+            token: Some("session/token+value=".into()),
+        };
+        let signed = configured
+            .signed_version_delete("media/a b.png", "opaque/+==", now, &credentials)
+            .unwrap();
+        assert_eq!(signed.url.query(), Some("versionId=opaque%2F%2B%3D%3D"));
+        assert!(signed.url.path().ends_with("/media/a%20b.png"));
+        assert_eq!(
+            signed.session_token.as_deref(),
+            Some("session/token+value=")
+        );
+        assert!(
+            signed
+                .authorization
+                .contains("Credential=temporary-access/")
+        );
+        assert!(
+            signed
+                .authorization
+                .contains("x-amz-date;x-amz-security-token")
+        );
+        let rotated = AwsCredential {
+            token: Some("rotated-session".into()),
+            ..credentials
+        };
+        let rotated = configured
+            .signed_version_delete("media/a b.png", "opaque/+==", now, &rotated)
+            .unwrap();
+        assert_ne!(signed.authorization, rotated.authorization);
+    }
+
+    #[test]
+    fn role_credentials_do_not_require_static_keys() {
+        let configured = Configuration {
+            access_key: String::new(),
+            secret_key: String::new(),
+            ..configuration()
+        };
+        assert!(configured.build().is_ok());
     }
 
     #[tokio::test]
@@ -595,6 +720,10 @@ mod tests {
             },
             Configuration {
                 secret_key: "rotated-secret".into(),
+                ..original.clone()
+            },
+            Configuration {
+                session_token: Some("rotated-token".into()),
                 ..original.clone()
             },
         ];
@@ -629,6 +758,7 @@ mod tests {
             stream_store: store.clone(),
             store,
             identity: "http://127.0.0.1:19000/test-bucket".into(),
+            credentials: configuration().build().unwrap().credentials,
             configuration: Arc::new(configuration()),
         };
         let reference = ObjectRef {

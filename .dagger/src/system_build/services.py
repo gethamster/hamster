@@ -3,6 +3,7 @@ import json
 import re
 import dagger
 from dagger import dag
+from .registry import username as registry_username
 
 BUILD_TOOLCHAIN = '1.98.1'
 BUILD = f'rust:{BUILD_TOOLCHAIN}-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e'
@@ -60,7 +61,7 @@ async def publish_model_broker(platform, artifacts, execution, registry_token, s
     values, identity, versions = json.loads(variables), json.loads(execution), json.loads(secret_versions)
     destination = values.get('REGISTRY_IMAGE', '')
     if (platform != 'linux/amd64' or set(values) != {'REGISTRY_IMAGE'}
-            or not re.fullmatch(r'[a-z0-9-]+-docker\.pkg\.dev/[a-z][a-z0-9-]+/[a-z0-9._-]+/system-model-broker', destination)
+            or registry_username(destination, 'system-model-broker') not in {'AWS', 'oauth2accesstoken'}
             or set(versions) != {'REGISTRY_TOKEN'}):
         raise ValueError('Invalid model broker publication binding')
     commit = identity['source']['commit_sha']
@@ -71,7 +72,7 @@ async def publish_model_broker(platform, artifacts, execution, registry_token, s
         raise ValueError('Publication requires accepted source and its retained OCI artifact')
     image = (dag.container(platform=dagger.Platform(platform)).import_(artifacts.file('model-broker.oci.tar'))
              .with_label('org.opencontainers.image.revision', commit)
-             .with_registry_auth(destination.split('/', 1)[0], 'oauth2accesstoken', registry_token))
+             .with_registry_auth(destination.split('/', 1)[0], registry_username(destination), registry_token))
     reference = await image.publish(destination + ':' + commit + '-' + build_id)
     if not re.fullmatch(re.escape(destination) + r'(?::[a-f0-9-]+)?@sha256:[a-f0-9]{64}', reference):
         raise ValueError('Registry did not return an immutable digest')
@@ -162,7 +163,7 @@ async def publish_tenant_image(platform, artifacts, execution, registry_token, s
     component, destination = values.get('COMPONENT'), values.get('REGISTRY_IMAGE', '')
     if (platform not in {'linux/amd64', 'linux/arm64'} or component not in {*TENANT_RECIPES, 'agent', 'thread-minion', 'team-workspace'}
             or set(values) != {'COMPONENT', 'REGISTRY_IMAGE'} or set(versions) != {'REGISTRY_TOKEN'}
-            or not re.fullmatch(r'[a-z0-9-]+-docker\.pkg\.dev/[a-z][a-z0-9-]+/[a-z0-9._-]+/' + re.escape(component), destination)):
+            or registry_username(destination, component) not in {'AWS', 'oauth2accesstoken'}):
         raise ValueError('Invalid tenant service publication binding')
     commit = identity['source']['commit_sha']
     build_id = identity.get('build_id', '')
@@ -173,7 +174,7 @@ async def publish_tenant_image(platform, artifacts, execution, registry_token, s
         raise ValueError('Publication requires the retained service image')
     image = (dag.container(platform=dagger.Platform(platform)).import_(artifacts.file(archive))
              .with_label('org.opencontainers.image.revision', commit)
-             .with_registry_auth(destination.split('/', 1)[0], 'oauth2accesstoken', registry_token))
+             .with_registry_auth(destination.split('/', 1)[0], registry_username(destination), registry_token))
     reference = await image.publish(destination + ':' + commit + '-' + platform.split('/')[1] + '-' + build_id)
     if not re.fullmatch(re.escape(destination) + r'(?::[a-z0-9-]+)?@sha256:[a-f0-9]{64}', reference):
         raise ValueError('Registry did not return an immutable service digest')

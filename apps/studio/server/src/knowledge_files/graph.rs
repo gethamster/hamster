@@ -158,9 +158,12 @@ impl Node {
 
 impl Graph {
     pub fn build(revision: Uuid, files: Vec<(Uuid, String, String)>) -> Self {
-        Self::from_nodes(revision, files.into_iter().map(|(id, path, content)| {
-            Arc::new(Node::index(id, path, content, None))
-        }))
+        Self::from_nodes(
+            revision,
+            files
+                .into_iter()
+                .map(|(id, path, content)| Arc::new(Node::index(id, path, content, None))),
+        )
     }
 
     /// Links and ranking statistics describe this entire revision even when some
@@ -342,7 +345,13 @@ impl Graph {
     }
 
     /// Ordinary searches omit archived records before ranking. History remains explicitly searchable.
-    pub fn search_current(&self, query: &str, standing: Option<&str>, types: &[String], limit: usize) -> Vec<(Uuid, f64)> {
+    pub fn search_current(
+        &self,
+        query: &str,
+        standing: Option<&str>,
+        types: &[String],
+        limit: usize,
+    ) -> Vec<(Uuid, f64)> {
         self.search(query, Some(standing.unwrap_or("current")), types, limit)
     }
 
@@ -428,10 +437,17 @@ impl Graph {
                 return None;
             }
             let (metadata, _) = okf::split(&self.nodes.get(&id)?.content).ok()?;
-            id = metadata.get(okf::EXTENSION)?.get("superseded_by")?.as_str()?.parse().ok()?;
+            id = metadata
+                .get(okf::EXTENSION)?
+                .get("superseded_by")?
+                .as_str()?
+                .parse()
+                .ok()?;
         }
-        (self.nodes.contains_key(&id) && !seen.is_empty()
-            && matches!(self.standing(id), "accepted" | "reference")).then_some(id)
+        (self.nodes.contains_key(&id)
+            && !seen.is_empty()
+            && matches!(self.standing(id), "accepted" | "reference"))
+        .then_some(id)
     }
 
     pub fn outgoing(&self, id: Uuid) -> impl Iterator<Item = &Edge> {

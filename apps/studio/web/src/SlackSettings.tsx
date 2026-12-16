@@ -67,21 +67,12 @@ function slackAlignmentChannelQueryKey(orgId: string) {
   return settingsQueryKey(orgId, '', apiSession()?.user.id ?? '', 'slack-alignment-channel');
 }
 
-function SaveStatus({ fieldKey, savingField, savedField }: {
+function SaveStatus({ fieldKey, savingField }: {
   fieldKey: string;
   savingField: string | null;
-  savedField: string | null;
 }) {
   if (savingField === fieldKey) {
     return <span role="status" className="text-xs text-muted-foreground">Applying…</span>;
-  }
-  if (savedField === fieldKey) {
-    return (
-      <span role="status" className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-        <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
-        Saved
-      </span>
-    );
   }
   return null;
 }
@@ -123,7 +114,6 @@ function ChannelRoutingSection({
     () => Object.keys(projectOverridesFromResponse(data?.projectChannels)).length > 0,
   );
   const [savingField, setSavingField] = useState<string | null>(null);
-  const [savedField, setSavedField] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<{ field: string; message: string } | null>(null);
 
   const alive = useRef(true);
@@ -187,7 +177,6 @@ function ChannelRoutingSection({
     savingRef.current = true;
     onSavingChange(true);
     setSavingField(fieldKey);
-    setSavedField(null);
     setSaveError(null);
     setChannel(nextChannel);
     setProjectDrafts(nextProjects);
@@ -202,7 +191,10 @@ function ChannelRoutingSection({
         setProjectDrafts(persistedProjects);
         setSavedProjects(persistedProjects);
       }
-      setSavedField(fieldKey);
+      toast.success(
+        isAlignment ? 'Alignment channel saved.' : 'Two-way sync channel saved.',
+        { id: `slack:${kind}` },
+      );
       await queryClient.invalidateQueries({ queryKey, exact: true });
     } catch (err) {
       if (!alive.current) return;
@@ -274,7 +266,7 @@ function ChannelRoutingSection({
         Invite the app to a private channel with {invite}, then Refresh channels.
       </span>}
     </>} control={<div className="flex flex-wrap items-center gap-2">
-      <SaveStatus fieldKey="default" savingField={savingField} savedField={savedField} />
+      <SaveStatus fieldKey="default" savingField={savingField} />
       <select
         id={selectId}
         value={channel}
@@ -315,7 +307,7 @@ function ChannelRoutingSection({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor={`${projectSelectIdPrefix}-${project.id}`} className="text-sm font-medium">{project.name}</label>
                 <div className="flex flex-wrap items-center gap-2">
-                  <SaveStatus fieldKey={fieldKey} savingField={savingField} savedField={savedField} />
+                  <SaveStatus fieldKey={fieldKey} savingField={savingField} />
                   <select
                     id={`${projectSelectIdPrefix}-${project.id}`}
                     aria-label={isAlignment ? `${project.name} alignment channel` : `${project.name} channel`}

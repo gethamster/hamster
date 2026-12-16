@@ -313,10 +313,9 @@ pub(super) async fn turn_on(
 /// work stays. Without that access nothing is replaced: a member who is deactivated or can
 /// no longer read the project, create its threads or run its agents stops the hand-off on the
 /// next pass, and the card says it stopped for access.
-/// A hand-off whose member had one made in the last 5 minutes waits, so a replacement whose
-/// move keeps failing tries once per 5 minutes and stays clear of the member's connection
-/// limit. One that cannot be made at all, because the member is at that limit, waits
-/// `REFUSED_WAIT` on this worker before its access is checked and the connection is tried again.
+/// After a replacement is created, wait five minutes before trying another move.
+/// If creation itself fails, this worker waits `REFUSED_WAIT` before checking
+/// access and retrying the connection.
 /// The worker calls this before each pass.
 pub(super) async fn renew(state: &AppState) -> AppResult<()> {
     let operator = worker::configured().map_err(AppError::Internal)?;

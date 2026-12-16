@@ -168,7 +168,7 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
     for required in [
         "workspace_setup_help",
         "connect Slack, connect Claude Code, Codex, Cursor or Antigravity, invite teammates",
-        "A Source step shown with your reply handles these steps in chat",
+        "tell the member right away to connect GitHub in Settings → Personal → Source",
         "awaits acceptance in Hamster",
     ] {
         assert!(chief.contains(required), "missing: {required}");
@@ -270,7 +270,7 @@ fn captured_screenshots_go_to_the_thread_with_or_without_a_pull_request() {
         "list it in the report's `screenshots`",
         "System attaches them to the thread",
         "whether or not the repository has pull requests",
-        "Never leave a screenshot you captured out of the report because there is no pull request",
+        "Never leave a final screenshot out of the report because there is no pull request",
         "\"side\": \"before\"",
         "List at most 8",
     ] {

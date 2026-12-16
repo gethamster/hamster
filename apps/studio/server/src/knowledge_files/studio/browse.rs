@@ -220,7 +220,8 @@ fn order_publications(rows: &mut [PublicationRow]) {
                     order.push(idx);
                 }
             }
-            let reordered: Vec<PublicationRow> = order.into_iter().map(|i| group[i].clone()).collect();
+            let reordered: Vec<PublicationRow> =
+                order.into_iter().map(|i| group[i].clone()).collect();
             group.clone_from_slice(&reordered);
         }
         start = end;
@@ -746,8 +747,7 @@ mod tests {
         let window_limit = 3;
 
         // R1: a=sha_a1, b=sha_b1
-        let rev1_files: HashMap<Uuid, String> =
-            [(a, "sha_a1".into()), (b, "sha_b1".into())].into();
+        let rev1_files: HashMap<Uuid, String> = [(a, "sha_a1".into()), (b, "sha_b1".into())].into();
         let snap1 = build_stamp_snapshot(&[(r1, "t1".into(), rev1_files.clone())], false);
         assert_eq!(snap1.stamps.get(&a).map(String::as_str), Some("t1"));
         assert_eq!(snap1.stamps.get(&b).map(String::as_str), Some("t1"));
@@ -871,15 +871,40 @@ mod tests {
         };
 
         // Normal append under window_limit=3: [R2, R1] -> [R3, R2, R1]
-        assert!(can_advance_from(&snap(&[r2, r1], false), &[r2, r1], false, 3));
+        assert!(can_advance_from(
+            &snap(&[r2, r1], false),
+            &[r2, r1],
+            false,
+            3
+        ));
         // Normal append overflowing window_limit=3: [R3, R2, R1] -> [R4, R3, R2], full=true
-        assert!(can_advance_from(&snap(&[r3, r2, r1], false), &[r3, r2], true, 3));
+        assert!(can_advance_from(
+            &snap(&[r3, r2, r1], false),
+            &[r3, r2],
+            true,
+            3
+        ));
         // Middle row R2 pruned: cached [R3, R2, R1], DB tail is [R3, R1] -> must reject!
-        assert!(!can_advance_from(&snap(&[r3, r2, r1], false), &[r3, r1], false, 3));
-        assert!(!can_advance_from(&snap(&[r3, r2, r1], true), &[r3, r1], true, 3));
+        assert!(!can_advance_from(
+            &snap(&[r3, r2, r1], false),
+            &[r3, r1],
+            false,
+            3
+        ));
+        assert!(!can_advance_from(
+            &snap(&[r3, r2, r1], true),
+            &[r3, r1],
+            true,
+            3
+        ));
         // Tail row R1 pruned while under window_limit=3: cached [R2, R1], DB tail is [R2], full=false -> must reject!
         assert!(!can_advance_from(&snap(&[r2, r1], false), &[r2], false, 3));
         // Rows older than window pruned so full flipped true -> false: must reject!
-        assert!(!can_advance_from(&snap(&[r4, r3, r2], true), &[r4, r3, r2], false, 3));
+        assert!(!can_advance_from(
+            &snap(&[r4, r3, r2], true),
+            &[r4, r3, r2],
+            false,
+            3
+        ));
     }
 }

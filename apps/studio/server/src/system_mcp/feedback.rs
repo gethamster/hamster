@@ -380,12 +380,7 @@ pub(crate) async fn record_slack_answer_feedback(
     } else {
         ("confusing", "not helpful (thumbs down)")
     };
-    let clean = |s: &str| -> String {
-        s.chars()
-            .filter(|c| !c.is_control())
-            .take(128)
-            .collect()
-    };
+    let clean = |s: &str| -> String { s.chars().filter(|c| !c.is_control()).take(128).collect() };
     let body = format!(
         "Slack feedback on Chief answer: marked {verdict} (conversation {invocation_id}, Slack channel {}, message {}).",
         clean(conversation),

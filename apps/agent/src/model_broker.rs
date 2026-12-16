@@ -288,6 +288,34 @@ pub(crate) fn google_model(model: &str) -> ModelResult<SharedModel> {
     ))
 }
 
+/// Bedrock speaks Anthropic Messages; only the permit-bearing broker transport sends it.
+pub(crate) fn install_bedrock() -> Result<(), String> {
+    if !enabled() {
+        return Err("Bedrock requires the hosted model broker.".into());
+    }
+    adam::model::resolve::install_host_model_factory(Some(Arc::new(|instance| {
+        if instance.provider != "anthropic" || instance.api_key_env.is_some() {
+            return crate::model_selection::attached_model(instance);
+        }
+        if instance.base_url.is_some()
+            || instance.api != Some(adam::ModelApi::Messages)
+            || instance.provider_options.is_some()
+            || !instance
+                .model_id
+                .strip_prefix("us.")
+                .unwrap_or(&instance.model_id)
+                .starts_with("anthropic.claude-")
+        {
+            return Err(budgets::error("Invalid Bedrock model descriptor."));
+        }
+        Ok(Arc::new(AnthropicModel::new(
+            &instance.model_id,
+            descriptor_auth(),
+        )))
+    })));
+    Ok(())
+}
+
 impl Config {
     fn parse(raw: &str, service: String, ca: &[u8]) -> Result<Self, String> {
         let url = url::Url::parse(raw).map_err(|_| "Invalid model broker endpoint.")?;
@@ -865,9 +893,13 @@ pub(crate) async fn coding_stream(
     bytes: &[u8],
 ) -> Result<ModelStream, CodingFailure> {
     // Checked before a permit is reserved, as `stream` does.
-    if model.provider() != "google.vertex.chat" || !request.headers.is_empty() {
+    if !matches!(
+        model.provider(),
+        "google.vertex.chat" | "anthropic.messages"
+    ) || !request.headers.is_empty()
+    {
         return Err(CodingFailure::Failed(budgets::error(
-            "The built-in coding session sends hosted Vertex calls only.",
+            "The built-in coding session sends configured hosted model calls only.",
         )));
     }
     let scope = client.broker_scope();

@@ -279,11 +279,7 @@ mod tests {
         assert_eq!(find_quote_indent(&json!({"blocks": no_url_blocks})), None);
     }
 
-    async fn seed_org_admin(
-        pool: &sqlx::PgPool,
-        org_id: Uuid,
-        name: &str,
-    ) -> anyhow::Result<Uuid> {
+    async fn seed_org_admin(pool: &sqlx::PgPool, org_id: Uuid, name: &str) -> anyhow::Result<Uuid> {
         let user_id = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id, name) VALUES($1, $2)")
             .bind(user_id)

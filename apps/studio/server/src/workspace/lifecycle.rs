@@ -287,7 +287,7 @@ pub(crate) async fn reopen_in_tx(
     let project = authorize(state, tx, org, actor, thread).await?;
     let reason = note(payload, "reason")?
         .ok_or_else(|| AppError::Invalid("Say why the thread reopens.".into()))?;
-    if closed_as(&mut **tx, thread).await?.is_none() {
+    if closed_as(tx, thread).await?.is_none() {
         return Err(AppError::Conflict("This thread is not closed.".into()));
     }
     sqlx::query(

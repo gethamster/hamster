@@ -25,10 +25,9 @@ struct Input {
     domain: String,
     #[serde(default = "default_preview_host_prefix")]
     preview_host_prefix: String,
-    /// Set only by the tenant-env source, whose previews live on
-    /// `TENANT_PREVIEW_DOMAIN`; a file config previews on `domain`.
+    /// Set only by the tenant-env source; a file config previews on `domain`.
     #[serde(skip)]
-    tenant_previews: bool,
+    tenant_preview_domain: Option<String>,
     access_origin: String,
     access_ca_pem: String,
     #[serde(default)]
@@ -85,6 +84,27 @@ const TENANT_PREVIEW_DOMAIN: &str = "tryhamster.io";
 
 fn default_preview_host_prefix() -> String {
     "pv".into()
+}
+
+/// Tenant-env preview traffic must remain cross-site from trusted tenant traffic.
+fn validate_tenant_domains(tenant: &str, preview: &str) -> anyhow::Result<()> {
+    for domain in [tenant, preview] {
+        let parsed = origin(&format!("https://{domain}"))?;
+        ensure!(
+            parsed.host_str() == Some(domain)
+                && matches!(parsed.host(), Some(url::Host::Domain(_)))
+                && domain.len() <= 253
+                && domain.split('.').all(crate::policy::sandbox_name),
+            "invalid tenant or preview domain"
+        );
+    }
+    let tenant_site = psl::domain_str(tenant).context("invalid tenant domain")?;
+    let preview_site = psl::domain_str(preview).context("invalid preview domain")?;
+    ensure!(
+        tenant_site != preview_site,
+        "tenant and preview domains must belong to different registrable sites"
+    );
+    Ok(())
 }
 
 /// One private tenant target; credentials are deliberately excluded from diagnostics.
@@ -361,8 +381,10 @@ impl Config {
 
     /// Build the one-tenant configuration from the tenant namespace's own
     /// runtime env and mounted identity, with preview prefix `pv-<tenant id>`
-    /// on the separate preview domain `tryhamster.io`. The tenant origin is the
-    /// runtime identity's issuer, `https://<host label>.tryhamster.dev`.
+    /// on a separate preview domain. `SANDBOX_PREVIEW_TENANT_DOMAIN` defaults to
+    /// `tryhamster.dev`; `SANDBOX_PREVIEW_DOMAIN` defaults to `tryhamster.io`.
+    /// The runtime identity's issuer must be exactly one host label beneath the
+    /// tenant domain. Both domains must belong to different registrable sites.
     ///
     /// A tenant with neither a `thread-minion` owner workload nor a snapshot
     /// registry still starts; its thread previews are refused at launch.
@@ -399,9 +421,12 @@ impl Config {
             schema_version: 1,
             deployment_profile: DeploymentProfile::Hosted,
             instance_id: None,
-            domain: "tryhamster.dev".into(),
+            domain: optional("SANDBOX_PREVIEW_TENANT_DOMAIN")
+                .unwrap_or_else(|| "tryhamster.dev".into()),
             preview_host_prefix,
-            tenant_previews: true,
+            tenant_preview_domain: Some(
+                optional("SANDBOX_PREVIEW_DOMAIN").unwrap_or_else(|| TENANT_PREVIEW_DOMAIN.into()),
+            ),
             access_origin: required("SYSTEM_AGENT_OPENSHELL_ENDPOINT")?,
             access_ca_pem: public_file(&required("SYSTEM_AGENT_OPENSHELL_CA_FILE")?)?,
             snapshot_registry: optional("SANDBOX_PREVIEW_SNAPSHOT_REGISTRY"),
@@ -446,7 +471,9 @@ impl Config {
                 && domain.host_str() == Some(input.domain.as_str())
                 && matches!(domain.host(), Some(url::Host::Domain(_)))
                 && input.domain.contains('.')
-                && (standalone || input.domain == "tryhamster.dev")
+                && (standalone
+                    || input.tenant_preview_domain.is_some()
+                    || input.domain == "tryhamster.dev")
                 && crate::policy::preview_prefix(&input.preview_host_prefix)
                 && (!standalone || input.preview_host_prefix == "pv")
                 && input.tenants.len() <= 128,
@@ -480,8 +507,9 @@ impl Config {
             !standalone || input.tenants.len() == 1,
             "one standalone tenant required"
         );
-        let preview_domain = if input.tenant_previews {
-            TENANT_PREVIEW_DOMAIN.to_owned()
+        let preview_domain = if let Some(preview_domain) = input.tenant_preview_domain {
+            validate_tenant_domains(&input.domain, &preview_domain)?;
+            preview_domain
         } else {
             input.domain.clone()
         };

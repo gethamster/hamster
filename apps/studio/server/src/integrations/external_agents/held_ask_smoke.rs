@@ -1487,8 +1487,8 @@ async fn postgres_chief_start_confirms_delivery_past_short_settle_wait() -> anyh
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
-async fn postgres_starting_workspace_with_short_wait_queues_at_settle_deadline() -> anyhow::Result<()>
-{
+async fn postgres_starting_workspace_with_short_wait_queues_at_settle_deadline()
+-> anyhow::Result<()> {
     studio_db::test_util::isolated("starting_short_settle_wait", |pool| async move {
         let _identity = crate::identity_fixture::Fixture::start().await?;
         let _environment = Environment::capture();

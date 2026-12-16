@@ -156,6 +156,7 @@ async fn choose(
 }
 
 /// Turns `member`'s own direct messages on or off, as `/hamster dm` does.
+#[cfg(test)]
 async fn set(state: &AppState, org: Uuid, member: Uuid, enabled: bool) -> AppResult<Value> {
     apply(state, org, member, Some(enabled), None).await
 }

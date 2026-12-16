@@ -287,8 +287,7 @@ async fn serve() -> anyhow::Result<()> {
     crate::db_watch::start(connect, pool.clone());
     studio_db::prepare(&pool, mode).await?;
     let sealed =
-        studio_core::column_seal::backfill(&pool, config.harness_service_secret.as_deref())
-            .await?;
+        studio_core::column_seal::backfill(&pool, config.harness_service_secret.as_deref()).await?;
     if sealed.total() > 0 {
         tracing::info!(
             target: LOG_TARGET,
@@ -477,9 +476,8 @@ async fn serve() -> anyhow::Result<()> {
     ));
     // Teammate messages sent before Studio recorded deliveries get a delivery time once, so
     // the session-start count does not tell an old backlog again; later runs change nothing.
-    let delivered_messages = tokio::spawn(crate::team_messages::delivery::backfill(
-        state.pool.clone(),
-    ));
+    let delivered_messages =
+        tokio::spawn(crate::team_messages::delivery::backfill(state.pool.clone()));
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
     let shutdown = Shutdown::on_signal()?;

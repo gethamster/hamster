@@ -362,7 +362,9 @@ mod tests {
         let mut expected = vec![teammate_a, teammate_b];
         expected.sort_unstable();
         assert_eq!(
-            people.asked(thread, &[], std::slice::from_ref(&change)).changes,
+            people
+                .asked(thread, &[], std::slice::from_ref(&change))
+                .changes,
             expected
         );
 
@@ -371,7 +373,9 @@ mod tests {
             .change_reviewers
             .insert((thread, change.id.clone()), vec![author, reviewer]);
         assert_eq!(
-            people.asked(thread, &[], std::slice::from_ref(&change)).changes,
+            people
+                .asked(thread, &[], std::slice::from_ref(&change))
+                .changes,
             vec![reviewer]
         );
 
@@ -382,7 +386,8 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            solo.asked(thread, &[], std::slice::from_ref(&change)).changes,
+            solo.asked(thread, &[], std::slice::from_ref(&change))
+                .changes,
             vec![author]
         );
 

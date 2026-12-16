@@ -168,7 +168,10 @@ const SETTINGS_LINK_ROUTES: &[(&str, &str)] = &[
         "#settings/personal-inference",
     ),
     // Personal
-    (r"Personal[ \t]*(?:→|->|>)[ \t]*Profile", "#settings/profile"),
+    (
+        r"Personal[ \t]*(?:→|->|>)[ \t]*Profile",
+        "#settings/profile",
+    ),
     (
         r"Personal[ \t]*(?:→|->|>)[ \t]*Appearance",
         "#settings/appearance",
@@ -186,10 +189,7 @@ const SETTINGS_LINK_ROUTES: &[(&str, &str)] = &[
         r"Personal[ \t]*(?:→|->|>)[ \t]*Source",
         "#settings/personal-source",
     ),
-    (
-        r"Agents[ \t]*(?:→|->|>)[ \t]*Webhook",
-        "#settings/agents",
-    ),
+    (r"Agents[ \t]*(?:→|->|>)[ \t]*Webhook", "#settings/agents"),
     (r"Agents", "#settings/agents"),
     // Organization
     (
@@ -270,7 +270,8 @@ static SETTINGS_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn parse_fence_open(line: &str) -> Option<(u8, usize)> {
-    let trimmed = line.strip_prefix("   ")
+    let trimmed = line
+        .strip_prefix("   ")
         .or_else(|| line.strip_prefix("  "))
         .or_else(|| line.strip_prefix(' '))
         .unwrap_or(line);
@@ -290,7 +291,8 @@ fn parse_fence_open(line: &str) -> Option<(u8, usize)> {
 }
 
 fn is_fence_close(line: &str, fence_char: u8, fence_len: usize) -> bool {
-    let trimmed = line.strip_prefix("   ")
+    let trimmed = line
+        .strip_prefix("   ")
         .or_else(|| line.strip_prefix("  "))
         .or_else(|| line.strip_prefix(' '))
         .unwrap_or(line);
@@ -383,9 +385,7 @@ fn find_autolink_end(text: &str, start: usize) -> Option<usize> {
     let rest = &text[start + 1..];
     let close = rest.find('>')?;
     let inner = &rest[..close];
-    if inner.is_empty()
-        || inner.contains(|c: char| c.is_whitespace() || c == '<')
-    {
+    if inner.is_empty() || inner.contains(|c: char| c.is_whitespace() || c == '<') {
         return None;
     }
     let lower = inner.to_ascii_lowercase();
@@ -1052,7 +1052,10 @@ mod tests {
             "Go to [settings -> organization -> business units](https://example.com/#settings/units)!"
         );
         assert_eq!(
-            linkify_settings("Check Settings → Agents and Settings → Instance → Build.", origin),
+            linkify_settings(
+                "Check Settings → Agents and Settings → Instance → Build.",
+                origin
+            ),
             "Check [Settings → Agents](https://example.com/#settings/agents) and [Settings → Instance → Build](https://example.com/#settings/build-providers)."
         );
 
@@ -1085,7 +1088,11 @@ mod tests {
             "Settings → Project → Source",
             "Settings → Project → Access",
         ] {
-            assert_eq!(linkify_settings(untouched, origin), untouched, "untouched: {untouched}");
+            assert_eq!(
+                linkify_settings(untouched, origin),
+                untouched,
+                "untouched: {untouched}"
+            );
         }
         assert_eq!(
             linkify_settings("Settings → Instance Inference → Models", ""),

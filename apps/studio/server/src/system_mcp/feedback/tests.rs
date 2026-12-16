@@ -74,7 +74,8 @@ fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
         assert!(section.contains(rule), "{rule}");
     }
     assert!(
-        crate::system_mcp::tools::ONTOLOGY.contains("A refusal whose `recovery` you can"),
+        crate::system_mcp::tools::ONTOLOGY
+            .contains("Skip `not_configured` and refusals with a recovery you can follow"),
         "a refusal with a recovery is not a report"
     );
     // What an assistant reads before any section: the `read /` rules name all three calls.

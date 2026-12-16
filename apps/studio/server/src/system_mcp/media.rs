@@ -397,7 +397,9 @@ mod tests {
             panic!("expected AppError::Invalid, got {err:?}");
         };
         assert!(
-            message.starts_with("Missing required query parameters for uploadUrl: type, size, sha256."),
+            message.starts_with(
+                "Missing required query parameters for uploadUrl: type, size, sha256."
+            ),
             "unexpected message: {message}"
         );
         assert!(

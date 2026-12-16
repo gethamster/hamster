@@ -533,8 +533,8 @@ async fn set(
     if let Some(install) = &install {
         for channel_id in &channels_to_validate {
             if !previous_channels.contains(channel_id) {
-                let _ = slack::api::post(&install.token, channel_id, None, FIRST_ATTACH_MESSAGE)
-                    .await;
+                let _ =
+                    slack::api::post(&install.token, channel_id, None, FIRST_ATTACH_MESSAGE).await;
             }
         }
     }
@@ -699,13 +699,9 @@ async fn on_files_published_inner(
         return Ok(());
     }
 
-    let org_wide = audience::resource_permission_for_all_active_members(
-        state,
-        org_id,
-        project_id,
-        "read",
-    )
-    .await?;
+    let org_wide =
+        audience::resource_permission_for_all_active_members(state, org_id, project_id, "read")
+            .await?;
     let mut targets: Vec<(Uuid, Option<String>, String)> = Vec::new();
     for (install_id, default_ch) in installs {
         if let Some(channel_id) = resolve_channel_for_project(
@@ -725,16 +721,14 @@ async fn on_files_published_inner(
     }
 
     let approvers = project_approvers(&state.pool, org_id, project_id).await?;
-    let actor_name: Option<String> =
-        sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
-            .bind(actor_id)
-            .fetch_optional(&state.pool)
-            .await?;
-    let project_name: Option<String> =
-        sqlx::query_scalar("SELECT name FROM projects WHERE id=$1")
-            .bind(project_id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let actor_name: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+        .bind(actor_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let project_name: Option<String> = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1")
+        .bind(project_id)
+        .fetch_optional(&state.pool)
+        .await?;
     let origin = super::public_origin(state);
 
     let mut woke = false;
@@ -822,15 +816,8 @@ pub(crate) async fn on_proposal_decided(
     action: &str,
     rationale: &str,
 ) {
-    if let Err(error) = on_proposal_decided_inner(
-        pool,
-        project_id,
-        document_id,
-        actor_id,
-        action,
-        rationale,
-    )
-    .await
+    if let Err(error) =
+        on_proposal_decided_inner(pool, project_id, document_id, actor_id, action, rationale).await
     {
         tracing::warn!(%error, %project_id, %document_id, "alignment channel decision hook failed");
     }
@@ -859,10 +846,12 @@ async fn on_proposal_decided_inner(
     .await?;
 
     let actor_name = match actor_id {
-        Some(id) => sqlx::query_scalar::<_, String>("SELECT name FROM users WHERE id=$1")
-            .bind(id)
-            .fetch_optional(pool)
-            .await?,
+        Some(id) => {
+            sqlx::query_scalar::<_, String>("SELECT name FROM users WHERE id=$1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+        }
         None => None,
     };
     let is_accept = matches!(
@@ -1471,13 +1460,9 @@ async fn check_post_audience(
         return Ok(AudienceVerdict::Stopped(stop));
     }
 
-    let org_wide = audience::resource_permission_for_all_active_members(
-        state,
-        org_id,
-        project_id,
-        "read",
-    )
-    .await?;
+    let org_wide =
+        audience::resource_permission_for_all_active_members(state, org_id, project_id, "read")
+            .await?;
 
     if !org_wide {
         // Strict restricted-project guard: fail closed if ANY human is unlinked, channel is
@@ -1603,12 +1588,12 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
 }
 
 async fn install_org_id(pool: &PgPool, install_id: Uuid) -> AppResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
+    Ok(
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install_id)
+            .fetch_optional(pool)
+            .await?,
     )
-    .bind(install_id)
-    .fetch_optional(pool)
-    .await?)
 }
 
 async fn post_card_with_install(
@@ -1803,7 +1788,8 @@ async fn refresh_card_with_install(
     match slack::api::update_blocks(&install.token, &card.channel_id, ts, &fallback, blocks).await {
         Ok(true) => {
             let note = format_revision_reply(&card.detail);
-            let _ = slack::api::post_mrkdwn(&install.token, &card.channel_id, Some(ts), &note).await;
+            let _ =
+                slack::api::post_mrkdwn(&install.token, &card.channel_id, Some(ts), &note).await;
             clear_refresh(pool, card.id).await?;
         }
         Ok(false) => {
@@ -1905,8 +1891,7 @@ async fn settle_card_with_install(
             Ok(replies) if replies.len() <= 1 => {
                 match slack::api::delete_message(&install.token, &card.channel_id, ts).await {
                     Ok(
-                        slack::api::DeleteOutcome::Deleted
-                        | slack::api::DeleteOutcome::AlreadyGone,
+                        slack::api::DeleteOutcome::Deleted | slack::api::DeleteOutcome::AlreadyGone,
                     ) => {
                         mark_outcome_deleted(pool, card.id).await?;
                         return Ok(());
@@ -2169,15 +2154,19 @@ pub(crate) async fn handle_click(
 
     // 3. Cross-org fail-closed check.
     let Some(install_org) = install_org_id(&state.pool, install.id).await? else {
-        let _ = worker::tell(install, &msg, "This Slack installation is no longer active.").await;
+        let _ = worker::tell(
+            install,
+            &msg,
+            "This Slack installation is no longer active.",
+        )
+        .await;
         return Ok(true);
     };
-    let project_row: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT org_id, name FROM projects WHERE id=$1 AND archived_at IS NULL",
-    )
-    .bind(card.project_id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let project_row: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT org_id, name FROM projects WHERE id=$1 AND archived_at IS NULL")
+            .bind(card.project_id)
+            .fetch_optional(&state.pool)
+            .await?;
     let Some((project_org, project_name)) = project_row else {
         let _ = worker::tell(install, &msg, "This project is no longer available.").await;
         return Ok(true);
@@ -2217,8 +2206,7 @@ pub(crate) async fn handle_click(
     }
 
     // 6. Pending-revision (`REVISES`) guard BEFORE `begin_click_pending`.
-    if let Ok(graph) =
-        knowledge_files::current_graph(state, grant.actor_id, card.project_id).await
+    if let Ok(graph) = knowledge_files::current_graph(state, grant.actor_id, card.project_id).await
         && graph
             .outgoing(card.document_id)
             .any(|edge| edge.rel == okf::REVISES)
@@ -2301,14 +2289,7 @@ pub(crate) async fn handle_click(
             let mut outcome =
                 build_outcome_json(&click.action, "", actor_name.as_deref(), Some(&click.user));
             outcome["event"] = json!(event_id);
-            finalize_settled_card(
-                &state.pool,
-                install,
-                &card,
-                &click.message_ts,
-                outcome,
-            )
-            .await?;
+            finalize_settled_card(&state.pool, install, &card, &click.message_ts, outcome).await?;
         }
         Err(AppError::Conflict(_) | AppError::ConflictWithRecovery { .. }) => {
             // Decided elsewhere mid-click: re-read live standing & receipt and settle in place
@@ -2316,14 +2297,7 @@ pub(crate) async fn handle_click(
             let outcome = live_settled_outcome(state, &grant, card.project_id, card.document_id)
                 .await
                 .unwrap_or_else(|| build_outcome_json("withdrawn", "", None, None));
-            finalize_settled_card(
-                &state.pool,
-                install,
-                &card,
-                &click.message_ts,
-                outcome,
-            )
-            .await?;
+            finalize_settled_card(&state.pool, install, &card, &click.message_ts, outcome).await?;
         }
         Err(AppError::Invalid(_)) => {
             clear_click_pending(&state.pool, card.id, event_id).await?;
@@ -2383,18 +2357,13 @@ async fn finalize_settled_card(
     }
     let question = updated_detail["text"].as_str().unwrap_or("Team decision");
     let (fallback, blocks) = slack::outcome_blocks(question, &updated_detail);
-    let shown = match slack::api::update_blocks(
-        &install.token,
-        &card.channel_id,
-        ts,
-        &fallback,
-        blocks,
-    )
-    .await
-    {
-        Ok(_) => true,
-        Err(error) => is_permanent_slack_error(&error.to_string()),
-    };
+    let shown =
+        match slack::api::update_blocks(&install.token, &card.channel_id, ts, &fallback, blocks)
+            .await
+        {
+            Ok(_) => true,
+            Err(error) => is_permanent_slack_error(&error.to_string()),
+        };
     sqlx::query(
         "UPDATE slack_alignment_cards \
          SET state='settled', \
@@ -2445,7 +2414,12 @@ async fn live_settled_outcome(
         Some((n, r)) => (Some(n), r),
         None => (None, String::new()),
     };
-    Some(build_outcome_json(action, &rationale, name.as_deref(), None))
+    Some(build_outcome_json(
+        action,
+        &rationale,
+        name.as_deref(),
+        None,
+    ))
 }
 
 fn already_settled_notice(detail: &Value) -> String {
@@ -2717,14 +2691,30 @@ mod tests {
 
     #[test]
     fn permanent_slack_error_detects_stop_reasons_and_missing_message() {
-        assert!(is_permanent_slack_error("Slack refused chat.update: channel_not_found"));
-        assert!(is_permanent_slack_error("Slack refused chat.update: not_in_channel"));
-        assert!(is_permanent_slack_error("Slack refused chat.update: is_archived"));
-        assert!(is_permanent_slack_error("Slack refused chat.update: message_not_found"));
-        assert!(is_permanent_slack_error("Slack refused chat.delete (cant_delete_message)."));
-        assert!(is_permanent_slack_error("Slack refused conversations.replies (missing_scope)."));
-        assert!(is_permanent_slack_error("Slack refused conversations.replies (thread_not_found)."));
-        assert!(!is_permanent_slack_error("Slack refused chat.update: ratelimited"));
+        assert!(is_permanent_slack_error(
+            "Slack refused chat.update: channel_not_found"
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused chat.update: not_in_channel"
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused chat.update: is_archived"
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused chat.update: message_not_found"
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused chat.delete (cant_delete_message)."
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused conversations.replies (missing_scope)."
+        ));
+        assert!(is_permanent_slack_error(
+            "Slack refused conversations.replies (thread_not_found)."
+        ));
+        assert!(!is_permanent_slack_error(
+            "Slack refused chat.update: ratelimited"
+        ));
     }
 
     async fn expire_post_grace(pool: &PgPool, card_id: Uuid) -> AppResult<()> {
@@ -2966,7 +2956,11 @@ g2
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_alignment_channel_suite() -> anyhow::Result<()> {
-        use axum::{body::Bytes, http::StatusCode, routing::{post, put}};
+        use axum::{
+            body::Bytes,
+            http::StatusCode,
+            routing::{post, put},
+        };
         use std::sync::Arc;
 
         // Subprocess-isolate env vars (`STUDIO_SLACK_API_URL`, `SYSTEM_KNOWLEDGE_S3_*`).
@@ -3147,7 +3141,10 @@ g2
 
         unsafe {
             std::env::set_var("STUDIO_SLACK_API_URL", &base_url);
-            std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", "https://foundry.tryhamster.dev");
+            std::env::set_var(
+                "STUDIO_CHAT_PUBLIC_ORIGIN",
+                "https://foundry.tryhamster.dev",
+            );
             std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", &base_url);
             std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
             std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");

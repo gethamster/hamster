@@ -219,7 +219,9 @@ mod tests {
         ));
         let bare =
             String::from_utf8(shell(b"<html><p>Hi</p></html>", "c", Some(Theme::Light))).unwrap();
-        assert!(bare.contains("data-page=\"<script>document.documentElement.dataset.theme='light';"));
+        assert!(
+            bare.contains("data-page=\"<script>document.documentElement.dataset.theme='light';")
+        );
         assert_eq!(Theme::parse("dark"), Some(Theme::Dark));
         assert_eq!(Theme::parse("light"), Some(Theme::Light));
         assert_eq!(Theme::parse("x';alert(1)"), None);

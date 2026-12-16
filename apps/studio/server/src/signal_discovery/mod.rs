@@ -831,9 +831,8 @@ async fn record_incident(
     .bind(refused.map(NoStart::key))
     .execute(&state.pool)
     .await?;
-    let refused = refused.and_then(|reason| {
-        reason.notice(state.config.origin(), job.project_id, job.incident_id?)
-    });
+    let refused = refused
+        .and_then(|reason| reason.notice(state.config.origin(), job.project_id, job.incident_id?));
     Ok(match (notice, refused) {
         (Some(notice), Some(refused)) => Some(format!("{refused}\n\n{notice}")),
         (notice, refused) => notice.or(refused),
@@ -863,9 +862,9 @@ impl NoStart {
 
     fn notice(self, origin: &str, project: Uuid, incident: Uuid) -> Option<String> {
         let reason = match self {
-            Self::Capacity => format!(
-                "The project already has {OPEN_WORK_LIMIT} incidents' work open."
-            ),
+            Self::Capacity => {
+                format!("The project already has {OPEN_WORK_LIMIT} incidents' work open.")
+            }
             Self::Permission(permission) => format!(
                 "You need the project's {permission} permission. Ask a project admin for access."
             ),
@@ -909,7 +908,10 @@ fn signals_no_start_notice_names_the_reason_and_links_the_incident() {
             ))
         );
     }
-    assert_eq!(NoStart::NoRepository.notice(origin, project, incident), None);
+    assert_eq!(
+        NoStart::NoRepository.notice(origin, project, incident),
+        None
+    );
 }
 
 /// Whether the project has a repository selected in Source. Start work needs one to change

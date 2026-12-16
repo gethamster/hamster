@@ -202,13 +202,15 @@ async fn seed_heavy_thread(
             .bind(actor)
             .execute(pool)
             .await?;
-        sqlx::query("INSERT INTO workspace_discussions(id,thread_id,title,handoff) VALUES($1,$2,$3,$4)")
-            .bind(disc)
-            .bind(thread)
-            .bind(format!("Discussion {i}"))
-            .bind(format!("Handoff {i}"))
-            .execute(pool)
-            .await?;
+        sqlx::query(
+            "INSERT INTO workspace_discussions(id,thread_id,title,handoff) VALUES($1,$2,$3,$4)",
+        )
+        .bind(disc)
+        .bind(thread)
+        .bind(format!("Discussion {i}"))
+        .bind(format!("Handoff {i}"))
+        .execute(pool)
+        .await?;
         let conv = Uuid::new_v4();
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
             .bind(conv)
@@ -319,8 +321,14 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         let versions = doc["versions"].as_array().expect("versions array");
         assert_eq!(versions.len(), 3);
         // Historical versions emit `null` (never `""`); current version reuses `doc["body"]`.
-        assert!(versions[0]["body"].is_null(), "v1 historical body must be null");
-        assert!(versions[1]["body"].is_null(), "v2 historical body must be null");
+        assert!(
+            versions[0]["body"].is_null(),
+            "v1 historical body must be null"
+        );
+        assert!(
+            versions[1]["body"].is_null(),
+            "v2 historical body must be null"
+        );
         assert!(
             versions[2]["body"]
                 .as_str()
@@ -334,9 +342,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert!(doc["acceptedBy"].is_string());
         assert!(doc["conversationId"].is_string());
     }
-    let discussions = detail["discussions"]
-        .as_array()
-        .expect("discussions array");
+    let discussions = detail["discussions"].as_array().expect("discussions array");
     assert_eq!(discussions.len(), discussion_ids.len());
     for disc in discussions {
         assert!(disc["conversationId"].is_string());
@@ -435,10 +441,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     println!("=== PROJECTION BENCHMARK ===");
     println!("SQL queries per project_thread: {sql_count}");
     println!("Cold project_thread latency: {cold_ms:.2} ms");
-    println!("Warm project_thread latency (median / mean of 10): {warm_median:.2} ms / {warm_mean:.2} ms");
-    println!("HTTP GET 200 latency: {http_200_ms:.2} ms (body {} bytes)", body1.len());
+    println!(
+        "Warm project_thread latency (median / mean of 10): {warm_median:.2} ms / {warm_mean:.2} ms"
+    );
+    println!(
+        "HTTP GET 200 latency: {http_200_ms:.2} ms (body {} bytes)",
+        body1.len()
+    );
     println!("HTTP ETag: {etag} | Cache-Control: {cache_control:?} | Vary: {vary:?}");
-    println!("HTTP If-None-Match poll: status=304 latency={poll_ms:.2} ms body={} bytes", body2.len());
+    println!(
+        "HTTP If-None-Match poll: status=304 latency={poll_ms:.2} ms body={} bytes",
+        body2.len()
+    );
     println!("Top SQL queries:");
     for (calls, q) in &top_queries {
         println!("  {calls:>3}x  {q}");

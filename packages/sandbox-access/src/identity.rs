@@ -142,9 +142,9 @@ impl IdentityRefusal {
 pub struct Identity {
     policy: system_identity::ServiceClient,
     google: Arc<RwLock<Option<(Instant, JwkSet)>>>,
-    /// SHA-256 of the local provisioner token, read once at startup. When present
+    /// SHA-256 of the configured provisioner token, read once at startup. When present
     /// it is the only provisioner credential.
-    local_provisioner: Option<[u8; 32]>,
+    provisioner_token: Option<[u8; 32]>,
     authorities: Arc<tokio::sync::Mutex<std::collections::HashMap<String, TenantAuthority>>>,
     /// The in-cluster route to each tenant's identity service, when configured.
     issuer_transport: Option<IssuerTransport>,
@@ -184,10 +184,11 @@ impl Identity {
             service.audience() == config.audience && policy.audience() == config.audience,
             "service identities must use the configured resource audience"
         );
-        let local_provisioner = config
-            .local_provisioner_token_file
+        let provisioner_token = config
+            .provisioner_token_file
             .as_deref()
-            .map(load_local_provisioner_token)
+            .or(config.local_provisioner_token_file.as_deref())
+            .map(load_provisioner_token)
             .transpose()?;
         let issuer_transport =
             config
@@ -200,7 +201,7 @@ impl Identity {
         Ok(Self {
             policy,
             google: Arc::new(RwLock::new(None)),
-            local_provisioner,
+            provisioner_token,
             authorities: Default::default(),
             issuer_transport,
         })
@@ -414,7 +415,7 @@ impl Identity {
             .await
             .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))
     }
-    /// Authenticate the platform provisioner: the local token when one is
+    /// Authenticate the platform provisioner: the dedicated token when one is
     /// configured (and then nothing else), otherwise a Google service-account
     /// token checked against fresh, pinned Google JWKS.
     pub async fn provisioner(
@@ -424,7 +425,7 @@ impl Identity {
         headers: &HeaderMap,
     ) -> Result<(), ApiError> {
         let token = bearer(headers)?;
-        if let Some(expected) = &self.local_provisioner {
+        if let Some(expected) = &self.provisioner_token {
             use subtle::ConstantTimeEq;
             let presented: [u8; 32] = Sha256::digest(token.as_bytes()).into();
             return if bool::from(presented.ct_eq(expected)) {
@@ -580,34 +581,42 @@ fn verification_reason(error: &system_identity::Error) -> &'static str {
         Error::Failed => "identity_failed",
     }
 }
-/// Read the local provisioner token once: a regular file, not readable by group or
+/// Read the provisioner token once: a regular file, not readable by group or
 /// others, holding at least 32 bytes of printable ASCII after trimming. Only a
 /// digest is kept in memory.
-fn load_local_provisioner_token(path: &std::path::Path) -> anyhow::Result<[u8; 32]> {
+fn load_provisioner_token(path: &std::path::Path) -> anyhow::Result<[u8; 32]> {
     use std::io::Read;
-    let mut file = std::fs::File::open(path).context("open local provisioner token file")?;
-    let metadata = file
-        .metadata()
-        .context("stat local provisioner token file")?;
+    let before = std::fs::symlink_metadata(path)?;
+    anyhow::ensure!(
+        !before.file_type().is_symlink(),
+        "provisioner token must not be a symlink"
+    );
+    let file = std::fs::File::open(path).context("open provisioner token file")?;
+    let metadata = file.metadata().context("stat provisioner token file")?;
     anyhow::ensure!(
         metadata.is_file() && metadata.len() <= 4096,
-        "local provisioner token file must be a small regular file"
+        "provisioner token file must be a small regular file"
     );
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        anyhow::ensure!(
+            before.dev() == metadata.dev() && before.ino() == metadata.ino(),
+            "provisioner token file changed while opening"
+        );
         anyhow::ensure!(
             metadata.permissions().mode() & 0o077 == 0,
-            "local provisioner token file must not be accessible by group or others"
+            "provisioner token file must not be accessible by group or others"
         );
     }
     let mut contents = String::new();
-    file.read_to_string(&mut contents)
-        .context("read local provisioner token file")?;
+    file.take(4097)
+        .read_to_string(&mut contents)
+        .context("read provisioner token file")?;
     let token = contents.trim();
     anyhow::ensure!(
-        token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
-        "local provisioner token must be at least 32 printable ASCII bytes"
+        contents.len() <= 4096 && token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
+        "provisioner token must be at least 32 printable ASCII bytes"
     );
     Ok(Sha256::digest(token.as_bytes()).into())
 }

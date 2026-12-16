@@ -117,8 +117,8 @@ async fn git_http(State(srv): State<LoopbackServer>, req: Request) -> impl IntoR
         .arg("--exec-path")
         .output()
         .expect("git --exec-path");
-    let backend = PathBuf::from(String::from_utf8_lossy(&exec_path.stdout).trim())
-        .join("git-http-backend");
+    let backend =
+        PathBuf::from(String::from_utf8_lossy(&exec_path.stdout).trim()).join("git-http-backend");
 
     let mut child = tokio::process::Command::new(backend)
         .env("GIT_PROJECT_ROOT", &srv.git_root)
@@ -191,11 +191,7 @@ async fn get_pull(
     if let Some(forced) = state.force_get_status {
         return (forced, Json(json!({"message": "forced error"}))).into_response();
     }
-    let Some(pr) = state
-        .pulls
-        .iter()
-        .find(|p| p["number"].to_string() == number)
-    else {
+    let Some(pr) = state.pulls.iter().find(|p| p["number"] == number) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     (StatusCode::OK, Json(pr.clone())).into_response()
@@ -228,11 +224,7 @@ async fn patch_pull(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let mut state = srv.host.lock().unwrap();
-    let Some(pr) = state
-        .pulls
-        .iter_mut()
-        .find(|p| p["number"].to_string() == number)
-    else {
+    let Some(pr) = state.pulls.iter_mut().find(|p| p["number"] == number) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if let Some(title) = body.get("title") {
@@ -253,10 +245,9 @@ async fn post_comment(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let mut state = srv.host.lock().unwrap();
-    state.comments.push((
-        number,
-        body["body"].as_str().unwrap_or_default().to_owned(),
-    ));
+    state
+        .comments
+        .push((number, body["body"].as_str().unwrap_or_default().to_owned()));
     (StatusCode::CREATED, Json(json!({"id": 1}))).into_response()
 }
 
@@ -298,7 +289,10 @@ async fn start_env() -> anyhow::Result<TestEnv> {
         host: host.clone(),
     };
     let app = Router::new()
-        .route("/api/v1/repos/remote/app/pulls", get(list_pulls).post(open_pull))
+        .route(
+            "/api/v1/repos/remote/app/pulls",
+            get(list_pulls).post(open_pull),
+        )
         .route(
             "/api/v1/repos/remote/app/pulls/{number}",
             get(get_pull).patch(patch_pull),
@@ -597,17 +591,34 @@ async fn a_squash_merge_closes_only_its_own_change() -> anyhow::Result<()> {
         std::fs::create_dir_all(&work)?;
         run_git(&work, &["init", "-b", "main"]);
         let base = commit_file(&work, "README.md", "base\n", "initial");
-        run_git(&work, &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"]);
+        run_git(
+            &work,
+            &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"],
+        );
 
         // Two feature branches H1 and H2.
         let t1 = Uuid::new_v4();
         let t2 = Uuid::new_v4();
         run_git(&work, &["checkout", "-b", "f1", &base]);
         let h1 = commit_file(&work, "f1.txt", "one\n", "f1");
-        run_git(&work, &["push", our_bare.to_str().unwrap(), &format!("HEAD:refs/heads/threads/{t1}")]);
+        run_git(
+            &work,
+            &[
+                "push",
+                our_bare.to_str().unwrap(),
+                &format!("HEAD:refs/heads/threads/{t1}"),
+            ],
+        );
         run_git(&work, &["checkout", "-b", "f2", &base]);
         let h2 = commit_file(&work, "f2.txt", "two\n", "f2");
-        run_git(&work, &["push", our_bare.to_str().unwrap(), &format!("HEAD:refs/heads/threads/{t2}")]);
+        run_git(
+            &work,
+            &[
+                "push",
+                our_bare.to_str().unwrap(),
+                &format!("HEAD:refs/heads/threads/{t2}"),
+            ],
+        );
 
         let repo_id = insert_repo(
             &pool,
@@ -630,7 +641,10 @@ async fn a_squash_merge_closes_only_its_own_change() -> anyhow::Result<()> {
 
         // Squash H1 onto remote main -> single-parent commit G (H1 not reachable!).
         let rw = env._tmp.path().join("rw");
-        run_git(env._tmp.path(), &["clone", remote_bare.to_str().unwrap(), rw.to_str().unwrap()]);
+        run_git(
+            env._tmp.path(),
+            &["clone", remote_bare.to_str().unwrap(), rw.to_str().unwrap()],
+        );
         run_git(&rw, &["checkout", "main"]);
         let g = commit_file(&rw, "f1.txt", "one\n", "squash #1");
         run_git(&rw, &["push", "origin", "main:refs/heads/main"]);
@@ -827,7 +841,10 @@ async fn a_conflict_records_the_paths_and_a_branch_and_changes_nothing() -> anyh
         std::fs::create_dir_all(&work)?;
         run_git(&work, &["init", "-b", "main"]);
         commit_file(&work, "README.md", "base\n", "base");
-        run_git(&work, &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"]);
+        run_git(
+            &work,
+            &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"],
+        );
 
         let repo_id = insert_repo(
             &pool,
@@ -843,10 +860,16 @@ async fn a_conflict_records_the_paths_and_a_branch_and_changes_nothing() -> anyh
         export::reconcile(&state).await?;
 
         let tip_o = commit_file(&work, "README.md", "ours\n", "ours edit");
-        run_git(&work, &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"]);
+        run_git(
+            &work,
+            &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"],
+        );
 
         let rw = env._tmp.path().join("rw");
-        run_git(env._tmp.path(), &["clone", remote_bare.to_str().unwrap(), rw.to_str().unwrap()]);
+        run_git(
+            env._tmp.path(),
+            &["clone", remote_bare.to_str().unwrap(), rw.to_str().unwrap()],
+        );
         let tip_g = commit_file(&rw, "README.md", "theirs\n", "remote edit");
         run_git(&rw, &["push", "origin", "main:refs/heads/main"]);
 
@@ -858,7 +881,10 @@ async fn a_conflict_records_the_paths_and_a_branch_and_changes_nothing() -> anyh
 
         // Neither main changed; reconcile branch created at G.
         assert_eq!(run_git(&our_bare, &["rev-parse", "refs/heads/main"]), tip_o);
-        assert_eq!(run_git(&remote_bare, &["rev-parse", "refs/heads/main"]), tip_g);
+        assert_eq!(
+            run_git(&remote_bare, &["rev-parse", "refs/heads/main"]),
+            tip_g
+        );
         let branch = format!("hamster/reconcile-export-{}", &tip_g[..12]);
         assert_eq!(
             run_git(&our_bare, &["rev-parse", &format!("refs/heads/{branch}")]),
@@ -872,13 +898,23 @@ async fn a_conflict_records_the_paths_and_a_branch_and_changes_nothing() -> anyh
         .fetch_one(&pool)
         .await?;
         assert_eq!(row.get::<String, _>("state"), "diverged");
-        assert_eq!(row.get::<Option<String>, _>("reason").as_deref(), Some("conflict"));
+        assert_eq!(
+            row.get::<Option<String>, _>("reason").as_deref(),
+            Some("conflict")
+        );
         let rec: Value = row.get("reconcile");
         assert_eq!(rec["conflicts"], json!(["README.md"]));
         assert_eq!(rec["branch"], json!(branch));
 
         // Resolve conflict by merging G into Our Git main and recording a new merged revision.
-        run_git(&work, &["fetch", our_bare.to_str().unwrap(), &format!("refs/heads/{branch}:refs/heads/{branch}")]);
+        run_git(
+            &work,
+            &[
+                "fetch",
+                our_bare.to_str().unwrap(),
+                &format!("refs/heads/{branch}:refs/heads/{branch}"),
+            ],
+        );
         let _ = StdCommand::new("git")
             .current_dir(&work)
             .args(["merge", &branch])
@@ -888,7 +924,10 @@ async fn a_conflict_records_the_paths_and_a_branch_and_changes_nothing() -> anyh
         run_git(&work, &["commit", "-m", "resolve conflict"]);
         let resolved_sha = run_git(&work, &["rev-parse", "HEAD"]);
         let resolved_tree = run_git(&work, &["rev-parse", "HEAD^{tree}"]);
-        run_git(&work, &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"]);
+        run_git(
+            &work,
+            &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"],
+        );
 
         revisions::record(
             &pool,
@@ -907,7 +946,10 @@ async fn a_conflict_records_the_paths_and_a_branch_and_changes_nothing() -> anyh
 
         // Reconcile immediately without waiting 10 minutes!
         export::reconcile(&state).await?;
-        assert_eq!(run_git(&remote_bare, &["rev-parse", "refs/heads/main"]), resolved_sha);
+        assert_eq!(
+            run_git(&remote_bare, &["rev-parse", "refs/heads/main"]),
+            resolved_sha
+        );
         let row2 = sqlx::query(
             "SELECT state, reason, reconcile FROM source_export_targets WHERE repository_id=$1",
         )
@@ -1032,7 +1074,10 @@ async fn a_concurrent_our_git_merge_makes_the_import_retry_on_the_new_base() -> 
         std::fs::create_dir_all(&work)?;
         run_git(&work, &["init", "-b", "main"]);
         commit_file(&work, "base.txt", "base\n", "base");
-        run_git(&work, &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"]);
+        run_git(
+            &work,
+            &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"],
+        );
 
         let repo_id = insert_repo(
             &pool,
@@ -1048,7 +1093,10 @@ async fn a_concurrent_our_git_merge_makes_the_import_retry_on_the_new_base() -> 
         export::reconcile(&state).await?;
 
         let rw = env._tmp.path().join("rw");
-        run_git(env._tmp.path(), &["clone", remote_bare.to_str().unwrap(), rw.to_str().unwrap()]);
+        run_git(
+            env._tmp.path(),
+            &["clone", remote_bare.to_str().unwrap(), rw.to_str().unwrap()],
+        );
         let tip_g = commit_file(&rw, "remote.txt", "remote\n", "remote");
         run_git(&rw, &["push", "origin", "main:refs/heads/main"]);
 
@@ -1069,7 +1117,10 @@ async fn a_concurrent_our_git_merge_makes_the_import_retry_on_the_new_base() -> 
                 if !*f {
                     *f = true;
                     let sha = commit_file(&work, "concurrent.txt", "o-prime\n", "concurrent");
-                    run_git(&work, &["push", bare.to_str().unwrap(), "main:refs/heads/main"]);
+                    run_git(
+                        &work,
+                        &["push", bare.to_str().unwrap(), "main:refs/heads/main"],
+                    );
                     *o_prime.lock().unwrap() = sha;
                 }
                 Ok(())
@@ -1089,7 +1140,10 @@ async fn a_concurrent_our_git_merge_makes_the_import_retry_on_the_new_base() -> 
         let final_m = run_git(&our_bare, &["rev-parse", "refs/heads/main"]);
         let parents = run_git(&our_bare, &["rev-list", "--parents", "-1", &final_m]);
         assert_eq!(parents, format!("{final_m} {op} {tip_g}"));
-        assert_eq!(run_git(&remote_bare, &["rev-parse", "refs/heads/main"]), final_m);
+        assert_eq!(
+            run_git(&remote_bare, &["rev-parse", "refs/heads/main"]),
+            final_m
+        );
 
         // Retry bound: move Our Git on every attempt -> stops after 3 retries, state='pending', lease released.
         run_git(&rw, &["pull", "origin", "main"]);
@@ -1110,7 +1164,10 @@ async fn a_concurrent_our_git_merge_makes_the_import_retry_on_the_new_base() -> 
                 *c += 1;
                 let n = *c;
                 commit_file(&work, &format!("race_{n}.txt"), "x\n", &format!("race {n}"));
-                run_git(&work, &["push", bare.to_str().unwrap(), "main:refs/heads/main"]);
+                run_git(
+                    &work,
+                    &["push", bare.to_str().unwrap(), "main:refs/heads/main"],
+                );
                 Ok(())
             })
         }))
@@ -1129,7 +1186,10 @@ async fn a_concurrent_our_git_merge_makes_the_import_retry_on_the_new_base() -> 
         .fetch_one(&pool)
         .await?;
         assert_eq!(row.get::<String, _>("state"), "pending");
-        assert!(row.get::<Option<DateTime<Utc>>, _>("claimed_until").is_none());
+        assert!(
+            row.get::<Option<DateTime<Utc>>, _>("claimed_until")
+                .is_none()
+        );
         Ok(())
     })
     .await
@@ -1526,7 +1586,10 @@ async fn a_mirror_only_target_never_fetches_from_the_remote() -> anyhow::Result<
         std::fs::create_dir_all(&work)?;
         run_git(&work, &["init", "-b", "main"]);
         commit_file(&work, "base.txt", "base\n", "base");
-        run_git(&work, &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"]);
+        run_git(
+            &work,
+            &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"],
+        );
 
         let repo_id = insert_repo(
             &pool,
@@ -1543,7 +1606,10 @@ async fn a_mirror_only_target_never_fetches_from_the_remote() -> anyhow::Result<
 
         // Remote advances.
         let rw = env._tmp.path().join("rw");
-        run_git(env._tmp.path(), &["clone", remote_bare.to_str().unwrap(), rw.to_str().unwrap()]);
+        run_git(
+            env._tmp.path(),
+            &["clone", remote_bare.to_str().unwrap(), rw.to_str().unwrap()],
+        );
         commit_file(&rw, "r.txt", "remote\n", "remote");
         run_git(&rw, &["push", "origin", "main:refs/heads/main"]);
 
@@ -1558,14 +1624,16 @@ async fn a_mirror_only_target_never_fetches_from_the_remote() -> anyhow::Result<
             .await?;
         export::reconcile(&state).await?;
 
-        let row = sqlx::query(
-            "SELECT state, reason FROM source_export_targets WHERE repository_id=$1",
-        )
-        .bind(repo_id)
-        .fetch_one(&pool)
-        .await?;
+        let row =
+            sqlx::query("SELECT state, reason FROM source_export_targets WHERE repository_id=$1")
+                .bind(repo_id)
+                .fetch_one(&pool)
+                .await?;
         assert_eq!(row.get::<String, _>("state"), "diverged");
-        assert_eq!(row.get::<Option<String>, _>("reason").as_deref(), Some("remote_ahead"));
+        assert_eq!(
+            row.get::<Option<String>, _>("reason").as_deref(),
+            Some("remote_ahead")
+        );
 
         let h = env.host.lock().unwrap();
         assert!(
@@ -1598,7 +1666,10 @@ async fn manual_import_releases_renewed_lease_on_post_renewal_error() -> anyhow:
         std::fs::create_dir_all(&work)?;
         run_git(&work, &["init", "-b", "main"]);
         commit_file(&work, "base.txt", "base\n", "base");
-        run_git(&work, &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"]);
+        run_git(
+            &work,
+            &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"],
+        );
 
         let repo_id = insert_repo(
             &pool,

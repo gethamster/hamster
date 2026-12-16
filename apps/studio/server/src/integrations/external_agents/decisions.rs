@@ -218,7 +218,9 @@ pub(super) async fn overview(
     let threads: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT w.thread_id FROM team_work w JOIN team_questions q ON q.thread_id=w.thread_id WHERE w.org_id=$1 AND w.project_id=$2 AND q.answer IS NULL ORDER BY w.thread_id")
         .bind(org).bind(project).fetch_all(&state.pool).await?;
     let questions_by_thread = match &viewer {
-        Viewer::External(g) => crate::team_work::pending_questions_batch(state, g, &threads).await?,
+        Viewer::External(g) => {
+            crate::team_work::pending_questions_batch(state, g, &threads).await?
+        }
         Viewer::Native(c) => {
             crate::team_work::pending_questions_native_batch(state, c, &threads).await?
         }
@@ -412,7 +414,7 @@ impl LinkedDeliveriesCache {
         let mut items = Vec::new();
         let mut complete = true;
         for thread in matching {
-            if !self.threads.contains_key(&thread) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.threads.entry(thread) {
                 let permitted = match viewer {
                     Viewer::External(grant) => {
                         crate::team_work::pending_questions(state, grant, thread).await
@@ -431,17 +433,14 @@ impl LinkedDeliveriesCache {
                         let validation: Vec<Value> = detail["validationRuns"].as_array().into_iter().flatten().map(|run| {
                             json!({"operationId":run["operationId"],"exitCode":run["exitCode"],"revisions":run["revisions"],"finishedAt":run["finishedAt"]})
                         }).collect();
-                        self.threads.insert(
-                            thread,
-                            Some(json!({"threadId":thread,"state":detail["state"],
+                        e.insert(Some(json!({"threadId":thread,"state":detail["state"],
                                 "progress":detail["progress"],"scopeId":detail["scopeBinding"]["scope"]["id"],
                                 "results":results,"validationRuns":validation,
                                 "readWith":call("read",format!("threads/{thread}")),
-                                "mcpApp":{"tool":"show_thread","arguments":{"thread_id":thread}}})),
-                        );
+                                "mcpApp":{"tool":"show_thread","arguments":{"thread_id":thread}}})));
                     }
                     Err(AppError::Forbidden | AppError::NotFound) => {
-                        self.threads.insert(thread, None);
+                        e.insert(None);
                     }
                     Err(error) => return Err(error),
                 }

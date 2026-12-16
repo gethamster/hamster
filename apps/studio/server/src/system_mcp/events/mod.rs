@@ -35,8 +35,8 @@ mod sweep;
 pub(crate) mod thread_list_feed;
 pub mod updates;
 
-pub(crate) use sweep::{current_chat_proposal, sweep};
 pub use sweep::{INTERVAL, run};
+pub(crate) use sweep::{current_chat_proposal, sweep};
 
 pub const DISCOVERY_UPDATED: &str = "discovery.updated";
 pub const THREAD_UPDATED: &str = "thread.updated";

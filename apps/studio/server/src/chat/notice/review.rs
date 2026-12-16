@@ -538,8 +538,14 @@ async fn load_controls_for_grant(
             }))
         }
         "completed" | "merged" | "stopped" | "rejected" | "closed" | "reopened" => {
-            if !can_close_thread(state, grant.actor_id, grant.org_id, grant.project_id, thread)
-                .await?
+            if !can_close_thread(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                thread,
+            )
+            .await?
             {
                 return Ok(None);
             }
@@ -1220,12 +1226,9 @@ pub(in crate::chat) async fn handle(
     let team = words(&envelope["team"]).ok_or(AppError::Forbidden)?;
     if let Some(trigger) = words(&envelope["trigger"]) {
         // Open before the trigger expires. Fast-fail avoids 30s 429 retries outlasting Slack's 3s window.
-        let Some(view_id) = slack::api::views_open_id(
-            &install.token,
-            trigger,
-            notice("Checking this change…"),
-        )
-        .await?
+        let Some(view_id) =
+            slack::api::views_open_id(&install.token, trigger, notice("Checking this change…"))
+                .await?
         else {
             return Ok(true);
         };
@@ -1473,7 +1476,10 @@ mod tests {
                 assert_eq!(elements.len(), 2, "Retry right next to View thread");
                 assert_eq!(elements[0]["text"]["text"], "Retry");
                 assert_eq!(elements[1]["text"]["text"], "View thread");
-                assert_eq!(elements[1]["url"], "https://foundry.tryhamster.dev/threads/1");
+                assert_eq!(
+                    elements[1]["url"],
+                    "https://foundry.tryhamster.dev/threads/1"
+                );
             }
         }
     }

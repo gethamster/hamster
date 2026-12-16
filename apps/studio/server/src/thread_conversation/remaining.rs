@@ -295,6 +295,7 @@ pub async fn name(pool: &sqlx::PgPool, org: Uuid, thread: Uuid, change: &str, n:
 }
 
 /// What a claim comment's data carries beside its media: its kind and the item it names.
+#[cfg(test)]
 pub fn claim_data(n: usize, text: &str) -> Value {
     json!({"kind": KIND, "item": {"n": n, "text": text}})
 }
