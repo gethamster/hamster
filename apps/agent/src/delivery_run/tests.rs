@@ -3075,7 +3075,7 @@ async fn a_replacing_session_system_did_not_record_is_the_one_the_same_call_wait
 }
 
 #[test]
-fn the_relay_takes_only_the_hosted_vertex_model_and_other_routes_take_the_delivery_model() {
+fn the_relay_takes_only_configured_hosted_models_and_other_routes_take_the_delivery_model() {
     let route = |pairs: &[(&str, &str)]| {
         hosted_route(|name| {
             pairs
@@ -3087,6 +3087,7 @@ fn the_relay_takes_only_the_hosted_vertex_model_and_other_routes_take_the_delive
     let vertex = ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex");
     let relay = ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1");
     assert!(route(&[vertex, relay]));
+    assert!(route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "bedrock"), relay]));
     assert!(!route(&[
         ("SYSTEM_AGENT_MODEL_PROVIDER", "openrouter"),
         relay
@@ -4514,9 +4515,13 @@ fn report_parse_defaults_missing_check_directory_for_single_repo_and_accepts_ali
         "repositories": [{"path": "/sandbox/repos/app", "branch": "system/d938a8c4-banner", "commit": "149fbd3f1d61d3a722f6149fbd3f1d61d3a722f6"}],
         "checks": [{"argv": ["bun", "run", "check"]}]
     }"#;
-    let parsed = Report::parse(single_repo_omitted).expect("single-repo missing directory defaults");
+    let parsed =
+        Report::parse(single_repo_omitted).expect("single-repo missing directory defaults");
     assert_eq!(parsed.checks.len(), 1);
-    assert_eq!(parsed.checks[0].directory, PathBuf::from("/sandbox/repos/app"));
+    assert_eq!(
+        parsed.checks[0].directory,
+        PathBuf::from("/sandbox/repos/app")
+    );
     assert_eq!(parsed.checks[0].argv, vec!["bun", "run", "check"]);
 
     // Empty string directory also defaults when single repo is present.
@@ -4527,7 +4532,10 @@ fn report_parse_defaults_missing_check_directory_for_single_repo_and_accepts_ali
         "checks": [{"directory": "", "argv": ["npm", "test"]}]
     }"#;
     let parsed = Report::parse(empty_dir).expect("empty directory defaults for single repo");
-    assert_eq!(parsed.checks[0].directory, PathBuf::from("/sandbox/repos/app"));
+    assert_eq!(
+        parsed.checks[0].directory,
+        PathBuf::from("/sandbox/repos/app")
+    );
 
     // Aliases: path / cwd / dir for directory, command / cmd for argv.
     for (dir_key, cmd_key) in [("path", "command"), ("cwd", "cmd"), ("dir", "argv")] {
@@ -4535,7 +4543,10 @@ fn report_parse_defaults_missing_check_directory_for_single_repo_and_accepts_ali
             r#"{{"status":"delivered","summary":"Done.","checks":[{{"{dir_key}":"/sandbox/repos/web","{cmd_key}":["cargo","test"]}}]}}"#
         );
         let parsed = Report::parse(&json).expect("aliases parse");
-        assert_eq!(parsed.checks[0].directory, PathBuf::from("/sandbox/repos/web"));
+        assert_eq!(
+            parsed.checks[0].directory,
+            PathBuf::from("/sandbox/repos/web")
+        );
         assert_eq!(parsed.checks[0].argv, vec!["cargo", "test"]);
     }
 }
@@ -4631,7 +4642,11 @@ async fn github_delivery_defers_pr_until_evidence_then_merges_pr_url_into_comple
         .await
         .unwrap();
     assert_eq!(result["state"], "completed", "{result}");
-    assert_eq!(fake.count("steer:"), 1, "should steer once for missing evidence");
+    assert_eq!(
+        fake.count("steer:"),
+        1,
+        "should steer once for missing evidence"
+    );
     let submits = fake.writes("submit");
     assert_eq!(submits.len(), 2, "two submit calls: deferred then opened");
     assert_eq!(submits[0]["repositoryId"], "9001");
@@ -4678,9 +4693,13 @@ async fn failed_report_or_failed_check_on_github_repo_never_calls_submit() {
         Report::parse("{bad"),
         Report::parse("{bad"),
     ]);
-    let res = run(&bad_reports, &input("round-gh-bad-report", Some("Work")), LONG)
-        .await
-        .unwrap();
+    let res = run(
+        &bad_reports,
+        &input("round-gh-bad-report", Some("Work")),
+        LONG,
+    )
+    .await
+    .unwrap();
     assert_eq!(res["state"], "failed", "{res}");
     assert_eq!(bad_reports.writes("submit").len(), 0);
     assert_eq!(bad_reports.count("complete:"), 0);
@@ -4709,9 +4728,13 @@ async fn failed_report_or_failed_check_on_github_repo_never_calls_submit() {
     .with_sessions(&["idle", "idle", "idle"])
     .with_reports(vec![good_report(), good_report(), good_report()])
     .with_checks(&[false, false, false]);
-    let res = run(&bad_checks, &input("round-gh-bad-check", Some("Work")), LONG)
-        .await
-        .unwrap();
+    let res = run(
+        &bad_checks,
+        &input("round-gh-bad-check", Some("Work")),
+        LONG,
+    )
+    .await
+    .unwrap();
     assert_eq!(res["state"], "failed", "{res}");
     assert_eq!(bad_checks.writes("submit").len(), 0);
     assert_eq!(bad_checks.count("complete:"), 0);

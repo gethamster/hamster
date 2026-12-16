@@ -1062,7 +1062,12 @@ mod tests {
         ]);
 
         let list = milestones(
-            &[explicit_proposed, routine, evidence_media, explicit_as_built],
+            &[
+                explicit_proposed,
+                routine,
+                evidence_media,
+                explicit_as_built,
+            ],
             &changes,
             &knowledge,
             &questions,
@@ -1073,7 +1078,13 @@ mod tests {
             .collect();
         assert_eq!(
             kinds,
-            ["proposed_ux", "change", "as_built_ux", "decision", "question"],
+            [
+                "proposed_ux",
+                "change",
+                "as_built_ux",
+                "decision",
+                "question"
+            ],
             "{list:?}"
         );
         assert_eq!(list[0]["entryId"], "c1");

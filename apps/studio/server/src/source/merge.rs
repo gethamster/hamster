@@ -263,10 +263,7 @@ pub(super) async fn apply(
         tracing::info!(%id, "Another merge worker recorded this approved change first");
         return Ok(());
     };
-    let should_wake_export = matches!(
-        write,
-        Write::Merged { .. } | Write::Landed | Write::Hold(_)
-    );
+    let should_wake_export = matches!(write, Write::Merged { .. } | Write::Landed | Write::Hold(_));
     let merged_thread = match &write {
         Write::Merged { thread, .. } => Some(*thread),
         Write::Landed | Write::Hold(_) => Some(submission_thread),

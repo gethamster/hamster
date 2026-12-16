@@ -34,7 +34,7 @@ impl DeploymentProfile {
 /// What this build's configuration accepts beyond the first release, one name a line
 /// for `sandbox-access --capabilities`: `owner-sizes` is an owner placement's `sizes`,
 /// `local-images` is [`Config::local_images`].
-pub const CAPABILITIES: &[&str] = &["owner-sizes", "local-images"];
+pub const CAPABILITIES: &[&str] = &["owner-sizes", "local-images", "hosted-provisioner-token"];
 
 /// The environments the lifecycle owner places: one per thread, one per project.
 pub const OWNER_TEMPLATES: [&str; 2] = [THREAD_TEMPLATE, "team-workspace"];
@@ -205,11 +205,11 @@ pub struct Config {
     #[serde(default)]
     pub local_images: Option<crate::local_image::LocalImages>,
     /// Expected audience of the provisioner's Google ID token. May be empty when
-    /// `local_provisioner_token_file` is set, which replaces the Google path.
+    /// `local_provisioner_token_file` or `provisioner_token_file` replaces the Google path.
     #[serde(default)]
     pub google_audience: String,
     /// Allowlisted Google service accounts. May be empty when
-    /// `local_provisioner_token_file` is set.
+    /// a provisioner token file is set.
     #[serde(default)]
     pub provisioner_emails: BTreeSet<String>,
     /// Absolute path of an owner-only file holding the single local provisioner
@@ -218,6 +218,11 @@ pub struct Config {
     /// provisioner credential and Google ID tokens are refused.
     #[serde(default)]
     pub local_provisioner_token_file: Option<PathBuf>,
+    /// Dedicated control-plane bearer token for a hosted installation behind
+    /// its private TLS boundary. Replaces Google provisioner authentication.
+    /// The file must be absolute, owner-only, and separate from tenant credentials.
+    #[serde(default)]
+    pub provisioner_token_file: Option<PathBuf>,
     pub state_dir: PathBuf,
     pub service_identity_file: PathBuf,
     pub policy_identity_file: PathBuf,
@@ -380,6 +385,17 @@ impl Config {
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
         let mut config: Self =
             serde_json::from_slice(&std::fs::read(path).context("read configuration")?)?;
+        if let Some(path) = std::env::var_os("PLATFORM_ACCESS_TOKEN_FILE") {
+            let path = PathBuf::from(path);
+            ensure!(
+                config
+                    .provisioner_token_file
+                    .as_ref()
+                    .is_none_or(|configured| configured == &path),
+                "provisioner token file is configured inconsistently"
+            );
+            config.provisioner_token_file = Some(path);
+        }
         if let Some(runtime) = &mut config.standard_runtime {
             runtime.owner_policies = runtime
                 .owner_placements
@@ -702,8 +718,11 @@ impl Config {
                 "fixed Studio authorization path required"
             );
         } else {
-            for endpoint in [&self.issuer, &self.gateway_endpoint, &self.google_audience] {
+            for endpoint in [&self.issuer, &self.gateway_endpoint] {
                 secure_url(endpoint)?;
+            }
+            if !self.google_audience.is_empty() {
+                secure_url(&self.google_audience)?;
             }
         }
         if let Some(runtime) = &self.standard_runtime {
@@ -790,7 +809,30 @@ impl Config {
             self.service_identity_file.is_absolute() && self.policy_identity_file.is_absolute(),
             "private service identity files must be absolute"
         );
-        if let Some(path) = &self.local_provisioner_token_file {
+        if let Some(path) = &self.provisioner_token_file {
+            ensure!(
+                self.deployment_profile == DeploymentProfile::Hosted
+                    && self.local_provisioner_token_file.is_none()
+                    && self.google_audience.is_empty()
+                    && self.provisioner_emails.is_empty(),
+                "a hosted provisioner token must be the installation's only provisioner credential"
+            );
+            ensure!(
+                path.is_absolute(),
+                "hosted provisioner token path must be absolute"
+            );
+            ensure!(
+                ![
+                    &self.service_identity_file,
+                    &self.policy_identity_file,
+                    &self.admin_client_cert_file,
+                    &self.admin_client_key_file,
+                    &self.private_ca_file
+                ]
+                .contains(&path),
+                "hosted provisioner token must use a dedicated private file"
+            );
+        } else if let Some(path) = &self.local_provisioner_token_file {
             ensure!(
                 local && self.listen.ip().is_loopback(),
                 "a local provisioner token requires the local profile on a loopback listener"

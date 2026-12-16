@@ -47,7 +47,9 @@ async fn show(
 ) -> AppResult<Json<Value>> {
     let provider = setup::admin(&state, &user, org, &provider).await?;
     let install = thread_list::active_install(&state.pool, org, provider).await?;
-    Ok(Json(json!({"enabled": enabled(&state.pool, install).await?})))
+    Ok(Json(
+        json!({"enabled": enabled(&state.pool, install).await?}),
+    ))
 }
 
 async fn set(

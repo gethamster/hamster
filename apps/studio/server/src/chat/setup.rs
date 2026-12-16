@@ -802,7 +802,7 @@ mod tests {
             };
             let _ = choose_project(
                 State(state.clone()),
-                user.clone(),
+                user,
                 Path((org, "slack".into())),
                 Json(ProjectChoice {
                     project_id: projects[0],

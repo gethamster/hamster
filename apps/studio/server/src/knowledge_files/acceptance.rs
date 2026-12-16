@@ -346,15 +346,28 @@ async fn record_tx(
     let revised = (status == Status::Accepted)
         .then(|| revision_target(&graph, node.id))
         .flatten();
-    if status == Status::Accepted && revised.is_none()
-        && node.concept.as_ref().is_some_and(|c| c.links.iter().any(|link|link.rel==okf::REVISES)) {
+    if status == Status::Accepted
+        && revised.is_none()
+        && node
+            .concept
+            .as_ref()
+            .is_some_and(|c| c.links.iter().any(|link| link.rel == okf::REVISES))
+    {
         return Err(AppError::Conflict("The record this proposal revises is no longer effective. Read the current guidance before accepting a replacement.".into()));
     }
     if let Some(target) = revised {
         let target = &graph.nodes[&target];
         authorize_file(state, &authority, target.id, "approve").await?;
         if reviewed != input.revision {
-            unchanged_since(state, project, target.id, reviewed, input.revision, &storage).await?;
+            unchanged_since(
+                state,
+                project,
+                target.id,
+                reviewed,
+                input.revision,
+                &storage,
+            )
+            .await?;
         }
         // A reference lesson (a topic proposal, `lesson_topics`) stays reference text.
         let folded = if graph.status(target.id).is_none() {
@@ -393,12 +406,24 @@ async fn record_tx(
             if !matches!(graph.standing(target.id), "accepted" | "reference") {
                 continue;
             }
-            if revised.is_some_and(|id| graph.status(id).is_none()) && graph.status(target.id)==Some(Status::Accepted) {
-                return Err(invalid("An accepted record needs an accepted replacement. Keep its guidance effective until that replacement is accepted."));
+            if revised.is_some_and(|id| graph.status(id).is_none())
+                && graph.status(target.id) == Some(Status::Accepted)
+            {
+                return Err(invalid(
+                    "An accepted record needs an accepted replacement. Keep its guidance effective until that replacement is accepted.",
+                ));
             }
             authorize_file(state, &authority, target.id, "approve").await?;
             if reviewed != input.revision {
-                unchanged_since(state, project, target.id, reviewed, input.revision, &storage).await?;
+                unchanged_since(
+                    state,
+                    project,
+                    target.id,
+                    reviewed,
+                    input.revision,
+                    &storage,
+                )
+                .await?;
             }
             let content = okf::with_lifecycle(
                 &target.content,
@@ -1216,7 +1241,8 @@ pub(crate) async fn proposals(
     for &project in &surviving_projects {
         let project_head = head(state, project).await?;
         if let Some(head_rev) = project_head {
-            let graph = retrieval::published_graph(state, project, Some(head_rev), &storage).await?;
+            let graph =
+                retrieval::published_graph(state, project, Some(head_rev), &storage).await?;
             head_graphs.insert(project, graph);
         }
         project_heads.insert(project, project_head);
@@ -1226,11 +1252,7 @@ pub(crate) async fn proposals(
     let mut historical_revisions: Vec<(Uuid, Uuid)> = Vec::new();
     let mut seen_revisions: HashSet<(Uuid, Uuid)> = HashSet::new();
     for row in &surviving {
-        let is_head = project_heads
-            .get(&row.project)
-            .copied()
-            .flatten()
-            == Some(row.revision);
+        let is_head = project_heads.get(&row.project).copied().flatten() == Some(row.revision);
         if !is_head && seen_revisions.insert((row.project, row.revision)) {
             historical_revisions.push((row.project, row.revision));
         }
@@ -1249,11 +1271,7 @@ pub(crate) async fn proposals(
     // Resolve historical object references and read their bodies concurrently.
     let mut historical_reads: Vec<(usize, String, ObjectRef)> = Vec::new();
     for (idx, row) in surviving.iter().enumerate() {
-        let is_head = project_heads
-            .get(&row.project)
-            .copied()
-            .flatten()
-            == Some(row.revision);
+        let is_head = project_heads.get(&row.project).copied().flatten() == Some(row.revision);
         if !is_head
             && let Some(manifest) = manifests.get(&(row.project, row.revision))
             && let Some(found) = manifest.files.iter().find(|f| f.id == row.file_id)
@@ -1445,7 +1463,10 @@ mod outcome_tests {
                 http::{HeaderMap, StatusCode},
                 routing::put,
             };
-            use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+            use std::sync::{
+                Arc, Mutex,
+                atomic::{AtomicU64, Ordering},
+            };
 
             type Store = Arc<(Mutex<HashMap<(String, String), Bytes>>, AtomicU64)>;
             let store: Store = Arc::new((Mutex::new(HashMap::new()), AtomicU64::new(1)));

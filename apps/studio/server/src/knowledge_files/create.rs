@@ -207,8 +207,17 @@ async fn with_topic(
                 let mut inferred: Vec<String> = Vec::new();
                 for key in paths
                     .into_iter()
-                    .filter_map(|p| p.split('/').nth(1).or_else(|| p.split('/').next()).map(str::to_owned))
-                    .chain(commands.into_iter().filter_map(|c| c.split_whitespace().next().map(str::to_owned)))
+                    .filter_map(|p| {
+                        p.split('/')
+                            .nth(1)
+                            .or_else(|| p.split('/').next())
+                            .map(str::to_owned)
+                    })
+                    .chain(
+                        commands
+                            .into_iter()
+                            .filter_map(|c| c.split_whitespace().next().map(str::to_owned)),
+                    )
                 {
                     if inferred.len() < 3 && !key.is_empty() && !inferred.contains(&key) {
                         inferred.push(key);

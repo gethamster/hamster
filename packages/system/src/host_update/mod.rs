@@ -16,6 +16,7 @@ mod portable_source;
 mod portable_trust;
 mod settings;
 mod source;
+mod source_s3;
 mod stage;
 mod state;
 mod verify;

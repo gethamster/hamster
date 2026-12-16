@@ -609,9 +609,9 @@ fn lessons_to_know(
         }
     }
     let is_broad = |reason: &Value| {
-        reason["key"]
-            .as_str()
-            .is_some_and(|k| key_counts.get(&normalize(k)).copied().unwrap_or(0) >= BROAD_KEY_LESSONS)
+        reason["key"].as_str().is_some_and(|k| {
+            key_counts.get(&normalize(k)).copied().unwrap_or(0) >= BROAD_KEY_LESSONS
+        })
     };
     let mut found: Vec<(u8, Option<&str>, f64, Uuid, Value)> = graph
         .nodes

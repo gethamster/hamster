@@ -344,16 +344,16 @@ pub(super) async fn deliver_and_commit(
                 all_delivered = false;
             }
         }
-        if all_delivered && let Some(through) = sub_sweep.observed_through {
-            if let Err(error) =
+        if all_delivered
+            && let Some(through) = sub_sweep.observed_through
+            && let Err(error) =
                 store::observed_through(&state.pool, &sub_sweep.subscription_id, through).await
-            {
-                tracing::warn!(
-                    subscription = %sub_sweep.subscription_id,
-                    %error,
-                    "MCP Events cursor advance pending"
-                );
-            }
+        {
+            tracing::warn!(
+                subscription = %sub_sweep.subscription_id,
+                %error,
+                "MCP Events cursor advance pending"
+            );
         }
     }
 }
@@ -393,6 +393,8 @@ async fn deliver_event(
             return false;
         }
         messages_delivered(&state.pool, &event.subscription, &event.body).await;
+        // The member's Slack Home shows the same work: redraw it if they opened it.
+        crate::chat::slack::views::home_changed(state, event.subscription.grant_id).await;
         return true;
     }
     // Chat already recorded. Every other origin is masked by this connection's profile.

@@ -1516,6 +1516,136 @@ pub(crate) mod local_provisioner_tests {
     use tower::ServiceExt;
 
     const LOCAL_TOKEN: &str = "local-provisioner-token-0123456789abcdef";
+    const HOSTED_TOKEN: &str = "hosted-provisioner-token-0123456789abcdef";
+
+    #[tokio::test]
+    async fn hosted_provisioner_token_is_scoped_to_control_operations() {
+        let mut fixture = crate::test_fixture::fixture().await;
+        let google = google_token(&fixture).await;
+        let path = token_file(
+            fixture._dir.path(),
+            "hosted-provisioner",
+            HOSTED_TOKEN,
+            0o600,
+        );
+        let mut config = fixture.app.config.as_ref().clone();
+        config.provisioner_token_file = Some(path);
+        config.google_audience.clear();
+        config.provisioner_emails.clear();
+        config.validate().expect("hosted token configuration");
+        fixture.app.identity = Identity::load(&config).expect("hosted token loads");
+        fixture.app.config = std::sync::Arc::new(config);
+        let router = crate::router(fixture.app.clone());
+        assert_eq!(
+            enroll_status(&fixture.app, &router, HOSTED_TOKEN).await,
+            StatusCode::OK
+        );
+        for token in [
+            "incorrect-hosted-provisioner-token-0123456789",
+            google.as_str(),
+        ] {
+            assert_eq!(
+                enroll_status(&fixture.app, &router, token).await,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {HOSTED_TOKEN}").parse().expect("header"),
+        );
+        assert!(
+            fixture
+                .app
+                .identity
+                .authenticate(&fixture.app.store, &headers, "test")
+                .await
+                .is_err(),
+            "a provisioner credential must never become a tenant identity"
+        );
+        headers.append(
+            "authorization",
+            format!("Bearer {HOSTED_TOKEN}").parse().expect("header"),
+        );
+        assert!(
+            fixture
+                .app
+                .identity
+                .provisioner(&fixture.app.config, &fixture.app.http, &headers)
+                .await
+                .is_err(),
+            "duplicate authorization headers are refused"
+        );
+        assert!(
+            fixture
+                .app
+                .identity
+                .provisioner(
+                    &fixture.app.config,
+                    &fixture.app.http,
+                    &axum::http::HeaderMap::new()
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn hosted_provisioner_token_cannot_mix_authentication_modes() {
+        let fixture = crate::test_fixture::fixture().await;
+        let mut config = fixture.app.config.as_ref().clone();
+        config.provisioner_token_file = Some(fixture._dir.path().join("hosted-token"));
+        assert!(
+            config.validate().is_err(),
+            "Google identity and hosted token cannot both be enabled"
+        );
+        config.google_audience.clear();
+        config.provisioner_emails.clear();
+        config
+            .validate()
+            .expect("one explicit hosted authentication mode");
+        config.local_provisioner_token_file = Some(fixture._dir.path().join("local-token"));
+        assert!(
+            config.validate().is_err(),
+            "local and hosted tokens cannot both be enabled"
+        );
+        config.local_provisioner_token_file = None;
+        config.provisioner_token_file = Some("relative-token".into());
+        assert!(
+            config.validate().is_err(),
+            "hosted token path must be absolute"
+        );
+        config.provisioner_token_file = Some(config.service_identity_file.clone());
+        assert!(
+            config.validate().is_err(),
+            "hosted token cannot reuse another identity file"
+        );
+    }
+
+    #[tokio::test]
+    async fn hosted_provisioner_token_file_must_be_private_regular_and_bounded() {
+        let fixture = crate::test_fixture::fixture().await;
+        let load = |path: PathBuf| {
+            let mut config = fixture.app.config.as_ref().clone();
+            config.provisioner_token_file = Some(path);
+            config.google_audience.clear();
+            config.provisioner_emails.clear();
+            config.validate()?;
+            Identity::load(&config).map(|_| ())
+        };
+        let dir = fixture._dir.path();
+        let good = token_file(dir, "hosted-good", HOSTED_TOKEN, 0o400);
+        load(good.clone()).expect("private read-only token");
+        assert!(load(token_file(dir, "hosted-shared", HOSTED_TOKEN, 0o640)).is_err());
+        assert!(load(token_file(dir, "hosted-long", &"a".repeat(4097), 0o600)).is_err());
+        assert!(load(token_file(dir, "hosted-short", &"a".repeat(31), 0o600)).is_err());
+        let link = dir.join("hosted-link");
+        std::os::unix::fs::symlink(good, &link).expect("test symlink");
+        assert!(
+            load(link).is_err(),
+            "projected secrets must be copied to a private regular file"
+        );
+    }
 
     /// A Google-shaped token that the Google path accepts for this fixture.
     pub(crate) async fn google_token(fixture: &crate::test_fixture::Fixture) -> String {

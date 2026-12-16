@@ -200,7 +200,10 @@ fn record_failure_double_redacts_secrets_corpus_and_preserves_error_id() {
             "{forbidden} leaked in message: {}",
             record.message
         );
-        assert!(!wire.contains(forbidden), "{forbidden} leaked in wire: {wire}");
+        assert!(
+            !wire.contains(forbidden),
+            "{forbidden} leaked in wire: {wire}"
+        );
     }
     assert!(wire.contains(error_id), "error_id missing in wire: {wire}");
 }
@@ -255,8 +258,18 @@ fn record_failure_skips_when_standalone_disabled_or_over_per_window_cap() {
 #[test]
 fn record_failure_skips_invalid_component_or_error_id_without_poisoning_window() {
     let guard = CaptureTestGuard::new(true, true);
-    record_failure("err-valid-1", "9invalid", "internal_error", "digit component");
-    record_failure("-bad-start", "http_api", "internal_error", "invalid id start");
+    record_failure(
+        "err-valid-1",
+        "9invalid",
+        "internal_error",
+        "digit component",
+    );
+    record_failure(
+        "-bad-start",
+        "http_api",
+        "internal_error",
+        "invalid id start",
+    );
     record_failure("err-valid-2", "http_api", "internal_error", "valid record");
 
     let errors = guard.errors();
@@ -399,7 +412,10 @@ async fn postgres_failure_records_ship_to_stand_in_collector_with_managed_key() 
         let collector_up = Arc::new(AtomicBool::new(false));
         let received = Arc::new(Mutex::new(Vec::<(Option<String>, Value)>::new()));
         let app = Router::new()
-            .route("/v1/telemetry/enroll", post(|| async { StatusCode::NO_CONTENT }))
+            .route(
+                "/v1/telemetry/enroll",
+                post(|| async { StatusCode::NO_CONTENT }),
+            )
             .route(
                 "/v1/metrics",
                 post({
@@ -476,7 +492,14 @@ async fn postgres_failure_records_ship_to_stand_in_collector_with_managed_key() 
 
         // While collector is down, send() refuses and retains the window.
         assert!(matches!(
-            send(&mut connection, &settings, &client, &preference, &mut enrolled).await?,
+            send(
+                &mut connection,
+                &settings,
+                &client,
+                &preference,
+                &mut enrolled
+            )
+            .await?,
             Sent::Refused
         ));
         assert!(received.lock().unwrap().is_empty());
@@ -484,13 +507,23 @@ async fn postgres_failure_records_ship_to_stand_in_collector_with_managed_key() 
         // Bring collector up: retry delivers the exact report with error_id and no leaks.
         collector_up.store(true, Ordering::SeqCst);
         assert!(matches!(
-            send(&mut connection, &settings, &client, &preference, &mut enrolled).await?,
+            send(
+                &mut connection,
+                &settings,
+                &client,
+                &preference,
+                &mut enrolled
+            )
+            .await?,
             Sent::Delivered
         ));
         {
             let writes = received.lock().unwrap();
             assert_eq!(writes.len(), 1);
-            assert_eq!(writes[0].0.as_deref(), Some(format!("Bearer {key}")).as_deref());
+            assert_eq!(
+                writes[0].0.as_deref(),
+                Some(format!("Bearer {key}")).as_deref()
+            );
             let body = serde_json::to_string(&writes[0].1)?;
             for forbidden in [
                 org_id.to_string(),
@@ -523,7 +556,14 @@ async fn postgres_failure_records_ship_to_stand_in_collector_with_managed_key() 
                 sealed_before: None,
             };
         }
-        record_error("studio", "http_request", "internal", "operation.failed", "boom", None);
+        record_error(
+            "studio",
+            "http_request",
+            "internal",
+            "operation.failed",
+            "boom",
+            None,
+        );
         crate::failure_records::record(
             &pool,
             crate::failure_records::NewFailureRecord {

@@ -806,8 +806,17 @@ fn card_results_follow_the_contract() {
         json!({"kind":"question","title":"Question"})
     );
     assert_eq!(question["structuredContent"]["questionId"], "q-1");
-    assert_eq!(question["structuredContent"]["question"], "Which abort threshold?");
-    assert_eq!(question["structuredContent"]["options"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        question["structuredContent"]["question"],
+        "Which abort threshold?"
+    );
+    assert_eq!(
+        question["structuredContent"]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(question["structuredContent"]["openCount"], 1);
 
     let incident_id = Uuid::new_v4();

@@ -1,9 +1,25 @@
-//! Rebuild from live, member-scoped records on open, refresh and navigation.
-//! Tasks filters current work here. Slack's scheduled agent tasks are unrelated.
+//! Rebuild from live, member-scoped records on open, on every click and when something the
+//! member follows changes. Home leads with a pulse image drawn for this person and project,
+//! then one tab of rows at a time (Needs you, Building, Shipped, My threads), an ask box and
+//! who is on what. Images are uploaded to Slack and named as `slack_file`, because Slack
+//! cannot fetch from a private instance.
+mod art;
+pub(super) mod blocks;
+mod canvas;
+mod charts;
+mod data;
+mod images;
+mod model;
+pub(super) mod refresh;
+pub(super) mod review;
+
 use super::*;
-use crate::{
-    chat::prompts,
-    system_mcp::{events::updates, links},
+use crate::{chat::prompts, system_mcp::events::updates};
+use blocks::{ASK, ASK_BLOCK, MENU, MORE, OPEN, ROW, SUGGEST, TAB, Tab};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 pub(super) const OVERVIEW: &str = "hamster_overview";
@@ -12,6 +28,55 @@ pub(super) const SWITCH: &str = "hamster_project";
 pub(super) const SET_DEFAULT_PROJECT: &str = "hamster_default_project";
 pub(super) const THREAD_ACTION: &str = "hamster_thread_action";
 pub(super) const PROFILE: &str = "hamster_profile";
+/// A background redraw after something the member follows changed.
+pub(super) const REFRESH: &str = "hamster_home_refresh";
+pub(super) use blocks::REVIEW;
+
+/// Whether `key` is an action Home handles (some carry a suffix to stay unique in a block).
+pub(super) fn handles(key: &str) -> bool {
+    matches!(
+        key,
+        SWITCH
+            | SET_DEFAULT_PROJECT
+            | THREAD_ACTION
+            | TASKS
+            | OVERVIEW
+            | PROFILE
+            | REVIEW
+            | MORE
+            | ROW
+            | ASK
+            | MENU
+            | OPEN
+    ) || key.starts_with(&format!("{TAB}:"))
+        || key.starts_with(&format!("{SUGGEST}:"))
+}
+
+/// Blocks Home can add after the list: the divider, the ask box with its suggestions and
+/// sent line, the team strip, the direct-message setting and the updated line.
+const LIST_FOOTER: usize = 12;
+
+/// A snoozed row stays off Home until this long after the click.
+const SNOOZE: Duration = Duration::from_secs(24 * 3600);
+/// Snoozed row keys and when each was snoozed, per install and Slack user.
+type Snoozes = HashMap<(Uuid, String), HashMap<String, Instant>>;
+static SNOOZED: LazyLock<Mutex<Snoozes>> = LazyLock::new(Mutex::default);
+
+fn snoozed(install: Uuid, user: &str) -> HashSet<String> {
+    let mut all = SNOOZED.lock().unwrap_or_else(|p| p.into_inner());
+    let mine = all.entry((install, user.to_owned())).or_default();
+    mine.retain(|_, until| until.elapsed() < SNOOZE);
+    mine.keys().cloned().collect()
+}
+
+fn snooze(install: Uuid, user: &str, key: &str) {
+    SNOOZED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry((install, user.to_owned()))
+        .or_default()
+        .insert(key.to_owned(), Instant::now());
+}
 
 pub(super) async fn publish(
     state: &AppState,
@@ -19,6 +84,12 @@ pub(super) async fn publish(
     user: &str,
     event: &Value,
 ) -> AppResult<()> {
+    let action = word(&event["action"]).unwrap_or(OVERVIEW);
+    // Opening a link already happened in the member's browser; nothing to redraw.
+    let choice = word(&event["raw"]["actions"][0]["selected_option"]["value"]).unwrap_or("");
+    if action == OPEN || (action == ROW && choice.starts_with("open:")) {
+        return Ok(());
+    }
     let view = match build(state, install, user, event).await {
         Ok(view) => view,
         Err(error) => {
@@ -35,26 +106,108 @@ pub(super) async fn publish(
             json!({"type":"home","blocks":[section(message)]})
         }
     };
-    let mut body = json!({"user_id":user,"view":view});
-    if let Some(hash) = word(&event["raw"]["view"]["hash"]) {
-        body["hash"] = json!(hash);
+    let hash = word(&event["raw"]["view"]["hash"]).map(str::to_owned);
+    send(install, user, view.clone(), hash.as_deref()).await?;
+    if let (Some(team), Some(metadata)) = (word(&event["team"]), word(&view["private_metadata"])) {
+        refresh::remember(install.id, user, team, metadata);
     }
-    api::call(&install.token, "views.publish", body).await?;
     Ok(())
 }
 
-async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -> AppResult<Value> {
-    let person = member(
+/// `views.publish`, waiting briefly for just-uploaded images to become usable. If Slack still
+/// refuses them, Home is published without images rather than not at all.
+async fn send(install: &Install, user: &str, view: Value, hash: Option<&str>) -> AppResult<()> {
+    let body = |view: &Value| {
+        let mut body = json!({"user_id":user,"view":view});
+        if let Some(hash) = hash {
+            body["hash"] = json!(hash);
+        }
+        body
+    };
+    let mut last = String::new();
+    for attempt in 0..4u64 {
+        let answer = api::request(&install.token, "views.publish", body(&view)).await?;
+        if answer["ok"] == true {
+            return Ok(());
+        }
+        last = format!(
+            "{} {}",
+            answer["error"], answer["response_metadata"]["messages"]
+        );
+        if answer["error"] == "hash_conflict" {
+            // A newer Home is already showing: publish this one over it.
+            return Box::pin(send(install, user, view, None)).await;
+        }
+        if !last.contains("slack_file")
+            && !last.contains("invalid_blocks")
+            && !last.contains("downloading image")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(700 * (attempt + 1))).await;
+    }
+    tracing::warn!(reason = %cut(&last, 400), "Slack Home published without images");
+    images::forget(install.id);
+    let answer = api::request(&install.token, "views.publish", body(&without_images(view))).await?;
+    if answer["ok"] != true {
+        return Err(AppError::Unavailable(format!(
+            "Slack refused views.publish ({}).",
+            answer["error"]
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn without_images(mut view: Value) -> Value {
+    if let Some(blocks) = view["blocks"].as_array_mut() {
+        blocks.retain(|b| b["type"] != "image");
+        for block in blocks.iter_mut().filter(|b| b["type"] == "context") {
+            if let Some(elements) = block["elements"].as_array_mut() {
+                elements.retain(|e| e["type"] != "image");
+            }
+        }
+    }
+    view
+}
+
+/// Sends a question to Chief as the member; the answer arrives in their direct messages.
+async fn ask(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    person: &Member,
+    project: Uuid,
+    key: &str,
+    question: &str,
+) -> AppResult<()> {
+    let form = Form {
+        user: user.to_owned(),
+        connection: person.connection,
+        request: Request::Start { source: None },
+    };
+    let fields = json!({"project":project,"mode":"ask","request":cut(question, 2000)});
+    queue(
         state,
         install.id,
-        user,
-        word(&event["team"]).ok_or(AppError::Forbidden)?,
+        &cut(&format!("home-ask:{key}:{user}"), 200),
+        form,
+        fields,
     )
-    .await?;
+    .await
+}
+
+fn metadata(previous: &Value, key: &str) -> Option<String> {
+    word(&previous[key]).map(str::to_owned)
+}
+
+async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -> AppResult<Value> {
+    let team = word(&event["team"]).ok_or(AppError::Forbidden)?;
+    let person = member(state, install.id, user, team).await?;
     let projects = project_routing::readable_rows(state, person.actor, person.org, None).await?;
     let raw = &event["raw"];
     let action = &raw["actions"][0];
-    let selected = &action["selected_option"]["value"];
+    let clicked = word(&event["action"]).unwrap_or(OVERVIEW);
+    let selected = word(&action["selected_option"]["value"]).unwrap_or("");
     let previous = word(&raw["view"]["private_metadata"])
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
         .unwrap_or_default();
@@ -62,8 +215,14 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         return Err(AppError::Unauthorized);
     }
     let mut default_project = person.project;
-    if event["action"] == SET_DEFAULT_PROJECT {
-        let target = id(&action["value"]).ok_or(AppError::Forbidden)?;
+    let make_default = (clicked == MENU)
+        .then(|| selected.strip_prefix("default:"))
+        .flatten();
+    if clicked == SET_DEFAULT_PROJECT || make_default.is_some() {
+        let target = make_default
+            .and_then(|p| p.parse().ok())
+            .or_else(|| id(&action["value"]))
+            .ok_or(AppError::Forbidden)?;
         if !projects.iter().any(|p| p.id == target) {
             return Err(AppError::Forbidden);
         }
@@ -80,9 +239,9 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         }
         default_project = target;
     }
-    let requested = if event["action"] == SWITCH {
-        id(selected)
-    } else if event["action"] == SET_DEFAULT_PROJECT {
+    let requested = if clicked == SWITCH {
+        selected.parse().ok()
+    } else if make_default.is_some() || clicked == SET_DEFAULT_PROJECT {
         Some(default_project)
     } else if id(&previous["connection"]) == Some(person.connection) {
         id(&previous["project"])
@@ -95,51 +254,38 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         .or_else(|| projects.first())
         .ok_or(AppError::Forbidden)?;
     let grant = grant(state, install.id, user, project.id, person.connection).await?;
-    if event["action"] == THREAD_ACTION
-        && let Some(choice) = word(selected)
-    {
+
+    // Close or reopen a thread from its menu.
+    if clicked == ROW || clicked == THREAD_ACTION {
         let action_ts = word(&action["action_ts"]).unwrap_or("0");
-        if let Some(thread_str) = choice.strip_prefix("close:") {
-            let thread_id: Uuid = thread_str.parse().map_err(|_| AppError::Forbidden)?;
-            let op_id = format!("slack-home-close-{thread_id}-{action_ts}");
-            match worker::run(
-                state,
-                &grant,
-                "threads.close",
-                json!({
-                    "threadId": thread_id,
-                    "operationId": op_id,
-                    "reason": "finished",
-                    "note": "Closed from Slack Home."
-                }),
-            )
-            .await
-            {
-                Ok(_) | Err(AppError::Conflict(_)) => {}
-                Err(error) => return Err(error),
+        for (verb, capability) in [("close", "threads.close"), ("reopen", "threads.reopen")] {
+            let Some(thread) = selected
+                .strip_prefix(&format!("{verb}:"))
+                .map(|rest| rest.trim_start_matches("t:"))
+                .and_then(|t| t.parse::<Uuid>().ok())
+            else {
+                continue;
+            };
+            let mut args = json!({"threadId":thread,"operationId":format!("slack-home-{verb}-{thread}-{action_ts}")});
+            if verb == "close" {
+                args["reason"] = json!("finished");
+                args["note"] = json!("Closed from Slack Home.");
+            } else {
+                args["reason"] = json!("Reopened from Slack Home.");
             }
-        } else if let Some(thread_str) = choice.strip_prefix("reopen:") {
-            let thread_id: Uuid = thread_str.parse().map_err(|_| AppError::Forbidden)?;
-            let op_id = format!("slack-home-reopen-{thread_id}-{action_ts}");
-            match worker::run(
-                state,
-                &grant,
-                "threads.reopen",
-                json!({
-                    "threadId": thread_id,
-                    "operationId": op_id,
-                    "reason": "Reopened from Slack Home."
-                }),
-            )
-            .await
-            {
+            match worker::run(state, &grant, capability, args).await {
                 Ok(_) | Err(AppError::Conflict(_)) => {}
                 Err(error) => return Err(error),
             }
         }
     }
-    let profile = if event["action"] == PROFILE {
-        let choice = word(selected)
+    if clicked == ROW
+        && let Some(key) = selected.strip_prefix("snooze:")
+    {
+        snooze(install.id, user, key);
+    }
+    let profile = if clicked == PROFILE {
+        let choice = Some(selected)
             .filter(|c| matches!(*c, "all" | "balanced" | "none"))
             .ok_or(AppError::Forbidden)?;
         prompts::set_slack_profile(&state.pool, install.id, user, choice)
@@ -149,19 +295,22 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     } else {
         updates::effective_slack(&state.pool, person.org, person.actor, person.dm).await?
     };
-    let tasks =
-        event["action"] == TASKS || (event["action"] != OVERVIEW && previous["tasks"] == true);
+
+    let switched_tab = clicked
+        .strip_prefix(&format!("{TAB}:"))
+        .and_then(Tab::parse);
+    let tab = switched_tab
+        .or_else(|| metadata(&previous, "tab").as_deref().and_then(Tab::parse))
+        .unwrap_or(Tab::Needs);
+    let expanded = clicked == MORE
+        || (switched_tab.is_none() && clicked != SWITCH && previous["expanded"] == true);
+
+    let personal = personal_threads(state, &grant).await?;
     let check_update_admin =
         install.managed && install.app_version < super::super::MANIFEST_VERSION;
-    let (threads, decisions, show_update_notice) = tokio::try_join!(
-        personal_threads(state, &grant),
-        worker::run(
-            state,
-            &grant,
-            "collaboration.decisions",
-            json!({"group":"mine","limit":30})
-        ),
-        async {
+    let snoozed_rows = snoozed(install.id, user);
+    let (read, show_update_notice) =
+        tokio::try_join!(data::read(state, &grant, &personal, &snoozed_rows), async {
             if !check_update_admin {
                 return Ok(false);
             }
@@ -170,35 +319,78 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
                 .check(person.actor, person.org, person.org, "manage_org")
                 .await
                 .is_ok())
-        },
-    )?;
-    let mut controls = vec![
-        button(
-            if tasks { "Overview" } else { "Tasks" },
-            if tasks { OVERVIEW } else { TASKS },
-            "view",
-        ),
-        button("Refresh", if tasks { TASKS } else { OVERVIEW }, "refresh"),
-        button("Ask Hamster", GLOBAL, &project.id.to_string()),
-    ];
-    if projects.len() > 1 {
-        controls.insert(0, project_menu(&projects, project.id));
-        if project.id != default_project {
-            controls.push(button(
-                "Set as default DM project",
-                SET_DEFAULT_PROJECT,
-                &project.id.to_string(),
-            ));
-        }
+        },)?;
+    let snapshot = &read.snapshot;
+
+    // An ask: typed, a suggestion, or "Ask about this" on a row.
+    let action_ts = word(&action["action_ts"]).unwrap_or("0");
+    let typed = word(&raw["view"]["state"]["values"][ASK_BLOCK][ASK]["value"]);
+    let question = if clicked == ASK {
+        word(&action["value"]).or(typed).map(str::to_owned)
+    } else if clicked.starts_with(&format!("{SUGGEST}:")) {
+        word(&action["value"]).map(str::to_owned)
+    } else if let Some(key) = selected.strip_prefix("ask:").filter(|_| clicked == ROW) {
+        Tab::ALL
+            .iter()
+            .flat_map(|t| t.rows(snapshot))
+            .find(|r| r.key == key)
+            .map(|r| {
+                format!(
+                    "Tell me where \"{}\" stands and what it needs from me: {}",
+                    r.title, r.url
+                )
+            })
+    } else {
+        None
+    };
+    if let Some(question) = &question {
+        ask(
+            state, install, user, &person, project.id, action_ts, question,
+        )
+        .await?;
     }
-    let mut blocks = vec![
-        header(&format!(
-            "{} · {}",
-            cut(&project.name, 100),
-            if tasks { "Tasks" } else { "Overview" }
-        )),
-        json!({"type":"actions","elements":controls}),
-    ];
+
+    let slack = art::profile(install, user).await;
+    let me: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+        .bind(person.actor)
+        .fetch_optional(&state.pool)
+        .await?;
+    let me = me.unwrap_or_else(|| "You".to_owned());
+    let first = me.split_whitespace().next().unwrap_or(&me).to_owned();
+    let header = art::Header {
+        project: &project.name,
+        person: &first,
+        offset: slack.offset,
+    };
+    let shown = &tab.rows(snapshot)[..tab.rows(snapshot).len().min(if expanded {
+        blocks::MOST
+    } else {
+        blocks::FIRST
+    })];
+    let (pulse, chart, mut pictures, previews) = tokio::join!(
+        art::pulse(install, &header, snapshot, &read.merges),
+        art::tab_chart(install, tab, snapshot, &read.merges, slack.offset),
+        art::art(state, install, snapshot),
+        art::previews(state, install, &grant, shown),
+    );
+    pictures.previews = previews;
+
+    let mut blocks = Vec::new();
+    blocks.extend(pulse);
+    let mut controls = blocks::tabs(snapshot, tab);
+    if projects.len() > 1 {
+        controls.push(project_menu(&projects, project.id));
+    }
+    let mut menu = vec![json!({"text":plain("Refresh"),"value":"refresh"})];
+    if project.id != default_project && projects.len() > 1 {
+        menu.push(json!({"text":plain("Make this my DM project"),"value":format!("default:{}", project.id)}));
+    }
+    menu.push(
+        json!({"text":plain("Open Hamster"),"value":"open:hamster","url":state.config.origin()}),
+    );
+    controls.push(json!({"type":"overflow","action_id":MENU,"options":menu}));
+    blocks.push(json!({"type":"actions","block_id":"hamster_home_tabs","elements":controls}));
+    // An org admin on an outdated managed install sees the update card under the tabs.
     if show_update_notice {
         blocks.extend(super::super::update_notice::home_blocks(
             state.config.origin(),
@@ -206,16 +398,24 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
             super::super::MANIFEST_VERSION,
         ));
     }
-    if project.id == default_project {
-        blocks.push(json!({"type":"context","elements":[plain("Default DM project")]}));
-    }
-    blocks.extend(work(
-        state.config.origin(),
-        project.id,
-        &threads,
-        &decisions,
-        tasks,
+    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":subtitle(tab, snapshot, project.id == default_project)}]}));
+    blocks.extend(chart);
+    let now = chrono::Utc::now();
+    let rows = tab.rows(snapshot);
+    // Leave room for the fixed blocks around the list (Slack allows 100).
+    let room = 100usize.saturating_sub(LIST_FOOTER + blocks.len());
+    blocks.extend(blocks::list(
+        rows,
+        expanded,
+        &pictures,
+        now,
+        tab,
+        snapshot.complete,
+        room,
     ));
+    blocks.push(json!({"type":"divider"}));
+    blocks.extend(blocks::ask(&project.name, question.as_deref()));
+    blocks.extend(blocks::team(&snapshot.team, &pictures));
     let levels = vec![
         option("All updates", "all"),
         option("Balanced", "balanced"),
@@ -223,8 +423,38 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     ];
     blocks.push(json!({"type":"divider"}));
     blocks.push(json!({"type":"section","text":plain("Direct messages"),"accessory":select(PROFILE,levels,Some(&profile))}));
+    let at = (now + chrono::Duration::seconds(i64::from(slack.offset))).format("%H:%M");
+    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":format!("Updated {at}  ·  redraws when your work changes")}]}));
+    blocks.truncate(100);
     Ok(json!({"type":"home","blocks":blocks,"private_metadata":
-        json!({"project":project.id,"connection":person.connection,"tasks":tasks}).to_string()}))
+        json!({"project":project.id,"connection":person.connection,"tab":tab.key(),"expanded":expanded}).to_string()}))
+}
+
+fn subtitle(tab: Tab, snapshot: &model::Snapshot, default: bool) -> String {
+    let now = chrono::Utc::now();
+    let rows = tab.rows(snapshot);
+    let line = match tab {
+        Tab::Needs => match rows.iter().filter_map(|r| r.at).min() {
+            Some(at) => format!(
+                "*Needs you*  ·  {} waiting, the oldest for {}",
+                rows.len(),
+                model::age(at, now)
+            ),
+            None => format!("*Needs you*  ·  {} waiting", rows.len()),
+        },
+        Tab::Building => format!("*Building*  ·  {} in flight across the project", rows.len()),
+        Tab::Shipped => format!(
+            "*Shipped*  ·  {} merged in the last {} days",
+            rows.len(),
+            data::DAYS
+        ),
+        Tab::Mine => format!("*My threads*  ·  {} you own or joined", rows.len()),
+    };
+    if default {
+        format!("{line}  ·  your DM project")
+    } else {
+        line
+    }
 }
 
 pub(super) fn project_menu(projects: &[project_routing::ProjectCandidate], current: Uuid) -> Value {
@@ -272,235 +502,31 @@ async fn personal_threads(state: &AppState, grant: &Grant) -> AppResult<Vec<Valu
     Ok(summaries)
 }
 
-fn header(title: &str) -> Value {
-    json!({"type":"header","text":plain(title)})
-}
-
-fn group(blocks: &mut Vec<Value>, name: &str, rows: Vec<Value>, limit: usize, empty: &str) {
-    blocks.push(header(name));
-    if rows.is_empty() {
-        blocks.push(json!({"type":"context","elements":[plain(empty)]}));
-    } else {
-        let more = rows.len().saturating_sub(limit);
-        blocks.extend(rows.into_iter().take(limit));
-        if more > 0 {
-            blocks.push(section(&format!("{more} more in Hamster.")));
-        }
-    }
-}
-
-fn open(url: String) -> Value {
-    json!({"type":"button","action_id":"open_link","text":plain("Open"),"url":url})
-}
-
-fn thread_accessory(origin: &str, key: &str, can_close: bool, closed: bool) -> Value {
-    let url = links::thread(origin, key);
-    if !can_close {
-        return open(url);
-    }
-    let (label, value) = if closed {
-        ("Reopen thread", format!("reopen:{key}"))
-    } else {
-        ("Close thread", format!("close:{key}"))
-    };
-    json!({
-        "type": "overflow",
-        "action_id": THREAD_ACTION,
-        "options": [
-            {"text": plain("Open in Hamster"), "value": format!("open:{key}"), "url": url},
-            {"text": plain(label), "value": value},
-        ]
-    })
-}
-
-fn work(
-    origin: &str,
-    project: Uuid,
-    threads: &[Value],
-    decisions: &Value,
-    tasks: bool,
-) -> Vec<Value> {
-    let mut needs = Vec::new();
-    for item in decisions["mine"]["items"].as_array().into_iter().flatten() {
-        let Some(title) = word(&item["title"]) else {
-            continue;
-        };
-        let mut row = section(title);
-        if item["kind"] == "decision" && item["standing"] == "proposed" {
-            let (Some(doc), Some(revision)) = (id(&item["id"]), id(&item["revision"])) else {
-                continue;
-            };
-            row["accessory"] = if item["canDecide"] == true {
-                button(
-                    "Review & decide",
-                    REVIEW,
-                    &format!("{project}:{doc}:{revision}"),
-                )
-            } else {
-                open(links::document(origin, project, &doc.to_string()))
-            };
-        } else if item["kind"] == "question" && item["state"] == "pending" {
-            // The first line is the prompt. Keep choices and background in
-            // the answering surface so one question cannot bury other work.
-            row = section(&cut(title.lines().next().unwrap_or(title), 200));
-            if let Some(thread) = word(&item["threadId"]) {
-                row["accessory"] = open(links::thread(origin, thread));
-            } else if let Some(url) = word(&item["studioUrl"]) {
-                row["accessory"] = open(url.to_owned());
-            }
-        } else {
-            continue;
-        }
-        needs.push(row);
-    }
-    let mut builds = Vec::new();
-    let mut recent = Vec::new();
-    let mut done = Vec::new();
-    for thread in threads {
-        let (Some(key), Some(title)) = (word(&thread["id"]), word(&thread["title"])) else {
-            continue;
-        };
-        let kind = word(&thread["teamWork"]["activity"]["kind"]);
-        let status = word(&thread["stage"]).unwrap_or("Open");
-        let derived = &thread["teamWork"]["attention"]["status"];
-        let closed = word(&derived["key"]) == Some("closed");
-        let closed_label = match word(&derived["detail"]) {
-            Some(detail) if !detail.eq_ignore_ascii_case("closed") => format!("Closed · {detail}"),
-            _ => "Closed".to_owned(),
-        };
-        let (list, label): (&mut Vec<Value>, String) = match kind {
-            Some("active") if !closed => (&mut builds, "Cloud · Running".into()),
-            Some("starting") if !closed => (&mut builds, "Cloud · Starting".into()),
-            Some("queued") if !closed => (&mut builds, "Cloud · Queued".into()),
-            None if !closed && thread["joinedLocally"] == true && thread["state"] == "Working" => {
-                (&mut builds, "Local session · In progress".into())
-            }
-            _ if closed => (&mut done, closed_label),
-            _ if thread["state"] == "Done" => (&mut done, status.into()),
-            _ if thread["state"] == "Needs you" => (&mut needs, status.into()),
-            _ => (&mut recent, status.into()),
-        };
-        let can_close = thread["closure"]["canClose"] == true;
-        let mut row = section(&format!("{}\n{label}", cut(title, 200)));
-        row["accessory"] = thread_accessory(origin, key, can_close, closed);
-        list.push(row);
-    }
-    let limit = if tasks { 30 } else { 6 };
-    let mut blocks = Vec::new();
-    group(
-        &mut blocks,
-        "Needs you",
-        needs,
-        limit,
-        if decisions["mine"]["complete"] == true {
-            "You're caught up."
-        } else {
-            "Some items are unavailable. Check Hamster for the latest updates."
-        },
-    );
-    group(
-        &mut blocks,
-        "Builds in flight",
-        builds,
-        limit,
-        "No active builds.",
-    );
-    if !tasks {
-        group(
-            &mut blocks,
-            "Your threads",
-            recent,
-            6,
-            "No other open threads.",
-        );
-        if !done.is_empty() {
-            group(&mut blocks, "Recently completed", done, 3, "");
-        }
-    }
-    blocks
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{chat::Provider, system_mcp::events::tests as events};
 
     #[test]
-    fn tasks_keep_running_builds_and_decisions_within_slacks_view_limit() {
-        let project = Uuid::new_v4();
-        let questions = json!({"mine":{"items":[{"title":"Which heading?\nAnswers: One · Two","kind":"question","state":"pending"}]}});
-        let summary = work("https://example.test", project, &[], &questions, true);
-        assert_eq!(summary[1]["text"]["text"], "Which heading?");
-        let threads = vec![
-            json!({"id":Uuid::new_v4(),"title":"Ship it","teamWork":{"activity":{"kind":"active"}}});
-            90
-        ];
-        let decisions = json!({"mine":{"items":vec![json!({"id":Uuid::new_v4(),"kind":"decision","standing":"proposed","title":"Approve","canDecide":true,"revision":Uuid::new_v4()});60]}});
-        let tasks = work("https://example.test", project, &threads, &decisions, true);
-        assert!(tasks.len() < 90);
-        let output = json!(tasks).to_string();
-        assert!(output.contains("Review & decide") && output.contains("Cloud · Running"));
-        assert!(!output.contains("Recently completed"));
+    fn home_handles_suffixed_tab_and_suggestion_actions() {
+        assert!(handles(&format!("{TAB}:building")));
+        assert!(handles(&format!("{SUGGEST}:2")));
+        assert!(handles(REVIEW) && handles(ROW) && handles(MORE) && handles(ASK));
+        assert!(!handles("hamster_tabby"));
     }
 
     #[test]
-    fn thread_rows_show_close_and_reopen_overflow_when_permitted() {
-        let project = Uuid::new_v4();
-        let open_id = Uuid::new_v4();
-        let closed_id = Uuid::new_v4();
-        let readonly_id = Uuid::new_v4();
-        let threads = vec![
-            json!({"id": open_id, "title": "Open owned", "stage": "Open", "state": "Open", "closure": {"canClose": true}}),
-            json!({"id": closed_id, "title": "Closed owned", "stage": "Open", "state": "Open", "teamWork": {"attention": {"status": {"key": "closed", "detail": "Finished"}}}, "closure": {"canClose": true}}),
-            json!({"id": readonly_id, "title": "Readonly thread", "stage": "Open", "state": "Open", "closure": {"canClose": false}}),
-        ];
-        let decisions = json!({"mine": {"items": [], "complete": true}});
-        let blocks = work("https://example.test", project, &threads, &decisions, false);
-        let find_row = |title: &str| {
-            blocks
-                .iter()
-                .find(|b| {
-                    b["type"] == "section"
-                        && b["text"]["text"].as_str().is_some_and(|t| t.starts_with(title))
-                })
-                .expect(title)
-        };
-        let open_row = find_row("Open owned");
-        assert_eq!(open_row["accessory"]["type"], "overflow");
-        assert_eq!(open_row["accessory"]["action_id"], THREAD_ACTION);
+    fn a_home_without_images_keeps_every_other_block() {
+        let view = json!({"blocks":[
+            {"type":"image","slack_file":{"id":"F1"},"alt_text":"pulse"},
+            {"type":"context","elements":[{"type":"image","slack_file":{"id":"F2"},"alt_text":"Ava"},{"type":"mrkdwn","text":"Ava"}]},
+            {"type":"section","text":{"type":"plain_text","text":"row"}}]});
+        let stripped = without_images(view);
+        assert_eq!(stripped["blocks"].as_array().unwrap().len(), 2);
         assert_eq!(
-            open_row["accessory"]["options"][0]["text"]["text"],
-            "Open in Hamster"
+            stripped["blocks"][0]["elements"].as_array().unwrap().len(),
+            1
         );
-        assert_eq!(
-            open_row["accessory"]["options"][1]["text"]["text"],
-            "Close thread"
-        );
-        assert_eq!(
-            open_row["accessory"]["options"][1]["value"],
-            format!("close:{open_id}")
-        );
-
-        let closed_row = find_row("Closed owned");
-        assert!(
-            closed_row["text"]["text"]
-                .as_str()
-                .unwrap()
-                .contains("Closed · Finished")
-        );
-        assert_eq!(closed_row["accessory"]["type"], "overflow");
-        assert_eq!(
-            closed_row["accessory"]["options"][1]["text"]["text"],
-            "Reopen thread"
-        );
-        assert_eq!(
-            closed_row["accessory"]["options"][1]["value"],
-            format!("reopen:{closed_id}")
-        );
-
-        let readonly_row = find_row("Readonly thread");
-        assert_eq!(readonly_row["accessory"]["type"], "button");
-        assert_eq!(readonly_row["accessory"]["text"]["text"], "Open");
     }
 
     #[tokio::test]
@@ -648,26 +674,52 @@ mod tests {
         let home: Value = serde_json::from_str(&fields["view"])?;
         let event = json!({"team":"T1","action":OVERVIEW});
         let other = build(&state, &install, "U2", &event).await?;
-        assert!(home.to_string().contains("Personal work"), "{home}");
-        assert!(!other.to_string().contains("Personal work"));
-        assert!(!other.to_string().contains(REVIEW));
-        let review = home["blocks"]
+        // Personal work is on the owner's own tab; the editor never sees it or a decision.
+        let mine = build(&state, &install, "U1", &json!({"team":"T1","action":format!("{TAB}:mine"),
+            "raw":{"view":home.clone(),"actions":[{"action_id":format!("{TAB}:mine"),"value":"mine"}]}})).await?;
+        assert!(mine.to_string().contains("Personal work"), "{mine}");
+        assert!(
+            !build(
+                &state,
+                &install,
+                "U2",
+                &json!({"team":"T1","action":format!("{TAB}:mine")})
+            )
+            .await?
+            .to_string()
+            .contains("Personal work")
+        );
+        assert!(!other.to_string().contains("Use a private dashboard"));
+        let key = home["blocks"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|b| b["accessory"]["action_id"] == REVIEW)
-            .expect("owner's decision");
-        let raw = json!({"team":{"id":"T1"},"view":home,"actions":[review["accessory"]]});
-        let mut view = load(&state, &install, "U1", REVIEW, &raw).await?;
-        assert!(view.to_string().contains("Use a private dashboard"));
+            .flat_map(|b| b["elements"].as_array().cloned().unwrap_or_default())
+            .find(|e| e["action_id"] == REVIEW)
+            .and_then(|e| e["value"].as_str().map(str::to_owned))
+            .expect("owner's decision row");
+        // Home's own Review is read-only and ends in Open in Hamster.
+        let raw =
+            json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":REVIEW,"value":key}]});
+        let read_only = load(&state, &install, "U1", REVIEW, &raw).await?;
+        assert!(
+            read_only.to_string().contains("Use a private dashboard"),
+            "{read_only}"
+        );
+        assert!(
+            read_only.to_string().contains("Open in Hamster") && read_only.get("submit").is_none()
+        );
         assert!(load(&state, &install, "U2", REVIEW, &raw).await.is_err());
+        // The decision card's form (from a direct message) still decides.
+        let parts: Vec<&str> = key.split(':').collect();
+        let decide = super::super::REVIEW;
+        let raw = json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":decide,
+            "value":format!("{}:{}:{}", owner.project_id, parts[1], parts[2])}]});
+        let mut view = load(&state, &install, "U1", decide, &raw).await?;
+        assert!(view.to_string().contains("Use a private dashboard"));
+        assert!(load(&state, &install, "U2", decide, &raw).await.is_err());
         let prompt = Uuid::new_v4();
-        let revision = review["accessory"]["value"]
-            .as_str()
-            .unwrap()
-            .rsplit(':')
-            .next()
-            .unwrap();
+        let revision = parts[2];
         sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,conversation_id,message_ts)
                          VALUES($1,$2,'U1','proposal',$3,$4,'D1','1.0')")
             .bind(prompt).bind(install.id).bind(doc).bind(revision).execute(&pool).await?;
@@ -711,14 +763,19 @@ mod tests {
             "A stale form cannot reject the revision that replaced it"
         );
         let current = build(&state, &install, "U1", &event).await?;
-        let action = current["blocks"]
+        let key = current["blocks"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|b| b["accessory"]["action_id"] == REVIEW)
-            .expect("new decision");
-        let raw = json!({"team":{"id":"T1"},"view":current,"actions":[action["accessory"]]});
-        let mut revised = load(&state, &install, "U1", REVIEW, &raw).await?;
+            .flat_map(|b| b["elements"].as_array().cloned().unwrap_or_default())
+            .filter(|e| e["action_id"] == REVIEW)
+            .filter_map(|e| e["value"].as_str().map(str::to_owned))
+            .find(|key| key.starts_with("d:"))
+            .unwrap_or_else(|| panic!("new decision: {current}"));
+        let parts: Vec<&str> = key.split(':').collect();
+        let raw = json!({"team":{"id":"T1"},"view":current,"actions":[{"action_id":decide,
+            "value":format!("{}:{}:{}", owner.project_id, parts[1], parts[2])}]});
+        let mut revised = load(&state, &install, "U1", decide, &raw).await?;
         assert!(
             revised.to_string().contains("Use a private dashboard"),
             "{revised}"
@@ -796,22 +853,28 @@ mod tests {
             let admin_view = build(&state, &outdated_managed, "U1", &event).await?;
             let admin_blocks = admin_view["blocks"].as_array().unwrap();
             assert!(admin_blocks.len() < 100);
+            // The pulse image is absent when uploads fail, so find the card after the tabs.
+            let tabs = admin_blocks
+                .iter()
+                .position(|b| b["block_id"] == "hamster_home_tabs")
+                .expect("tabs");
+            let admin_blocks = &admin_blocks[tabs..];
             assert_eq!(
                 crate::chat::slack::markdown::find_quote_indent(&admin_view),
                 None
             );
             assert!(
-                admin_blocks[2]["text"]["text"]
+                admin_blocks[1]["text"]["text"]
                     .as_str()
                     .unwrap_or_default()
                     .contains("Hamster Slack app update available"),
                 "{admin_view}"
             );
             assert_eq!(
-                admin_blocks[3]["elements"][0]["action_id"],
+                admin_blocks[2]["elements"][0]["action_id"],
                 crate::chat::slack::update_notice::UPDATE_ACTION_ID
             );
-            assert_eq!(admin_blocks[4]["type"], "divider");
+            assert_eq!(admin_blocks[3]["type"], "divider");
             assert!(!admin_view.to_string().contains("Chief"));
 
             // Non-admin sees zero update blocks.

@@ -320,12 +320,7 @@ mod landlock {
                 )
             }) {
                 Ok(abi) => abi,
-                Err(err)
-                    if matches!(
-                        err.raw_os_error(),
-                        Some(libc::ENOSYS | libc::EOPNOTSUPP)
-                    ) =>
-                {
+                Err(err) if matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
                     return Ok(());
                 }
                 Err(err) => return Err(err),

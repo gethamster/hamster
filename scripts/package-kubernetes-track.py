@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 TARGET = 'kubernetes-linux-x86_64'
 LIMIT = 2 * 1024**2
+ECR_HOST = re.compile(r'([0-9]{12})[.]dkr[.]ecr[.]([a-z]{2}(?:-[a-z]+)+-[0-9]+)[.]amazonaws[.]com')
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('kubernetes_agent_package', ROOT / 'apps/agent/scripts/native_package.py')
 agent_package = importlib.util.module_from_spec(spec)
@@ -61,7 +62,8 @@ def image_reference(pin):
             and type(pin['bytes']) is int and 0 < pin['bytes'] <= LIMIT, 'Invalid OCI manifest pin')
     parsed = urlsplit(pin['uri'])
     require(parsed.scheme == 'oci' and parsed.netloc == parsed.hostname and not parsed.query and not parsed.fragment
-            and (parsed.netloc in ('docker.io', 'ghcr.io') or re.fullmatch('[a-z0-9-]+-docker[.]pkg[.]dev', parsed.netloc))
+            and (parsed.netloc in ('docker.io', 'ghcr.io') or ECR_HOST.fullmatch(parsed.netloc)
+                 or re.fullmatch('[a-z0-9-]+-docker[.]pkg[.]dev', parsed.netloc))
             and re.fullmatch(r'/[A-Za-z0-9][A-Za-z0-9._/-]*@sha256:[0-9a-f]{64}', parsed.path)
             and all(part not in ('', '.', '..') for part in parsed.path[1:].split('/'))
             and pin['uri'].endswith('@sha256:' + pin['sha256']), 'Expected an immutable canonical OCI reference')
@@ -209,10 +211,21 @@ def gcloud_token():
     return result.stdout.strip()
 
 
+def ecr_token(host):
+    account, region = ECR_HOST.fullmatch(host).groups()
+    result = subprocess.run(['aws', 'ecr', 'get-authorization-token', '--region', region,
+                             '--registry-ids', account, '--output', 'json'], capture_output=True, text=True)
+    require(result.returncode == 0, 'ECR authorization is unavailable')
+    for entry in json.loads(result.stdout).get('authorizationData', []):
+        if entry.get('proxyEndpoint') == 'https://' + host:
+            return entry.get('authorizationToken')
+    raise ValueError('ECR authorization does not match the pinned registry')
+
+
 class RegistryImages(DockerImages):
     """Read pinned images straight from their registries: no Docker daemon, pull or container.
 
-    Artifact Registry uses the operator's gcloud identity; Docker Hub and GHCR use
+    ECR and Artifact Registry use the operator's cloud identity. Docker Hub and GHCR use
     anonymous pull tokens. Every manifest, config and layer is checked against its digest."""
     def __init__(self, opener=None, artifact_token=gcloud_token):
         super().__init__(runner=None)
@@ -231,7 +244,9 @@ class RegistryImages(DockerImages):
 
     def token(self, host, path):
         if (host, path) not in self.tokens:
-            if host.endswith('-docker.pkg.dev'):
+            if ECR_HOST.fullmatch(host):
+                value = ecr_token(host)
+            elif host.endswith('-docker.pkg.dev'):
                 value = self.artifact_token()
             else:
                 realm = {'registry-1.docker.io': 'https://auth.docker.io/token?service=registry.docker.io',
@@ -246,7 +261,9 @@ class RegistryImages(DockerImages):
     def fetch(self, reference, kind, digest, limit, accept=None):
         host, path, _ = self.location(reference)
         request = urllib.request.Request(f'https://{host}/v2/{path}/{kind}/{digest}')
-        request.add_header('Authorization', 'Bearer ' + self.token(host, path))
+        # Registry blobs may redirect to signed storage URLs. Never forward registry credentials.
+        scheme = 'Basic ' if ECR_HOST.fullmatch(host) else 'Bearer '
+        request.add_unredirected_header('Authorization', scheme + self.token(host, path))
         if accept:
             request.add_header('Accept', accept)
         try:

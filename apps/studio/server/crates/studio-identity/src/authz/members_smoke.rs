@@ -96,7 +96,7 @@ async fn old_directory(
     f: &Fixture,
 ) -> anyhow::Result<(Vec<Uuid>, Duration)> {
     let start = Instant::now();
-    let ids = sqlx::query_scalar("SELECT r.id FROM resources r WHERE r.org_id=$1 AND (authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[])) ORDER BY r.id")
+    let ids = sqlx::query_scalar("SELECT r.id FROM resources r WHERE r.org_id=$1 AND r.kind IN ('organization','business_unit','project') AND (authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[])) ORDER BY r.id")
         .bind(f.org).bind(f.owner).fetch_all(&mut *conn).await?;
     Ok((ids, start.elapsed()))
 }

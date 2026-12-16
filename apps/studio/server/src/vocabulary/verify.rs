@@ -1252,9 +1252,7 @@ fn check_names(
                     .map(|text| tokens(&support::trusted_text(text)))
                     .collect()
             });
-            tokenized
-                .iter()
-                .any(|hay| phrase_in_tokens(hay, name))
+            tokenized.iter().any(|hay| phrase_in_tokens(hay, name))
         };
         if !confirmed && held.is_none() {
             held = Some(Held {

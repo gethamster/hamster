@@ -7,7 +7,8 @@ use axum::http::StatusCode;
 use serde_json::json;
 
 const PROTO_HTML: &str = "<!doctype html><html><head><style>:root{color-scheme:light dark}</style></head><body><h1>Pricing Calculator</h1><p>Interactive widget</p><script>document.title='Pricing'</script></body></html>";
-const PROTO_HTML_ALT: &str = "<!doctype html><html><body><h1>Pricing Calculator v2</h1><p>Updated widget</p></body></html>";
+const PROTO_HTML_ALT: &str =
+    "<!doctype html><html><body><h1>Pricing Calculator v2</h1><p>Updated widget</p></body></html>";
 
 fn exec_ctx(
     org: Uuid,
@@ -30,12 +31,7 @@ fn exec_ctx(
     }
 }
 
-async fn insert_conversation(
-    pool: &sqlx::PgPool,
-    org: Uuid,
-    project: Uuid,
-    creator: Uuid,
-) -> Uuid {
+async fn insert_conversation(pool: &sqlx::PgPool, org: Uuid, project: Uuid, creator: Uuid) -> Uuid {
     let conv_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)",
@@ -708,4 +704,3 @@ async fn postgres_chief_prototype_visual_poster_and_graceful_fallback() -> anyho
     })
     .await
 }
-

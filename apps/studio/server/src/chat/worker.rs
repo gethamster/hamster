@@ -263,8 +263,7 @@ fn spawn_prompts_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "chat message check stopped"),
             }
             if !busy {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(5), PROMPTS_WAKE.notified()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), PROMPTS_WAKE.notified()).await;
             }
         }
     })
@@ -334,19 +333,18 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
         let mut next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_INITIAL_DELAY;
         loop {
             let step = state.clone();
-            let busy = match tokio::spawn(async move { super::unfurl::refresh_next(&step).await })
-                .await
-            {
-                Ok(Ok(found)) => found,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "chat unfurl refresh pending");
-                    false
-                }
-                Err(error) => {
-                    tracing::error!(%error, "chat unfurl refresh stopped");
-                    false
-                }
-            };
+            let busy =
+                match tokio::spawn(async move { super::unfurl::refresh_next(&step).await }).await {
+                    Ok(Ok(found)) => found,
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "chat unfurl refresh pending");
+                        false
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "chat unfurl refresh stopped");
+                        false
+                    }
+                };
             if tokio::time::Instant::now() >= next_update_notice {
                 next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_EVERY;
                 let step = state.clone();
@@ -374,8 +372,7 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 }
             }
             if !busy {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(5), UNFURL_WAKE.notified()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), UNFURL_WAKE.notified()).await;
             }
         }
     })
@@ -820,11 +817,23 @@ async fn store_list_media(
     event_id: &str,
     file: super::slack::files::StoredFile,
 ) -> AppResult<Stored> {
-    let permalink = file.permalink.clone();
     let id = Uuid::new_v5(
         &Uuid::NAMESPACE_OID,
         format!("slack-list-file:{event_id}:{}", file.file_id).as_bytes(),
     );
+    store_media_with_id(state, grant, project, id, file).await
+}
+
+/// Persists one downloaded Slack file under a deterministic media `id`, handling concurrent
+/// insert races gracefully when another turn creates or finishes the same item.
+async fn store_media_with_id(
+    state: &AppState,
+    grant: &Grant,
+    project: Uuid,
+    id: Uuid,
+    file: super::slack::files::StoredFile,
+) -> AppResult<Stored> {
+    let permalink = file.permalink.clone();
     let new = crate::media::NewMedia {
         org: grant.org_id,
         project,
@@ -858,6 +867,186 @@ async fn store_list_media(
     }
 }
 
+/// Deterministic media UUID for a Slack file ingested via thread lookback, scoped to
+/// `(install, project, actor, slack_file_id)` so repeated turns reuse the same ready row
+/// without violating `media::readable`'s `uploader_id == actor_id` ACL check.
+pub(super) fn lookback_media_id(
+    install_id: Uuid,
+    project: Uuid,
+    actor_id: Uuid,
+    file_id: &str,
+) -> Uuid {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_OID,
+        format!("slack-chat-file:{install_id}:{project}:{actor_id}:{file_id}").as_bytes(),
+    )
+}
+
+/// Returns all media UUIDs already attached on previous `agent_message` operations for
+/// `conversation_id`, so `continue_ask` follow-ups do not redundantly re-attach them.
+async fn already_attached_media_ids(
+    pool: &sqlx::PgPool,
+    conversation_id: Uuid,
+) -> AppResult<std::collections::HashSet<Uuid>> {
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT request->'attachments' FROM backend_operations \
+         WHERE resource_id = $1 AND action = 'agent_message' AND request ? 'attachments'",
+    )
+    .bind(conversation_id)
+    .fetch_all(pool)
+    .await?;
+    let mut seen = std::collections::HashSet::new();
+    for arr in rows {
+        if let Some(items) = arr.as_array() {
+            for item in items {
+                if let Some(id) = item.as_str().and_then(|s| Uuid::parse_str(s).ok()) {
+                    seen.insert(id);
+                }
+            }
+        }
+    }
+    Ok(seen)
+}
+
+/// Resolves prior-thread Slack images into ready project `media` IDs with zero-migration
+/// deterministic deduplication:
+/// - Skips IDs already sent on `earlier` (`continue_ask` conversation).
+/// - Batch-queries `media` BEFORE calling Slack `files.info` / download so already-ingested
+///   images cost 0 Slack API calls and create 0 duplicate rows.
+/// - Fails gracefully on any Slack API / missing scope / download / storage error (logs a
+///   warning and returns whatever images succeeded, never failing Chief's turn).
+pub(super) async fn ingest_slack_lookback_images(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    project: Uuid,
+    files: &[super::SharedFile],
+    earlier: Option<Uuid>,
+) -> Vec<Uuid> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let already_attached = match earlier {
+        Some(conversation_id) => {
+            match already_attached_media_ids(&state.pool, conversation_id).await {
+                Ok(ids) => ids,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        install = %install.id,
+                        conversation = %conversation_id,
+                        "failed to query prior agent_message attachments; continuing lookback"
+                    );
+                    std::collections::HashSet::new()
+                }
+            }
+        }
+        None => std::collections::HashSet::new(),
+    };
+
+    let candidates: Vec<(&super::SharedFile, Uuid)> = files
+        .iter()
+        .map(|f| {
+            (
+                f,
+                lookback_media_id(install.id, project, grant.actor_id, &f.id),
+            )
+        })
+        .filter(|(_, id)| !already_attached.contains(id))
+        .collect();
+    if candidates.is_empty() {
+        tracing::info!(
+            install = %install.id,
+            skipped_already_attached = files.len(),
+            reused = 0usize,
+            downloaded = 0usize,
+            "slack thread image lookback deduped"
+        );
+        return Vec::new();
+    }
+
+    let candidate_ids: Vec<Uuid> = candidates.iter().map(|(_, id)| *id).collect();
+    let mut ready_ids: std::collections::HashSet<Uuid> = match sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM media WHERE id = ANY($1) AND state = 'ready' AND uploader_id = $2 AND project_id = $3",
+    )
+    .bind(&candidate_ids)
+    .bind(grant.actor_id)
+    .bind(project)
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(rows) => rows.into_iter().collect(),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                install = %install.id,
+                "failed to check existing lookback media rows; continuing without lookback images"
+            );
+            return Vec::new();
+        }
+    };
+
+    let reused = ready_ids.len();
+    let missing: Vec<super::SharedFile> = candidates
+        .iter()
+        .filter(|(_, id)| !ready_ids.contains(id))
+        .map(|(f, _)| (*f).clone())
+        .collect();
+
+    let mut downloaded = 0usize;
+    if !missing.is_empty() && super::slack::reads_files(install.app_version) {
+        match super::slack::files::load(&install.token, &missing).await {
+            Ok(items) => {
+                for item in items {
+                    let super::slack::files::Classified::Show(stored) = item else {
+                        continue;
+                    };
+                    if !stored.media_type.starts_with("image/") {
+                        continue;
+                    }
+                    let id =
+                        lookback_media_id(install.id, project, grant.actor_id, &stored.file_id);
+                    match store_media_with_id(state, grant, project, id, stored).await {
+                        Ok(Stored::Media(stored_id)) => {
+                            ready_ids.insert(stored_id);
+                            downloaded += 1;
+                        }
+                        Ok(Stored::Link(_)) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                install = %install.id,
+                                media = %id,
+                                "failed to store slack thread lookback image; skipping"
+                            );
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    install = %install.id,
+                    "slack thread image lookback download failed; continuing without missing images"
+                );
+            }
+        }
+    }
+
+    tracing::info!(
+        install = %install.id,
+        skipped_already_attached = files.len().saturating_sub(candidates.len()),
+        reused,
+        downloaded,
+        "slack thread image lookback completed"
+    );
+
+    candidates
+        .into_iter()
+        .filter_map(|(_, id)| ready_ids.contains(&id).then_some(id))
+        .collect()
+}
+
 /// Answers in the message's thread, where everyone in the conversation sees it.
 pub(super) async fn say(install: &Install, message: &Message, text: &str) -> AppResult<()> {
     install
@@ -882,7 +1071,11 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     let received_at: chrono::DateTime<chrono::Utc> = row.get("received_at");
     let is_click = matches!(
         envelope["kind"].as_str(),
-        Some(super::prompts::Click::KIND | super::prompts::SetClick::KIND | super::slack::views::DECIDE)
+        Some(
+            super::prompts::Click::KIND
+                | super::prompts::SetClick::KIND
+                | super::slack::views::DECIDE
+        )
     );
     let hard_limit = if is_click {
         MAX_STARTING_ATTEMPTS
@@ -1031,13 +1224,7 @@ async fn fail_ask_click(
         && install.provider.private_conversation(conversation)
         && let Err(error) = install
             .provider
-            .show_note_progress(
-                &install,
-                conversation,
-                ts,
-                "Did you mean to ask me?",
-                &note,
-            )
+            .show_note_progress(&install, conversation, ts, "Did you mean to ask me?", &note)
             .await
     {
         tracing::warn!(%error, "chat ask action failure status not shown");
@@ -1072,14 +1259,18 @@ async fn fail_offer_click(
     let note = match failure {
         AppError::Invalid(reason)
         | AppError::Conflict(reason)
-        | AppError::ConflictWithRecovery { message: reason, .. } => reason.clone(),
+        | AppError::ConflictWithRecovery {
+            message: reason, ..
+        } => reason.clone(),
         AppError::Forbidden => {
             format!("You do not have permission to act on this {PRODUCT_NAME} thread offer.")
         }
         AppError::NotFound => {
             format!("That {PRODUCT_NAME} thread offer is no longer available.")
         }
-        _ => format!("{PRODUCT_NAME} could not update this thread offer. Try clicking again in a moment."),
+        _ => format!(
+            "{PRODUCT_NAME} could not update this thread offer. Try clicking again in a moment."
+        ),
     };
     tell(&install, &message, &note).await
 }
@@ -1124,9 +1315,7 @@ async fn fail_message(
         }
         return Ok(());
     }
-    if !click_notified
-        && let Some(target) = interactive_action_target(envelope)
-    {
+    if !click_notified && let Some(target) = interactive_action_target(envelope) {
         let note = failed_action_message(failure);
         if let Some((conversation, thread_ts)) = target.channel {
             let message = Message {
@@ -1203,7 +1392,9 @@ fn failed_action_message(failure: &AppError) -> String {
     match failure {
         AppError::Invalid(reason)
         | AppError::Conflict(reason)
-        | AppError::ConflictWithRecovery { message: reason, .. } => reason.clone(),
+        | AppError::ConflictWithRecovery {
+            message: reason, ..
+        } => reason.clone(),
         AppError::Forbidden => {
             format!("You do not have permission to do that in {PRODUCT_NAME}.")
         }
@@ -1211,9 +1402,9 @@ fn failed_action_message(failure: &AppError) -> String {
             "That item is no longer available. Check the latest card before trying again."
                 .to_owned()
         }
-        _ => format!(
-            "{PRODUCT_NAME} could not complete that button action. Try again in a moment."
-        ),
+        _ => {
+            format!("{PRODUCT_NAME} could not complete that button action. Try again in a moment.")
+        }
     }
 }
 
@@ -1223,9 +1414,10 @@ fn failed_message(failure: &AppError) -> String {
         AppError::Invalid(reason) => {
             format!("{PRODUCT_NAME} could not take this message. {reason}")
         }
-        AppError::Conflict(reason) | AppError::ConflictWithRecovery { message: reason, .. } => {
-            reason.clone()
-        }
+        AppError::Conflict(reason)
+        | AppError::ConflictWithRecovery {
+            message: reason, ..
+        } => reason.clone(),
         AppError::Forbidden => {
             format!("You do not have permission to do that in {PRODUCT_NAME}.")
         }
@@ -2210,8 +2402,10 @@ pub(super) async fn route_chief_turn(
     };
     match ask {
         None => {
-            let PreparedChief::Send { mut text, media_ids } =
-                prepare_chief_message(state, install, message, &grant, event_id, false).await?
+            let PreparedChief::Send {
+                mut text,
+                media_ids,
+            } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
             };
@@ -2287,8 +2481,10 @@ pub(super) async fn route_chief_turn(
                 || widened_or_narrowed
                 || renamed_project.is_some() =>
         {
-            let PreparedChief::Send { mut text, media_ids } =
-                prepare_chief_message(state, install, message, &grant, event_id, false).await?
+            let PreparedChief::Send {
+                mut text,
+                media_ids,
+            } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
             };
@@ -2366,15 +2562,17 @@ enum PreparedChief {
 
 /// Prepares a Slack message (and any attached files) for Chief: downloads and stores Slack files
 /// into project media, attaches them to any Hamster thread already bound to this Slack thread,
-/// and builds the prompt text (handling image-only uploads cleanly).
+/// pulls in bounded prior-thread images when replying inside a Slack thread, and builds the
+/// prompt text (handling image-only uploads cleanly).
 async fn prepare_chief_message(
     state: &AppState,
     install: &Install,
     message: &Message,
     grant: &Grant,
     event_id: &str,
-    is_follow_up: bool,
+    earlier: Option<Uuid>,
 ) -> AppResult<PreparedChief> {
+    let is_follow_up = earlier.is_some();
     let mut effective = message.clone();
     let mut media_ids = Vec::new();
     let mut text_files = Vec::new();
@@ -2387,13 +2585,10 @@ async fn prepare_chief_message(
             return Ok(PreparedChief::NoteSent);
         }
         let user_words = message.text.trim();
-        if user_words.is_empty()
-            && ingested.media_ids.is_empty()
-            && ingested.text_files.is_empty()
+        if user_words.is_empty() && ingested.media_ids.is_empty() && ingested.text_files.is_empty()
         {
             if !ingested.unsupported_files.is_empty() {
-                let summary =
-                    super::slack::files::unsupported_summary(&ingested.unsupported_files);
+                let summary = super::slack::files::unsupported_summary(&ingested.unsupported_files);
                 tell(install, message, &summary).await?;
             } else {
                 tell(install, message, super::slack::files::NOTE_EMPTY).await?;
@@ -2497,21 +2692,50 @@ async fn prepare_chief_message(
             channel_context = super::channel_context::format_context(&preceding, &names, "");
         }
     }
+    let thread_turns = if effective.in_thread && install.provider == super::Provider::Slack {
+        Some(super::addressee::thread_turns(install, &effective).await)
+    } else {
+        None
+    };
+    if let Some(turns) = thread_turns.as_deref() {
+        let remaining_media = crate::media::MAX_MESSAGE_MEDIA.saturating_sub(media_ids.len());
+        let lookback_files = super::addressee::collect_thread_lookback_images(
+            turns,
+            &message.files,
+            remaining_media,
+        );
+        if !lookback_files.is_empty() {
+            let lookback_ids = ingest_slack_lookback_images(
+                state,
+                install,
+                grant,
+                grant.project_id,
+                &lookback_files,
+                earlier,
+            )
+            .await;
+            for id in lookback_ids {
+                if media_ids.len() >= crate::media::MAX_MESSAGE_MEDIA {
+                    break;
+                }
+                if !media_ids.contains(&id) {
+                    media_ids.push(id);
+                }
+            }
+        }
+    }
     let mut text = if is_follow_up {
         super::addressee::follow_up_text(state, install, &effective, grant.project_id).await
     } else {
-        chief_text(state, install, &effective, grant).await?
+        chief_text_with_turns(state, install, &effective, grant, thread_turns.as_deref()).await?
     };
     if let Some(context) = channel_context {
         text = format!("{context}\n\n{text}");
     }
     if !text_files.is_empty() || !unsupported_files.is_empty() {
         let room = MESSAGE_MAX.saturating_sub(text.len().saturating_add(2));
-        let attachments = super::slack::files::format_chief_attachments(
-            &text_files,
-            &unsupported_files,
-            room,
-        );
+        let attachments =
+            super::slack::files::format_chief_attachments(&text_files, &unsupported_files, room);
         if !attachments.is_empty() {
             text.push_str("\n\n");
             text.push_str(&attachments);
@@ -2546,14 +2770,23 @@ async fn bound_thread_for_slack(
 }
 
 /// The text of a new Chief turn: the speaker's words, led by the teammate message they reply
-/// to when they reply under one (`prompts::message_context`).
-async fn chief_text(
+/// to when they reply under one (`prompts::message_context`), reusing `prefetched_turns` when
+/// already fetched for thread lookback.
+async fn chief_text_with_turns(
     state: &AppState,
     install: &Install,
     message: &Message,
     grant: &Grant,
+    prefetched_turns: Option<&[super::addressee::Turn]>,
 ) -> AppResult<String> {
-    let text = super::addressee::ask_text(state, install, message, grant.project_id).await;
+    let text = super::addressee::ask_text_with_turns(
+        state,
+        install,
+        message,
+        grant.project_id,
+        prefetched_turns,
+    )
+    .await;
     if let Some(context) = super::prompts::message_context(state, install, message, grant).await? {
         return Ok(format!("{context}\n{text}"));
     }
@@ -2732,7 +2965,7 @@ async fn continue_ask(
     shown_status: bool,
 ) -> AppResult<bool> {
     let PreparedChief::Send { text, media_ids } =
-        prepare_chief_message(state, install, message, grant, event_id, true).await?
+        prepare_chief_message(state, install, message, grant, event_id, Some(earlier)).await?
     else {
         return Ok(false);
     };
@@ -2855,9 +3088,7 @@ async fn answer_waiting_ask(
         say(
             install,
             message,
-            &format!(
-                "Reply with your answers in this thread, or answer in {PRODUCT_NAME}: {url}"
-            ),
+            &format!("Reply with your answers in this thread, or answer in {PRODUCT_NAME}: {url}"),
         )
         .await?;
         return Ok(EventOutcome::Done);
@@ -2922,7 +3153,12 @@ async fn answer_waiting_ask(
     }
     let shown_status = install
         .provider
-        .show_working(install, &message.conversation, &message.thread, "is thinking…")
+        .show_working(
+            install,
+            &message.conversation,
+            &message.thread,
+            "is thinking…",
+        )
         .await
         .is_ok();
     let responses: Vec<Value> = request_ids
@@ -3425,7 +3661,11 @@ fn ask_click_message(install: &Install, click: &AskClick) -> Option<Message> {
 
 /// Acts on "Ask Hamster": only for the person who sent the message it names, and only while
 /// that message is still kept.
-async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppResult<EventOutcome> {
+async fn ask_click(
+    state: &AppState,
+    install: &Install,
+    click: AskClick,
+) -> AppResult<EventOutcome> {
     let envelope: Option<Value> =
         sqlx::query_scalar("SELECT envelope FROM chat_events WHERE install_id=$1 AND event_id=$2")
             .bind(install.id)
@@ -3688,28 +3928,26 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         Err((_, error)) => return Err(error),
     };
     let turn_started_at: chrono::DateTime<chrono::Utc> = row.get("started_at");
-    let (project_cue, turn_prompt) = if matches!(
-        result["status"].as_str(),
-        Some("completed" | "failed")
-    ) {
-        let cue = super::project_routing::cited_project_cue_for_reply(
-            state,
-            grant.actor_id,
-            grant.org_id,
-            invocation,
-            grant.project_id,
-            turn_started_at,
-            &result,
-            state.config.origin(),
-        )
-        .await
-        .ok()
-        .unwrap_or_default();
-        let prompt = ask_prompt_text(state, &install, last_event_id).await;
-        (cue, prompt)
-    } else {
-        (super::project_routing::ProjectCue::default(), None)
-    };
+    let (project_cue, turn_prompt) =
+        if matches!(result["status"].as_str(), Some("completed" | "failed")) {
+            let cue = super::project_routing::cited_project_cue_for_reply(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                invocation,
+                grant.project_id,
+                turn_started_at,
+                &result,
+                state.config.origin(),
+            )
+            .await
+            .ok()
+            .unwrap_or_default();
+            let prompt = ask_prompt_text(state, &install, last_event_id).await;
+            (cue, prompt)
+        } else {
+            (super::project_routing::ProjectCue::default(), None)
+        };
     match result["status"].as_str() {
         Some("completed") => {
             remember_deliveries(state, &install, &ask, link, &result).await?;
@@ -3744,11 +3982,12 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 None
             };
             let raw_text = answer(&result);
-            let raw_text = if !media.text.is_empty() && !super::media::created_items(&result).is_empty() {
-                super::media::strip_echoed_prototype_section(&raw_text)
-            } else {
-                raw_text
-            };
+            let raw_text =
+                if !media.text.is_empty() && !super::media::created_items(&result).is_empty() {
+                    super::media::strip_echoed_prototype_section(&raw_text)
+                } else {
+                    raw_text
+                };
             let text = match (chief_card.as_ref(), card_for_reply) {
                 (Some(_), Some(card)) => super::card_render::compact_lead_for_card(&raw_text, card),
                 _ => raw_text,
@@ -4754,7 +4993,11 @@ async fn chief_card_action_click(
             } else {
                 "reject"
             };
-            let outcome_label = if verb == "accept" { "Accepted" } else { "Rejected" };
+            let outcome_label = if verb == "accept" {
+                "Accepted"
+            } else {
+                "Rejected"
+            };
             let operation = format!("chat:chief_card_decision:{event_id}");
             match super::prompts::decide_proposal(
                 state,
@@ -4856,8 +5099,7 @@ async fn chief_card_action_click(
             if !ensure_chief_card_member_proven(state, install, &grant, &reply_message).await? {
                 return Ok(true);
             }
-            let is_approve =
-                click.action_id == super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID;
+            let is_approve = click.action_id == super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID;
             let op_name = if is_approve {
                 "changes.approve"
             } else {
@@ -4935,9 +5177,14 @@ async fn chief_card_action_click(
             else {
                 return Ok(true);
             };
-            let Some(grant) =
-                grant_for_project(state, install, &reply_message, &active, active.home_project_id)
-                    .await?
+            let Some(grant) = grant_for_project(
+                state,
+                install,
+                &reply_message,
+                &active,
+                active.home_project_id,
+            )
+            .await?
             else {
                 return Ok(true);
             };
@@ -4959,11 +5206,8 @@ async fn chief_card_action_click(
                     } else {
                         &click.title
                     };
-                    let blocks = super::card_render::message_acked_blocks(
-                        title,
-                        &click.user,
-                        link_url,
-                    );
+                    let blocks =
+                        super::card_render::message_acked_blocks(title, &click.user, link_url);
                     let plain = format!("{title} — Seen.");
                     if let Err(error) = super::slack::api::update_blocks(
                         &install.token,
@@ -4999,9 +5243,9 @@ fn source_select_error_reason(error: AppError) -> String {
         AppError::Forbidden => {
             "You need Merge Git permission on this project to choose repositories.".to_owned()
         }
-        AppError::SourceGitHubReach(_) => format!(
-            "Refresh your GitHub access in {PRODUCT_NAME} Source settings, then try again."
-        ),
+        AppError::SourceGitHubReach(_) => {
+            format!("Refresh your GitHub access in {PRODUCT_NAME} Source settings, then try again.")
+        }
         AppError::Conflict(msg)
         | AppError::ConflictWithRecovery { message: msg, .. }
         | AppError::Invalid(msg) => msg,
@@ -5054,16 +5298,11 @@ async fn post_ask(
     let mut fallback = ask_reply_fallback(text, action, project_cue);
     let block_action = buttons(install).then_some(action).flatten();
     let block_feedback = buttons(install).then_some(feedback).flatten();
-    let mut blocks = super::slack::ask_reply_blocks(
-        text,
-        images,
-        block_action,
-        project_cue,
-        block_feedback,
-    )
-    // An app without interactivity keeps the action as a safe link in its text.
-    .filter(|_| action.is_none() || block_action.is_some())
-    .unwrap_or_default();
+    let mut blocks =
+        super::slack::ask_reply_blocks(text, images, block_action, project_cue, block_feedback)
+            // An app without interactivity keeps the action as a safe link in its text.
+            .filter(|_| action.is_none() || block_action.is_some())
+            .unwrap_or_default();
     if let Some(edit) = &stream {
         if blocks.is_empty() {
             blocks.push(json!({
@@ -5075,7 +5314,10 @@ async fn post_ask(
             let link_block = json!({"type":"context","elements":[
                 {"type":"mrkdwn","text":format!("<{url}|Full conversation>")}
             ]});
-            if blocks.last().is_some_and(|b| b["type"] == "context_actions") {
+            if blocks
+                .last()
+                .is_some_and(|b| b["type"] == "context_actions")
+            {
                 let idx = blocks.len() - 1;
                 blocks.insert(idx, link_block);
             } else {
@@ -6555,7 +6797,7 @@ pub(in crate::chat) mod tests {
                 }],
             };
             let super::PreparedChief::Send { text, media_ids } =
-                super::prepare_chief_message(&state, &install, &top_level, &grant, "EvTop1", false)
+                super::prepare_chief_message(&state, &install, &top_level, &grant, "EvTop1", None)
                     .await?
             else {
                 anyhow::bail!("expected PreparedChief::Send");
@@ -6594,7 +6836,7 @@ pub(in crate::chat) mod tests {
                 &in_thread,
                 &grant,
                 "EvReply1",
-                false,
+                None,
             )
             .await?
             else {
@@ -6612,6 +6854,357 @@ pub(in crate::chat) mod tests {
             Ok(())
         })
         .await;
+
+        // SAFETY: restore process environment.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+        result
+    }
+
+    /// End-to-end PG17 verification of Slack thread image lookback in `prepare_chief_message`:
+    /// (a) First in-thread mention ingests earlier human screenshot into deterministic `media` row
+    ///     owned by `grant.actor_id`, excludes bot-authored files, and reuses the single
+    ///     `conversations.replies` call.
+    /// (b) Second turn reuses the existing `ready` `media` row with 0 Slack file downloads and 0
+    ///     duplicate `media` rows.
+    /// (c) `continue_ask` (`earlier = Some(conv_id)`) filters out `media_ids` already sent in
+    ///     `backend_operations` while attaching newly posted thread screenshots.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+    async fn postgres_prepare_chief_message_thread_image_lookback_dedup_and_continue_ask()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, body::Bytes, extract::Path, routing::get};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        const PNG_1X1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99,
+            0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let replies_calls = Arc::new(AtomicUsize::new(0));
+        let files_info_calls = Arc::new(AtomicUsize::new(0));
+        let download_calls = Arc::new(AtomicUsize::new(0));
+        let thread_messages = Arc::new(Mutex::new(vec![
+            json!({
+                "ts": "1700001000.000100",
+                "user": "U_ALICE",
+                "text": "Here is the broken header screenshot",
+                "files": [
+                    {"id": "FSHOT1", "name": "header-bug.png"},
+                    {"id": "FNOTES", "name": "notes.pdf"}
+                ]
+            }),
+            json!({
+                "ts": "1700001010.000100",
+                "user": "UBOT",
+                "bot_id": "BAPP",
+                "text": "Bot uploaded preview",
+                "files": [{"id": "FBOT99", "name": "bot-preview.png"}]
+            }),
+            json!({
+                "ts": "1700001020.000100",
+                "user": "U_EDWIN",
+                "text": "what is wrong in the screenshot above?"
+            }),
+        ]));
+
+        let replies_calls_srv = replies_calls.clone();
+        let files_info_calls_srv = files_info_calls.clone();
+        let download_calls_srv = download_calls.clone();
+        let thread_messages_srv = thread_messages.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base_url = format!("http://{}", listener.local_addr()?);
+        let download_base = base_url.clone();
+
+        let app = Router::new()
+            .route(
+                "/files/{name}",
+                get(move |Path(_name): Path<String>| {
+                    let download_calls = download_calls_srv.clone();
+                    async move {
+                        download_calls.fetch_add(1, Ordering::SeqCst);
+                        Bytes::from_static(PNG_1X1)
+                    }
+                }),
+            )
+            .fallback(move |uri: axum::http::Uri, body: String| {
+                let replies_calls = replies_calls_srv.clone();
+                let files_info_calls = files_info_calls_srv.clone();
+                let thread_messages = thread_messages_srv.clone();
+                let download_base = download_base.clone();
+                async move {
+                    let method = uri.path().trim_start_matches('/');
+                    let fields: std::collections::HashMap<String, String> =
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect();
+                    match method {
+                        "conversations.replies" => {
+                            replies_calls.fetch_add(1, Ordering::SeqCst);
+                            let msgs = thread_messages.lock().unwrap().clone();
+                            Json(json!({
+                                "ok": true,
+                                "messages": msgs
+                            }))
+                        }
+                        "files.info" => {
+                            files_info_calls.fetch_add(1, Ordering::SeqCst);
+                            let file_id = fields.get("file").map(String::as_str).unwrap_or("F");
+                            let name = match file_id {
+                                "FSHOT1" => "header-bug.png",
+                                "FSHOT2" => "followup-shot.png",
+                                _ => "other.png",
+                            };
+                            Json(json!({
+                                "ok": true,
+                                "file": {
+                                    "id": file_id,
+                                    "name": name,
+                                    "mimetype": "image/png",
+                                    "url_private_download": format!("{download_base}/files/{file_id}.png"),
+                                    "permalink": format!("https://example.slack.com/files/{file_id}")
+                                }
+                            }))
+                        }
+                        _ => Json(json!({"ok": true})),
+                    }
+                }
+            });
+
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let result =
+            studio_db::test_util::isolated("chat_thread_image_lookback", |pool| async move {
+                let (org, install_id) = install(&pool).await?;
+                let state = super::super::thread_list::tests::test_state(pool.clone()).await;
+
+                let (edwin, alice) = (Uuid::new_v4(), Uuid::new_v4());
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,'Edwin'),($2,'Alice')")
+                    .bind(edwin)
+                    .bind(alice)
+                    .execute(&pool)
+                    .await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Core','core')")
+                    .bind(project)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                let (conn_edwin, conn_alice) = (Uuid::new_v4(), Uuid::new_v4());
+                for (conn, member, ext_user) in [
+                    (conn_edwin, edwin, "U_EDWIN"),
+                    (conn_alice, alice, "U_ALICE"),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) \
+                         VALUES($1,$2,$3,$4,'slack','Slack',md5($1::text),now()+interval '1 hour')",
+                    )
+                    .bind(conn)
+                    .bind(member)
+                    .bind(org)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                         VALUES($1,$2,$3,$4,$5)",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(install_id)
+                    .bind(ext_user)
+                    .bind(member)
+                    .bind(conn)
+                    .execute(&pool)
+                    .await?;
+                }
+
+                let install = crate::chat::Install {
+                    id: install_id,
+                    provider: crate::chat::Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-test".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION,
+                    managed: true,
+                };
+                let grant = crate::agent_access::Grant {
+                    id: conn_edwin,
+                    actor_id: edwin,
+                    org_id: org,
+                    project_id: project,
+                    client_id: "slack".into(),
+                };
+
+                let mention = crate::chat::Message {
+                    user: "U_EDWIN".into(),
+                    conversation: "C_TEAM".into(),
+                    thread: "1700001000.000100".into(),
+                    in_thread: true,
+                    text: "what is wrong in the screenshot above?".into(),
+                    direct: false,
+                    mention: true,
+                    mentions_other: false,
+                    files: Vec::new(),
+                };
+
+                // (a) First in-thread mention: ingests FSHOT1, skips FNOTES (pdf) & FBOT99 (bot),
+                //     makes exactly 1 conversations.replies call, 1 files.info call, 1 download.
+                let expected_shot1_id =
+                    super::lookback_media_id(install.id, project, grant.actor_id, "FSHOT1");
+                let super::PreparedChief::Send { text, media_ids } =
+                    super::prepare_chief_message(&state, &install, &mention, &grant, "Ev1", None)
+                        .await?
+                else {
+                    anyhow::bail!("expected PreparedChief::Send");
+                };
+                assert_eq!(media_ids, vec![expected_shot1_id]);
+                assert_eq!(
+                    replies_calls.load(Ordering::SeqCst),
+                    1,
+                    "must reuse the single conversations.replies fetch for both lookback and ask_text"
+                );
+                assert_eq!(files_info_calls.load(Ordering::SeqCst), 1);
+                assert_eq!(download_calls.load(Ordering::SeqCst), 1);
+                assert!(
+                    text.contains("[attachments: header-bug.png, notes.pdf]"),
+                    "transcript should carry speaker attachment hints: {text}"
+                );
+                let (uploader, state_col): (Uuid, String) =
+                    sqlx::query_as("SELECT uploader_id, state FROM media WHERE id = $1")
+                        .bind(expected_shot1_id)
+                        .fetch_one(&pool)
+                        .await?;
+                assert_eq!(uploader, grant.actor_id);
+                assert_eq!(state_col, "ready");
+                let media_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media")
+                    .fetch_one(&pool)
+                    .await?;
+                assert_eq!(media_count, 1);
+
+                // (b) Second new-ask turn on the same thread reuses ready media row:
+                //     0 additional files.info calls, 0 downloads, 0 duplicate media rows.
+                let super::PreparedChief::Send {
+                    media_ids: media_ids_2,
+                    ..
+                } = super::prepare_chief_message(&state, &install, &mention, &grant, "Ev2", None)
+                    .await?
+                else {
+                    anyhow::bail!("expected PreparedChief::Send on second turn");
+                };
+                assert_eq!(media_ids_2, vec![expected_shot1_id]);
+                assert_eq!(files_info_calls.load(Ordering::SeqCst), 1);
+                assert_eq!(download_calls.load(Ordering::SeqCst), 1);
+                let media_count_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media")
+                    .fetch_one(&pool)
+                    .await?;
+                assert_eq!(media_count_after, 1);
+
+                // (c) continue_ask with backend_operations recording FSHOT1 already attached:
+                //     first follow-up with no new screenshot sends empty media_ids (0 downloads).
+                let conv_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) \
+                     VALUES($1,$2,$3,NULL,'conversation',$4)",
+                )
+                .bind(conv_id)
+                .bind(org)
+                .bind(project)
+                .bind(edwin)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) \
+                     VALUES($1,$2,$3,'op-1','agent_message','h1',$4,'complete')",
+                )
+                .bind(org)
+                .bind(conv_id)
+                .bind(edwin)
+                .bind(json!({"text": "turn 1", "attachments": [expected_shot1_id]}))
+                .execute(&pool)
+                .await?;
+
+                let followup = crate::chat::Message {
+                    text: "can you check the padding too?".into(),
+                    ..mention.clone()
+                };
+                let super::PreparedChief::Send {
+                    media_ids: followup_media,
+                    ..
+                } = super::prepare_chief_message(
+                    &state,
+                    &install,
+                    &followup,
+                    &grant,
+                    "Ev3",
+                    Some(conv_id),
+                )
+                .await?
+                else {
+                    anyhow::bail!("expected PreparedChief::Send on continue_ask");
+                };
+                assert!(
+                    followup_media.is_empty(),
+                    "already-attached screenshot must not be re-attached on continue_ask"
+                );
+                assert_eq!(files_info_calls.load(Ordering::SeqCst), 1);
+                assert_eq!(download_calls.load(Ordering::SeqCst), 1);
+
+                // (d) A new screenshot posted in the thread before the next continue_ask IS attached
+                //     while FSHOT1 stays filtered out.
+                thread_messages.lock().unwrap().push(json!({
+                    "ts": "1700001050.000100",
+                    "user": "U_ALICE",
+                    "subtype": "file_share",
+                    "text": "updated screenshot",
+                    "files": [{"id": "FSHOT2", "name": "followup-shot.png"}]
+                }));
+                let expected_shot2_id =
+                    super::lookback_media_id(install.id, project, grant.actor_id, "FSHOT2");
+                let super::PreparedChief::Send {
+                    media_ids: followup_media_2,
+                    ..
+                } = super::prepare_chief_message(
+                    &state,
+                    &install,
+                    &followup,
+                    &grant,
+                    "Ev4",
+                    Some(conv_id),
+                )
+                .await?
+                else {
+                    anyhow::bail!("expected PreparedChief::Send on continue_ask with new screenshot");
+                };
+                assert_eq!(followup_media_2, vec![expected_shot2_id]);
+                assert_eq!(files_info_calls.load(Ordering::SeqCst), 2);
+                assert_eq!(download_calls.load(Ordering::SeqCst), 2);
+                let media_count_final: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media")
+                    .fetch_one(&pool)
+                    .await?;
+                assert_eq!(media_count_final, 2);
+
+                Ok(())
+            })
+            .await;
 
         // SAFETY: restore process environment.
         unsafe {
@@ -6827,7 +7420,7 @@ pub(in crate::chat) mod tests {
                 }],
             };
             let super::PreparedChief::Send { text, media_ids } =
-                super::prepare_chief_message(&state, &install, &json_dm, &grant, "EvJson1", false)
+                super::prepare_chief_message(&state, &install, &json_dm, &grant, "EvJson1", None)
                     .await?
             else {
                 anyhow::bail!("expected PreparedChief::Send for JSON DM upload");
@@ -6851,7 +7444,7 @@ pub(in crate::chat) mod tests {
                 ..json_dm.clone()
             };
             let super::PreparedChief::Send { text: pdf_text, media_ids: pdf_media } =
-                super::prepare_chief_message(&state, &install, &pdf_dm, &grant, "EvPdf1", false)
+                super::prepare_chief_message(&state, &install, &pdf_dm, &grant, "EvPdf1", None)
                     .await?
             else {
                 anyhow::bail!("expected PreparedChief::Send for PDF + text DM upload");
@@ -6877,7 +7470,7 @@ pub(in crate::chat) mod tests {
                 ..json_dm
             };
             let outcome =
-                super::prepare_chief_message(&state, &install, &huge_dm, &grant, "EvHuge1", false)
+                super::prepare_chief_message(&state, &install, &huge_dm, &grant, "EvHuge1", None)
                     .await?;
             assert!(matches!(outcome, super::PreparedChief::NoteSent));
             let notes = posted_notes.lock().unwrap();
@@ -7042,6 +7635,7 @@ pub(in crate::chat) mod tests {
                 "unchanged audience and external=false should not move"
             );
             became_shared.store(true, Ordering::SeqCst);
+            super::super::slack::invalidate_channel_caches("C_INTERNAL");
             assert!(
                 super::audience_moved(&state, &install, &owner, "C_INTERNAL", conv_id, owner.project_id).await?,
                 "flipping external from false to true must count as moved to restart session"
@@ -7049,6 +7643,7 @@ pub(in crate::chat) mod tests {
 
             // 4. remember_deliveries() writes external from shared_with_others into intelligence_channel_threads
             became_shared.store(false, Ordering::SeqCst);
+            super::super::slack::invalidate_channel_caches("C_INTERNAL");
             let thread_int = Uuid::new_v4();
             let thread_ext = Uuid::new_v4();
             for t in [thread_int, thread_ext] {
@@ -7382,7 +7977,8 @@ pub(in crate::chat) mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_claim_action_and_claim_event_priority_and_disjointness() -> anyhow::Result<()> {
+    async fn postgres_claim_action_and_claim_event_priority_and_disjointness() -> anyhow::Result<()>
+    {
         studio_db::test_util::isolated("chat_claim_lanes", |pool| async move {
             let (_, install_id) = install(&pool).await?;
             let insert_ev = |event_id: &'static str, envelope: serde_json::Value, secs_ago: i64| {
@@ -7485,8 +8081,7 @@ pub(in crate::chat) mod tests {
         use std::sync::{Arc, Mutex};
 
         const CHILD: &str = "STUDIO_EARLY_THINKING_TEST_CHILD";
-        let test_name =
-            "chat::worker::tests::postgres_early_show_working_cleans_up_on_early_exit_and_skips_fast_reject";
+        let test_name = "chat::worker::tests::postgres_early_show_working_cleans_up_on_early_exit_and_skips_fast_reject";
         if std::env::var(CHILD).as_deref() != Ok(test_name) {
             let output = tokio::process::Command::new(std::env::current_exe()?)
                 .args([test_name, "--exact", "--ignored", "--nocapture"])
@@ -7512,8 +8107,7 @@ pub(in crate::chat) mod tests {
                 let statuses_c = statuses_c.clone();
                 let posts_c = posts_c.clone();
                 async move {
-                    let parsed: serde_json::Value =
-                        serde_json::from_str(&body).unwrap_or_default();
+                    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                     match method.as_str() {
                         "assistant.threads.setStatus" => {
                             let status = parsed["status"]
@@ -7654,8 +8248,7 @@ pub(in crate::chat) mod tests {
         };
 
         const CHILD: &str = "STUDIO_TURN_DEDUP_TEST_CHILD";
-        let test_name =
-            "chat::worker::tests::postgres_turn_channel_dedups_within_turn_and_catches_next_turn_membership_change";
+        let test_name = "chat::worker::tests::postgres_turn_channel_dedups_within_turn_and_catches_next_turn_membership_change";
         if std::env::var(CHILD).as_deref() != Ok(test_name) {
             let output = tokio::process::Command::new(std::env::current_exe()?)
                 .args([test_name, "--exact", "--ignored", "--nocapture"])
@@ -7798,6 +8391,7 @@ pub(in crate::chat) mod tests {
 
             // Membership changes before Turn 2: an unlinked human joins the private channel.
             unlinked_joined.store(true, Ordering::SeqCst);
+            super::super::slack::invalidate_channel_caches("C_DEDUP");
 
             // Turn 2: fresh TurnChannel must fetch live Slack membership and detect the change.
             let mut turn2 = super::super::audience::TurnChannel::new();
@@ -7812,7 +8406,7 @@ pub(in crate::chat) mod tests {
                     &mut turn2,
                 )
                 .await?,
-                "membership change must be caught on the very next turn (no cross-turn cache)"
+                "the next turn must see the membership change after invalidation"
             );
             assert_eq!(info_calls.load(Ordering::SeqCst), 2);
             assert_eq!(members_calls.load(Ordering::SeqCst), 2);
@@ -7985,10 +8579,17 @@ pub(in crate::chat) mod tests {
             None,
         )
         .expect("reply blocks with multi-project footer");
-        assert_eq!(blocks.len(), 2, "native table block + multi-project context footer");
+        assert_eq!(
+            blocks.len(),
+            2,
+            "native table block + multi-project context footer"
+        );
         assert_eq!(blocks[0]["type"], "table");
         assert_eq!(blocks[1]["type"], "context");
-        assert_eq!(blocks[1]["elements"][0]["text"], "Projects: System, Platform");
+        assert_eq!(
+            blocks[1]["elements"][0]["text"],
+            "Projects: System, Platform"
+        );
     }
 
     #[test]
@@ -8025,8 +8626,9 @@ pub(in crate::chat) mod tests {
         );
 
         // Block Kit markdown block carries the real clickable markdown hyperlink.
-        let blocks = super::super::slack::ask_reply_blocks(&bounded, &[], None, Some("System"), None)
-            .expect("markdown block with project cue");
+        let blocks =
+            super::super::slack::ask_reply_blocks(&bounded, &[], None, Some("System"), None)
+                .expect("markdown block with project cue");
         assert_eq!(blocks[0]["type"], "markdown");
         assert_eq!(blocks[0]["text"], bounded);
 
@@ -8070,24 +8672,38 @@ pub(in crate::chat) mod tests {
 
     /// Seeds an org whose owner is linked to Slack as `U_OWNER` on one install, with one thread
     /// in building, and returns the state, the thread and the install.
-    async fn seed_slack_owner(pool: &sqlx::PgPool) -> anyhow::Result<(crate::AppState, Uuid, Uuid)> {
+    async fn seed_slack_owner(
+        pool: &sqlx::PgPool,
+    ) -> anyhow::Result<(crate::AppState, Uuid, Uuid)> {
         crate::variables::sealed::register(pool);
         let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
         let owner = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Owner')")
-            .bind(owner).bind(format!("{owner}@example.test")).execute(pool).await?;
+            .bind(owner)
+            .bind(format!("{owner}@example.test"))
+            .execute(pool)
+            .await?;
         let org = state.authz.bootstrap_org(owner).await?;
-        let (project, thread, install, connection) =
-            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (project, thread, install, connection) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'P',$3)")
-            .bind(project).bind(org).bind(format!("p-{project}")).execute(pool).await?;
+            .bind(project)
+            .bind(org)
+            .bind(format!("p-{project}"))
+            .execute(pool)
+            .await?;
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
             .bind(project).bind(org).bind(owner).execute(pool).await?;
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
             .bind(thread).bind(org).bind(project).bind(owner).execute(pool).await?;
         sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Retry timing','Brief','building')")
             .bind(thread).execute(pool).await?;
-        let token = crate::variables::secret_store::store(install, Uuid::new_v4(), "xoxb-test").await?;
+        let token =
+            crate::variables::secret_store::store(install, Uuid::new_v4(), "xoxb-test").await?;
         sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT',$3,$4,$5)")
             .bind(install).bind(org).bind(&token).bind(crate::chat::slack::MANIFEST_VERSION).bind(project).execute(pool).await?;
         sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 day')")
@@ -8370,7 +8986,14 @@ pub(in crate::chat) mod tests {
         })
     }
 
-    fn dm_event(event_id: &str, user: &str, channel: &str, ts: &str, thread_ts: Option<&str>, text: &str) -> serde_json::Value {
+    fn dm_event(
+        event_id: &str,
+        user: &str,
+        channel: &str,
+        ts: &str,
+        thread_ts: Option<&str>,
+        text: &str,
+    ) -> serde_json::Value {
         let mut ev = json!({
             "type": "message",
             "channel_type": "im",
@@ -8398,8 +9021,13 @@ pub(in crate::chat) mod tests {
     ) -> anyhow::Result<()> {
         for _ in 0..200 {
             for events in harness.sessions.lock().unwrap().values_mut() {
-                if events.last().is_some_and(|e| e["type"] == "message.completed") {
-                    events.push(json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+                if events
+                    .last()
+                    .is_some_and(|e| e["type"] == "message.completed")
+                {
+                    events.push(
+                        json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+                    );
                 }
             }
             let open: bool = sqlx::query_scalar(
@@ -8675,7 +9303,9 @@ pub(in crate::chat) mod tests {
     #[test]
     fn retryable_rejects_conflict_with_recovery_and_4xx() {
         use super::AppError;
-        assert!(!super::retryable(&AppError::Conflict("already decided".into())));
+        assert!(!super::retryable(&AppError::Conflict(
+            "already decided".into()
+        )));
         assert!(!super::retryable(&AppError::ConflictWithRecovery {
             message: "Proposal was superseded.".into(),
             recovery: "Open the latest revision.".into(),
@@ -8683,7 +9313,9 @@ pub(in crate::chat) mod tests {
         assert!(!super::retryable(&AppError::Forbidden));
         assert!(!super::retryable(&AppError::NotFound));
         assert!(!super::retryable(&AppError::Invalid("bad input".into())));
-        assert!(super::retryable(&AppError::Unavailable("temporarily down".into())));
+        assert!(super::retryable(&AppError::Unavailable(
+            "temporarily down".into()
+        )));
         assert!(super::retryable(&AppError::SlackRateLimited {
             message: "rate limited".into(),
             seconds: 5,
@@ -8922,7 +9554,10 @@ pub(in crate::chat) mod tests {
         // Cross-org project must fail closed even if Slack membership would be proven.
         let cross_org = super::chief_card_action_gate(false, true)
             .expect_err("cross-org project must be refused");
-        assert!(cross_org.contains("not available in this workspace"), "{cross_org}");
+        assert!(
+            cross_org.contains("not available in this workspace"),
+            "{cross_org}"
+        );
 
         // Unproven Slack member (guest, Slack Connect external user, deactivated, or API error)
         // must fail closed even when project org matches install org.
@@ -8934,8 +9569,8 @@ pub(in crate::chat) mod tests {
         );
 
         // Both cross-org and unproven fails closed on org boundary first.
-        let both = super::chief_card_action_gate(false, false)
-            .expect_err("both failing must be refused");
+        let both =
+            super::chief_card_action_gate(false, false).expect_err("both failing must be refused");
         assert!(both.contains("not available in this workspace"), "{both}");
 
         // Only same-org AND proven full Slack member passes.
@@ -8946,7 +9581,10 @@ pub(in crate::chat) mod tests {
     #[ignore = "requires TEST_DATABASE_URL; local Slack HTTP fixture and isolated PostgreSQL"]
     fn postgres_chief_card_actions_fail_closed_when_unproven_or_cross_org() -> anyhow::Result<()> {
         super::slack_fixture::on_large_stack(|| async {
-            use axum::{Router, routing::{get, post}};
+            use axum::{
+                Router,
+                routing::{get, post},
+            };
             use std::sync::{Arc, Mutex};
 
             let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -9245,15 +9883,16 @@ pub(in crate::chat) mod tests {
             assert_eq!(modal.channel, None);
         }
 
-        assert!(super::interactive_action_target(&json!({"kind": "prompt_action", "user": "U8"})).is_none());
+        assert!(
+            super::interactive_action_target(&json!({"kind": "prompt_action", "user": "U8"}))
+                .is_none()
+        );
         assert!(super::interactive_action_target(&json!({"type": "event_callback"})).is_none());
     }
 
     #[test]
     fn failed_action_message_gives_clear_recovery() {
-        assert!(
-            super::failed_action_message(&super::AppError::Forbidden).contains("permission")
-        );
+        assert!(super::failed_action_message(&super::AppError::Forbidden).contains("permission"));
         assert!(
             super::failed_action_message(&super::AppError::NotFound)
                 .contains("no longer available")

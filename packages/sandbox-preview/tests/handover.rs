@@ -56,7 +56,10 @@ fn start(handover: Option<&str>) -> Preview {
         .env_clear()
         .env("SANDBOX_PREVIEW_CONFIG", &path)
         .env("SANDBOX_PREVIEW_WEB_DIR", directory.path())
-        .env("SANDBOX_PREVIEW_CONTROL_BIND", format!("127.0.0.1:{control}"))
+        .env(
+            "SANDBOX_PREVIEW_CONTROL_BIND",
+            format!("127.0.0.1:{control}"),
+        )
         .env("SANDBOX_PREVIEW_PUBLIC_BIND", format!("127.0.0.1:{public}"))
         .stdout(Stdio::null())
         .stderr(Stdio::null());

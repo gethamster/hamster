@@ -705,8 +705,13 @@ async fn exercise_mid_run_drift(
     let drift_approval_history = json!({"events": [drift_approval_event]});
     assert!(
         matches!(
-            channel_requests_from_history(&drift_fenced, actor, drift_conv, &drift_approval_history)
-                .await,
+            channel_requests_from_history(
+                &drift_fenced,
+                actor,
+                drift_conv,
+                &drift_approval_history
+            )
+            .await,
             Err(AppError::Forbidden)
         ),
         "tool-approval must still return Forbidden on version drift"

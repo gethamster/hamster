@@ -91,6 +91,8 @@ pub struct Call {
     pub body: Value,
 }
 
+type PullReply = (StatusCode, Option<(String, String)>, Value);
+
 #[derive(Default)]
 struct Fake {
     answers: HashMap<String, String>,
@@ -115,7 +117,7 @@ struct Fake {
     tenant_key: Option<(String, Vec<u8>)>,
     /// Optional override for `POST /repos/{owner}/{repo}/pulls`:
     /// `(status_code, optional_header, json_body)`.
-    pull_override: Option<(StatusCode, Option<(String, String)>, Value)>,
+    pull_override: Option<PullReply>,
     /// Next pull request number returned by the fake.
     next_pull_number: u64,
 }
@@ -198,10 +200,7 @@ impl GitHub {
 
     /// Override `POST /repos/{owner}/{repo}/pulls` with a fixed status,
     /// optional header, and JSON body. Pass `None` to restore normal 201 creation.
-    pub fn answer_pulls(
-        &self,
-        override_reply: Option<(StatusCode, Option<(String, String)>, Value)>,
-    ) {
+    pub fn answer_pulls(&self, override_reply: Option<PullReply>) {
         if let Ok(mut fake) = self.fake.lock() {
             fake.pull_override = override_reply;
         }

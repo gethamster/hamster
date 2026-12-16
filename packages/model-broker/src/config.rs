@@ -30,7 +30,9 @@ use zeroize::Zeroizing;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
+    #[serde(default)]
     google_subject: String,
+    #[serde(default)]
     google_email: String,
     tenants: Vec<Value>,
     /// Local installations may reach literal loopback model servers. Hosted configs
@@ -61,6 +63,7 @@ pub(crate) struct ConnectionConfig {
     pub verified: bool,
     pub federation: Option<FederationConfig>,
     pub google: Option<crate::google::Config>,
+    pub bedrock: Option<crate::bedrock::Config>,
     pub endpoint: Option<crate::endpoints::Config>,
     pub models: Vec<String>,
 }
@@ -272,6 +275,7 @@ pub(crate) enum SourceBinding {
     Google {
         email: String,
     },
+    Bedrock(crate::bedrock::Config),
     #[cfg(test)]
     Fixed,
 }
@@ -340,9 +344,10 @@ impl Config {
     ) -> anyhow::Result<Validated> {
         ensure!(self.tenants.len() <= 1000, "invalid tenant capacity");
         ensure!(
-            (15..=30).contains(&self.google_subject.len())
-                && self.google_subject.bytes().all(|c| c.is_ascii_digit())
-                && self.google_email.ends_with(".iam.gserviceaccount.com"),
+            (self.google_subject.is_empty() && self.google_email.is_empty())
+                || ((15..=30).contains(&self.google_subject.len())
+                    && self.google_subject.bytes().all(|c| c.is_ascii_digit())
+                    && self.google_email.ends_with(".iam.gserviceaccount.com")),
             "invalid platform identity"
         );
         let conflicts = conflicts(&self.keys, authorities, root);
@@ -416,6 +421,7 @@ impl Config {
                 "invalid model allowlist"
             );
             let platform_funded = connection.google.is_some()
+                || connection.bedrock.is_some()
                 || connection
                     .federation
                     .as_ref()
@@ -423,9 +429,22 @@ impl Config {
             let (route, endpoint, source) = match (
                 connection.federation,
                 connection.google,
+                connection.bedrock,
                 connection.endpoint,
             ) {
-                (Some(federation), None, None) => {
+                (None, None, Some(bedrock), None) => {
+                    let endpoint = bedrock.endpoint()?;
+                    (
+                        "anthropic.messages",
+                        endpoint,
+                        SourceBinding::Bedrock(bedrock),
+                    )
+                }
+                (Some(federation), None, None, None) => {
+                    ensure!(
+                        !self.google_subject.is_empty(),
+                        "Google platform identity required for federation"
+                    );
                     federation.validate_for(&tenant.tenant_id)?;
                     let same_identity = federation.google_subject == self.google_subject
                         && federation.google_email == self.google_email;
@@ -455,7 +474,11 @@ impl Config {
                         },
                     )
                 }
-                (None, Some(google), None) => {
+                (None, Some(google), None, None) => {
+                    ensure!(
+                        !self.google_email.is_empty(),
+                        "Google platform identity required for Vertex"
+                    );
                     let endpoint = google.endpoint(&self.google_email)?;
                     for model in &connection.models {
                         crate::google::validate_model(model)?;
@@ -468,7 +491,7 @@ impl Config {
                         },
                     )
                 }
-                (None, None, Some(endpoint)) => {
+                (None, None, None, Some(endpoint)) => {
                     let route = endpoint.transport.route();
                     let target = crate::endpoints::target(
                         &endpoint.base_url,
@@ -785,6 +808,9 @@ impl SourceBinding {
             Self::Google { email } => {
                 CredentialSource::Google(Arc::new(crate::google::Source::new(email.clone())?))
             }
+            Self::Bedrock(config) => {
+                CredentialSource::Bedrock(Arc::new(crate::bedrock::Source::new(config.clone())?))
+            }
             #[cfg(test)]
             Self::Fixed => CredentialSource::Fixed,
         })
@@ -846,6 +872,7 @@ pub(crate) enum CredentialSource {
     },
     Federated(Arc<Federation>),
     Google(Arc<crate::google::Source>),
+    Bedrock(Arc<crate::bedrock::Source>),
     Selected(crate::contract::ProviderCredential),
     #[cfg(test)]
     Fixed,
@@ -862,6 +889,7 @@ impl CredentialSource {
                 Ok(Zeroizing::new(value.0.clone()))
             }
             Self::Google(source) => source.resolve(cancel).await,
+            Self::Bedrock(_) => anyhow::bail!("Bedrock requests require workload signing"),
             Self::Federated(source) => Ok(Zeroizing::new(
                 source.resolve(rejected, cancel).await?.bearer().to_owned(),
             )),

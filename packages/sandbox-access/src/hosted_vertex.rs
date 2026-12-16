@@ -696,7 +696,11 @@ mod tests {
     #[tokio::test]
     async fn standard_provider_references_the_primary_refresh_authority() {
         let fixture = crate::test_fixture::fixture().await;
-        let binding = fixture.app.store.prepare("tenant-a").unwrap();
+        let binding = fixture
+            .app
+            .store
+            .prepare("tenant-a")
+            .expect("prepare binding");
         let mut app = fixture.app.clone();
         let mut config = (*app.config).clone();
         config.standard_runtime = Some(crate::runtime::StandardRuntime {
@@ -710,11 +714,13 @@ mod tests {
         let secret = "a".repeat(64);
         super::ensure(&app, &binding, "tenant-a", &secret)
             .await
-            .unwrap();
-        let standard = app.for_runtime(crate::runtime::Runtime::Standard).unwrap();
+            .expect("configure provider");
+        let standard = app
+            .for_runtime(crate::runtime::Runtime::Standard)
+            .expect("standard runtime");
         super::ensure(&standard, &binding, "tenant-a", &secret)
             .await
-            .unwrap();
+            .expect("configure standard provider");
         let providers = fixture.state.providers.lock().await;
         let primary = &providers[&format!("docker/{}/hosted-vertex", binding.workspace_id)];
         let secondary = &providers[&format!("standard/{}/hosted-vertex", binding.workspace_id)];
@@ -726,7 +732,11 @@ mod tests {
             secondary.credentials["GOOGLE_VERTEX_AI_TOKEN"],
             "openshell:shared-credential"
         );
-        let writes = fixture.state.provider_writes.lock().unwrap();
+        let writes = fixture
+            .state
+            .provider_writes
+            .lock()
+            .expect("provider writes");
         assert_eq!(
             writes
                 .iter()
@@ -1703,11 +1713,14 @@ mod tests {
             )
             .replace("HOSTED_TENANT", "example"),
         )
-        .unwrap();
+        .expect("profile fixture");
         assert!(profile.inference_capable);
         assert_eq!(profile.endpoints.len(), 1);
         assert_eq!(profile.endpoints[0].host, "aiplatform.googleapis.com");
-        let refresh = profile.credentials[0].refresh.as_ref().unwrap();
+        let refresh = profile.credentials[0]
+            .refresh
+            .as_ref()
+            .expect("refresh configuration");
         assert_eq!(
             refresh.strategy,
             crate::proto::openshell::v1::ProviderCredentialRefreshStrategy::Oauth2ClientCredentials

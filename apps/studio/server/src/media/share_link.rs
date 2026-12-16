@@ -190,6 +190,16 @@ async fn is_chief_prototype(pool: &sqlx::PgPool, media_id: Uuid) -> AppResult<bo
     .await?)
 }
 
+fn external_sharing_disabled_message(origin: &str) -> String {
+    let settings_url = format!(
+        "{}/#settings/organization-agents",
+        origin.trim_end_matches('/')
+    );
+    format!(
+        "External prototype share links are disabled for this organization. Ask an organization admin to enable them in Settings -> Organization -> Agents ({settings_url})."
+    )
+}
+
 fn format_url(state: &AppState, claims: &Claims) -> AppResult<String> {
     let sig = claims.sign(&key::derive_share(claims.version)?);
     let origin = state.config.origin().trim_end_matches('/');
@@ -215,7 +225,12 @@ struct Record {
 }
 
 impl Record {
-    fn to_share_link(&self, state: &AppState, org_enabled: bool, now: DateTime<Utc>) -> AppResult<ShareLink> {
+    fn to_share_link(
+        &self,
+        state: &AppState,
+        org_enabled: bool,
+        now: DateTime<Utc>,
+    ) -> AppResult<ShareLink> {
         let claims = Claims {
             id: self.id,
             media: self.media_id,
@@ -262,14 +277,17 @@ pub(crate) async fn mint(
     }
     if let Some(grant_id) = grant_id {
         let grant = agent_access::active_grant(state, grant_id, item.project).await?;
-        if grant.actor_id != actor_id || grant.org_id != item.org || grant.project_id != item.project {
+        if grant.actor_id != actor_id
+            || grant.org_id != item.org
+            || grant.project_id != item.project
+        {
             return Err(AppError::Forbidden);
         }
     }
     if !org_sharing_enabled(&state.pool, item.org).await? {
-        return Err(AppError::Invalid(
-            "External prototype share links are disabled for this organization. Ask an organization admin to enable them in Settings.".into(),
-        ));
+        return Err(AppError::Invalid(external_sharing_disabled_message(
+            state.config.origin(),
+        )));
     }
 
     let version = key::current()?;
@@ -416,7 +434,8 @@ pub(crate) async fn list_for_media(
         .check(actor_id, item.org, item.org, "manage_org")
         .await
         .is_ok();
-    let is_creator = item.uploader == actor_id && super::readable(state, actor_id, media_id).await.is_ok();
+    let is_creator =
+        item.uploader == actor_id && super::readable(state, actor_id, media_id).await.is_ok();
     if !is_creator && !is_org_admin {
         return Err(AppError::NotFound);
     }
@@ -493,7 +512,16 @@ async fn fetch(
     Query(query): Query<ThemeQuery>,
     request: HeaderMap,
 ) -> Response {
-    match serve(&state, &id, &expires, &signature, query.theme.as_deref(), &request).await {
+    match serve(
+        &state,
+        &id,
+        &expires,
+        &signature,
+        query.theme.as_deref(),
+        &request,
+    )
+    .await
+    {
         Ok(response) => response,
         Err(AppError::NotFound) => uniform_not_found(),
         Err(error) => {
@@ -621,11 +649,7 @@ async fn check_live(
     }
 }
 
-async fn audit_fetch(
-    state: &AppState,
-    record: &Record,
-    refusal: Option<Refusal>,
-) -> AppResult<()> {
+async fn audit_fetch(state: &AppState, record: &Record, refusal: Option<Refusal>) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO audit_events(org_id, actor_id, resource_id, action, data) \
          VALUES ($1, $2, $3, 'media.share_link_fetch', $4)",
@@ -824,6 +848,19 @@ mod tests {
         assert_eq!(
             response.headers().get(header::REFERRER_POLICY).unwrap(),
             "no-referrer"
+        );
+    }
+
+    #[test]
+    fn external_sharing_disabled_message_includes_direct_settings_url() {
+        let expected = "External prototype share links are disabled for this organization. Ask an organization admin to enable them in Settings -> Organization -> Agents (https://studio.example/#settings/organization-agents).";
+        assert_eq!(
+            external_sharing_disabled_message("https://studio.example"),
+            expected
+        );
+        assert_eq!(
+            external_sharing_disabled_message("https://studio.example/"),
+            expected
         );
     }
 }

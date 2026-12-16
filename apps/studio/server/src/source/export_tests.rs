@@ -532,11 +532,7 @@ mod db_tests {
         Json(body): Json<Value>,
     ) -> impl IntoResponse {
         let mut state = srv.host.lock().unwrap();
-        let Some(pr) = state
-            .pulls
-            .iter_mut()
-            .find(|p| p["number"].to_string() == number)
-        else {
+        let Some(pr) = state.pulls.iter_mut().find(|p| p["number"] == number) else {
             return StatusCode::NOT_FOUND.into_response();
         };
         if let Some(title) = body.get("title") {
@@ -1112,7 +1108,7 @@ mod db_tests {
                 user_id: owner,
                 session_id: Uuid::new_v4(),
             };
-            let blocked = force_sync_in(&state, admin_user.clone(), org, project, repo_fast).await;
+            let blocked = force_sync_in(&state, admin_user, org, project, repo_fast).await;
             let blocked_msg = match blocked {
                 Err(AppError::Invalid(msg)) => msg,
                 other => panic!("expected AppError::Invalid for protected branch, got {other:?}"),
@@ -1136,7 +1132,7 @@ mod db_tests {
             // 5c) Removing branch protection lets admin force-sync recover to `current` with matching SHA,
             //     and writes a `source.export.force_sync` audit event.
             run_git(&remote_fast, &["config", "receive.denyNonFastForwards", "false"]);
-            let recovered = force_sync_in(&state, admin_user.clone(), org, project, repo_fast).await?;
+            let recovered = force_sync_in(&state, admin_user, org, project, repo_fast).await?;
             assert_eq!(recovered["state"], "current");
             assert_eq!(recovered["pushedSha"], oob2_sha);
             assert_eq!(
@@ -1618,7 +1614,7 @@ mod db_tests {
             .await?;
             let dir_disconnect = seed_cache(repo_disconnect)?;
             assert!(dir_disconnect.exists());
-            remove_in(&state, admin_user.clone(), org, project, repo_disconnect).await?;
+            remove_in(&state, admin_user, org, project, repo_disconnect).await?;
             assert!(
                 !dir_disconnect.exists(),
                 "disconnecting an export target must eagerly remove its bare cache"
@@ -1649,7 +1645,7 @@ mod db_tests {
             let dir_deselect = seed_cache(repo_deselect)?;
             let _ = select_our_git(
                 &state,
-                admin_user.clone(),
+                admin_user,
                 org,
                 project,
                 Selection::replace(vec![repo_keep]),

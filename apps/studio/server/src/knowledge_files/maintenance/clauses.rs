@@ -165,6 +165,438 @@ pub(super) fn targets(node: &Node) -> Vec<Uuid> {
     ids().unwrap_or_default()
 }
 
+/// Older decisions did not carry passage instructions. Consider an inference
+/// only when a later accepted decision names this exact earlier record.
+pub(super) fn linked_authority(graph: &graph::Graph, newer: &Node, earlier: &Node) -> bool {
+    let (Some(newer_at), Some(earlier_at)) = (accepted_at(newer), accepted_at(earlier)) else {
+        return false;
+    };
+    graph.status(newer.id) == Some(Status::Accepted)
+        && graph.status(earlier.id) == Some(Status::Accepted)
+        && newer
+            .concept
+            .as_ref()
+            .is_some_and(|c| c.kind.eq_ignore_ascii_case("decision"))
+        && newer_at > earlier_at
+        && later_authority(newer, earlier) == Some(true)
+        && graph
+            .outgoing(newer.id)
+            .any(|e| e.to == earlier.id && e.rel == "references")
+}
+
+// Both the preview and the final validator use the same operative sections.
+fn operative_lines(body: &str) -> impl Iterator<Item = &str> {
+    let mut fenced = false;
+    let mut operative = true;
+    body.lines().filter_map(move |line| {
+        let text = line.trim();
+        if text.starts_with("```") || text.starts_with("~~~") {
+            fenced = !fenced;
+            return None;
+        }
+        if fenced {
+            return None;
+        }
+        if text.starts_with('#') {
+            let heading = text.trim_start_matches('#').trim().to_ascii_lowercase();
+            operative = matches!(
+                heading.as_str(),
+                "decision" | "rules" | "guidance" | "what changes" | "accepted guidance"
+            );
+            return None;
+        }
+        if !operative || text.starts_with(['|', '>']) || text.contains('`') {
+            return None;
+        }
+        Some(text)
+    })
+}
+
+/// Verify the quote Chief supplied against the complete document. Do not
+/// require a particular section heading or limit a review to the first lines.
+/// A sentence cannot be taken out of an exception, code block or example.
+fn quoted_rule(body: &str, quote: &str) -> bool {
+    if !(12..=4096).contains(&quote.len())
+        || !quote.ends_with('.')
+        || body.matches(quote).count() != 1
+    {
+        return false;
+    }
+    for text in operative_lines(body) {
+        if let Some((left, right)) = text.split_once(quote) {
+            return (matches!(left, "" | "- " | "* ") || left.ends_with(". "))
+                && (right.is_empty() || right.starts_with(' '));
+        }
+    }
+    false
+}
+
+/// Number sentences in source order, preserving the exact boundaries accepted
+/// by quoted_rule. A range can recover a multi-sentence rule on the same line.
+fn sentences(body: &str) -> Vec<&str> {
+    let mut result = Vec::new();
+    for line in operative_lines(body) {
+        let mut rest = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .unwrap_or(line);
+        while let Some((sentence, tail)) = rest.split_once(". ") {
+            // A numbered list marker is not part of the rule.
+            if !sentence.bytes().all(|b| b.is_ascii_digit()) {
+                result.push(&rest[..=sentence.len()]);
+            }
+            rest = tail;
+        }
+        if rest.ends_with('.') {
+            result.push(rest);
+        }
+    }
+    result
+}
+
+/// A decision can explicitly displace a prior policy without specifying
+/// a safe edit. Use this only to nominate a pair for Chief, never to
+/// establish a conflict, post a comment or authorize a replacement.
+pub(super) fn displacement<'a>(target: &Node, source: &'a Node) -> Option<&'a str> {
+    static SIGNAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(replaces|supersedes|overrides|withdraws|revokes|no longer applies|does not exist|never implemented|not (built|implemented|supported))\b")
+            .expect("valid displacement signals")
+    });
+    let id = target.id.to_string();
+    let stem = std::path::Path::new(&target.path).file_stem()?.to_str()?;
+    source.concept.as_ref()?.body.lines().find(|line| {
+        SIGNAL.is_match(line)
+            && line
+                .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+                .any(|name| name == id || name == &id[..8] || name == stem)
+    })
+}
+
+/// A question mark on the newer reference requests a document note, never
+/// a write to the rule. Only display quotes resolved by Studio, never
+/// arbitrary markdown from a proposal or untrusted document.
+pub(super) fn note(
+    graph: &graph::Graph,
+    source: &Node,
+    target: &Node,
+    before: &str,
+    after: &str,
+) -> AppResult<String> {
+    let invalid_note = || {
+        invalid(
+            "For a note, cite one conflicting older passage and one newer passage, for example @2 and ?@3. Skip uncertain conflicts.",
+        )
+    };
+    let older = target.concept.as_ref().ok_or_else(invalid_note)?;
+    let newer = source.concept.as_ref().ok_or_else(invalid_note)?;
+    let quote = |body: &str, reference: &str| {
+        reference.strip_prefix('@')?.parse::<usize>().ok()?;
+        let text = resolve(body, reference)?;
+        (quoted_rule(body, &text) && !text.contains(". ")).then_some(text)
+    };
+    let old = quote(&older.body, before).ok_or_else(invalid_note)?;
+    let new = after
+        .strip_prefix('?')
+        .and_then(|r| quote(&newer.body, r))
+        .ok_or_else(invalid_note)?;
+    if !linked_authority(graph, source, target)
+        || old == new
+        || older.body.contains(&new)
+        || instructions(source, target).is_some()
+    {
+        return Err(invalid_note());
+    }
+    if let Some(revised) = correction(graph, source, target, &old) {
+        return Err(invalid(&format!(
+            "A correction is available for {before} in {}. Resubmit all changes with this repair's after set to {}.",
+            target.id,
+            json!(revised)
+        )));
+    }
+    Ok(format!(
+        "This rule may be out of date. It still says `{}`\n\nThe later accepted decision `{}` says `{}`\n\nPlease review the surrounding guidance. Replacing the whole sentence could remove a condition or leave conflicting instructions, so the wording was left unchanged.",
+        excerpt(&old),
+        excerpt(&newer.title),
+        excerpt(&new)
+    ))
+}
+
+fn excerpt(s: &str) -> String {
+    let mut text: String = s.chars().take(1000).collect();
+    if text.len() < s.len() {
+        text.push('…');
+    }
+    text.replace(['`', '\r', '\n'], " ")
+}
+
+/// The passage that explains a conflict need not contain the replacement.
+/// Search the same decision for a correction to the cited rule, then run the
+/// publication validator, including the check for later authority.
+fn correction(graph: &graph::Graph, source: &Node, target: &Node, old: &str) -> Option<String> {
+    if !repairable(old) {
+        return None;
+    }
+    let body = &source.concept.as_ref()?.body;
+    let passes = |after: &str| repair(graph, source, target, old, after).is_some();
+    let evidence = sentences(body);
+    if let Some(sentence) = evidence
+        .iter()
+        .find(|s| quantity_change(old, s) && passes(s))
+    {
+        return Some((*sentence).to_owned());
+    }
+    for (span, subject) in splice_candidates(old) {
+        for clause in evidence.iter().flat_map(|s| clauses(s)) {
+            if !clause
+                .split_once(' ')
+                .is_some_and(|(word, _)| word.eq_ignore_ascii_case(subject))
+            {
+                continue;
+            }
+            // Preserve the initial case of the old subject.
+            let mut revised = old.to_owned();
+            revised.replace_range(span.start + 1..span.end, &clause[1..]);
+            if passes(&revised) {
+                return Some(revised);
+            }
+        }
+    }
+    None
+}
+
+/// Avoid constructing a whole preview for a candidate that will not fit
+/// this window. The publication check repeats these tests on the exact text.
+pub(super) fn has_quotes(target: &Node, source: &Node) -> bool {
+    let (Some(t), Some(s)) = (&target.concept, &source.concept) else {
+        return false;
+    };
+    let evidence: Vec<_> = sentences(&s.body)
+        .into_iter()
+        .filter(|q| !t.body.contains(q) && quoted_rule(&s.body, q))
+        .collect();
+    let review_only = displacement(target, source).is_some();
+    !evidence.is_empty()
+        && sentences(&t.body).into_iter().any(|q| {
+            quoted_rule(&t.body, q)
+                && (review_only
+                    || (repairable(q)
+                        && (splice_candidates(q).next().is_some()
+                            || evidence.iter().any(|new| quantity_change(q, new)))))
+        })
+}
+
+/// Neither lists nor ranges are eligible inferred edits.
+fn repairable(text: &str) -> bool {
+    !text.contains(". ") && !text.contains([';', '；', '。'])
+}
+
+/// Without a proven cut, only a change of one quantity is safe. Match a
+/// whole token on both sides so neither a modifier nor a unit can disappear.
+fn quantity_change(before: &str, after: &str) -> bool {
+    static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:[0-9]+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|once|twice)\b")
+            .expect("valid quantities")
+    });
+    NUMBER
+        .find_iter(before)
+        .zip(NUMBER.find_iter(after))
+        .any(|(old, new)| {
+            old.as_str() != new.as_str()
+                && before[..old.start()] == after[..new.start()]
+                && before[old.end()..] == after[new.end()..]
+        })
+}
+
+/// Commas can isolate a clause, but punctuation, a qualifier, or a
+/// conjunction inside the cut is not evidence that it can be removed.
+/// Only splice a simple affirmative clause with the same subject. Other
+/// forms need a precise replacement instruction from an accepted decision.
+fn splice_candidates(before: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
+    static SIMPLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^([A-Za-z]+) [a-z]+s (?:the |a |an )?[a-z]+(?: [a-z]+)?$")
+            .expect("simple clause")
+    });
+    static QUALIFIER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:if|when|so|before|after|with|without|only|never|not|no|always|until|unless|while|except|for|by|under|over|once|then|also|and|or|but|nor|including|plus|whereas|during|on|at|in|to|from)\b").expect("qualifiers")
+    });
+    let text = before.strip_suffix('.').unwrap_or(before);
+    let separated = text.contains(", ");
+    let mut offset = 0;
+    text.split(", ").filter_map(move |clause| {
+        let start = offset;
+        let end = start + clause.len();
+        offset = end + 2;
+        if !separated || QUALIFIER.is_match(clause) {
+            return None;
+        }
+        let subject = SIMPLE.captures(clause)?.get(1)?.as_str();
+        Some((start..end, subject))
+    })
+}
+
+fn splice<'a>(before: &str, after: &'a str) -> Option<&'a str> {
+    splice_candidates(before).find_map(|(span, subject)| {
+        let inserted = after
+            .strip_prefix(&before[..span.start])?
+            .strip_suffix(&before[span.end..])?;
+        (inserted.len() >= 12 && inserted.split_once(' ')?.0.eq_ignore_ascii_case(subject))
+            .then_some(inserted)
+    })
+}
+
+fn clauses(sentence: &str) -> impl Iterator<Item = &str> {
+    sentence
+        .trim_end_matches('.')
+        .split(", ")
+        .flat_map(|part| part.split("; "))
+}
+
+fn quoted_clause(source: &str, inserted: &str) -> bool {
+    sentences(source).into_iter().any(|sentence| {
+        quoted_rule(source, sentence)
+            && clauses(sentence).any(|clause| {
+                let first = |s: &str| s.chars().next().map(|c| c.to_ascii_lowercase());
+                first(clause) == first(inserted)
+                    && clause.chars().skip(1).eq(inserted.chars().skip(1))
+            })
+    })
+}
+
+fn verified_rewrite(source: &str, before: &str, after: &str) -> bool {
+    if !(12..=4096).contains(&after.len())
+        || !after.ends_with('.')
+        || after.contains(". ")
+        || before == after
+    {
+        return false;
+    }
+    (quantity_change(before, after) && quoted_rule(source, after))
+        || splice(before, after).is_some_and(|inserted| quoted_clause(source, inserted))
+}
+
+/// Follow references and explicit replacements to the ends of every
+/// accepted branch. If later evidence no longer states the proposed rule,
+/// defer. A newer decision can itself be cited when it names the target.
+fn current(graph: &graph::Graph, source: &Node, supports: impl Fn(&str) -> bool) -> bool {
+    let instructions: Vec<_> = graph
+        .nodes
+        .values()
+        .filter(|n| n.content.contains("replaces_passages"))
+        .flat_map(|n| targets(n).into_iter().map(move |target| (target, n.id)))
+        .collect();
+    let mut pending = vec![source.id];
+    let mut seen = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let mut leaf = true;
+        let later = graph
+            .incoming(id)
+            .filter(|e| e.rel == "references")
+            .map(|e| e.from)
+            .chain(
+                instructions
+                    .iter()
+                    .filter(|(target, _)| *target == id)
+                    .map(|(_, newer)| *newer),
+            );
+        for newer in later {
+            let node = &graph.nodes[&newer];
+            if node
+                .concept
+                .as_ref()
+                .is_some_and(|c| c.kind.eq_ignore_ascii_case("decision"))
+                && graph.status(newer) == Some(Status::Accepted)
+                && later_authority(node, &graph.nodes[&id]) == Some(true)
+            {
+                leaf = false;
+                pending.push(newer);
+            }
+        }
+        if leaf
+            && id != source.id
+            && !graph.nodes[&id]
+                .concept
+                .as_ref()
+                .is_some_and(|c| supports(&c.body))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn passages(body: &str) -> String {
+    let mut out = String::new();
+    for (index, text) in sentences(body).iter().enumerate() {
+        if quoted_rule(body, text) {
+            let mark = if !repairable(text) {
+                "!"
+            } else if text.contains(", ") {
+                "~"
+            } else {
+                ""
+            };
+            out.push_str(&format!("{mark}@{} {text}\n", index + 1));
+        }
+    }
+    out
+}
+
+fn resolve(body: &str, value: &str) -> Option<String> {
+    let Some(reference) = value.strip_prefix('@').filter(|_| !value.ends_with('.')) else {
+        return Some(value.to_owned());
+    };
+    let (start, end) = reference.split_once('-').unwrap_or((reference, reference));
+    let first = start.parse::<usize>().ok()?.checked_sub(1)?;
+    let last = end.trim_start_matches('@').parse::<usize>().ok()?;
+    let sentences = sentences(body);
+    let range = sentences.get(first..last)?;
+    if range.is_empty()
+        || range.iter().map(|s| s.len()).sum::<usize>() > 4096
+        || range.iter().any(|text| !quoted_rule(body, text))
+    {
+        return None;
+    }
+    Some(range.join(" "))
+}
+
+pub(super) fn repair(
+    graph: &graph::Graph,
+    source: &Node,
+    target: &Node,
+    before: &str,
+    after: &str,
+) -> Option<String> {
+    if targets(source).contains(&target.id) {
+        return explicit(graph, source, target).map(|(text, _)| text);
+    }
+    let s = source.concept.as_ref()?;
+    let t = target.concept.as_ref()?;
+    let before = resolve(&t.body, before)?;
+    let after = resolve(&s.body, after)?;
+    if !linked_authority(graph, source, target)
+        || !repairable(&before)
+        || !quoted_rule(&t.body, &before)
+        || !verified_rewrite(&s.body, &before, &after)
+        || t.body.contains(&after)
+        || !current(graph, source, |body| {
+            verified_rewrite(body, &before, &after)
+        })
+    {
+        return None;
+    }
+    let (mut meta, body) = okf::split(&target.content).ok()?;
+    let note = format!(
+        "Updated the quoted rule from the later accepted decision {} ({}).",
+        s.title, source.id
+    );
+    amend::noted(&target.content, &mut meta, Some(&note));
+    record_authority(&mut meta, source)?;
+    okf::compose(&meta, &body.replacen(&before, &after, 1)).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,17 +741,25 @@ mod tests {
                 "On retry, it reports an interruption, beside the usual reason.",
             ),
         ));
-        assert!(apply(&Graph::build(Uuid::new_v4(), files)).is_none());
+        let graph = Graph::build(Uuid::new_v4(), files);
+        assert!(apply(&graph).is_none());
+        assert!(note(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", "?@1").is_ok());
     }
 
     #[test]
     fn a_move_changes_reporting_and_keeps_the_reason_and_replacement() {
         let old = "It reports the sandbox lost, with the reason, and replaces it on Docker.";
         let new = "When the owner ends a sandbox to move its thread to Docker, it tells Studio that this end is a move to Docker, beside the usual reason.";
-        let (graph, a, b) = decision_pair(old, new);
+        let (graph, a, b) = decision_pair(
+            old,
+            &format!("{new} Studio records a move instead of a loss."),
+        );
         let apply = |after| repair(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", after);
         let revised = "It tells Studio that this end is a move to Docker, with the reason, and replaces it on Docker.";
         assert!(apply(revised).unwrap().contains(revised));
+        // Chief may cite the explanation, while another passage supplies the clause.
+        let refusal = note(&graph, &graph.nodes[&b], &graph.nodes[&a], "@1", "?@2").unwrap_err();
+        assert!(matches!(refusal, AppError::Invalid(message) if message.contains(revised)));
         for bad in [
             "@1",
             new,
@@ -330,6 +770,19 @@ mod tests {
             "It tells Studio that this end is a move, with the reason, and replaces it on Docker.",
         ] {
             assert!(apply(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_quantity_correction_takes_precedence_over_a_note() {
+        let new = "Keep exports for thirty days.";
+        let (g, a, b) = decision_pair(
+            "Keep exports for seven days.",
+            &format!("Retention changes this month. {new}"),
+        );
+        for after in ["?@1", "?@2"] {
+            let refusal = note(&g, &g.nodes[&b], &g.nodes[&a], "@1", after).unwrap_err();
+            assert!(matches!(refusal, AppError::Invalid(message) if message.contains(new)));
         }
     }
 
@@ -454,6 +907,7 @@ mod tests {
 
     #[test]
     fn a_named_policy_conflict_can_reach_a_reader_without_becoming_an_edit() {
+        assert_eq!(excerpt("Use `code` here."), "Use  code  here.");
         for (old, context, new) in [
             (
                 "There is no count cap.",
@@ -478,9 +932,9 @@ mod tests {
                 ("@1", "?@1-2"),
                 ("invented", "?@1"),
             ] {
-                assert!(note(&graph, source, target, before, after).is_none());
+                assert!(note(&graph, source, target, before, after).is_err());
             }
-            assert!(note(&graph, target, source, "@1", "?@1").is_none());
+            assert!(note(&graph, target, source, "@1", "?@1").is_err());
         }
         let (graph, a, b) = decision_pair(
             "There is no count cap.",
@@ -528,384 +982,4 @@ mod tests {
             assert!(explicit(&graph, &graph.nodes[&source], &graph.nodes[&target]).is_none());
         }
     }
-}
-
-/// Older decisions did not carry passage instructions. Consider an inference
-/// only when a later accepted decision names this exact earlier record.
-pub(super) fn linked_authority(graph: &graph::Graph, newer: &Node, earlier: &Node) -> bool {
-    let (Some(newer_at), Some(earlier_at)) = (accepted_at(newer), accepted_at(earlier)) else {
-        return false;
-    };
-    graph.status(newer.id) == Some(Status::Accepted)
-        && graph.status(earlier.id) == Some(Status::Accepted)
-        && newer
-            .concept
-            .as_ref()
-            .is_some_and(|c| c.kind.eq_ignore_ascii_case("decision"))
-        && newer_at > earlier_at
-        && later_authority(newer, earlier) == Some(true)
-        && graph
-            .outgoing(newer.id)
-            .any(|e| e.to == earlier.id && e.rel == "references")
-}
-
-// Both the preview and the final validator use the same operative sections.
-fn operative_lines(body: &str) -> impl Iterator<Item = &str> {
-    let mut fenced = false;
-    let mut operative = true;
-    body.lines().filter_map(move |line| {
-        let text = line.trim();
-        if text.starts_with("```") || text.starts_with("~~~") {
-            fenced = !fenced;
-            return None;
-        }
-        if fenced {
-            return None;
-        }
-        if text.starts_with('#') {
-            let heading = text.trim_start_matches('#').trim().to_ascii_lowercase();
-            operative = matches!(
-                heading.as_str(),
-                "decision" | "rules" | "guidance" | "what changes" | "accepted guidance"
-            );
-            return None;
-        }
-        if !operative || text.starts_with(['|', '>']) || text.contains('`') {
-            return None;
-        }
-        Some(text)
-    })
-}
-
-/// Verify the quote Chief supplied against the complete document. Do not
-/// require a particular section heading or limit a review to the first lines.
-/// A sentence cannot be taken out of an exception, code block or example.
-fn quoted_rule(body: &str, quote: &str) -> bool {
-    if !(12..=4096).contains(&quote.len())
-        || !quote.ends_with('.')
-        || body.matches(quote).count() != 1
-    {
-        return false;
-    }
-    for text in operative_lines(body) {
-        if let Some((left, right)) = text.split_once(quote) {
-            return (matches!(left, "" | "- " | "* ") || left.ends_with(". "))
-                && (right.is_empty() || right.starts_with(' '));
-        }
-    }
-    false
-}
-
-/// Number sentences in source order, preserving the exact boundaries accepted
-/// by quoted_rule. A range can recover a multi-sentence rule on the same line.
-fn sentences(body: &str) -> Vec<&str> {
-    let mut result = Vec::new();
-    for line in operative_lines(body) {
-        let mut rest = line
-            .strip_prefix("- ")
-            .or_else(|| line.strip_prefix("* "))
-            .unwrap_or(line);
-        while let Some((sentence, tail)) = rest.split_once(". ") {
-            // A numbered list marker is not part of the rule.
-            if !sentence.bytes().all(|b| b.is_ascii_digit()) {
-                result.push(&rest[..=sentence.len()]);
-            }
-            rest = tail;
-        }
-        if rest.ends_with('.') {
-            result.push(rest);
-        }
-    }
-    result
-}
-
-/// A decision can explicitly displace a prior policy without specifying
-/// a safe edit. Use this only to nominate a pair for Chief, never to
-/// establish a conflict, post a comment or authorize a replacement.
-pub(super) fn displacement<'a>(target: &Node, source: &'a Node) -> Option<&'a str> {
-    static SIGNAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b(replaces|supersedes|overrides|withdraws|revokes|no longer applies|does not exist|never implemented|not (built|implemented|supported))\b")
-            .expect("valid displacement signals")
-    });
-    let id = target.id.to_string();
-    let stem = std::path::Path::new(&target.path).file_stem()?.to_str()?;
-    source.concept.as_ref()?.body.lines().find(|line| {
-        SIGNAL.is_match(line)
-            && line
-                .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
-                .any(|name| name == id || name == &id[..8] || name == stem)
-    })
-}
-
-/// A question mark on the newer reference requests a document note, never
-/// a write to the rule. Only display quotes resolved by Studio, never
-/// arbitrary markdown from a proposal or untrusted document.
-pub(super) fn note(
-    graph: &graph::Graph,
-    source: &Node,
-    target: &Node,
-    before: &str,
-    after: &str,
-) -> Option<String> {
-    let older = target.concept.as_ref()?;
-    let newer = source.concept.as_ref()?;
-    let quote = |body: &str, reference: &str| {
-        reference.strip_prefix('@')?.parse::<usize>().ok()?;
-        let text = resolve(body, reference)?;
-        (quoted_rule(body, &text) && !text.contains(". ")).then_some(text)
-    };
-    let old = quote(&older.body, before)?;
-    let new = quote(&newer.body, after.strip_prefix('?')?)?;
-    if !linked_authority(graph, source, target)
-        || old == new
-        || older.body.contains(&new)
-        || instructions(source, target).is_some()
-        || verified_rewrite(&newer.body, &old, &new)
-    {
-        return None;
-    }
-    let excerpt = |s: &str| {
-        let mut text: String = s.chars().take(1000).collect();
-        if text.len() < s.len() {
-            text.push('…');
-        }
-        text
-    };
-    let title = excerpt(&newer.title).replace(['`', '\r', '\n'], " ");
-    Some(format!(
-        "This rule may be out of date. It still says `{}`\n\nThe later accepted decision `{}` says `{}`\n\nPlease review the surrounding guidance. Replacing the whole sentence could remove a condition or leave conflicting instructions, so the wording was left unchanged.",
-        excerpt(&old),
-        title,
-        excerpt(&new)
-    ))
-}
-
-/// Avoid constructing a whole preview for a candidate that will not fit
-/// this window. The publication check repeats these tests on the exact text.
-pub(super) fn has_quotes(target: &Node, source: &Node) -> bool {
-    let (Some(t), Some(s)) = (&target.concept, &source.concept) else {
-        return false;
-    };
-    let evidence: Vec<_> = sentences(&s.body)
-        .into_iter()
-        .filter(|q| !t.body.contains(q) && quoted_rule(&s.body, q))
-        .collect();
-    let review_only = displacement(target, source).is_some();
-    !evidence.is_empty()
-        && sentences(&t.body).into_iter().any(|q| {
-            quoted_rule(&t.body, q)
-                && (review_only
-                    || (repairable(q)
-                        && (splice_candidates(q).next().is_some()
-                            || evidence.iter().any(|new| quantity_change(q, new)))))
-        })
-}
-
-/// Neither lists nor ranges are eligible inferred edits.
-fn repairable(text: &str) -> bool {
-    !text.contains(". ") && !text.contains([';', '；', '。'])
-}
-
-/// Without a proven cut, only a change of one quantity is safe. Match a
-/// whole token on both sides so neither a modifier nor a unit can disappear.
-fn quantity_change(before: &str, after: &str) -> bool {
-    static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\b(?:[0-9]+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|once|twice)\b")
-            .expect("valid quantities")
-    });
-    NUMBER
-        .find_iter(before)
-        .zip(NUMBER.find_iter(after))
-        .any(|(old, new)| {
-            old.as_str() != new.as_str()
-                && before[..old.start()] == after[..new.start()]
-                && before[old.end()..] == after[new.end()..]
-        })
-}
-
-/// Commas can isolate a clause, but punctuation, a qualifier, or a
-/// conjunction inside the cut is not evidence that it can be removed.
-/// Only splice a simple affirmative clause with the same subject. Other
-/// forms need a precise replacement instruction from an accepted decision.
-fn splice_candidates(before: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
-    static SIMPLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^([A-Za-z]+) [a-z]+s (?:the |a |an )?[a-z]+(?: [a-z]+)?$")
-            .expect("simple clause")
-    });
-    static QUALIFIER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b(?:if|when|so|before|after|with|without|only|never|not|no|always|until|unless|while|except|for|by|under|over|once|then|also|and|or|but|nor|including|plus|whereas|during|on|at|in|to|from)\b").expect("qualifiers")
-    });
-    let text = before.strip_suffix('.').unwrap_or(before);
-    let separated = text.contains(", ");
-    let mut offset = 0;
-    text.split(", ").filter_map(move |clause| {
-        let start = offset;
-        let end = start + clause.len();
-        offset = end + 2;
-        if !separated || QUALIFIER.is_match(clause) {
-            return None;
-        }
-        let subject = SIMPLE.captures(clause)?.get(1)?.as_str();
-        Some((start..end, subject))
-    })
-}
-
-fn splice<'a>(before: &str, after: &'a str) -> Option<&'a str> {
-    splice_candidates(before).find_map(|(span, subject)| {
-        let inserted = after
-            .strip_prefix(&before[..span.start])?
-            .strip_suffix(&before[span.end..])?;
-        (inserted.len() >= 12 && inserted.split_once(' ')?.0.eq_ignore_ascii_case(subject))
-            .then_some(inserted)
-    })
-}
-
-fn quoted_clause(source: &str, inserted: &str) -> bool {
-    sentences(source).into_iter().any(|sentence| {
-        quoted_rule(source, sentence)
-            && sentence
-                .trim_end_matches('.')
-                .split(", ")
-                .flat_map(|part| part.split("; "))
-                .any(|clause| {
-                    let first = |s: &str| s.chars().next().map(|c| c.to_ascii_lowercase());
-                    first(clause) == first(inserted)
-                        && clause.chars().skip(1).eq(inserted.chars().skip(1))
-                })
-    })
-}
-
-fn verified_rewrite(source: &str, before: &str, after: &str) -> bool {
-    if !(12..=4096).contains(&after.len())
-        || !after.ends_with('.')
-        || after.contains(". ")
-        || before == after
-    {
-        return false;
-    }
-    (quantity_change(before, after) && quoted_rule(source, after))
-        || splice(before, after).is_some_and(|inserted| quoted_clause(source, inserted))
-}
-
-/// Follow references and explicit replacements to the ends of every
-/// accepted branch. If later evidence no longer states the proposed rule,
-/// defer. A newer decision can itself be cited when it names the target.
-fn current(graph: &graph::Graph, source: &Node, supports: impl Fn(&str) -> bool) -> bool {
-    let instructions: Vec<_> = graph
-        .nodes
-        .values()
-        .filter(|n| n.content.contains("replaces_passages"))
-        .flat_map(|n| targets(n).into_iter().map(move |target| (target, n.id)))
-        .collect();
-    let mut pending = vec![source.id];
-    let mut seen = HashSet::new();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        let mut leaf = true;
-        let later = graph
-            .incoming(id)
-            .filter(|e| e.rel == "references")
-            .map(|e| e.from)
-            .chain(
-                instructions
-                    .iter()
-                    .filter(|(target, _)| *target == id)
-                    .map(|(_, newer)| *newer),
-            );
-        for newer in later {
-            let node = &graph.nodes[&newer];
-            if node
-                .concept
-                .as_ref()
-                .is_some_and(|c| c.kind.eq_ignore_ascii_case("decision"))
-                && graph.status(newer) == Some(Status::Accepted)
-                && later_authority(node, &graph.nodes[&id]) == Some(true)
-            {
-                leaf = false;
-                pending.push(newer);
-            }
-        }
-        if leaf
-            && id != source.id
-            && !graph.nodes[&id]
-                .concept
-                .as_ref()
-                .is_some_and(|c| supports(&c.body))
-        {
-            return false;
-        }
-    }
-    true
-}
-
-pub(super) fn passages(body: &str) -> String {
-    let mut out = String::new();
-    for (index, text) in sentences(body).iter().enumerate() {
-        if quoted_rule(body, text) {
-            let mark = if !repairable(text) {
-                "!"
-            } else if text.contains(", ") {
-                "~"
-            } else {
-                ""
-            };
-            out.push_str(&format!("{mark}@{} {text}\n", index + 1));
-        }
-    }
-    out
-}
-
-fn resolve(body: &str, value: &str) -> Option<String> {
-    let Some(reference) = value.strip_prefix('@').filter(|_| !value.ends_with('.')) else {
-        return Some(value.to_owned());
-    };
-    let (start, end) = reference.split_once('-').unwrap_or((reference, reference));
-    let first = start.parse::<usize>().ok()?.checked_sub(1)?;
-    let last = end.trim_start_matches('@').parse::<usize>().ok()?;
-    let sentences = sentences(body);
-    let range = sentences.get(first..last)?;
-    if range.is_empty()
-        || range.iter().map(|s| s.len()).sum::<usize>() > 4096
-        || range.iter().any(|text| !quoted_rule(body, text))
-    {
-        return None;
-    }
-    Some(range.join(" "))
-}
-
-pub(super) fn repair(
-    graph: &graph::Graph,
-    source: &Node,
-    target: &Node,
-    before: &str,
-    after: &str,
-) -> Option<String> {
-    if targets(source).contains(&target.id) {
-        return explicit(graph, source, target).map(|(text, _)| text);
-    }
-    let s = source.concept.as_ref()?;
-    let t = target.concept.as_ref()?;
-    let before = resolve(&t.body, before)?;
-    let after = resolve(&s.body, after)?;
-    if !linked_authority(graph, source, target)
-        || !repairable(&before)
-        || !quoted_rule(&t.body, &before)
-        || !verified_rewrite(&s.body, &before, &after)
-        || t.body.contains(&after)
-        || !current(graph, source, |body| {
-            verified_rewrite(body, &before, &after)
-        })
-    {
-        return None;
-    }
-    let (mut meta, body) = okf::split(&target.content).ok()?;
-    let note = format!(
-        "Updated the quoted rule from the later accepted decision {} ({}).",
-        s.title, source.id
-    );
-    amend::noted(&target.content, &mut meta, Some(&note));
-    record_authority(&mut meta, source)?;
-    okf::compose(&meta, &body.replacen(&before, &after, 1)).ok()
 }

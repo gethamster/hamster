@@ -20,6 +20,7 @@ pub enum ModelProvider {
     OpenRouter,
     Tuara,
     Vertex,
+    Bedrock,
 }
 
 impl ModelProvider {
@@ -32,6 +33,7 @@ impl ModelProvider {
             Self::OpenRouter => "openrouter",
             Self::Tuara => "tuara",
             Self::Vertex => "vertex",
+            Self::Bedrock => "bedrock",
         }
     }
 }
@@ -66,8 +68,9 @@ impl ExecutionConfig {
             "openrouter" => (ModelProvider::OpenRouter, OPENROUTER_DEFAULT_MODEL),
             "tuara" => (ModelProvider::Tuara, TUARA_DEFAULT_MODEL),
             "vertex" => (ModelProvider::Vertex, VERTEX_MODEL),
+            "bedrock" => (ModelProvider::Bedrock, "us.anthropic.claude-sonnet-5-5"),
             _ => anyhow::bail!(
-                "SYSTEM_AGENT_MODEL_PROVIDER must be anthropic, openai, chatgpt, openrouter, tuara, or vertex"
+                "SYSTEM_AGENT_MODEL_PROVIDER must be anthropic, openai, chatgpt, openrouter, tuara, vertex, or bedrock"
             ),
         };
         let model_id = model_id.unwrap_or(default_model);
@@ -114,6 +117,9 @@ impl ExecutionConfig {
                         || read_env("GOOGLE_VERTEX_AI_TOKEN")?.is_some())),
             "Vertex requires the OpenShell sandbox backend"
         );
+        // Compilation reads this same profile to produce model descriptors without
+        // runtime credentials. main validates the Bedrock transport through
+        // model_access::install_from_env before starting any runtime.
         let window = read_env("SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS")?;
         let endpoint = read_env("SYSTEM_AGENT_ANTHROPIC_LOCAL_ENDPOINT")?;
         if let Some(endpoint) = &endpoint {
@@ -151,6 +157,14 @@ impl ExecutionConfig {
                 }),
                 None => adam::models::anthropic(&self.model_id),
             },
+            ModelProvider::Bedrock => adam::StaticModel::Instance(adam::ModelInstance {
+                provider: "anthropic".into(),
+                model_id: self.model_id.clone(),
+                base_url: None,
+                api_key_env: None,
+                api: Some(adam::ModelApi::Messages),
+                provider_options: None,
+            }),
             ModelProvider::OpenAi => adam::models::openai(&self.model_id),
             ModelProvider::ChatGpt => adam::models::chatgpt(&self.model_id),
             ModelProvider::Vertex => adam::StaticModel::Instance(adam::ModelInstance {
@@ -368,6 +382,56 @@ pub fn sandbox() -> Export {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bedrock_definitions_compile_without_runtime_credentials() {
+        const CHILD: &str = "SYSTEM_TEST_BEDROCK_COMPILE";
+        if std::env::var_os(CHILD).is_some() {
+            let config = ExecutionConfig::from_env().unwrap();
+            assert_eq!(config.model_id, "us.anthropic.claude-sonnet-4-6");
+            let _ = chief_definition("Chief");
+            let _ = delivery_definition("Delivery");
+            assert!(crate::model_access::install_from_env().is_err());
+            return;
+        }
+        for (profile, backend) in [("studio", "openshell"), ("local", "process")] {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "execution::tests::bedrock_definitions_compile_without_runtime_credentials",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env(CHILD, "1")
+                .env("SYSTEM_AGENT_PROFILE", profile)
+                .env("SYSTEM_AGENT_SANDBOX_BACKEND", backend)
+                .env("SYSTEM_AGENT_MODEL_PROVIDER", "bedrock")
+                .env("SYSTEM_AGENT_MODEL_ID", "us.anthropic.claude-sonnet-4-6")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn bedrock_keeps_its_model_identity_without_a_guest_credential() {
+        let config = ExecutionConfig::parse("studio", "bedrock", None).unwrap();
+        assert_eq!(config.provider, ModelProvider::Bedrock);
+        assert_eq!(config.model_id, "us.anthropic.claude-sonnet-5-5");
+        let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
+            config.definition("supervisor").model
+        else {
+            panic!("explicit descriptor required")
+        };
+        assert_eq!(instance.provider, "anthropic");
+        assert_eq!(instance.api, Some(adam::ModelApi::Messages));
+        assert!(instance.api_key_env.is_none());
+        assert!(instance.base_url.is_none());
+    }
 
     #[test]
     fn vertex_uses_the_native_google_model_without_a_key_environment() {

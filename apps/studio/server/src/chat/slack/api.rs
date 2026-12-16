@@ -527,8 +527,9 @@ async fn post_assistant_json(token: &str, method: &str, mut body: Value) -> AppR
     let status = sent.status();
     if !status.is_success() {
         tracing::warn!(%status, method, "slack assistant call non-2xx HTTP response");
-        return Err(slack_rate_limited(method, &sent)
-            .unwrap_or_else(|| slack_refused(method, status)));
+        return Err(
+            slack_rate_limited(method, &sent).unwrap_or_else(|| slack_refused(method, status))
+        );
     }
     let answer: Value = sent.json().await.map_err(|error| {
         tracing::warn!(%error, method, "slack assistant call unreadable JSON response");
@@ -589,8 +590,9 @@ pub(crate) async fn post_stream_once(
     let status = sent.status();
     if !status.is_success() {
         tracing::warn!(%status, method, "slack stream call non-2xx HTTP response");
-        return Err(slack_rate_limited(method, &sent)
-            .unwrap_or_else(|| slack_refused(method, status)));
+        return Err(
+            slack_rate_limited(method, &sent).unwrap_or_else(|| slack_refused(method, status))
+        );
     }
     let answer: Value = sent.json().await.map_err(|error| {
         tracing::warn!(%error, method, "slack stream call unreadable JSON response");
@@ -606,7 +608,9 @@ pub(crate) async fn post_stream_once(
 /// Opens a Block Kit modal inside Slack (`views.open`) in response to a `block_actions` click.
 /// Returns `Ok(false)` on non-retryable Slack refusals (such as an expired `trigger_id`).
 pub(crate) async fn views_open(token: &str, trigger_id: &str, view: Value) -> AppResult<bool> {
-    Ok(views_open_response(token, trigger_id, view).await?.is_some())
+    Ok(views_open_response(token, trigger_id, view)
+        .await?
+        .is_some())
 }
 
 /// Opens a Block Kit modal inside Slack (`views.open`) using fast-fail JSON POST (no 30s 429
@@ -695,8 +699,9 @@ async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult
     let status = sent.status();
     if !status.is_success() {
         tracing::warn!(%status, method, "slack view call non-2xx HTTP response");
-        return Err(slack_rate_limited(method, &sent)
-            .unwrap_or_else(|| slack_refused(method, status)));
+        return Err(
+            slack_rate_limited(method, &sent).unwrap_or_else(|| slack_refused(method, status))
+        );
     }
     let answer: Value = sent.json().await.map_err(|error| {
         tracing::warn!(%error, method, "slack view call unreadable JSON response");
@@ -950,7 +955,9 @@ fn post_body(
     } else {
         body.insert(
             "text".to_owned(),
-            json!(bounded(&super::markdown::strip_quote_indents(&plain(&text)))),
+            json!(bounded(&super::markdown::strip_quote_indents(&plain(
+                &text
+            )))),
         );
         body.insert("blocks".to_owned(), Value::Array(blocks));
     }
@@ -1288,10 +1295,7 @@ pub(crate) async fn thread_replies(
         }),
     )
     .await?;
-    Ok(response["messages"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default())
+    Ok(response["messages"].as_array().cloned().unwrap_or_default())
 }
 
 /// Replaces the message `ts` in `channel` with `text` and `blocks` (`chat.update`; an edit does
@@ -1361,15 +1365,24 @@ fn update_outcome(response: &Value) -> AppResult<bool> {
     }
 }
 
-/// The thread's last `limit` messages, oldest first, as (user, text, from a bot), through
-/// adam's `fetch_slack_thread_replies` (which pages through the whole thread and keeps the
-/// newest). Needs `channels:history` or `groups:history`.
+/// One message returned from `conversations.replies`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplyMessage {
+    pub(crate) user: String,
+    pub(crate) text: String,
+    pub(crate) bot: bool,
+    pub(crate) files: Vec<super::super::SharedFile>,
+}
+
+/// The thread's last `limit` messages, oldest first, through adam's `fetch_slack_thread_replies`
+/// (which pages through the whole thread and keeps the newest). Needs `channels:history` or
+/// `groups:history`.
 pub(crate) async fn replies(
     token: &str,
     channel: &str,
     thread_ts: &str,
     limit: u32,
-) -> AppResult<Vec<(String, String, bool)>> {
+) -> AppResult<Vec<ReplyMessage>> {
     use adam_channel_slack::chat_adapter_slack::api::{
         SlackThreadRepliesOptions, fetch_slack_thread_replies,
     };
@@ -1385,19 +1398,32 @@ pub(crate) async fn replies(
     Ok(reply_lines(&messages))
 }
 
-fn reply_lines(messages: &[serde_json::Map<String, Value>]) -> Vec<(String, String, bool)> {
+fn reply_lines(messages: &[serde_json::Map<String, Value>]) -> Vec<ReplyMessage> {
     messages
         .iter()
         .filter(|m| {
             m.get("subtype")
-                .is_none_or(|v| v.is_null() || v == "bot_message")
+                .is_none_or(|v| v.is_null() || v == "bot_message" || v == "file_share")
         })
         .map(|m| {
             let text_of = |k: &str| m.get(k).and_then(Value::as_str);
             let bot = m.get("bot_id").is_some_and(|v| !v.is_null());
+            let human_subtype = m
+                .get("subtype")
+                .is_none_or(|v| v.is_null() || v == "file_share");
             let user = text_of("user").or(text_of("bot_id")).unwrap_or_default();
             let text = super::unescape(super::strip_footer(text_of("text").unwrap_or_default()));
-            (user.to_owned(), text.trim().to_owned(), bot)
+            let files = if !bot && human_subtype {
+                super::shared_files_from_value(m.get("files"))
+            } else {
+                Vec::new()
+            };
+            ReplyMessage {
+                user: user.to_owned(),
+                text: text.trim().to_owned(),
+                bot,
+                files,
+            }
         })
         .collect()
 }
@@ -1819,10 +1845,85 @@ mod tests {
         assert_eq!(
             reply_lines(&messages),
             vec![
-                ("U1".into(), "a & b".into(), false),
-                ("B1".into(), "ok".into(), true)
+                ReplyMessage {
+                    user: "U1".into(),
+                    text: "a & b".into(),
+                    bot: false,
+                    files: Vec::new(),
+                },
+                ReplyMessage {
+                    user: "B1".into(),
+                    text: "ok".into(),
+                    bot: true,
+                    files: Vec::new(),
+                },
             ]
         );
+    }
+
+    #[test]
+    fn reply_lines_extracts_human_files_and_skips_bot_and_system_subtypes() {
+        let messages: Vec<serde_json::Map<String, Value>> = [
+            json!({
+                "user": "U1",
+                "text": "initial screenshot",
+                "files": [{"id": "FIMG1", "name": "screen1.png"}]
+            }),
+            json!({
+                "user": "U2",
+                "subtype": "file_share",
+                "text": "",
+                "files": [{"id": "FIMG2", "name": "screen2.jpg"}]
+            }),
+            json!({
+                "user": "UAPP",
+                "bot_id": "BAPP",
+                "text": "bot uploaded preview",
+                "files": [{"id": "FBOT1", "name": "preview.png"}]
+            }),
+            json!({
+                "user": "UAPP",
+                "bot_id": "BAPP",
+                "subtype": "file_share",
+                "text": "bot file_share",
+                "files": [{"id": "FBOT2", "name": "bot_share.png"}]
+            }),
+            json!({
+                "bot_id": "BOTHER",
+                "subtype": "bot_message",
+                "text": "other bot",
+                "files": [{"id": "FBOT3", "name": "other.png"}]
+            }),
+            json!({
+                "user": "U3",
+                "subtype": "channel_join",
+                "text": "joined",
+                "files": [{"id": "FSYS1", "name": "sys.png"}]
+            }),
+        ]
+        .into_iter()
+        .filter_map(|v| v.as_object().cloned())
+        .collect();
+
+        let parsed = reply_lines(&messages);
+        assert_eq!(parsed.len(), 5);
+        assert_eq!(
+            parsed[0].files,
+            vec![crate::chat::SharedFile {
+                id: "FIMG1".into(),
+                name: "screen1.png".into(),
+            }]
+        );
+        assert_eq!(
+            parsed[1].files,
+            vec![crate::chat::SharedFile {
+                id: "FIMG2".into(),
+                name: "screen2.jpg".into(),
+            }]
+        );
+        assert!(parsed[2].bot && parsed[2].files.is_empty());
+        assert!(parsed[3].bot && parsed[3].files.is_empty());
+        assert!(parsed[4].bot && parsed[4].files.is_empty());
     }
 
     #[test]
@@ -1947,6 +2048,9 @@ mod tests {
 
     // Uses module-level SLACK_API_URL_LOCK so env-var tests across chat modules never race.
 
+    type ApiCall = (String, Option<String>, Value);
+    type BinaryUpload = (Option<String>, Option<String>, Vec<u8>);
+    type NamedUpload = (String, Option<String>, Option<String>, Vec<u8>);
     type RecordedCalls =
         std::sync::Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>;
 
@@ -2214,7 +2318,7 @@ mod tests {
         server.abort();
 
         assert!(posted.is_ok(), "post_mrkdwn failed: {posted:?}");
-        assert_eq!(edited.unwrap(), true);
+        assert!(edited.unwrap());
 
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2, "expected post + update: {calls:?}");
@@ -2341,7 +2445,7 @@ mod tests {
         server.abort();
 
         assert!(posted.is_ok(), "post_blocks failed: {posted:?}");
-        assert_eq!(edited.unwrap(), true);
+        assert!(edited.unwrap());
 
         let parse_blocks = |payload: &Value| -> Vec<Value> {
             match &payload["blocks"] {
@@ -2415,10 +2519,8 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         let _env_guard = SLACK_API_URL_LOCK.lock().await;
-        let api_calls: Arc<Mutex<Vec<(String, Option<String>, Value)>>> =
-            Arc::new(Mutex::new(Vec::new()));
-        let binary_upload: Arc<Mutex<Option<(Option<String>, Option<String>, Vec<u8>)>>> =
-            Arc::new(Mutex::new(None));
+        let api_calls: Arc<Mutex<Vec<ApiCall>>> = Arc::new(Mutex::new(Vec::new()));
+        let binary_upload: Arc<Mutex<Option<BinaryUpload>>> = Arc::new(Mutex::new(None));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -2569,10 +2671,8 @@ mod tests {
         };
 
         let _env_guard = SLACK_API_URL_LOCK.lock().await;
-        let api_calls: Arc<Mutex<Vec<(String, Option<String>, Value)>>> =
-            Arc::new(Mutex::new(Vec::new()));
-        let bin_uploads: Arc<Mutex<Vec<(String, Option<String>, Option<String>, Vec<u8>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        let api_calls: Arc<Mutex<Vec<ApiCall>>> = Arc::new(Mutex::new(Vec::new()));
+        let bin_uploads: Arc<Mutex<Vec<NamedUpload>>> = Arc::new(Mutex::new(Vec::new()));
         let seq = Arc::new(AtomicUsize::new(0));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3287,7 +3387,13 @@ mod tests {
         .unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(stream_hits.load(Ordering::SeqCst), 1);
-        assert!(err.to_string().contains("429") || err.to_string().contains("busy") || err.to_string().contains("rate") || err.to_string().contains("Slack"), "{err}");
+        assert!(
+            err.to_string().contains("429")
+                || err.to_string().contains("busy")
+                || err.to_string().contains("rate")
+                || err.to_string().contains("Slack"),
+            "{err}"
+        );
 
         // 2. views_open_response returns view id/hash, Ok(None) on expired_trigger_id, and fast-fails on 429.
         let opened = views_open_response("xoxb-cache-test", "trig_ok", json!({"type": "modal"}))
@@ -3297,9 +3403,14 @@ mod tests {
         assert_eq!(opened["view"]["id"], "V123");
         assert_eq!(opened["view"]["hash"], "H456");
         assert!(
-            views_update_with_hash("xoxb-cache-test", "V123", Some("H456"), json!({"type": "modal"}))
-                .await
-                .unwrap()
+            views_update_with_hash(
+                "xoxb-cache-test",
+                "V123",
+                Some("H456"),
+                json!({"type": "modal"})
+            )
+            .await
+            .unwrap()
         );
         assert!(
             views_open_response("xoxb-cache-test", "trig_expired", json!({"type": "modal"}))

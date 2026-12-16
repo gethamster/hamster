@@ -38,11 +38,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // 1. GitHub-backed project
     let gh_project = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'GitHub App','github-app')")
-        .bind(gh_project)
-        .bind(org)
-        .execute(&pool)
-        .await?;
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'GitHub App','github-app')",
+    )
+    .bind(gh_project)
+    .bind(org)
+    .execute(&pool)
+    .await?;
     sqlx::query(
         "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)",
     )
@@ -67,11 +69,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // 2. Our Git project
     let our_git_project = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Our Git App','our-git-app')")
-        .bind(our_git_project)
-        .bind(org)
-        .execute(&pool)
-        .await?;
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Our Git App','our-git-app')",
+    )
+    .bind(our_git_project)
+    .bind(org)
+    .execute(&pool)
+    .await?;
     sqlx::query(
         "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)",
     )
@@ -111,7 +115,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }),
     )
     .await?;
-    assert!(unlinked["id"].as_str().is_some(), "thread should be created");
+    assert!(
+        unlinked["id"].as_str().is_some(),
+        "thread should be created"
+    );
     assert_eq!(unlinked["mustConnectGitHub"], json!(true));
     assert_eq!(unlinked["warning"], json!(UNLINKED_GITHUB_WARNING));
 

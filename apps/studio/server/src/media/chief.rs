@@ -53,7 +53,10 @@ fn deterministic_media_id(
 }
 
 fn deterministic_poster_id(media_id: Uuid) -> Uuid {
-    Uuid::new_v5(&CHIEF_MEDIA_NAMESPACE, format!("poster:{media_id}").as_bytes())
+    Uuid::new_v5(
+        &CHIEF_MEDIA_NAMESPACE,
+        format!("poster:{media_id}").as_bytes(),
+    )
 }
 
 /// Validates and stores an optional base64-encoded PNG/JPEG poster as an unattached
@@ -217,9 +220,9 @@ pub(crate) async fn execute_native(
         )
     })?;
     let conversation_id = context.conversation_id.ok_or(AppError::Forbidden)?;
-    let project_id = context.project_id.ok_or_else(|| {
-        AppError::Invalid("Choose a project before creating a prototype.".into())
-    })?;
+    let project_id = context
+        .project_id
+        .ok_or_else(|| AppError::Invalid("Choose a project before creating a prototype.".into()))?;
     let org_id = context.organization_id;
     let actor_id = context.actor_id;
 
@@ -231,9 +234,27 @@ pub(crate) async fn execute_native(
     }
 
     let conv_target = TargetRef::Conversation(conversation_id);
-    if !allows(state, actor_id, org_id, project_id, &conv_target, Access::Comment).await? {
+    if !allows(
+        state,
+        actor_id,
+        org_id,
+        project_id,
+        &conv_target,
+        Access::Comment,
+    )
+    .await?
+    {
         return Err(
-            if allows(state, actor_id, org_id, project_id, &conv_target, Access::Read).await? {
+            if allows(
+                state,
+                actor_id,
+                org_id,
+                project_id,
+                &conv_target,
+                Access::Read,
+            )
+            .await?
+            {
                 AppError::Forbidden
             } else {
                 AppError::NotFound
@@ -422,13 +443,8 @@ pub(crate) async fn execute_share_native(
             let link_id = input.link_id.ok_or_else(|| {
                 AppError::Invalid("Provide linkId to revoke an external share link.".into())
             })?;
-            let link = super::share_link::revoke(
-                state,
-                context.actor_id,
-                input.media_id,
-                link_id,
-            )
-            .await?;
+            let link =
+                super::share_link::revoke(state, context.actor_id, input.media_id, link_id).await?;
             Ok(serde_json::to_value(link).map_err(anyhow::Error::from)?)
         }
         "list" => {

@@ -286,7 +286,8 @@ pub async fn execute(
             match kind {
                 "projects" => {
                     if context.external_grant_id.is_some() {
-                        let allowed = super::projects::AllowedProjects::load(state, context).await?;
+                        let allowed =
+                            super::projects::AllowedProjects::load(state, context).await?;
                         let projects = state
                             .authz
                             .across_projects()
@@ -325,105 +326,140 @@ pub async fn execute(
                 "threads" => {
                     threads_for(state, context, args.get("q").and_then(Value::as_str)).await
                 }
-                "thread" => Box::pin(async {
-                    let thread = id(&args, "id")?;
-                    let (scoped_state, scoped_ctx, require_org_wide) =
-                        resolve_resource_scope(state, context, thread, false).await?;
-                    projected_thread_checked(&scoped_state, &scoped_ctx, thread, require_org_wide)
+                "thread" => {
+                    Box::pin(async {
+                        let thread = id(&args, "id")?;
+                        let (scoped_state, scoped_ctx, require_org_wide) =
+                            resolve_resource_scope(state, context, thread, false).await?;
+                        projected_thread_checked(
+                            &scoped_state,
+                            &scoped_ctx,
+                            thread,
+                            require_org_wide,
+                        )
                         .await
-                })
-                .await,
-                "thread_delivery" => Box::pin(async {
-                    let thread = id(&args, "id")?;
-                    let (scoped_state, scoped_ctx, require_org_wide) =
-                        resolve_resource_scope(state, context, thread, false).await?;
-                    delivery::inspect_checked(&scoped_state, &scoped_ctx, thread, require_org_wide)
-                        .await
-                })
-                .await,
-                "document" => Box::pin(async {
-                    let document = id(&args, "id")?;
-                    let (scoped_state, scoped_ctx, require_org_wide) =
-                        resolve_resource_scope(state, context, document, false).await?;
-                    audience_read_checked(&scoped_state, &scoped_ctx, document, require_org_wide)
-                        .await?;
-                    crate::knowledge_files::artifacts::project(
-                        &scoped_state,
-                        scoped_ctx.actor_id,
-                        document,
-                    )
+                    })
                     .await
-                })
-                .await,
-                "thread_events" => Box::pin(async {
-                    let thread = id(&args, "id")?;
-                    let (scoped_state, scoped_ctx, require_org_wide) =
-                        resolve_resource_scope(state, context, thread, false).await?;
-                    audience_read_checked(&scoped_state, &scoped_ctx, thread, require_org_wide)
+                }
+                "thread_delivery" => {
+                    Box::pin(async {
+                        let thread = id(&args, "id")?;
+                        let (scoped_state, scoped_ctx, require_org_wide) =
+                            resolve_resource_scope(state, context, thread, false).await?;
+                        delivery::inspect_checked(
+                            &scoped_state,
+                            &scoped_ctx,
+                            thread,
+                            require_org_wide,
+                        )
+                        .await
+                    })
+                    .await
+                }
+                "document" => {
+                    Box::pin(async {
+                        let document = id(&args, "id")?;
+                        let (scoped_state, scoped_ctx, require_org_wide) =
+                            resolve_resource_scope(state, context, document, false).await?;
+                        audience_read_checked(
+                            &scoped_state,
+                            &scoped_ctx,
+                            document,
+                            require_org_wide,
+                        )
                         .await?;
-                    let query = serde_json::from_value(json!({"cursor":args.get("cursor")}))
-                        .map_err(|_| AppError::Invalid("Invalid event cursor.".into()))?;
-                    let result = crate::workspace::events(
-                        State(scoped_state.clone()),
-                        user(&scoped_ctx),
-                        Path(thread),
-                        Query(query),
-                    )
-                    .await?
-                    .0;
-                    let mut visible = Vec::new();
-                    for event in result.as_array().ok_or_else(|| {
-                        AppError::Internal(anyhow::anyhow!("Invalid event projection"))
-                    })? {
-                        let source = event["data"]["artifactId"]
-                            .as_str()
-                            .or_else(|| event["data"]["resourceId"].as_str())
-                            .and_then(|s| s.parse().ok());
-                        if let Some(source) = source
-                            && audience_read_checked(
-                                &scoped_state,
-                                &scoped_ctx,
-                                source,
-                                require_org_wide,
-                            )
-                            .await
-                            .is_err()
-                        {
-                            continue;
+                        crate::knowledge_files::artifacts::project(
+                            &scoped_state,
+                            scoped_ctx.actor_id,
+                            document,
+                        )
+                        .await
+                    })
+                    .await
+                }
+                "thread_events" => {
+                    Box::pin(async {
+                        let thread = id(&args, "id")?;
+                        let (scoped_state, scoped_ctx, require_org_wide) =
+                            resolve_resource_scope(state, context, thread, false).await?;
+                        audience_read_checked(&scoped_state, &scoped_ctx, thread, require_org_wide)
+                            .await?;
+                        let query = serde_json::from_value(json!({"cursor":args.get("cursor")}))
+                            .map_err(|_| AppError::Invalid("Invalid event cursor.".into()))?;
+                        let result = crate::workspace::events(
+                            State(scoped_state.clone()),
+                            user(&scoped_ctx),
+                            Path(thread),
+                            Query(query),
+                        )
+                        .await?
+                        .0;
+                        let mut visible = Vec::new();
+                        for event in result.as_array().ok_or_else(|| {
+                            AppError::Internal(anyhow::anyhow!("Invalid event projection"))
+                        })? {
+                            let source = event["data"]["artifactId"]
+                                .as_str()
+                                .or_else(|| event["data"]["resourceId"].as_str())
+                                .and_then(|s| s.parse().ok());
+                            if let Some(source) = source
+                                && audience_read_checked(
+                                    &scoped_state,
+                                    &scoped_ctx,
+                                    source,
+                                    require_org_wide,
+                                )
+                                .await
+                                .is_err()
+                            {
+                                continue;
+                            }
+                            visible.push(event.clone());
                         }
-                        visible.push(event.clone());
-                    }
-                    Ok(json!(visible))
-                })
-                .await,
-                "document_revisions" => Box::pin(async {
-                    let document = id(&args, "id")?;
-                    let (scoped_state, scoped_ctx, require_org_wide) =
-                        resolve_resource_scope(state, context, document, true).await?;
-                    if require_org_wide {
-                        audience_read_checked(&scoped_state, &scoped_ctx, document, true).await?;
-                    }
-                    crate::knowledge_files::native_history(&scoped_state, &scoped_ctx, document, None)
-                        .await
-                })
-                .await,
-                "document_revision" => Box::pin(async {
-                    let document = id(&args, "id")?;
-                    let revision = id(&args, "revision").or_else(|_| id(&args, "checkpointId"))?;
-                    let (scoped_state, scoped_ctx, require_org_wide) =
-                        resolve_resource_scope(state, context, document, true).await?;
-                    if require_org_wide {
-                        audience_read_checked(&scoped_state, &scoped_ctx, document, true).await?;
-                    }
-                    crate::knowledge_files::native_history(
-                        &scoped_state,
-                        &scoped_ctx,
-                        document,
-                        Some(revision),
-                    )
+                        Ok(json!(visible))
+                    })
                     .await
-                })
-                .await,
+                }
+                "document_revisions" => {
+                    Box::pin(async {
+                        let document = id(&args, "id")?;
+                        let (scoped_state, scoped_ctx, require_org_wide) =
+                            resolve_resource_scope(state, context, document, true).await?;
+                        if require_org_wide {
+                            audience_read_checked(&scoped_state, &scoped_ctx, document, true)
+                                .await?;
+                        }
+                        crate::knowledge_files::native_history(
+                            &scoped_state,
+                            &scoped_ctx,
+                            document,
+                            None,
+                        )
+                        .await
+                    })
+                    .await
+                }
+                "document_revision" => {
+                    Box::pin(async {
+                        let document = id(&args, "id")?;
+                        let revision =
+                            id(&args, "revision").or_else(|_| id(&args, "checkpointId"))?;
+                        let (scoped_state, scoped_ctx, require_org_wide) =
+                            resolve_resource_scope(state, context, document, true).await?;
+                        if require_org_wide {
+                            audience_read_checked(&scoped_state, &scoped_ctx, document, true)
+                                .await?;
+                        }
+                        crate::knowledge_files::native_history(
+                            &scoped_state,
+                            &scoped_ctx,
+                            document,
+                            Some(revision),
+                        )
+                        .await
+                    })
+                    .await
+                }
                 _ => Err(AppError::Invalid("Unknown context type.".into())),
             }
         }

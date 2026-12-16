@@ -148,7 +148,7 @@ impl<T> Ranked<T> {
     /// The best `limit` hits, and whether more matched: more than `limit` were found, or the
     /// page budget ran out with candidates left.
     fn finish(mut self) -> (Vec<T>, bool) {
-        self.hits.sort_by(|a, b| a.0.cmp(&b.0));
+        self.hits.sort_by_key(|a| a.0);
         let truncated = self.hits.len() > self.limit || self.more;
         self.hits.truncate(self.limit);
         (

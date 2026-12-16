@@ -4,7 +4,9 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
 };
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
+#[cfg(test)]
+use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use uuid::Uuid;

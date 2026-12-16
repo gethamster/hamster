@@ -225,13 +225,17 @@ mod tests {
             "error_id": "err-abc-123"
         }))
         .unwrap();
-        assert!(filters.iter().any(|(k, v)| k == "error_id" && v == "err-abc-123"));
+        assert!(
+            filters
+                .iter()
+                .any(|(k, v)| k == "error_id" && v == "err-abc-123")
+        );
     }
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_private_signals_investigate_refuses_external_chat_origin() -> anyhow::Result<()>
-    {
+    async fn postgres_private_signals_investigate_refuses_external_chat_origin()
+    -> anyhow::Result<()> {
         use crate::{
             error::AppError,
             intelligence::ExecutionContext,
@@ -241,8 +245,7 @@ mod tests {
         use uuid::Uuid;
 
         const CHILD: &str = "STUDIO_SIGNALS_INVESTIGATE_ORIGIN_TEST_CHILD";
-        let test_name =
-            "telemetry_investigation::tests::postgres_private_signals_investigate_refuses_external_chat_origin";
+        let test_name = "telemetry_investigation::tests::postgres_private_signals_investigate_refuses_external_chat_origin";
         if std::env::var(CHILD).as_deref() != Ok(test_name) {
             let output = tokio::process::Command::new(std::env::current_exe()?)
                 .args([test_name, "--exact", "--ignored", "--nocapture"])

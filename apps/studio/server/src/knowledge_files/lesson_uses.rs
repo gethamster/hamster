@@ -166,11 +166,9 @@ impl TriggerRecord {
                     ),
                     _ => (None, "", ""),
                 };
-                let id = id_str
-                    .and_then(|s| s.parse::<Uuid>().ok())
-                    .ok_or_else(|| {
-                        AppError::Invalid("Each recovered entry needs a UUID lessonId.".into())
-                    })?;
+                let id = id_str.and_then(|s| s.parse::<Uuid>().ok()).ok_or_else(|| {
+                    AppError::Invalid("Each recovered entry needs a UUID lessonId.".into())
+                })?;
                 records.push(Self {
                     document_id: id,
                     kind: "recovered",
@@ -817,8 +815,10 @@ mod tests {
         assert_eq!(parsed[2].via, "local");
         assert!(TriggerRecord::parse_local_body("not json").is_err());
         assert!(
-            TriggerRecord::parse_local_body(&json!({"events":[{"lessonId":id,"via":"bad"}]}).to_string())
-                .is_err()
+            TriggerRecord::parse_local_body(
+                &json!({"events":[{"lessonId":id,"via":"bad"}]}).to_string()
+            )
+            .is_err()
         );
     }
 }

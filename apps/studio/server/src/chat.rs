@@ -741,44 +741,6 @@ impl Provider {
         }
     }
 
-    /// Posts `text` as [`Provider::post`] does, with `images` shown inline below it. Where the
-    /// provider cannot show them (the text is too long to sit beside images, or it refuses an
-    /// image, for example one it could not fetch), posts `text` alone: the text already
-    /// carries each item's caption and link.
-    pub(crate) async fn post_with_images(
-        self,
-        install: &Install,
-        conversation: &str,
-        thread: Option<&str>,
-        text: &str,
-        images: &[media::Image],
-    ) -> AppResult<()> {
-        match self {
-            Provider::Slack => {
-                if let Some(blocks) = slack::image_blocks(text, images) {
-                    match slack::api::post_blocks(
-                        &install.token,
-                        conversation,
-                        thread,
-                        text,
-                        blocks,
-                    )
-                    .await
-                    {
-                        Ok(_) => return Ok(()),
-                        // Nothing was posted. The text already carries each link, so the reply
-                        // still goes out when Slack cannot fetch an image.
-                        Err(error) if slack::refused_blocks(&error) => {
-                            tracing::warn!(%error, install = %install.id, "chat media posted as links: Slack refused the images");
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                slack::api::post(&install.token, conversation, thread, text).await
-            }
-        }
-    }
-
     /// Live sharing and closed-audience flags for `conversation` from one `conversations.info`
     /// call. Never cached across turns.
     async fn channel_info(
@@ -842,11 +804,15 @@ impl Provider {
         };
         Ok(lines
             .into_iter()
-            .filter(|(user, _, bot)| !bot || *user == install.app_user_id)
-            .map(|(user, text, _)| addressee::Turn {
-                bot: user == install.app_user_id,
-                user,
-                text,
+            .filter(|reply| !reply.bot || reply.user == install.app_user_id)
+            .map(|reply| {
+                let bot = reply.user == install.app_user_id;
+                addressee::Turn {
+                    bot,
+                    user: reply.user,
+                    text: reply.text,
+                    files: if bot { Vec::new() } else { reply.files },
+                }
             })
             .collect())
     }

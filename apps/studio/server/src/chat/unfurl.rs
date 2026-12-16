@@ -287,9 +287,7 @@ pub(crate) fn parse_unfurl_url(raw_url: &str, expected_host: &str) -> Option<Unf
     if let Some(id) = thread {
         return Some(UnfurlTarget::Thread(id));
     }
-    if is_knowledge
-        && let (Some(project), Some(doc)) = (project, doc)
-    {
+    if is_knowledge && let (Some(project), Some(doc)) = (project, doc) {
         return Some(UnfurlTarget::Knowledge { project, doc });
     }
     if is_signals
@@ -322,11 +320,7 @@ pub(crate) fn knowledge_url_for_origin(origin: &str, project_id: Uuid, doc_id: U
     )
 }
 
-pub(crate) fn incident_url_for_origin(
-    origin: &str,
-    project_id: Uuid,
-    incident_id: Uuid,
-) -> String {
+pub(crate) fn incident_url_for_origin(origin: &str, project_id: Uuid, incident_id: Uuid) -> String {
     format!(
         "{}/projects/{project_id}/incidents/{incident_id}",
         origin.trim_end_matches('/')
@@ -413,12 +407,11 @@ pub(crate) async fn handle(
     }
 
     // Resolve the install's organization so cross-org links never unfurl.
-    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
-    )
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await?
+    let Some(install_org_id): Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install.id)
+            .fetch_optional(&state.pool)
+            .await?
     else {
         tracing::info!(
             install = %install.id,
@@ -873,7 +866,15 @@ async fn refresh_next_inner(state: &AppState, test_install: Option<&Install>) ->
         && !entities.is_empty())
     .then(|| json!({ "entities": entities }));
 
-    match super::slack::api::unfurl(&install.token, &channel_id, &message_ts, unfurls_value, metadata).await {
+    match super::slack::api::unfurl(
+        &install.token,
+        &channel_id,
+        &message_ts,
+        unfurls_value,
+        metadata,
+    )
+    .await
+    {
         Ok(true) => {
             sqlx::query("UPDATE chat_unfurls SET card_hash = $2, updated_at = now() WHERE id = $1")
                 .bind(id)
@@ -1156,7 +1157,16 @@ async fn unfurl_change(
     let access_project_id: Option<Uuid> = row.get("access_project_id");
     let change_ref = format!("submission:{submission_id}");
     let target = media::TargetRef::Change(change_ref);
-    if !media::allows(state, actor_id, org_id, project_id, &target, media::Access::Read).await? {
+    if !media::allows(
+        state,
+        actor_id,
+        org_id,
+        project_id,
+        &target,
+        media::Access::Read,
+    )
+    .await?
+    {
         tracing::debug!(target_kind = "change", %project_id, %submission_id, reason = "sharer_forbidden", "skipping unfurl target");
         return Ok(None);
     }
@@ -1167,8 +1177,15 @@ async fn unfurl_change(
                 if member == actor_id {
                     continue;
                 }
-                if !media::allows(state, member, org_id, project_id, &target, media::Access::Read)
-                    .await?
+                if !media::allows(
+                    state,
+                    member,
+                    org_id,
+                    project_id,
+                    &target,
+                    media::Access::Read,
+                )
+                .await?
                 {
                     tracing::debug!(target_kind = "change", %project_id, %submission_id, reason = "private_audience_forbidden", "skipping unfurl target");
                     return Ok(None);
@@ -1177,10 +1194,7 @@ async fn unfurl_change(
         }
         UnfurlAudience::OrgPublic => {
             if !super::audience::resource_permission_for_all_active_members(
-                state,
-                org_id,
-                project_id,
-                "git_read",
+                state, org_id, project_id, "git_read",
             )
             .await?
             {
@@ -1225,17 +1239,29 @@ async fn unfurl_change(
 
     let (status_label, card_state, emphasis) = match raw_state.as_str() {
         "merged" => ("Merged", ThreadCardState::Done, StateEmphasis::Muted),
-        "approved" => ("Approved", ThreadCardState::ChangeReady, StateEmphasis::Active),
+        "approved" => (
+            "Approved",
+            ThreadCardState::ChangeReady,
+            StateEmphasis::Active,
+        ),
         "held" => ("Held", ThreadCardState::Held, StateEmphasis::Active),
         "rejected" => ("Closed", ThreadCardState::Closed, StateEmphasis::Muted),
-        _ => ("In review", ThreadCardState::InReview, StateEmphasis::Active),
+        _ => (
+            "In review",
+            ThreadCardState::InReview,
+            StateEmphasis::Active,
+        ),
     };
 
     let mut meta_parts = Vec::new();
     if !project_name.trim().is_empty() {
         meta_parts.push(project_name);
     }
-    if let Some(repo) = repo_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(repo) = repo_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         // Show short repo name (after `/`) when formatted as `org/repo`.
         meta_parts.push(repo.rsplit('/').next().unwrap_or(repo).to_owned());
     }
@@ -1373,10 +1399,7 @@ async fn unfurl_knowledge(
         }
         UnfurlAudience::OrgPublic => {
             if !super::audience::resource_permission_for_all_active_members(
-                state,
-                org_id,
-                project_id,
-                "read",
+                state, org_id, project_id, "read",
             )
             .await?
             {
@@ -1546,10 +1569,7 @@ async fn unfurl_incident(
         }
         UnfurlAudience::OrgPublic => {
             if !super::audience::resource_permission_for_all_active_members(
-                state,
-                org_id,
-                project_id,
-                "read",
+                state, org_id, project_id, "read",
             )
             .await?
             {
@@ -1658,7 +1678,10 @@ async fn unfurl_incident(
         .and_then(Value::as_str)
         .and_then(|s| s.get(..10))
     {
-        line3_parts.push(format!("Opened {}", thread_list::mrkdwn_escape_text(opened)));
+        line3_parts.push(format!(
+            "Opened {}",
+            thread_list::mrkdwn_escape_text(opened)
+        ));
     }
     let line3 = (!line3_parts.is_empty()).then(|| line3_parts.join(" · "));
 
@@ -1689,7 +1712,9 @@ async fn unfurl_incident(
 /// Parses a Slack Work Object `external_ref` back into an [`UnfurlTarget`].
 fn parse_external_ref(ref_type: &str, ref_id: &str) -> Option<UnfurlTarget> {
     match ref_type {
-        "thread" => Uuid::parse_str(ref_id.trim()).ok().map(UnfurlTarget::Thread),
+        "thread" => Uuid::parse_str(ref_id.trim())
+            .ok()
+            .map(UnfurlTarget::Thread),
         "change" => {
             let (proj, sub) = ref_id.trim().split_once(':')?;
             Some(UnfurlTarget::Change {
@@ -1819,12 +1844,11 @@ pub(crate) async fn handle_entity_details(
 ) -> AppResult<bool> {
     let public_origin = super::public_origin(state);
     let product = studio_core::product_name!();
-    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
-    )
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await?
+    let Some(install_org_id): Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install.id)
+            .fetch_optional(&state.pool)
+            .await?
     else {
         return Ok(false);
     };
@@ -2034,22 +2058,20 @@ async fn handle_flexpane_decision_inner(
 ) -> AppResult<bool> {
     let public_origin = super::public_origin(state);
     let product = studio_core::product_name!();
-    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
-    )
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await?
+    let Some(install_org_id): Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install.id)
+            .fetch_optional(&state.pool)
+            .await?
     else {
         return Ok(false);
     };
 
     // Fail closed on cross-org project IDs before touching grants or knowledge.
-    let project_org: Option<Uuid> =
-        sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
-            .bind(click.project_id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let project_org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
+        .bind(click.project_id)
+        .fetch_optional(&state.pool)
+        .await?;
     if project_org != Some(install_org_id) {
         present_entity_error_best_effort(
             &install.token,
@@ -2259,7 +2281,11 @@ struct FlexpaneDetails<'a> {
 }
 
 fn build_flexpane_metadata(mut details: FlexpaneDetails<'_>) -> Value {
-    let collapsed_title = details.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed_title = details
+        .title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let safe_status = fit_chars(details.status_label.trim(), 100);
     let mut fields = Map::new();
     let mut display_order: Vec<Value> = Vec::new();
@@ -2278,7 +2304,10 @@ fn build_flexpane_metadata(mut details: FlexpaneDetails<'_>) -> Value {
         display_order.push(Value::String("status".into()));
     }
     for field in &details.custom_fields {
-        if let Some(key) = field.get("key").and_then(Value::as_str).filter(|s| !s.is_empty())
+        if let Some(key) = field
+            .get("key")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
             && !display_order.iter().any(|v| v.as_str() == Some(key))
         {
             display_order.push(Value::String(key.to_owned()));
@@ -2434,8 +2463,7 @@ fn pick_thread_flexpane_description(
     }
 
     // 3. Open question (only when thread is non-terminal)
-    if !is_terminal
-        && let Some((text, norm)) = open_question.and_then(|q| distinct_text(q, &seen))
+    if !is_terminal && let Some((text, norm)) = open_question.and_then(|q| distinct_text(q, &seen))
     {
         seen.insert(norm);
         let body = fit_chars(&text, FLEXPANE_QUESTION_MAX_CHARS);
@@ -2939,7 +2967,16 @@ async fn flexpane_change(
         return Ok(None);
     }
     let target = media::TargetRef::Change(format!("submission:{submission_id}"));
-    if !media::allows(state, actor_id, org_id, project_id, &target, media::Access::Read).await? {
+    if !media::allows(
+        state,
+        actor_id,
+        org_id,
+        project_id,
+        &target,
+        media::Access::Read,
+    )
+    .await?
+    {
         return Ok(None);
     }
 
@@ -2974,19 +3011,38 @@ async fn flexpane_change(
 
     let mut custom_fields = Vec::new();
     if !project_name.trim().is_empty() {
-        custom_fields.push(json!({"key": "project", "label": "Project", "value": project_name, "type": "string"}));
+        custom_fields.push(
+            json!({"key": "project", "label": "Project", "value": project_name, "type": "string"}),
+        );
     }
-    if let Some(repo) = repo_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        custom_fields.push(json!({"key": "repository", "label": "Repository", "value": repo, "type": "string"}));
+    if let Some(repo) = repo_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        custom_fields.push(
+            json!({"key": "repository", "label": "Repository", "value": repo, "type": "string"}),
+        );
     }
-    if let Some(branch) = source_branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        custom_fields.push(json!({"key": "branch", "label": "Branch", "value": branch, "type": "string"}));
+    if let Some(branch) = source_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        custom_fields
+            .push(json!({"key": "branch", "label": "Branch", "value": branch, "type": "string"}));
     }
     if let Some(diff) = format_file_stats(file_stats.as_ref()) {
-        custom_fields.push(json!({"key": "diff", "label": "Diff", "value": diff, "type": "string"}));
+        custom_fields
+            .push(json!({"key": "diff", "label": "Diff", "value": diff, "type": "string"}));
     }
-    if let Some(author) = author_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        custom_fields.push(json!({"key": "author", "label": "Author", "value": author, "type": "string"}));
+    if let Some(author) = author_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        custom_fields
+            .push(json!({"key": "author", "label": "Author", "value": author, "type": "string"}));
     }
 
     let canonical_url = change_url_for_origin(public_origin, project_id, submission_id);
@@ -3063,9 +3119,12 @@ async fn flexpane_knowledge(
 
     let mut custom_fields = Vec::new();
     if !project_name.trim().is_empty() {
-        custom_fields.push(json!({"key": "project", "label": "Project", "value": project_name, "type": "string"}));
+        custom_fields.push(
+            json!({"key": "project", "label": "Project", "value": project_name, "type": "string"}),
+        );
     }
-    custom_fields.push(json!({"key": "path", "label": "Path", "value": node.path, "type": "string"}));
+    custom_fields
+        .push(json!({"key": "path", "label": "Path", "value": node.path, "type": "string"}));
 
     let is_proposed = node
         .concept
@@ -3132,12 +3191,13 @@ async fn flexpane_incident(
         return Ok(None);
     }
 
-    let inc = match crate::telemetry::read_incident(state, actor_id, org_id, project_id, incident_id)
-        .await
-    {
-        Ok(value) => value,
-        Err(_) => return Ok(None),
-    };
+    let inc =
+        match crate::telemetry::read_incident(state, actor_id, org_id, project_id, incident_id)
+            .await
+        {
+            Ok(value) => value,
+            Err(_) => return Ok(None),
+        };
 
     let title = inc
         .get("title")
@@ -3164,16 +3224,36 @@ async fn flexpane_incident(
 
     let mut custom_fields = Vec::new();
     if !project_name.trim().is_empty() {
-        custom_fields.push(json!({"key": "project", "label": "Project", "value": project_name, "type": "string"}));
+        custom_fields.push(
+            json!({"key": "project", "label": "Project", "value": project_name, "type": "string"}),
+        );
     }
-    if let Some(sev) = inc.get("severity").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sev) = inc
+        .get("severity")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         custom_fields.push(json!({"key": "severity", "label": "Severity", "value": capitalize(sev), "type": "string"}));
     }
-    if let Some(svc) = inc.get("service").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        custom_fields.push(json!({"key": "service", "label": "Service", "value": svc, "type": "string"}));
+    if let Some(svc) = inc
+        .get("service")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        custom_fields
+            .push(json!({"key": "service", "label": "Service", "value": svc, "type": "string"}));
     }
-    if let Some(env) = inc.get("environment").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        custom_fields.push(json!({"key": "environment", "label": "Environment", "value": env, "type": "string"}));
+    if let Some(env) = inc
+        .get("environment")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        custom_fields.push(
+            json!({"key": "environment", "label": "Environment", "value": env, "type": "string"}),
+        );
     }
 
     let canonical_url = incident_url_for_origin(public_origin, project_id, incident_id);
@@ -3329,7 +3409,9 @@ fn format_file_stats(stats: Option<&Value>) -> Option<String> {
 fn plain_excerpt(markdown: &str, max_chars: usize) -> Option<String> {
     // Truncate before escaping so HTML entities are never split.
     let line = first_prose_line(markdown)?;
-    Some(thread_list::mrkdwn_escape_text(&fit_chars(&line, max_chars)))
+    Some(thread_list::mrkdwn_escape_text(&fit_chars(
+        &line, max_chars,
+    )))
 }
 
 pub(super) fn first_prose_line(markdown: &str) -> Option<String> {
@@ -3420,7 +3502,8 @@ mod tests {
 
     #[test]
     fn build_flexpane_knowledge_note_preserves_extra_note_when_truncated() {
-        let extra = "This proposal changed after you opened it. Review the latest text before deciding.";
+        let extra =
+            "This proposal changed after you opened it. Review the latest text before deciding.";
         let combined = build_flexpane_knowledge_note(true, true, Some(extra))
             .expect("must emit combined note");
         assert!(
@@ -3439,8 +3522,8 @@ mod tests {
         assert!(bounded.starts_with("XXXX"));
         assert!(bounded.chars().count() <= FLEXPANE_NOTE_MAX_CHARS);
 
-        let trunc_only = build_flexpane_knowledge_note(true, true, None)
-            .expect("must emit truncation note");
+        let trunc_only =
+            build_flexpane_knowledge_note(true, true, None).expect("must emit truncation note");
         assert!(trunc_only.contains("Truncated — open in Hamster"));
 
         assert_eq!(
@@ -3540,7 +3623,10 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_unfurl_url(&format!("https://{host}/projects/{proj}/changes/{id}/"), host),
+            parse_unfurl_url(
+                &format!("https://{host}/projects/{proj}/changes/{id}/"),
+                host
+            ),
             Some(UnfurlTarget::Change {
                 project: proj,
                 submission: id
@@ -3559,7 +3645,10 @@ mod tests {
 
         // Knowledge docs / decisions
         assert_eq!(
-            parse_unfurl_url(&format!("https://{host}/projects/{proj}/knowledge/{id}"), host),
+            parse_unfurl_url(
+                &format!("https://{host}/projects/{proj}/knowledge/{id}"),
+                host
+            ),
             Some(UnfurlTarget::Knowledge {
                 project: proj,
                 doc: id
@@ -3578,7 +3667,10 @@ mod tests {
 
         // Incidents
         assert_eq!(
-            parse_unfurl_url(&format!("https://{host}/projects/{proj}/incidents/{id}"), host),
+            parse_unfurl_url(
+                &format!("https://{host}/projects/{proj}/incidents/{id}"),
+                host
+            ),
             Some(UnfurlTarget::Incident {
                 project: proj,
                 incident: id
@@ -3698,11 +3790,26 @@ mod tests {
     #[test]
     fn suspected_stripped_fragment_url_detection() {
         let host = "foundry.tryhamster.dev";
-        assert!(is_suspected_stripped_fragment_url("https://foundry.tryhamster.dev", host));
-        assert!(is_suspected_stripped_fragment_url("https://foundry.tryhamster.dev/", host));
-        assert!(!is_suspected_stripped_fragment_url("https://foundry.tryhamster.dev/#thread=123", host));
-        assert!(!is_suspected_stripped_fragment_url("https://foundry.tryhamster.dev/threads/123", host));
-        assert!(!is_suspected_stripped_fragment_url("https://other.tryhamster.dev/", host));
+        assert!(is_suspected_stripped_fragment_url(
+            "https://foundry.tryhamster.dev",
+            host
+        ));
+        assert!(is_suspected_stripped_fragment_url(
+            "https://foundry.tryhamster.dev/",
+            host
+        ));
+        assert!(!is_suspected_stripped_fragment_url(
+            "https://foundry.tryhamster.dev/#thread=123",
+            host
+        ));
+        assert!(!is_suspected_stripped_fragment_url(
+            "https://foundry.tryhamster.dev/threads/123",
+            host
+        ));
+        assert!(!is_suspected_stripped_fragment_url(
+            "https://other.tryhamster.dev/",
+            host
+        ));
     }
 
     #[test]
@@ -3744,11 +3851,32 @@ mod tests {
             Some(&huge),
         );
         let blocks = card["blocks"].as_array().unwrap();
-        assert!(blocks[0]["text"]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
+        assert!(
+            blocks[0]["text"]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX
+        );
         assert_eq!(blocks[1]["elements"].as_array().unwrap().len(), 1);
-        assert!(blocks[1]["elements"][0]["text"].as_str().unwrap().starts_with("🔵 "));
-        assert!(blocks[1]["elements"][0]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
-        assert!(blocks[2]["elements"][0]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
+        assert!(
+            blocks[1]["elements"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("🔵 ")
+        );
+        assert!(
+            blocks[1]["elements"][0]["text"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= SLACK_BLOCK_TEXT_MAX
+        );
+        assert!(
+            blocks[2]["elements"][0]["text"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= SLACK_BLOCK_TEXT_MAX
+        );
     }
 
     #[test]
@@ -3758,14 +3886,22 @@ mod tests {
                 "slack#/entities/task",
                 "change",
                 "proj:sub",
-                work_object_summary(ThreadCardState::Done, "Merged", &["System", "Max Tuzzolino"]),
+                work_object_summary(
+                    ThreadCardState::Done,
+                    "Merged",
+                    &["System", "Max Tuzzolino"],
+                ),
                 "Slack-started threads post back into Slack Connect channel",
             ),
             (
                 "slack#/entities/task",
                 "thread",
                 "thread-1",
-                work_object_summary(ThreadCardState::InReview, "In review", &["System", "Edwin Chow"]),
+                work_object_summary(
+                    ThreadCardState::InReview,
+                    "In review",
+                    &["System", "Edwin Chow"],
+                ),
                 "Remove redundant Status field",
             ),
             (
@@ -3779,7 +3915,11 @@ mod tests {
                 "slack#/entities/incident",
                 "incident",
                 "proj:inc",
-                work_object_summary(ThreadCardState::Blocked, "Open", &["High", "System", "studio"]),
+                work_object_summary(
+                    ThreadCardState::Blocked,
+                    "Open",
+                    &["High", "System", "studio"],
+                ),
                 "Elevated error rate",
             ),
         ];
@@ -3798,7 +3938,10 @@ mod tests {
             let payload = &entity["entity_payload"];
             assert_eq!(payload["attributes"]["title"]["text"], title);
             assert_eq!(payload["attributes"]["display_type"], summary);
-            assert_eq!(payload["attributes"]["product_name"], studio_core::product_name!());
+            assert_eq!(
+                payload["attributes"]["product_name"],
+                studio_core::product_name!()
+            );
             assert_eq!(
                 payload["fields"],
                 json!({}),
@@ -4114,7 +4257,10 @@ mod tests {
         );
 
         // Evidence
-        assert_eq!(format_thread_evidence(&ThreadEvidenceCounts::default()), None);
+        assert_eq!(
+            format_thread_evidence(&ThreadEvidenceCounts::default()),
+            None
+        );
         assert_eq!(
             format_thread_evidence(&ThreadEvidenceCounts {
                 images: 1,
@@ -4173,7 +4319,9 @@ mod tests {
             custom_fields: vec![
                 json!({"key": "project", "label": "Project", "value": "System", "type": "string"}),
             ],
-            actions: default_flexpane_actions("https://foundry.tryhamster.dev/projects/p/knowledge/d"),
+            actions: default_flexpane_actions(
+                "https://foundry.tryhamster.dev/projects/p/knowledge/d",
+            ),
         });
         assert!(
             doc_meta["entity_payload"]["fields"]
@@ -4199,8 +4347,8 @@ mod tests {
             post(move |Path(method): Path<String>, body: String| {
                 let recorded = recorded.clone();
                 async move {
-                    let parsed: Value = serde_json::from_str(&body)
-                        .unwrap_or_else(|_| Value::String(body.clone()));
+                    let parsed: Value =
+                        serde_json::from_str(&body).unwrap_or_else(|_| Value::String(body.clone()));
                     recorded.lock().unwrap().push((method.clone(), parsed));
                     let response = match method.as_str() {
                         "conversations.info" => {
@@ -5216,8 +5364,8 @@ mod tests {
             post(move |Path(method): Path<String>, body: String| {
                 let recorded = recorded.clone();
                 async move {
-                    let parsed: Value = serde_json::from_str(&body)
-                        .unwrap_or_else(|_| Value::String(body.clone()));
+                    let parsed: Value =
+                        serde_json::from_str(&body).unwrap_or_else(|_| Value::String(body.clone()));
                     recorded.lock().unwrap().push((method, parsed.clone()));
                     if parsed["trigger_id"] == "TRIG_EXPIRED" {
                         Json(json!({ "ok": false, "error": "expired_trigger_id" }))
@@ -5330,7 +5478,10 @@ mod tests {
                     async move {
                         let parsed: Value = serde_json::from_str(&body)
                             .unwrap_or_else(|_| Value::String(body.clone()));
-                        recorded.lock().unwrap().push((method.clone(), parsed.clone()));
+                        recorded
+                            .lock()
+                            .unwrap()
+                            .push((method.clone(), parsed.clone()));
                         match method.as_str() {
                             "entity.presentDetails"
                                 if parsed["trigger_id"] == "TRIG_EXPIRED_AFTER_COMMIT" =>
@@ -6688,7 +6839,12 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_mark_dirty_completeness_across_incidents_github_threads_and_knowledge()
     -> anyhow::Result<()> {
-        use axum::{Router, body::Bytes, http::StatusCode, routing::{post, put}};
+        use axum::{
+            Router,
+            body::Bytes,
+            http::StatusCode,
+            routing::{post, put},
+        };
         use std::collections::HashMap;
         use std::sync::{Arc, Mutex};
         use tokio::net::TcpListener;
