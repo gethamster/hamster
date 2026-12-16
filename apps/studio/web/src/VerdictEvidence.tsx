@@ -55,11 +55,14 @@ export function VerdictMode({ project, enforce }: { project: string; enforce: bo
 
 function Findings({ check }: { check: Check }) {
   return <div className="grid min-w-0 gap-2 pb-3 text-sm wrap-anywhere">
+    {check.verdictFreeze && <p className="text-xs text-muted-foreground">
+      {check.verdictSource === 'chief_request' ? 'Chief handoff' : 'Accepted scope'} · Frozen before coding
+    </p>}
     {check.explanation && <p><strong>Claim</strong> · {check.explanation}</p>}
     {check.state === 'failed' && check.falsifier && <p><strong>Falsifier</strong> · {check.falsifier}</p>}
     {check.output && !check.evidence?.length && <pre className="whitespace-pre-wrap rounded-md bg-muted p-3">{check.output}</pre>}
     {check.evidence?.map(item => {
-      const id = `verdict-evidence-${check.verdictId}-${item.id}`;
+      const id = `verdict-evidence-${check.verdictFreeze ? 'scope-' : ''}${check.verdictId}-${item.id}`;
       const obs = item.observation;
       return <div key={item.id} id={id} className="grid min-w-0 gap-2">
         <p className="text-xs text-muted-foreground">
@@ -76,6 +79,11 @@ function Findings({ check }: { check: Check }) {
     {check.contractHash && <details className="text-xs text-muted-foreground">
       <summary className="cursor-pointer">Contract digest</summary>
       <code className="break-all">{check.contractHash}</code>
+      {check.verdictFreeze && check.verdictScope && <dl className="mt-2 grid gap-1">
+        {check.verdictRevision && <><dt>Accepted revision</dt><dd className="break-all font-mono">{check.verdictRevision}</dd></>}
+        <dt>Scope SHA-256</dt><dd className="break-all font-mono">{check.verdictScope}</dd>
+        <dt>Freeze receipt</dt><dd className="break-all font-mono">{check.verdictFreeze}</dd>
+      </dl>}
     </details>}
   </div>;
 }
@@ -168,7 +176,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale }:
         {obligations.map((c, i) => <span key={i} className={`size-2 rounded-full ${c.state === 'failed' ? 'bg-destructive' : c.state === 'passed' ? 'bg-success' : 'bg-warning'}`} />)}
       </div>
       <div className="min-w-0">
-        {visible.map(c => <Obligation key={`${c.verdictId}:${c.name}`} check={c} />)}
+        {visible.map(c => <Obligation key={`${c.contractHash}:${c.verdictId}:${c.name}`} check={c} />)}
         {(all || visible.length < obligations.length) && <Button variant="ghost" size="sm" className="w-full justify-start border-t px-0 text-muted-foreground max-sm:min-h-11" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${obligations.length}`}</Button>}
       </div>
     </>}

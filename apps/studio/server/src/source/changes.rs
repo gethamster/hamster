@@ -805,7 +805,10 @@ fn parse_verdict_mode(value: Option<&str>) -> &'static str {
     }
 }
 
-async fn project_verdict_mode(state: &AppState, project: Uuid) -> AppResult<&'static str> {
+pub(crate) async fn project_verdict_mode(
+    state: &AppState,
+    project: Uuid,
+) -> AppResult<&'static str> {
     let value: Option<String> = sqlx::query_scalar(
         "SELECT value FROM project_variables WHERE project_id=$1 AND name='VERDICT_MODE' AND environment='' AND kind='variable'",
     )
@@ -830,9 +833,11 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>
             || directory.rsplit('/').next() != Some(checkout)
             || revision["dirty"] != false
             || !run["command"].as_array().is_some_and(|args| {
-                args.len() == 3
+                ((args.len() == 3 && args[2] == "--all")
+                    || (args.len() == 4
+                        && args[2] == "--contract"
+                        && args[0] == "/sandbox/.system-agent/bin/oss-verdict"))
                     && args[1] == "run"
-                    && args[2] == "--all"
                     && args[0].as_str().and_then(|s| s.rsplit('/').next()) == Some("oss-verdict")
             })
         {
@@ -850,7 +855,23 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>
         let changed_scope = env
             .get("verdictScope")
             .is_some_and(|saved| saved.as_str() != scope);
-        let untrusted = env["verdictMode"] == "enforce" && env["verdictTrusted"] != true;
+        let task = run["command"][2] == "--contract";
+        let untrusted = (env["verdictMode"] == "enforce" && env["verdictTrusted"] != true)
+            || (task
+                && (scope.is_none()
+                    || env["verdictScope"].as_str() != scope
+                    || !env["verdictFreeze"].is_string()
+                    || env["verdictTrusted"] != true));
+        if task && !untrusted {
+            for key in [
+                "verdictSource",
+                "verdictScope",
+                "verdictRevision",
+                "verdictFreeze",
+            ] {
+                check[key] = env[key].clone();
+            }
+        }
         check["verdictStatus"] = match code {
             _ if !run["missingToolchain"].is_null() => json!("not_installed"),
             _ if env["verdictStatus"] == "no_contract" => json!("no_contract"),
@@ -920,7 +941,7 @@ async fn attach_verdict(
                     .flatten()
             })
     });
-    let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'missingToolchain',missing_toolchain,'revisions',revisions,'environment',environment,'outputTail',output_tail,'finishedAt',finished_at) FROM team_validation_runs WHERE thread_id=$1 AND command->>1='run' AND command->>2='--all' ORDER BY recorded_at DESC,operation_id DESC")
+    let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'missingToolchain',missing_toolchain,'revisions',revisions,'environment',environment,'outputTail',output_tail,'finishedAt',finished_at) FROM team_validation_runs WHERE thread_id=$1 AND command->>1='run' AND command->>2 IN ('--all','--contract') ORDER BY recorded_at DESC,operation_id DESC")
         .bind(thread).fetch_all(&state.pool).await?;
     let scope: Option<String> = sqlx::query_scalar(
         "SELECT scope_binding #>> '{scope,contentSha256}' FROM team_work WHERE thread_id=$1",
@@ -929,17 +950,48 @@ async fn attach_verdict(
     .fetch_optional(&state.pool)
     .await?
     .flatten();
-    let mut check = verdict_check(
-        &runs,
-        checkout.unwrap_or(""),
-        &change.head_sha,
-        scope.as_deref(),
-    );
+    let (tasks, suites): (Vec<_>, Vec<_>) = runs
+        .into_iter()
+        .partition(|r| r["command"][2] == "--contract");
+    let checkout = checkout.unwrap_or("");
+    // Keep repository failures visible alongside the task's obligations.
+    let task = verdict_check(&tasks, checkout, &change.head_sha, scope.as_deref());
+    let suite = verdict_check(&suites, checkout, &change.head_sha, scope.as_deref());
+    let has_task = task.get("verdictStatus").is_some();
+    if has_task {
+        append_verdict(org, project, thread, change, mode, task);
+    }
+    if !has_task
+        || (suite.get("verdictStatus").is_some() && suite["verdictStatus"] != "no_contract")
+    {
+        append_verdict(org, project, thread, change, mode, suite);
+    }
+    Ok(())
+}
+
+fn append_verdict(
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    change: &mut Change,
+    mode: &str,
+    mut check: Value,
+) {
     check["verdictMode"] = json!(mode);
     let reports = check["verdictPayload"]["reports"].as_array();
     if let Some(reports) = reports.filter(|reports| !reports.is_empty()) {
         let mut checks = studio_core::verdict::checks(reports);
         for obligation in &mut checks {
+            for key in [
+                "verdictSource",
+                "verdictScope",
+                "verdictRevision",
+                "verdictFreeze",
+            ] {
+                if let Some(value) = check.get(key) {
+                    obligation[key] = value.clone();
+                }
+            }
             obligation["model"] = check["model"].clone();
             obligation["harness"] = check["harness"].clone();
             obligation["threadId"] = json!(thread);
@@ -957,7 +1009,6 @@ async fn attach_verdict(
     } else {
         change.checks.push(check);
     }
-    Ok(())
 }
 
 /// Whether `actor` may see change `id` of `project`, as its detail requires. Media attached
@@ -2511,6 +2562,26 @@ mod permissions_tests;
 #[cfg(test)]
 mod verdict_tests {
     use super::*;
+
+    #[test]
+    fn task_judgment_requires_the_pinned_freeze_even_in_report_mode() {
+        let mut run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--contract","/sandbox/knowledge/scope.md"],
+            "exitCode":0,"environment":{"workingDirectory":"/sandbox/repos/repo","verdictPayload":{"verdicts":[{"decision":"accept"}]},
+            "verdictSource":"chief_request","verdictMode":"report","verdictTrusted":true,"verdictScope":"pin","verdictFreeze":"scope-freeze:pin"},
+            "revisions":{"/sandbox/repos/repo":{"commit":"abc","dirty":false}}});
+        let check =
+            |run: &Value, scope| verdict_check(std::slice::from_ref(run), "repo", "abc", scope);
+        assert_eq!(check(&run, Some("pin"))["verdictSource"], "chief_request");
+        assert_eq!(check(&run, Some("pin"))["state"], "passed");
+        assert_eq!(
+            check(&run, Some("other"))["verdictStatus"],
+            "stale_contract"
+        );
+        run["environment"]["verdictFreeze"] = Value::Null;
+        assert!(check(&run, Some("pin"))["verdictPayload"].is_null());
+        run["command"][1] = json!("freeze");
+        assert_eq!(check(&run, Some("pin"))["state"], "pending");
+    }
 
     #[test]
     fn verdict_matches_only_the_clean_head_and_checkout() {

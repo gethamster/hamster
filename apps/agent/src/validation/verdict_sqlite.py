@@ -1,9 +1,15 @@
 # Read the disposable oss-verdict store before its directory is removed.
 import json
+from pathlib import Path
 import sqlite3
 import sys
 
-connection = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+# The CLI has exited. Some SQLite builds still try to open WAL sidecars on
+# read-only connections. A checkpointed, disposable file needs neither one.
+database = Path(sys.argv[1]).resolve()
+wal = Path(str(database) + "-wal")
+options = "mode=ro" if wal.exists() and wal.stat().st_size else "mode=ro&immutable=1"
+connection = sqlite3.connect(f"{database.as_uri()}?{options}", uri=True)
 connection.row_factory = sqlite3.Row
 reports = []
 for verdict in connection.execute("SELECT * FROM verdicts ORDER BY id"):

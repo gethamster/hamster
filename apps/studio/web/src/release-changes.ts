@@ -25,6 +25,10 @@ export type VerdictCheck = {
   falsifier?: string;
   obligationState?: string;
   contractHash?: string;
+  verdictSource?: 'chief_request' | 'accepted_scope';
+  verdictScope?: string;
+  verdictRevision?: string;
+  verdictFreeze?: string;
   evidenceLinks?: string[];
   verdictId?: number;
   evidence?: {

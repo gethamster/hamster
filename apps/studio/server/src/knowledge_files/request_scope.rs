@@ -148,6 +148,67 @@ pub(crate) async fn accepted(
     Ok(identity.file)
 }
 
+/// Reject incomplete handoffs before using the member's approval. Verdict itself
+/// validates the full contract and hashes any referenced files in the checkout.
+pub(crate) fn contract_project(document: &str) -> AppResult<String> {
+    const MISSING: &str = "Code delivery requires one complete ```toml oss-verdict-contract block in the scope. Include a falsifiable check for the requested outcome in message, or use a scopeId whose approved revision contains the contract.";
+    let invalid = || AppError::Invalid(MISSING.into());
+    let mut lines = document.lines();
+    let mut project = None;
+    while let Some(line) = lines.next() {
+        if !line.starts_with("```") {
+            continue;
+        }
+        if line != "```toml oss-verdict-contract" {
+            lines.by_ref().find(|line| *line == "```");
+            continue;
+        }
+        if project.is_some() {
+            return Err(invalid());
+        }
+        let mut block = String::new();
+        loop {
+            let line = lines.next().ok_or_else(invalid)?;
+            if line == "```" {
+                break;
+            }
+            block.push_str(line);
+            block.push('\n');
+        }
+        let contract: toml::Table = toml::from_str(&block).map_err(|_| invalid())?;
+        for (key, fields) in [
+            ("check", &["id", "run"][..]),
+            ("obligation", &["id", "claim", "falsifier", "check"][..]),
+        ] {
+            let entries = contract
+                .get(key)
+                .and_then(toml::Value::as_array)
+                .ok_or_else(invalid)?;
+            if entries.is_empty()
+                || !entries.iter().all(|entry| {
+                    fields.iter().all(|field| {
+                        entry
+                            .get(*field)
+                            .and_then(toml::Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty())
+                    })
+                })
+            {
+                return Err(invalid());
+            }
+        }
+        project = Some(
+            contract
+                .get("project")
+                .and_then(toml::Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .ok_or_else(invalid)?
+                .to_owned(),
+        );
+    }
+    project.ok_or_else(invalid)
+}
+
 /// A member asking in chat to deliver a scope they wrote decides it there, as when
 /// the scope is drafted from their request: the proposal at the knowledge head is
 /// accepted with their approve authority. A scope whose current content someone
@@ -157,13 +218,15 @@ pub(crate) async fn accept_authored(
     grant: &Grant,
     scope: Uuid,
     key: &str,
+    require_contract: bool,
 ) -> AppResult<()> {
     let storage = Storage::configured()?;
     let snapshot = load_unchecked(state, grant.project_id, None, &storage).await?;
-    let status = snapshot
-        .files
-        .iter()
-        .find(|f| f.0 == scope)
+    let file = snapshot.files.iter().find(|f| f.0 == scope);
+    if require_contract {
+        contract_project(&file.ok_or(AppError::NotFound)?.2)?;
+    }
+    let status = file
         .and_then(|f| okf::parse(&f.2).ok())
         .filter(|concept| okf::is_scope(&concept.kind))
         .and_then(|concept| concept.status);
@@ -216,6 +279,37 @@ mod unit {
         .unwrap();
         assert!(okf::is_scope(&concept.kind));
         assert_eq!(concept.status, Some(Status::Proposed));
+    }
+
+    #[test]
+    fn delegation_requires_one_contract_in_the_scope_itself() {
+        let block = r#"```toml oss-verdict-contract
+project = "shop"
+thread = "totals"
+version = 1
+[[check]]
+id = "total"
+run = "./cart 12 8"
+expect = "20"
+[[obligation]]
+id = "sums"
+claim = "adds two prices"
+falsifier = "wrong total"
+check = "total"
+```"#;
+        let drafted = draft("Totals", &format!("Add prices.\n\n{block}")).unwrap();
+        assert_eq!(contract_project(&drafted).unwrap(), "shop");
+        for invalid in [
+            String::new(),
+            format!("{block}\n{block}"),
+            block.trim_end_matches('`').into(),
+            block.replace("[[obligation]]", "[[other]]"),
+            block.replace("run =", "other ="),
+            format!("{block}\n```toml oss-verdict-contract"),
+            format!("```text\n{block}\n```"),
+        ] {
+            assert!(contract_project(&invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

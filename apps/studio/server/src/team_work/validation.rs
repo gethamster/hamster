@@ -14,7 +14,7 @@ const MAX_JSON: usize = 16 * 1024;
 const MAX_OUTPUT: usize = 8000;
 
 /// Set VERDICT_MODE in the project's Variables settings; absence means off.
-/// VERDICT_FROZEN_CONTRACT in the same settings names the supplied contract path.
+/// For a bound task the accepted scope supplies the document.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum VerdictMode {
@@ -83,7 +83,7 @@ fn object_id(id: &str) -> bool {
 fn verdict_trusted(command: &Value, output: &str, pinned: Option<&str>) -> Option<bool> {
     let args = command.as_array()?;
     if args.first()?.as_str()? != "/sandbox/.system-agent/bin/oss-verdict"
-        || args.get(1)?.as_str()? != "run"
+        || !matches!(args.get(1)?.as_str()?, "freeze" | "run")
     {
         return None;
     }
@@ -194,13 +194,60 @@ pub(super) async fn record(
             .bind(binding.thread)
             .fetch_one(&mut **tx)
             .await?;
-    if let Some(trusted) = verdict_trusted(
+    if let Some(mut trusted) = verdict_trusted(
         &command,
         output,
         scope
             .as_ref()
             .and_then(|s| s["scope"]["contentSha256"].as_str()),
     ) {
+        if let Some(binding_scope) = scope.as_ref().filter(|s| s["verdictContract"].is_object()) {
+            let pin = binding_scope["scope"]["contentSha256"]
+                .as_str()
+                .unwrap_or_default();
+            let file = format!(
+                "/sandbox/knowledge/{}",
+                binding_scope["scope"]["path"].as_str().unwrap_or_default()
+            );
+            let freeze = format!("scope-freeze:{pin}");
+            let store = environment["verdictStoreSha256"]
+                .as_str()
+                .unwrap_or_default();
+            let directory = environment["workingDirectory"].as_str().unwrap_or_default();
+            trusted &= command.as_array().is_some_and(|a| a.len() == 4)
+                && command[2] == "--contract"
+                && command[3] == file
+                && environment["verdictTrusted"] == true
+                && store.len() == 64
+                && store.bytes().all(|c| c.is_ascii_hexdigit())
+                && revisions[directory]["dirty"] == false;
+            if trusted && command[1] == "freeze" {
+                trusted = op == freeze
+                    && exit == Some(0)
+                    && sqlx::query_scalar::<_, bool>(
+                        "SELECT NOT EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1)",
+                    )
+                    .bind(binding.thread)
+                    .fetch_one(&mut **tx)
+                    .await?;
+            } else if trusted {
+                // A later freeze cannot certify work that already started. A replay
+                // still refers to the original insert-only receipt.
+                trusted = sqlx::query_scalar::<_,bool>(
+                    "SELECT EXISTS(SELECT 1 FROM team_validation_runs f
+                     WHERE f.thread_id=$1 AND f.operation_id=$2 AND f.command->>1='freeze'
+                       AND f.exit_code=0 AND f.environment->'verdictTrusted'='true'::jsonb
+                       AND f.environment->>'verdictScope'=$3 AND f.environment->>'verdictStoreSha256'=$4
+                       AND f.environment->>'workingDirectory'=$5
+                       AND f.recorded_at <= (SELECT min(created_at) FROM team_coding_attempts WHERE thread_id=$1))"
+                ).bind(binding.thread).bind(&freeze).bind(pin).bind(store).bind(directory).fetch_one(&mut **tx).await?;
+                if trusted {
+                    environment["verdictFreeze"] = json!(freeze);
+                }
+            }
+            environment["verdictSource"] = binding_scope["verdictContract"]["source"].clone();
+            environment["verdictRevision"] = binding_scope["revision"].clone();
+        }
         environment["verdictTrusted"] = json!(trusted);
         environment["verdictMode"] = json!(mode);
         environment["verdictScope"] = json!(
@@ -309,7 +356,12 @@ pub(super) async fn cited(
         })?;
         let run = evidence(&row);
         if verdict_trusted(&run["command"], "", None).is_some() {
-            if mode != VerdictMode::Enforce {
+            // A judgment supplements ordinary validation. Citing the judgment
+            // itself must never satisfy the requirement for matching revisions.
+            if mode != VerdictMode::Enforce
+                || run["command"][1] == "freeze"
+                || run["environment"]["verdictFreeze"].is_string()
+            {
                 continue;
             }
             if run["environment"]["verdictTrusted"] != true {
@@ -359,9 +411,18 @@ pub(super) async fn cited(
         let row = sqlx::query(&format!(
             "SELECT {COLUMNS} FROM team_validation_runs WHERE thread_id=$1 AND command->>0='/sandbox/.system-agent/bin/oss-verdict' AND command->>1='run' ORDER BY recorded_at DESC,operation_id DESC LIMIT 1"
         )).bind(thread).fetch_optional(&mut **tx).await?;
+        let required: bool = sqlx::query_scalar(
+            "SELECT COALESCE(scope_binding ? 'verdictContract',false) FROM team_work WHERE thread_id=$1"
+        ).bind(thread).fetch_one(&mut **tx).await?;
+        if required && row.is_none() {
+            return Err(AppError::Conflict(
+                "The accepted task contract has no recorded judgment.".into(),
+            ));
+        }
         if let Some(row) = row {
             let verdict = evidence(&row);
-            if verdict["environment"]["verdictTrusted"] != true
+            if (required && !verdict["environment"]["verdictFreeze"].is_string())
+                || verdict["environment"]["verdictTrusted"] != true
                 || verdict["exitCode"] != json!(0)
                 || verdict["missingToolchain"] != Value::Null
                 || !runs
@@ -433,12 +494,114 @@ mod tests {
         let pin = "a".repeat(64);
         let output = format!("oss-verdict: contract source: /tmp/scope.md sha256:{pin}\n");
         assert_eq!(verdict_trusted(&cmd, &output, Some(&pin)), Some(true));
+        let freeze = json!([
+            "/sandbox/.system-agent/bin/oss-verdict",
+            "freeze",
+            "--contract",
+            "/tmp/scope.md"
+        ]);
+        assert_eq!(verdict_trusted(&freeze, &output, Some(&pin)), Some(true));
+        assert_eq!(
+            verdict_trusted(&freeze, &output.repeat(2), Some(&pin)),
+            Some(false)
+        );
         assert_eq!(verdict_trusted(&cmd, "", Some(&pin)), Some(false));
         assert_eq!(
             verdict_trusted(&cmd, &output, Some(&"b".repeat(64))),
             Some(false)
         );
         assert_eq!(verdict_trusted(&cmd, &output, None), Some(false));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn postgres_task_judgment_needs_an_earlier_freeze_and_matching_tree() -> anyhow::Result<()>
+    {
+        let schema = studio_db::test_util::TestSchema::create("scope_receipt", 1).await?;
+        let pool = schema.pool();
+        let mut tx = pool.begin().await?;
+        // Exercise the production validation table and queries with only the
+        // thread, project variable and attempt columns needed by this test.
+        sqlx::raw_sql("CREATE TEMP TABLE team_work(thread_id uuid, project_id uuid, scope_binding jsonb);
+            CREATE TEMP TABLE project_variables(project_id uuid, name text, environment text, kind text, value text);
+            CREATE TEMP TABLE team_coding_attempts(thread_id uuid, created_at timestamptz);
+            CREATE TEMP TABLE team_validation_runs (LIKE team_validation_runs INCLUDING ALL);")
+            .execute(&mut *tx).await?;
+        let thread = Uuid::new_v4();
+        let binding = minion::Binding {
+            id: Uuid::new_v4(),
+            thread,
+            actor: Uuid::new_v4(),
+            org: Uuid::new_v4(),
+            conversation: Uuid::new_v4(),
+            grant: Uuid::new_v4(),
+            generation: 1,
+            sandbox_id: "local".into(),
+            sandbox_name: "local".into(),
+        };
+        let pin = "a".repeat(64);
+        let scope = json!({"scope":{"contentSha256":pin,"path":"scopes/total.md"},
+            "revision":"scope-revision","verdictContract":{"source":"chief_request","project":"shop"}});
+        sqlx::query("INSERT INTO team_work VALUES ($1,$1,$2)")
+            .bind(thread)
+            .bind(scope)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO project_variables VALUES ($1,'VERDICT_MODE','','variable','enforce')",
+        )
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+        let program = "/sandbox/.system-agent/bin/oss-verdict";
+        let file = "/sandbox/knowledge/scopes/total.md";
+        let run = |op: &str, action: &str, store: &str, code: i32| {
+            json!({
+                "operationId":op,"command":[program,action,"--contract",file],"generation":1,"exitCode":code,
+                "environment":{"workingDirectory":"/shop","verdictStoreSha256":store,"verdictTrusted":true},
+                "outputTail":format!("oss-verdict: contract source: {file} sha256:{pin}"),
+                "revisions":{"/shop":{"commit":"a".repeat(40),"tree":"b".repeat(40),"dirty":false}},
+                "startedAt":1800000000,"finishedAt":1800000001
+            })
+        };
+        let db = "f".repeat(64);
+        let mut ordinary = run("check", "run", &db, 0);
+        ordinary["command"] = json!(["cargo", "test"]);
+        record(&mut tx, &binding, &ordinary).await?;
+        let ids = json!({"validationRuns":["check"]});
+        assert!(cited(&mut tx, thread, &ids).await.is_err());
+        let freeze = run(&format!("scope-freeze:{pin}"), "freeze", &db, 0);
+        record(&mut tx, &binding, &freeze).await?;
+        assert!(cited(&mut tx, thread, &ids).await.is_err());
+        sqlx::query("INSERT INTO team_coding_attempts VALUES ($1,clock_timestamp())")
+            .bind(thread)
+            .execute(&mut *tx)
+            .await?;
+        record(&mut tx, &binding, &freeze).await?;
+        for (id, hash, exit, pass) in [
+            ("run-1", "d".repeat(64), 0, false),
+            ("run-2", db.clone(), 1, false),
+            ("run-3", db.clone(), 0, true),
+        ] {
+            record(&mut tx, &binding, &run(id, "run", &hash, exit)).await?;
+            assert_eq!(cited(&mut tx, thread, &ids).await.is_ok(), pass, "{id}");
+        }
+        assert!(
+            cited(&mut tx, thread, &json!({"validationRuns":["run-3"]}))
+                .await
+                .is_err()
+        );
+        let mut stale = run("run-4", "run", &db, 0);
+        stale["revisions"]["/shop"]["tree"] = json!("c".repeat(40));
+        record(&mut tx, &binding, &stale).await?;
+        assert!(cited(&mut tx, thread, &ids).await.is_err());
+        sqlx::query("UPDATE project_variables SET value='report'")
+            .execute(&mut *tx)
+            .await?;
+        assert!(cited(&mut tx, thread, &ids).await.is_ok());
+        tx.rollback().await?;
+        schema.drop().await?;
+        Ok(())
     }
 
     fn checked(revision: Value) -> AppResult<Value> {
