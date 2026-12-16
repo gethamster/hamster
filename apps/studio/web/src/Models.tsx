@@ -11,28 +11,13 @@ import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { SettingsActions, SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
-import { effectiveModel, loadConnectedCodingAgents, loadModelCatalog, loadModelSettings, reasoningLabels, saveCodingAgent, saveModelDefault, saveReasoning, type CodingAgent, type DecisionOptions, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type ReasoningEffort, type ReasoningOptions, type UnusableConnection } from './model-settings';
-import type { ProviderConnection, ProviderScope } from './provider-connections';
+import { effectiveModel, loadConnectedCodingAgents, loadModelCatalog, loadModelSettings, reasoningLabels, saveCodingAgent, saveModelDefault, saveReasoning, type CodingAgent, type DecisionOptions, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type ReasoningEffort, type ReasoningOptions } from './model-settings';
+import { modelProviderNotice, visibleInScope } from './model-provider-notice.mjs';
+import type { ProviderScope } from './provider-connections';
 import { isTransientError, userMessage } from "./api-errors.mjs";
 
 type Choice = { connectionId: string; modelId: string };
 const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'},{id:'delivery',name:'Delivery agent'}];
-// The Personal tab also offers instance providers; the Instance tab offers only instance providers.
-const visibleIn = (tab:ProviderScope,itemScope:ProviderConnection['scope']) => tab==='personal'?itemScope==='personal'||itemScope==='instance':itemScope==='instance';
-
-/** Explain missing providers only when the picker has no selectable connection. */
-function unusableNotice(items:UnusableConnection[],tab:ProviderScope) {
-  const shown=items.filter(item=>visibleIn(tab,item.scope));
-  if(!shown.length)return '';
-  const list=new Intl.ListFormat('en',{type:'conjunction'});
-  const subscriptions=[...new Set(shown.filter(item=>item.category==='Subscription').map(item=>item.name))];
-  const others=[...new Set(shown.filter(item=>item.category!=='Subscription').map(item=>item.name))];
-  return [
-    subscriptions.length?`${list.format(subscriptions)} ${subscriptions.length>1?'run':'runs'} only as a coding tool in threads.`:'',
-    others.length?`${list.format(others)} can’t serve models here yet.`:'',
-    'Connect an API key provider to choose models here.',
-  ].filter(Boolean).join(' ');
-}
 const codingAgentNames: Record<CodingAgent,string> = {claude:'Claude Code',codex:'Codex',cursor:'Cursor'};
 const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
@@ -140,9 +125,9 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
       setError(userMessage(failure));
     } finally {applying.current=false;setBusy(undefined);}
   }
-  const connections=settings?.connections.filter(item=>visibleIn(scope,item.scope))??[];
-  const notice=settings&&!connections.some(usableModelConnection)?unusableNotice(settings.unusable,scope):'';
+  const connections=settings?.connections.filter(item=>visibleInScope(scope,item.scope))??[];
   const openProvidersLabel = embedded ? 'Open connections' : 'Open Connections';
+  const notice=settings&&!connections.some(usableModelConnection)?modelProviderNotice(settings,scope,openProvidersLabel):null;
 
   const content = settings && <>
       {scope==='instance'&&!settings.canManageInstance&&<SettingsStatus label="Instance defaults" description="Only an instance administrator can change these defaults." />}
@@ -150,7 +135,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
       {scope==='instance'&&settings.canManageInstance&&!notice&&!settings.connections.some(item=>item.scope==='instance'&&item.state==='active'&&item.selected)&&(settings.installationDefault
         ? <SettingsStatus label="Using the installation default" description={`Team chats and other members use ${settings.installationDefault.modelId}. Personal providers apply only to their owner's chats and threads.`} action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>{openProvidersLabel}</Button>} />
         : <SettingsStatus label="No instance model providers" description="Personal providers apply only to their owner's chats and threads. Connect a provider with Entire instance access so team chats and other members have a model." action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>{openProvidersLabel}</Button>} />)}
-      {notice&&<SettingsStatus label="Model providers unavailable" description={notice} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>{openProvidersLabel}</Button>:undefined} />}
+      {notice&&<SettingsStatus label={notice.label} description={notice.description} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>{notice.actionLabel}</Button>:undefined} />}
       <div className="grid gap-6">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??choice(settings.defaults,scope,role.id);
