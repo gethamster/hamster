@@ -124,7 +124,7 @@ test('summarizeBlockedReason keeps single sentences with abbreviations inline', 
 
 test('summarizeBlockedReason keeps filenames, domains, identifiers, versions, and decimals inline', () => {
   const cases = [
-    'Checks for auth.md, evidence.mjs, and ManagedReleases.tsx need foundry.tryhamster.dev.',
+    'Checks for auth.md, evidence.mjs, and ManagedReleases.tsx need foundry.tryhamster.com.',
     'Calling foo.bar() on v0.1.1465 failed after 0.5s with a 1.21 MB payload.',
     'Release v2.0.0-rc.1 timed out after 3.14 seconds without a live cluster.',
   ];

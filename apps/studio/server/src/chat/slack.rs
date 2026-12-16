@@ -4212,7 +4212,7 @@ mod tests {
                     "type": "thread",
                     "id": "11111111-2222-4333-8444-555555555551"
                 },
-                "entity_url": "https://foundry.tryhamster.dev/threads/11111111-2222-4333-8444-555555555551"
+                "entity_url": "https://foundry.tryhamster.com/threads/11111111-2222-4333-8444-555555555551"
             }
         });
         assert_eq!(
@@ -4245,8 +4245,8 @@ mod tests {
                 "channel": "C456",
                 "message_ts": "1700000000.000100",
                 "links": [
-                    {"domain": "foundry.tryhamster.dev", "url": "https://foundry.tryhamster.dev/threads/1"},
-                    {"domain": "foundry.tryhamster.dev", "url": ""}
+                    {"domain": "foundry.tryhamster.com", "url": "https://foundry.tryhamster.com/threads/1"},
+                    {"domain": "foundry.tryhamster.com", "url": ""}
                 ]
             }
         });
@@ -4256,7 +4256,7 @@ mod tests {
                 user: "U123".into(),
                 channel: "C456".into(),
                 message_ts: "1700000000.000100".into(),
-                links: vec!["https://foundry.tryhamster.dev/threads/1".into()],
+                links: vec!["https://foundry.tryhamster.com/threads/1".into()],
             })
         );
         let no_user = json!({
@@ -4265,7 +4265,7 @@ mod tests {
                 "type": "link_shared",
                 "channel": "C456",
                 "message_ts": "1700000000.000100",
-                "links": [{"domain": "foundry.tryhamster.dev", "url": "https://foundry.tryhamster.dev/threads/1"}]
+                "links": [{"domain": "foundry.tryhamster.com", "url": "https://foundry.tryhamster.com/threads/1"}]
             }
         });
         assert!(super::link_shared(&no_user).is_none());
@@ -4288,7 +4288,7 @@ mod tests {
                 "user": "U123",
                 "channel": "COMPOSER",
                 "message_ts": "1700000000.000100",
-                "links": [{"domain": "foundry.tryhamster.dev", "url": "https://foundry.tryhamster.dev/threads/1"}]
+                "links": [{"domain": "foundry.tryhamster.com", "url": "https://foundry.tryhamster.com/threads/1"}]
             }
         });
         assert!(super::link_shared(&composer).is_none());
@@ -4307,7 +4307,7 @@ mod tests {
     fn grouped_image_blocks_set_title_and_alt_text_and_enforce_limit() {
         let single = vec![super::super::media::Image {
             media_id: None,
-            url: "https://foundry.tryhamster.dev/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
+            url: "https://foundry.tryhamster.com/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
             caption: "Before: two separate Slack replies".into(),
         }];
         let blocks = grouped_image_blocks("Edwin Chow shared an image", &single).unwrap();
@@ -4327,12 +4327,12 @@ mod tests {
             single[0].clone(),
             super::super::media::Image {
                 media_id: None,
-                url: "https://foundry.tryhamster.dev/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
+                url: "https://foundry.tryhamster.com/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
                 caption: "   ".into(),
             },
             super::super::media::Image {
                 media_id: None,
-                url: "https://foundry.tryhamster.dev/m/33333333-3333-3333-3333-333333333333/preview/999/sig".into(),
+                url: "https://foundry.tryhamster.com/m/33333333-3333-3333-3333-333333333333/preview/999/sig".into(),
                 caption: "z".repeat(2500),
             },
         ];
@@ -4362,7 +4362,7 @@ mod tests {
         let max_images: Vec<super::super::media::Image> = (0..MAX_GROUPED_IMAGES)
             .map(|i| super::super::media::Image {
                 media_id: None,
-                url: format!("https://foundry.tryhamster.dev/m/{i}/preview"),
+                url: format!("https://foundry.tryhamster.com/m/{i}/preview"),
                 caption: format!("Shot {i}"),
             })
             .collect();
@@ -4380,7 +4380,7 @@ mod tests {
         let mut too_many = max_images;
         too_many.push(super::super::media::Image {
             media_id: None,
-            url: "https://foundry.tryhamster.dev/m/50/preview".into(),
+            url: "https://foundry.tryhamster.com/m/50/preview".into(),
             caption: "Shot 50".into(),
         });
         assert!(grouped_image_blocks("Edwin Chow shared 50 images", &too_many).is_none());
@@ -4441,12 +4441,12 @@ mod tests {
         // Started state: shows Open in Hamster link and looped-in names, no offer buttons.
         let started = offer_card_started_blocks(
             "Webhook dead-letter replay queue",
-            "https://foundry.tryhamster.dev/#thread=123",
+            "https://foundry.tryhamster.com/#thread=123",
             &["Max Tuzzolino".into(), "Andrew Somervell".into()],
         );
         let started_json = json!(started).to_string();
         assert!(started_json.contains("Open in Hamster"));
-        assert!(started_json.contains("https://foundry.tryhamster.dev/#thread=123"));
+        assert!(started_json.contains("https://foundry.tryhamster.com/#thread=123"));
         assert!(started_json.contains("Looped in: Max Tuzzolino, Andrew Somervell"));
         assert!(!started_json.contains("offer_start_"));
 
@@ -4488,7 +4488,7 @@ mod tests {
         assert_eq!(plain_blocks[0]["type"], "markdown");
         assert_eq!(plain_blocks[0]["text"], "No card here.");
 
-        let url = "https://foundry.tryhamster.dev/#settings/projects/11111111-1111-1111-1111-111111111111/source";
+        let url = "https://foundry.tryhamster.com/#settings/projects/11111111-1111-1111-1111-111111111111/source";
         let action = AskActionButton {
             action_id: "open_link",
             label: format!("Connect GitHub in {PRODUCT_NAME}"),
@@ -5272,7 +5272,7 @@ mod tests {
             "actions": [{
                 "type": "button",
                 "action_id": OPEN_DECISION_ACTION_ID,
-                "url": format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{doc_id}"),
+                "url": format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
                 "action_ts": "1700000001.000150",
             }],
         });
@@ -5346,9 +5346,9 @@ mod tests {
 
         // 1. Chief native markdown/table reply containing a quoted requirement and two knowledge doc links.
         let doc_url_1 =
-            format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{decision_id}");
+            format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{decision_id}");
         let doc_url_2 =
-            format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{thread_id}");
+            format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{thread_id}");
         let chief_blocks = ask_reply_blocks(
             &format!("Demo teammate wrote:\n> Please add a delay.\n\nSee [Latency guide]({doc_url_1}) and [Rollout notes]({doc_url_2}).\n\n| Step | Status |\n| --- | --- |\n| Build | Ready |"),
             &[],
@@ -5450,7 +5450,7 @@ mod tests {
             "Add delay?\n\n> Context line",
             &["Yes".into(), "No".into()],
             Some("Max"),
-            "https://foundry.tryhamster.dev/threads/1",
+            "https://foundry.tryhamster.com/threads/1",
             thread_id,
         )
         .expect("question reply");
@@ -5479,7 +5479,7 @@ mod tests {
                 receipts: vec!["Accepted by Max — > ok".into()],
                 can_approve: true,
                 build_thread: None,
-                canonical_url: "https://foundry.tryhamster.dev/projects/p/knowledge/d".into(),
+                canonical_url: "https://foundry.tryhamster.com/projects/p/knowledge/d".into(),
                 status_note: Some("> Settled".into()),
             },
         );
@@ -5496,7 +5496,7 @@ mod tests {
                 "title": "> Quoted decision title",
                 "status": {"label": "Proposed", "tone": "attention"},
                 "summary": "> Quoted rationale line\n> Second line",
-                "link": {"url": "https://foundry.tryhamster.dev/projects/p/knowledge/d", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/projects/p/knowledge/d", "label": "Open in Hamster"},
                 "data": {
                     "id": doc_uuid.to_string(),
                     "revision": rev_uuid.to_string(),
@@ -5516,7 +5516,7 @@ mod tests {
                 "title": "> Quoted thread",
                 "status": {"label": "Running", "tone": "info"},
                 "summary": "> Working on delivery",
-                "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/threads/t-1", "label": "Open in Hamster"},
                 "data": {"id": Uuid::new_v4().to_string(), "state": "running", "phase": "delivery", "progress": "> Step 1"}
             }),
             json!({
@@ -5524,7 +5524,7 @@ mod tests {
                 "title": "> Quoted change",
                 "status": {"label": "Awaiting review", "tone": "attention"},
                 "summary": "> Diff summary",
-                "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/threads/t-1", "label": "Open in Hamster"},
                 "data": {
                     "changeId": "chg-1",
                     "headSha": "ade6b6b1234",
@@ -5543,7 +5543,7 @@ mod tests {
                 "title": "Teammate message",
                 "status": {"label": "Message", "tone": "info"},
                 "summary": "> Please take #2 and #3",
-                "link": {"url": "https://foundry.tryhamster.dev/#messages", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/#messages", "label": "Open in Hamster"},
                 "data": {"messageId": msg_uuid.to_string(), "recipient": "Max", "body": "> Please take #2 and #3"},
                 "actions": [{"id": "ack", "label": "Got it", "allowed": true}]
             }),
@@ -5552,7 +5552,7 @@ mod tests {
                 "title": "Project guidance",
                 "status": {"label": "1 decision · 1 method", "tone": "info"},
                 "summary": "> Applies before building",
-                "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/#knowledge", "label": "Open in Hamster"},
                 "data": {
                     "decisions": [{"title": "> Rule 1", "why": "> Reason 1"}],
                     "methods": [{"title": "> Method 1", "why": "> Reason 2"}],

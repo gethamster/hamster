@@ -1467,10 +1467,10 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
         )
     );
     // A message with a real thread deep link keeps its Open in Hamster button.
-    let deep_link = message_link("https://foundry.tryhamster.dev", &read);
+    let deep_link = message_link("https://foundry.tryhamster.com", &read);
     assert_eq!(
         deep_link,
-        "https://foundry.tryhamster.dev/threads/t1?message=m1"
+        "https://foundry.tryhamster.com/threads/t1?message=m1"
     );
     let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], &deep_link);
     let all = texts(&blocks);
@@ -1481,7 +1481,7 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     );
     assert!(
         all.contains(concat!("Open in ", studio_core::product_name!()))
-            && all.contains("https://foundry.tryhamster.dev/threads/t1?message=m1"),
+            && all.contains("https://foundry.tryhamster.com/threads/t1?message=m1"),
         "{all}"
     );
     assert!(
@@ -1504,7 +1504,7 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     let (loose_card, loose_link) = group_card(
         &json!({"from": "Andrew"}),
         &[loose],
-        "https://foundry.tryhamster.dev",
+        "https://foundry.tryhamster.com",
     );
     assert_eq!(loose_link, "", "no root-homepage fallback link");
     assert_eq!(loose_card["quote"].as_str().unwrap().chars().count(), 900);
@@ -1781,9 +1781,9 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     use super::super::slack::{outcome_blocks, prompt_card_blocks};
     let thread_id = Uuid::new_v4();
     let doc_id = Uuid::new_v4();
-    let thread_url = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
+    let thread_url = format!("https://foundry.tryhamster.com/#thread={thread_id}");
     let doc_in_thread_url =
-        format!("https://foundry.tryhamster.dev/#thread={thread_id}&doc={doc_id}");
+        format!("https://foundry.tryhamster.com/#thread={thread_id}&doc={doc_id}");
     let event = json!({"name": "decision.requested", "data": {
         "change": "requested", "documentId": doc_id, "revision": "r1", "awaited": true,
         "summary": "s", "studioUrl": doc_in_thread_url, "decideWith": {"tool": "update"},
@@ -1891,7 +1891,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
 
     // Fallback without thread: no "on <thread>" in context, keeps standalone knowledge link.
     let standalone_url = format!(
-        "https://foundry.tryhamster.dev/#knowledge&project={}&doc={doc_id}",
+        "https://foundry.tryhamster.com/#knowledge&project={}&doc={doc_id}",
         Uuid::new_v4()
     );
     let mut no_thread = decision("Standalone decision", "Applies project-wide.");
@@ -3177,7 +3177,7 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
     // 1. discovery_input: Recording & WakingChief states remove all actions blocks.
     let discovery_detail = json!({
         "text": format!("{PRODUCT_NAME} needs your input:\nWhich queue design should we use?"),
-        "link": "https://foundry.tryhamster.dev/#chief",
+        "link": "https://foundry.tryhamster.com/#chief",
         "card": {
             "context": concat!(studio_core::product_name!(), " needs your input"),
             "title": "Which queue design should we use?",
@@ -3235,7 +3235,7 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
     // 2. proposal (decision) card keeps its statement + summary and removes Accept/Reject buttons.
     let decision_detail = json!({
         "text": "Ana proposes: use one queue.",
-        "link": "https://foundry.tryhamster.dev/#doc",
+        "link": "https://foundry.tryhamster.com/#doc",
         "decide": true,
         "card": {
             "kind": "decision",
@@ -3267,7 +3267,7 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
     // 3. overflow summary ("Show them here") removes buttons and shows loading status.
     let overflow_detail = json!({
         "text": "3 items wait for you.",
-        "link": "https://foundry.tryhamster.dev/#inbox",
+        "link": "https://foundry.tryhamster.com/#inbox",
     });
     let (_, ov_blocks) = progress_blocks(
         &lead(&overflow_detail),
@@ -3353,7 +3353,7 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
                 "title": "Make buttons instant",
                 "awaited": true,
                 "summary": "Olga proposes: make buttons instant.",
-                "studioUrl": "https://foundry.tryhamster.dev/#doc",
+                "studioUrl": "https://foundry.tryhamster.com/#doc",
                 "decideWith": {"tool": "update"}
             }
         });
@@ -3463,7 +3463,7 @@ async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> 
                 "title": "Refuse restores buttons",
                 "awaited": true,
                 "summary": "Olga proposes: refuse restores buttons.",
-                "studioUrl": "https://foundry.tryhamster.dev/#doc",
+                "studioUrl": "https://foundry.tryhamster.com/#doc",
                 "decideWith": {"tool": "update"}
             }
         });
@@ -3544,7 +3544,7 @@ async fn postgres_decision_click_keeps_the_outcome_the_sweep_showed_first() -> a
                 "title": "Sweep shows first",
                 "awaited": true,
                 "summary": "Olga proposes: sweep shows first.",
-                "studioUrl": "https://foundry.tryhamster.dev/#doc",
+                "studioUrl": "https://foundry.tryhamster.com/#doc",
                 "decideWith": {"tool": "update"}
             }
         });
@@ -3660,7 +3660,7 @@ async fn postgres_discovery_click_pending_dedup_waking_and_failure_restore() -> 
             "data": {
                 "change": "input_required",
                 "invocationId": Uuid::new_v4(),
-                "studioUrl": "https://foundry.tryhamster.dev/#chief",
+                "studioUrl": "https://foundry.tryhamster.com/#chief",
                 "answerWith": {"tool": "update"},
                 "inputRequests": {
                     "req-1": {
@@ -4213,7 +4213,7 @@ fn participant_added_loop_in_aims_and_renders_targeted_dm_card_only() {
     let actor = Uuid::new_v4().to_string();
     let target = Uuid::new_v4().to_string();
     let bystander = Uuid::new_v4().to_string();
-    let url = format!("https://foundry.tryhamster.dev/#thread={thread}");
+    let url = format!("https://foundry.tryhamster.com/#thread={thread}");
     let event = json!({
         "name": "thread.activity",
         "eventId": "evt_loop_in",
@@ -4540,7 +4540,7 @@ async fn postgres_cold_start_click_preserves_pending_prompt_and_suppresses_same_
             "data": {
                 "change": "input_required",
                 "invocationId": invocation_id,
-                "studioUrl": "https://foundry.tryhamster.dev/#chief",
+                "studioUrl": "https://foundry.tryhamster.com/#chief",
                 "answerWith": {"tool": "update"},
                 "inputRequests": {
                     "req-1": {
@@ -4752,7 +4752,7 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
                             "change": "received",
                             "messageId": message_id,
                             "from": {"memberId": ana.actor_id, "name": "Ana"},
-                            "studioUrl": "https://foundry.tryhamster.dev/#msg",
+                            "studioUrl": "https://foundry.tryhamster.com/#msg",
                             "answerWith": {"tool": "update"}
                         }
                     })
@@ -4915,7 +4915,7 @@ async fn postgres_message_reply_burst_retry_does_not_duplicate() -> anyhow::Resu
                         "change": "received",
                         "messageId": message_id,
                         "from": {"memberId": ana.actor_id, "name": "Ana"},
-                        "studioUrl": "https://foundry.tryhamster.dev/#msg",
+                        "studioUrl": "https://foundry.tryhamster.com/#msg",
                         "answerWith": {"tool": "update"}
                     }
                 })
@@ -5385,7 +5385,7 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
         let q2_id = Uuid::new_v4();
         let q1_detail = json!({
             "text": "Chief needs your input:\nWhich rollout?",
-            "link": "https://foundry.tryhamster.dev/#chief",
+            "link": "https://foundry.tryhamster.com/#chief",
             "options": [
                 {"id": "a", "label": "Staged canary", "style": "primary"},
                 {"id": "b", "label": "All at once"}
@@ -5395,7 +5395,7 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
         });
         let q2_detail = json!({
             "text": "Chief needs your input:\nWhere should errors surface?",
-            "link": "https://foundry.tryhamster.dev/#chief",
+            "link": "https://foundry.tryhamster.com/#chief",
             "options": [
                 {"id": "x", "label": "Thread + Signals"},
                 {"id": "y", "label": "Signals only"}
@@ -5776,7 +5776,7 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             "UBOB",
             invocation,
             &result,
-            "https://foundry.tryhamster.dev/#chief",
+            "https://foundry.tryhamster.com/#chief",
         )
         .await?;
         assert_eq!(retry, Asked::Card);
@@ -5869,7 +5869,7 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             "UBOB",
             invocation,
             &result,
-            "https://foundry.tryhamster.dev/#chief",
+            "https://foundry.tryhamster.com/#chief",
         )
         .await?;
         assert_eq!(settled, Asked::Settled);
@@ -5899,7 +5899,7 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             "UBOB",
             old_invocation,
             &result,
-            "https://foundry.tryhamster.dev/#chief",
+            "https://foundry.tryhamster.com/#chief",
         )
         .await?;
         match fallback {
@@ -6025,7 +6025,7 @@ fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
         "sourceChange": {
             "id": "submission:chg-1", "forReviewer": true, "headSha": "sha1",
             "title": "Invites carry their project access, applied when the person accepts",
-            "studioUrl": "https://foundry.tryhamster.dev/#change-1",
+            "studioUrl": "https://foundry.tryhamster.com/#change-1",
             "fileCount": 3, "additions": 40, "deletions": 5
         },
     }});
@@ -6042,7 +6042,7 @@ fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
         "data": {
             "state": "pending", "headSha": "sha1",
             "title": "Invites carry their project access, applied when the person accepts",
-            "studioUrl": "https://foundry.tryhamster.dev/#change-1"
+            "studioUrl": "https://foundry.tryhamster.com/#change-1"
         }
     }});
     let sparse = &items(&sparse_ev)[0];
@@ -6116,7 +6116,7 @@ async fn postgres_approval_card_updates_in_place_across_pushes_instead_of_postin
                         "forReviewer": true,
                         "headSha": sha,
                         "title": "Invites carry their project access, applied when the person accepts",
-                        "studioUrl": "https://foundry.tryhamster.dev/#inv-1",
+                        "studioUrl": "https://foundry.tryhamster.com/#inv-1",
                         "fileCount": 3,
                         "additions": additions,
                         "deletions": 2
@@ -6293,7 +6293,7 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
     dm_card["hint"] = json!("");
     dm_card["open"] = json!(format!("Answer in {PRODUCT_NAME}"));
     let deep_link =
-        format!("https://foundry.tryhamster.dev/#system&conversation={conversation_id}");
+        format!("https://foundry.tryhamster.com/#system&conversation={conversation_id}");
     let dm_blocks = super::super::slack::prompt_card_blocks(&dm_card, Uuid::nil(), &[], &deep_link);
     let dm_json = serde_json::to_string(&dm_blocks).unwrap();
     assert!(
@@ -6309,7 +6309,7 @@ fn in_thread_and_web_dm_discovery_cards_have_product_copy_and_expected_links() {
 fn outcome_note_renders_on_proposal_card_and_already_returns_it() {
     let detail = json!({
         "decide": true,
-        "link": "https://foundry.tryhamster.dev/knowledge/doc-1",
+        "link": "https://foundry.tryhamster.com/knowledge/doc-1",
         "card": {
             "kind": "proposal",
             "context": "Decision requested",
@@ -6593,7 +6593,7 @@ async fn postgres_revised_proposal_stays_open_and_missing_prompt_settles_with_50
             detail: json!({
                 "decide": true,
                 "card": {"kind": "proposal", "context": "Decision requested", "title": "Removed proposal"},
-                "link": "https://foundry.tryhamster.dev/knowledge/missing",
+                "link": "https://foundry.tryhamster.com/knowledge/missing",
                 "options": [{"id": "accept", "label": "Accept"}, {"id": "reject", "label": "Reject"}]
             }),
         };
@@ -7819,7 +7819,7 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
 #[test]
 fn discovery_input_card_renders_project_thread_link_and_context_quote() {
     let ask = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
-    let thread_url = "https://foundry.tryhamster.dev/threads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let thread_url = "https://foundry.tryhamster.com/threads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     let event = json!({
         "name": "discovery.updated",
         "data": {
@@ -7950,7 +7950,7 @@ fn discovery_input_card_renders_project_thread_link_and_context_quote() {
 #[test]
 fn discovery_input_card_reads_action_input_links_and_degrades_gracefully_without_metadata() {
     let ask = Uuid::new_v4();
-    let thread_url = "https://foundry.tryhamster.dev/threads/186e9471-88d0-4edb-ae5d-9cc4aa4a6d71";
+    let thread_url = "https://foundry.tryhamster.com/threads/186e9471-88d0-4edb-ae5d-9cc4aa4a6d71";
     // Structured links & context from Chief's `ask_question` tool call.
     let from_tool = json!({
         "name": "discovery.updated",
@@ -8041,7 +8041,7 @@ fn approval_item_populates_inline_approve_and_reject_options_when_head_sha_is_pr
                 "forReviewer": true,
                 "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "title": "Add inline Approve and Reject buttons",
-                "studioUrl": "https://foundry.tryhamster.dev/#chg-inline",
+                "studioUrl": "https://foundry.tryhamster.com/#chg-inline",
                 "fileCount": 2,
                 "additions": 42,
                 "deletions": 7
@@ -8074,7 +8074,7 @@ fn approval_item_populates_inline_approve_and_reject_options_when_head_sha_is_pr
         &item.detail["card"],
         prompt_id,
         opts,
-        "https://foundry.tryhamster.dev/#chg-inline",
+        "https://foundry.tryhamster.com/#chg-inline",
     );
     let rendered = json!(blocks).to_string();
     assert!(
@@ -8415,7 +8415,7 @@ async fn postgres_approval_inline_approve_reject_moved_head_and_forbidden() -> a
                         "forReviewer": true,
                         "headSha": sha,
                         "title": title,
-                        "studioUrl": format!("https://foundry.tryhamster.dev/#change={change_id}"),
+                        "studioUrl": format!("https://foundry.tryhamster.com/#change={change_id}"),
                         "fileCount": 1,
                         "additions": 1,
                         "deletions": 0

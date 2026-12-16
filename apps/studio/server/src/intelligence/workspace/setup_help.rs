@@ -866,7 +866,7 @@ mod tests {
             can_manage_project_access: true,
         };
         let models = build_help(
-            "https://foundry.tryhamster.dev/",
+            "https://foundry.tryhamster.com/",
             Some(project),
             Some("models"),
             perms,
@@ -880,15 +880,15 @@ mod tests {
             .collect();
         assert_eq!(
             steps[0],
-            "Open <https://foundry.tryhamster.dev/#settings/personal-inference|Settings → Personal → Inference> and connect your coding subscription or model provider API key on the Connections tab."
+            "Open <https://foundry.tryhamster.com/#settings/personal-inference|Settings → Personal → Inference> and connect your coding subscription or model provider API key on the Connections tab."
         );
         assert_eq!(
             steps[1],
-            "Open <https://foundry.tryhamster.dev/#settings/personal-inference?tab=models|Settings → Personal → Inference → Models> to choose your default models."
+            "Open <https://foundry.tryhamster.com/#settings/personal-inference?tab=models|Settings → Personal → Inference → Models> to choose your default models."
         );
         assert_eq!(
             steps[2],
-            "For shared workspace-wide provider keys or model defaults, an instance administrator configures <https://foundry.tryhamster.dev/#settings/instance-inference?tab=models|Settings → Instance → Inference → Models>."
+            "For shared workspace-wide provider keys or model defaults, an instance administrator configures <https://foundry.tryhamster.com/#settings/instance-inference?tab=models|Settings → Instance → Inference → Models>."
         );
         for step in &steps {
             assert!(

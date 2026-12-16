@@ -1425,19 +1425,19 @@ mod tests {
                 json!({
                     "change": stage_name,
                     "title": "Fix export pipeline",
-                    "studioUrl": "https://foundry.tryhamster.dev/threads/1",
+                    "studioUrl": "https://foundry.tryhamster.com/threads/1",
                 })
             } else {
                 json!({
                     "change": stage_name,
                     "title": "Fix export pipeline",
                     "repository": "oss-system",
-                    "studioUrl": "https://foundry.tryhamster.dev/threads/1",
+                    "studioUrl": "https://foundry.tryhamster.com/threads/1",
                     "sourceChange": {
                         "id": "thread:1:2",
                         "title": "Stream CSV rows",
                         "headSha": "4e19a603c097ce77290ceaa8d8c2f53a7abb84ff",
-                        "studioUrl": "https://foundry.tryhamster.dev/changes/1"
+                        "studioUrl": "https://foundry.tryhamster.com/changes/1"
                     }
                 })
             };
@@ -1478,7 +1478,7 @@ mod tests {
                 assert_eq!(elements[1]["text"]["text"], "View thread");
                 assert_eq!(
                     elements[1]["url"],
-                    "https://foundry.tryhamster.dev/threads/1"
+                    "https://foundry.tryhamster.com/threads/1"
                 );
             }
         }

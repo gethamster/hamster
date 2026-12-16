@@ -1342,12 +1342,12 @@ mod tests {
 
         let safe_card = json!({
             "kind": "decision",
-            "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Review in Hamster"}
+            "link": {"url": "https://foundry.tryhamster.com/knowledge/doc-1", "label": "Review in Hamster"}
         });
         let button = fallback_action_from_json(&safe_card).expect("safe link builds button");
         assert_eq!(button.action_id, "open_link");
         assert_eq!(button.label, "Review in Hamster");
-        assert_eq!(button.url, "https://foundry.tryhamster.dev/knowledge/doc-1");
+        assert_eq!(button.url, "https://foundry.tryhamster.com/knowledge/doc-1");
     }
 
     #[test]
@@ -1357,7 +1357,7 @@ mod tests {
             "Project guidance",
             "Three accepted decisions apply before building.",
             CardLink {
-                url: "https://foundry.tryhamster.dev/#knowledge".into(),
+                url: "https://foundry.tryhamster.com/#knowledge".into(),
                 label: "Read guidance in Hamster".into(),
             },
         );
@@ -1368,13 +1368,13 @@ mod tests {
         assert_eq!(blocks[1]["elements"][0]["action_id"], "open_link");
         assert_eq!(
             blocks[1]["elements"][0]["url"],
-            "https://foundry.tryhamster.dev/#knowledge"
+            "https://foundry.tryhamster.com/#knowledge"
         );
 
         let text = fallback_text(&descriptor);
         assert_eq!(
             text,
-            "Three accepted decisions apply before building.\n\n[Read guidance in Hamster](https://foundry.tryhamster.dev/#knowledge)"
+            "Three accepted decisions apply before building.\n\n[Read guidance in Hamster](https://foundry.tryhamster.com/#knowledge)"
         );
     }
 
@@ -1385,7 +1385,7 @@ mod tests {
             "Decision",
             "Proposal waiting.",
             CardLink {
-                url: "https://foundry.tryhamster.dev/knowledge/doc-1".into(),
+                url: "https://foundry.tryhamster.com/knowledge/doc-1".into(),
                 label: "Review [now] <!channel> | A & B\nNext".into(),
             },
         );
@@ -1413,7 +1413,7 @@ mod tests {
             "Decision",
             "Proposal waiting.",
             CardLink {
-                url: "https://foundry.tryhamster.dev/doc\n(evil)".into(),
+                url: "https://foundry.tryhamster.com/doc\n(evil)".into(),
                 label: "Review".into(),
             },
         );
@@ -1432,7 +1432,7 @@ mod tests {
             ]
         });
         let settings_url =
-            format!("https://foundry.tryhamster.dev/#settings/projects/{project_id}/source");
+            format!("https://foundry.tryhamster.com/#settings/projects/{project_id}/source");
         let picker = source_picker_from_list(
             project_id,
             &listed,
@@ -1483,7 +1483,7 @@ mod tests {
     #[test]
     fn source_picker_falls_back_when_over_ten_repos_multi_account_or_unpermitted() {
         let project_id = Uuid::new_v4();
-        let url = format!("https://foundry.tryhamster.dev/#settings/projects/{project_id}/source");
+        let url = format!("https://foundry.tryhamster.com/#settings/projects/{project_id}/source");
 
         // > 10 repos -> None
         let eleven: Vec<Value> = (0..11)
@@ -1544,7 +1544,7 @@ mod tests {
 
     #[test]
     fn source_saved_and_error_blocks_escape_mrkdwn_and_keep_safe_link() {
-        let url = "https://foundry.tryhamster.dev/#settings/projects/p-1/source";
+        let url = "https://foundry.tryhamster.com/#settings/projects/p-1/source";
         let saved = source_saved_blocks(&["acme/web<!channel>".into()], url);
         let saved_text = saved[0]["text"]["text"].as_str().unwrap();
         assert!(!saved_text.contains("<!channel>"));
@@ -1569,7 +1569,7 @@ mod tests {
                     "studioUrl": if i == 2 {
                         "javascript:alert(1)".to_owned()
                     } else {
-                        format!("https://foundry.tryhamster.dev/knowledge/doc-{i}")
+                        format!("https://foundry.tryhamster.com/knowledge/doc-{i}")
                     }
                 })
             })
@@ -1580,7 +1580,7 @@ mod tests {
             "status": {"label": "1 waiting on you", "tone": "attention"},
             "summary": "1 decision(s) waiting on your input.",
             "link": {
-                "url": "https://foundry.tryhamster.dev/#knowledge",
+                "url": "https://foundry.tryhamster.com/#knowledge",
                 "label": "Open Knowledge in Hamster with an intentionally very long button label exceeding seventy five characters"
             },
             "data": {"items": decision_items, "total": 7}
@@ -1625,11 +1625,11 @@ mod tests {
             "title": "Threads",
             "status": {"label": "2 threads", "tone": "neutral"},
             "summary": "2 thread(s) in this project.",
-            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/#threads", "label": "Open in Hamster"},
             "data": {
                 "items": [
-                    {"id": "t-1", "title": "Card parity P2", "state": "running", "phase": "delivery", "studioUrl": "https://foundry.tryhamster.dev/threads/t-1"},
-                    {"id": "t-2", "title": "Auth cleanup", "state": "waiting", "studioUrl": "https://foundry.tryhamster.dev/threads/t-2"}
+                    {"id": "t-1", "title": "Card parity P2", "state": "running", "phase": "delivery", "studioUrl": "https://foundry.tryhamster.com/threads/t-1"},
+                    {"id": "t-2", "title": "Auth cleanup", "state": "waiting", "studioUrl": "https://foundry.tryhamster.com/threads/t-2"}
                 ],
                 "total": 2
             }
@@ -1638,7 +1638,7 @@ mod tests {
         let thread_text = thread_blocks[0]["text"]["text"].as_str().unwrap();
         assert!(
             thread_text.contains(
-                "<https://foundry.tryhamster.dev/threads/t-1|Card parity P2> — *Running* · delivery"
+                "<https://foundry.tryhamster.com/threads/t-1|Card parity P2> — *Running* · delivery"
             ),
             "{thread_text}"
         );
@@ -1651,9 +1651,9 @@ mod tests {
             "title": "Project guidance",
             "status": {"label": "1 decision · 1 method", "tone": "info"},
             "summary": "1 decision(s) and 1 method(s) apply before building.",
-            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Read guidance in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/#knowledge", "label": "Read guidance in Hamster"},
             "data": {
-                "decisions": [{"id": "d-1", "title": "Card parity", "why": "Shared descriptor", "studioUrl": "https://foundry.tryhamster.dev/knowledge/d-1"}],
+                "decisions": [{"id": "d-1", "title": "Card parity", "why": "Shared descriptor", "studioUrl": "https://foundry.tryhamster.com/knowledge/d-1"}],
                 "methods": [{"id": "m-1", "title": "Verified delivery", "why": "Ship with proof"}],
                 "decisionsCount": 1,
                 "methodsCount": 1
@@ -1676,7 +1676,7 @@ mod tests {
             read_card_blocks(&json!({
                 "kind": "change",
                 "title": "Approve change",
-                "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Review"}
+                "link": {"url": "https://foundry.tryhamster.com/threads/t-1", "label": "Review"}
             }))
             .is_none()
         );
@@ -1695,7 +1695,7 @@ mod tests {
             "title": "Threads",
             "status": {"label": "0 threads", "tone": "neutral"},
             "summary": "No threads found.",
-            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/#threads", "label": "Open in Hamster"},
             "data": {"items": [], "total": 0}
         })).is_none());
         assert!(read_card_blocks(&json!({
@@ -1703,7 +1703,7 @@ mod tests {
             "title": "Decisions",
             "status": {"label": "All caught up", "tone": "success"},
             "summary": "No open decisions right now.",
-            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/#knowledge", "label": "Open in Hamster"},
             "data": {"items": [], "total": 0}
         })).is_none());
         assert!(read_card_blocks(&json!({
@@ -1711,7 +1711,7 @@ mod tests {
             "title": "Project guidance",
             "status": {"label": "No binding rules", "tone": "info"},
             "summary": "No accepted decisions or methods apply to this request.",
-            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/#knowledge", "label": "Open in Hamster"},
             "data": {"decisions": [], "methods": [], "decisionsCount": 0, "methodsCount": 0}
         })).is_none());
     }
@@ -1723,7 +1723,7 @@ mod tests {
             "title": "Project guidance",
             "status": {"label": "1 decision · 1 method", "tone": "info"},
             "summary": "Guidance for System.",
-            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/#knowledge", "label": "Open in Hamster"},
             "data": {
                 "decisions": [{"title": "Private channels only"}],
                 "methods": [{"title": "Use Forge for Rust builds"}],
@@ -1768,7 +1768,7 @@ mod tests {
             "title": "Chief answers records questions from one ranked search",
             "status": {"label": "Proposed", "tone": "attention"},
             "summary": "AND-matching forced 30 retries.",
-            "link": {"url": "https://foundry.tryhamster.dev/projects/p/knowledge/d", "label": "Open in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/projects/p/knowledge/d", "label": "Open in Hamster"},
             "data": {
                 "id": doc_id.to_string(),
                 "revision": rev_id.to_string(),
@@ -1824,7 +1824,7 @@ mod tests {
             "title": "Show merged GitHub PRs in web thread timeline",
             "status": {"label": "Awaiting review", "tone": "attention"},
             "summary": "Adds PR timeline events.",
-            "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/threads/t-1", "label": "Open in Hamster"},
             "data": {
                 "changeId": "chg-42",
                 "headSha": "ade6b6b999999",
@@ -1868,12 +1868,12 @@ mod tests {
             "title": "Slack native cards",
             "status": {"label": "Running", "tone": "info"},
             "summary": "Implementing Block Kit cards.",
-            "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/threads/t-1", "label": "Open in Hamster"},
             "data": {
                 "id": Uuid::new_v4().to_string(),
                 "state": "running",
                 "phase": "delivery",
-                "changeUrl": "https://foundry.tryhamster.dev/threads/t-1#change"
+                "changeUrl": "https://foundry.tryhamster.com/threads/t-1#change"
             }
         });
         let t_blocks = chief_reply_card_blocks(&thread, Some(project_id)).expect("thread card");
@@ -1888,7 +1888,7 @@ mod tests {
             "title": "Teammate message",
             "status": {"label": "Message", "tone": "info"},
             "summary": "Please take fixes #2 and #3.",
-            "link": {"url": "https://foundry.tryhamster.dev/#messages", "label": "Open in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/#messages", "label": "Open in Hamster"},
             "data": {"messageId": msg_id.to_string(), "recipient": "Max", "body": "Please take fixes #2 and #3."},
             "actions": [{"id": "ack", "label": "Got it", "allowed": true}]
         });

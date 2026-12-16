@@ -900,7 +900,7 @@ async fn open_pull_request_maps_level_3_outcomes_and_legacy_404() {
         head: "feat/x".into(),
         base: "main".into(),
         title: "Add feature X".into(),
-        body: Some("Details\n\nThread: https://foundry.tryhamster.dev/threads/t".into()),
+        body: Some("Details\n\nThread: https://foundry.tryhamster.com/threads/t".into()),
     };
 
     assert!(matches!(

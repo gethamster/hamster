@@ -349,7 +349,7 @@ mod tests {
     }
 
     fn fixture_for(kind: CardKind) -> Descriptor {
-        let base = "https://foundry.tryhamster.dev";
+        let base = "https://foundry.tryhamster.com";
         let link = |path: &str, label: &str| CardLink {
             url: format!("{base}{path}"),
             label: label.to_owned(),
@@ -625,7 +625,7 @@ mod tests {
             "Decision",
             "Proposal waiting for a decision.",
             CardLink {
-                url: "https://foundry.tryhamster.dev/knowledge/doc-1".into(),
+                url: "https://foundry.tryhamster.com/knowledge/doc-1".into(),
                 label: "Review in Hamster".into(),
             },
         )
@@ -705,7 +705,7 @@ mod tests {
             url: url.to_owned(),
             label: "Open in Hamster".to_owned(),
         };
-        assert!(link("https://foundry.tryhamster.dev/threads/t-1").is_safe_http());
+        assert!(link("https://foundry.tryhamster.com/threads/t-1").is_safe_http());
         assert!(link("http://127.0.0.1:8080/#knowledge").is_safe_http());
 
         for bad in [
@@ -714,16 +714,16 @@ mod tests {
             "http://",
             "javascript:alert(1)",
             "ftp://example.com/file",
-            "https://foundry.tryhamster.dev/a b",
-            "https://foundry.tryhamster.dev/a\nb",
-            "https://foundry.tryhamster.dev/a\rb",
-            "https://foundry.tryhamster.dev/a\tb",
-            "https://foundry.tryhamster.dev/a\0b",
-            "https://foundry.tryhamster.dev/a\x7fb",
-            "https://foundry.tryhamster.dev/<tag>",
-            "https://foundry.tryhamster.dev/a|b",
-            "https://foundry.tryhamster.dev/a(b)",
-            "https://foundry.tryhamster.dev/a)b",
+            "https://foundry.tryhamster.com/a b",
+            "https://foundry.tryhamster.com/a\nb",
+            "https://foundry.tryhamster.com/a\rb",
+            "https://foundry.tryhamster.com/a\tb",
+            "https://foundry.tryhamster.com/a\0b",
+            "https://foundry.tryhamster.com/a\x7fb",
+            "https://foundry.tryhamster.com/<tag>",
+            "https://foundry.tryhamster.com/a|b",
+            "https://foundry.tryhamster.com/a(b)",
+            "https://foundry.tryhamster.com/a)b",
         ] {
             assert!(
                 !link(bad).is_safe_http(),

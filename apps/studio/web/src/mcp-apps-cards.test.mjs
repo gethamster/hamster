@@ -1109,7 +1109,7 @@ test("source card shapes connected repositories, disconnected fallback, safe URL
         { fullName: "acme/api", baseBranch: "main", private: true, token: "ghs_secret", oauthUrl: "https://github.com/login/oauth?state=1" },
         { fullName: "acme/web", defaultBranch: "trunk", private: false },
       ],
-      studioUrl: "https://foundry.tryhamster.dev/#settings/projects/p-1/source",
+      studioUrl: "https://foundry.tryhamster.com/#settings/projects/p-1/source",
       accessToken: "secret-should-not-leak",
     },
   });
@@ -1125,7 +1125,7 @@ test("source card shapes connected repositories, disconnected fallback, safe URL
       { fullName: "acme/web", baseBranch: "trunk", private: false },
     ],
     actionLabel: "Open in Hamster",
-    studioUrl: "https://foundry.tryhamster.dev/#settings/projects/p-1/source",
+    studioUrl: "https://foundry.tryhamster.com/#settings/projects/p-1/source",
   });
   assert.equal(JSON.stringify(connected).includes("secret"), false);
   assert.equal(JSON.stringify(connected).includes("oauth"), false);
