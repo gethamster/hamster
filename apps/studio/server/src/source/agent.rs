@@ -228,9 +228,8 @@ pub(crate) async fn export_mode(
     mode: &str,
 ) -> AppResult<Value> {
     require_admin(state, actor, org).await?;
-    let mode = export::SyncMode::parse(mode).ok_or_else(|| {
-        AppError::Invalid("Use one of: mirror_only, two_way.".into())
-    })?;
+    let mode = export::SyncMode::parse(mode)
+        .ok_or_else(|| AppError::Invalid("Use one of: mirror_only, two_way.".into()))?;
     let Some(repository) = selected_repository(state, org, project).await? else {
         return Err(AppError::NotConfigured(
             "This project has no Our Git repository. Create one first, then connect the export."

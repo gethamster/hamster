@@ -5,14 +5,12 @@
 
 use super::{
     ExecutionContext,
-    projects::{AllowedProjects, directory_for_conversation, read_with_storage, search_with_storage},
+    projects::{
+        AllowedProjects, directory_for_conversation, read_with_storage, search_with_storage,
+    },
     sources,
 };
-use crate::{
-    AppState,
-    error::AppError,
-    knowledge_files::Storage,
-};
+use crate::{AppState, error::AppError, knowledge_files::Storage};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
@@ -58,11 +56,13 @@ pub(super) async fn add_member_with_role(
     target: Uuid,
     role_name: &str,
 ) -> anyhow::Result<()> {
-    sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true) ON CONFLICT DO NOTHING")
-        .bind(org)
-        .bind(target)
-        .execute(&state.pool)
-        .await?;
+    sqlx::query(
+        "INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true) ON CONFLICT DO NOTHING",
+    )
+    .bind(org)
+    .bind(target)
+    .execute(&state.pool)
+    .await?;
     let role_id: Uuid =
         sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name=$2 LIMIT 1")
             .bind(org)
@@ -419,10 +419,26 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     add_member_with_role(&state, org, alice, carol, "ReadNoGit").await?;
 
     let open = create_project(&pool, org, alice, "Open", "open", false, false).await?;
-    let restricted_a =
-        create_project(&pool, org, alice, "RestrictedA", "restricted-a", true, false).await?;
-    let restricted_ab =
-        create_project(&pool, org, alice, "RestrictedAB", "restricted-ab", true, false).await?;
+    let restricted_a = create_project(
+        &pool,
+        org,
+        alice,
+        "RestrictedA",
+        "restricted-a",
+        true,
+        false,
+    )
+    .await?;
+    let restricted_ab = create_project(
+        &pool,
+        org,
+        alice,
+        "RestrictedAB",
+        "restricted-ab",
+        true,
+        false,
+    )
+    .await?;
     let archived = create_project(&pool, org, alice, "Archived", "archived", false, true).await?;
 
     // Private projects: Alice gets Admin on both; Bob gets Read only on RestrictedAB only; Carol gets neither.
@@ -452,16 +468,36 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     // 2. Slack DM 1:1 (verified chat link, no chat_ask_audiences row) -> Open, RestrictedA, RestrictedAB.
     let dm_conv = insert_conversation(&pool, org, restricted_a, alice, "slack-dm-alice").await?;
     let dm_conn = insert_connection(&pool, org, restricted_a, alice, "slack").await?;
-    insert_chat_link_and_ask(&pool, org, restricted_a, alice, dm_conn, dm_conv, "D12345", &[])
-        .await?;
-    let dm_ctx = make_ctx(org, alice, restricted_a, dm_conv, vec![alice], Some(dm_conn));
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        restricted_a,
+        alice,
+        dm_conn,
+        dm_conv,
+        "D12345",
+        &[],
+    )
+    .await?;
+    let dm_ctx = make_ctx(
+        org,
+        alice,
+        restricted_a,
+        dm_conv,
+        vec![alice],
+        Some(dm_conn),
+    );
     let dm_fenced = AppState {
         authz: Arc::new(state.authz.within_project(org, restricted_a, dm_conn)),
         ..state.clone()
     };
     let dm_allowed = AllowedProjects::load(&dm_fenced, &dm_ctx).await?;
     assert_eq!(
-        dm_allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        dm_allowed
+            .projects()
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
         vec![restricted_a, open, restricted_ab]
     );
 
@@ -503,7 +539,11 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     };
     let priv_allowed = AllowedProjects::load(&priv_fenced, &priv_ctx).await?;
     assert_eq!(
-        priv_allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        priv_allowed
+            .projects()
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
         vec![restricted_ab, open]
     );
 
@@ -511,8 +551,17 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     //    home = RestrictedA) -> home (RestrictedA) + Open ONLY; RestrictedAB excluded because Carol cannot read it!
     let pub_conv = insert_conversation(&pool, org, restricted_a, alice, "slack-pub-fb").await?;
     let pub_conn = insert_connection(&pool, org, restricted_a, alice, "slack").await?;
-    insert_chat_link_and_ask(&pool, org, restricted_a, alice, pub_conn, pub_conv, "C_PUB", &[])
-        .await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        restricted_a,
+        alice,
+        pub_conn,
+        pub_conv,
+        "C_PUB",
+        &[],
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
          VALUES($1,$2,'slack-pub-fb',$3,false,true)",
@@ -532,7 +581,11 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     );
     let pub_allowed = AllowedProjects::load(&state, &pub_ctx).await?;
     assert_eq!(
-        pub_allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        pub_allowed
+            .projects()
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
         vec![open],
         "RestrictedA is not readable by Bob and RestrictedAB is not readable by all active org members"
     );
@@ -541,8 +594,17 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     // home (RestrictedAB) stays, Open stays, any other restricted project is excluded.
     let pub_conv2 = insert_conversation(&pool, org, restricted_ab, alice, "slack-pub-fb2").await?;
     let pub_conn2 = insert_connection(&pool, org, restricted_ab, alice, "slack").await?;
-    insert_chat_link_and_ask(&pool, org, restricted_ab, alice, pub_conn2, pub_conv2, "C_PUB2", &[])
-        .await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        restricted_ab,
+        alice,
+        pub_conn2,
+        pub_conv2,
+        "C_PUB2",
+        &[],
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
          VALUES($1,$2,'slack-pub-fb2',$3,false,true)",
@@ -562,12 +624,17 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     );
     let pub_allowed2 = AllowedProjects::load(&state, &pub_ctx2).await?;
     assert_eq!(
-        pub_allowed2.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        pub_allowed2
+            .projects()
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
         vec![restricted_ab, open]
     );
 
     // 5. Slack Connect (external = true): channel mapped to Open only -> Open only; unmapped -> home only.
-    let ext_conv = insert_conversation(&pool, org, restricted_ab, alice, "slack-ext-mapped").await?;
+    let ext_conv =
+        insert_conversation(&pool, org, restricted_ab, alice, "slack-ext-mapped").await?;
     let ext_conn = insert_connection(&pool, org, restricted_ab, alice, "slack").await?;
     insert_chat_link_and_ask(
         &pool,
@@ -599,7 +666,11 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     );
     let ext_allowed = AllowedProjects::load(&state, &ext_ctx).await?;
     assert_eq!(
-        ext_allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        ext_allowed
+            .projects()
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
         vec![open]
     );
 
@@ -650,7 +721,11 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let mcp_ctx = make_ctx(org, alice, open, mcp_conv, vec![alice], Some(mcp_conn));
     let mcp_allowed = AllowedProjects::load(&state, &mcp_ctx).await?;
     assert_eq!(
-        mcp_allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        mcp_allowed
+            .projects()
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
         vec![open]
     );
 
@@ -725,7 +800,10 @@ Quartz decision content in Open project.
         serde_json::to_string(&missing_res)?,
         "disallowed project content must be byte-identical to nonexistent query"
     );
-    assert!(secret_res.get("projects").is_none(), "no top-level projects list");
+    assert!(
+        secret_res.get("projects").is_none(),
+        "no top-level projects list"
+    );
     assert!(!serde_json::to_string(&secret_res)?.contains(&restricted_a.to_string()));
     assert!(!serde_json::to_string(&secret_res)?.contains("RestrictedA"));
 
@@ -756,10 +834,21 @@ Quartz decision content in Open project.
         Duration::from_secs(3),
     )
     .await?;
-    assert!(hit_res.get("projects").is_none(), "no top-level projects list");
+    assert!(
+        hit_res.get("projects").is_none(),
+        "no top-level projects list"
+    );
     let results_arr = hit_res["results"].as_array().expect("results array");
-    assert_eq!(results_arr.len(), 2, "expected 1 knowledge hit + 1 thread hit in Open: {hit_res}");
-    assert!(results_arr.iter().all(|r| r["project"]["id"] == json!(open)));
+    assert_eq!(
+        results_arr.len(),
+        2,
+        "expected 1 knowledge hit + 1 thread hit in Open: {hit_res}"
+    );
+    assert!(
+        results_arr
+            .iter()
+            .all(|r| r["project"]["id"] == json!(open))
+    );
     assert!(results_arr.iter().all(|r| r["label"] == "[Open]"));
 
     // sources::capture must succeed under the fenced Slack state and record ONLY Open's hits
@@ -772,7 +861,10 @@ Quartz decision content in Open project.
     .fetch_all(&pool)
     .await?;
     assert!(captured_ids.contains(&open_thread));
-    assert!(!captured_ids.contains(&restricted_ab), "non-hit allowed project must not be captured");
+    assert!(
+        !captured_ids.contains(&restricted_ab),
+        "non-hit allowed project must not be captured"
+    );
 
     // Next turn under the fenced Slack state passes sources::revalidate!
     sources::revalidate(&priv_fenced, &priv_ctx).await?;
@@ -796,7 +888,10 @@ Quartz decision content in Open project.
     .bind(open)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(coverage_rows, 0, "verified chat link reads must not mutate agent_connection_projects");
+    assert_eq!(
+        coverage_rows, 0,
+        "verified chat link reads must not mutate agent_connection_projects"
+    );
 
     // Check can_decide + card descriptor using item's non-home projectId:
     let alice_can_decide = priv_allowed
@@ -806,12 +901,11 @@ Quartz decision content in Open project.
         .await
         .is_ok();
     assert!(alice_can_decide, "Alice has approve on Open");
-    let carol_can_decide = state
-        .authz
-        .check(carol, org, open, "approve")
-        .await
-        .is_ok();
-    assert!(!carol_can_decide, "Carol is Viewer on Open and cannot approve");
+    let carol_can_decide = state.authz.check(carol, org, open, "approve").await.is_ok();
+    assert!(
+        !carol_can_decide,
+        "Carol is Viewer on Open and cannot approve"
+    );
     let card_alice = crate::cards::chief::descriptor_for_capability_for_actor(
         "projects.read",
         &read_doc,
@@ -873,7 +967,11 @@ Quartz decision content in Open project.
         Duration::from_secs(3),
     )
     .await?;
-    assert_eq!(partial_res["truncated"], json!(true), "partial failure must set truncated: true");
+    assert_eq!(
+        partial_res["truncated"],
+        json!(true),
+        "partial failure must set truncated: true"
+    );
     assert_eq!(
         partial_res["results"].as_array().map(Vec::len),
         Some(1),
@@ -919,7 +1017,8 @@ Quartz decision content in Open project.
     .await?;
 
     // Alice's 1:1 web conversation sees both Open (open-repo) and RestrictedA (secret-repo).
-    let dir_web = directory_for_conversation(&state, org, alice, Some(open), web_conv, None).await?;
+    let dir_web =
+        directory_for_conversation(&state, org, alice, Some(open), web_conv, None).await?;
     assert!(
         dir_web
             .iter()
@@ -952,8 +1051,17 @@ Quartz decision content in Open project.
     // but `gethamster/open-repo` is omitted because Carol lacks `git_read`.
     let carol_conv = insert_conversation(&pool, org, open, alice, "slack-with-carol").await?;
     let carol_conn = insert_connection(&pool, org, open, alice, "slack").await?;
-    insert_chat_link_and_ask(&pool, org, open, alice, carol_conn, carol_conv, "G_CAROL", &[])
-        .await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        open,
+        alice,
+        carol_conn,
+        carol_conv,
+        "G_CAROL",
+        &[],
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
          VALUES($1,$2,'slack-with-carol',$3,false,false)",
@@ -963,15 +1071,9 @@ Quartz decision content in Open project.
     .bind(vec![alice, carol])
     .execute(&pool)
     .await?;
-    let dir_carol = directory_for_conversation(
-        &state,
-        org,
-        alice,
-        Some(open),
-        carol_conv,
-        Some(carol_conn),
-    )
-    .await?;
+    let dir_carol =
+        directory_for_conversation(&state, org, alice, Some(open), carol_conv, Some(carol_conn))
+            .await?;
     let open_for_carol = dir_carol
         .iter()
         .find(|e| e.id == open)
@@ -1088,7 +1190,10 @@ Quartz decision content in Open project.
     .bind(restricted_ab)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(ext_cov, 0, "rejected external explicit projectId must not mutate agent_connection_projects");
+    assert_eq!(
+        ext_cov, 0,
+        "rejected external explicit projectId must not mutate agent_connection_projects"
+    );
 
     let pub_delegate = crate::team_work::project_routing::resolve(
         &state,
@@ -1139,11 +1244,10 @@ Quartz decision content in Open project.
         .execute(&pool)
         .await?;
 
-    let policy_rev: i64 =
-        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
-            .bind(org)
-            .fetch_one(&pool)
-            .await?;
+    let policy_rev: i64 = sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
+        .bind(org)
+        .fetch_one(&pool)
+        .await?;
     let with_rev = |ctx: &ExecutionContext| ExecutionContext {
         policy_revision: policy_rev,
         ..ctx.clone()
@@ -1225,13 +1329,9 @@ Quartz decision content in Open project.
         authz: Arc::new(state.authz.within_project(org, restricted_ab, bob_dm_conn)),
         ..state.clone()
     };
-    let bob_dm_list = super::organization::execute(
-        &bob_dm_fenced,
-        &bob_dm_ctx,
-        "organization.list",
-        json!({}),
-    )
-    .await?;
+    let bob_dm_list =
+        super::organization::execute(&bob_dm_fenced, &bob_dm_ctx, "organization.list", json!({}))
+            .await?;
     assert_eq!(
         item_ids(&bob_dm_list),
         [open, restricted_ab, private_ab2].into_iter().collect(),
@@ -1254,13 +1354,9 @@ Quartz decision content in Open project.
     // 15c. Slack private channel (multi-user audience = {Alice, Bob}, home = RestrictedAB, fallback = false):
     //      returns RestrictedAB, Open, PrivateAB2; excludes RestrictedA (Bob cannot read it).
     let priv_ctx_rev = with_rev(&priv_ctx);
-    let priv_list = super::organization::execute(
-        &priv_fenced,
-        &priv_ctx_rev,
-        "organization.list",
-        json!({}),
-    )
-    .await?;
+    let priv_list =
+        super::organization::execute(&priv_fenced, &priv_ctx_rev, "organization.list", json!({}))
+            .await?;
     assert_eq!(
         item_ids(&priv_list),
         [open, restricted_ab, private_ab2].into_iter().collect()
@@ -1285,13 +1381,9 @@ Quartz decision content in Open project.
         ..state.clone()
     };
     let pub_ctx2_rev = with_rev(&pub_ctx2);
-    let pub_list = super::organization::execute(
-        &pub_fenced2,
-        &pub_ctx2_rev,
-        "organization.list",
-        json!({}),
-    )
-    .await?;
+    let pub_list =
+        super::organization::execute(&pub_fenced2, &pub_ctx2_rev, "organization.list", json!({}))
+            .await?;
     assert_eq!(
         item_ids(&pub_list),
         [open, restricted_ab].into_iter().collect(),
@@ -1313,8 +1405,7 @@ Quartz decision content in Open project.
 
     // 15e. Slack Connect external channel (`external = true`, mapped to Open only, home = Open):
     //      returns Open only (excludes RestrictedAB, PrivateAB2, RestrictedA).
-    let ext_open_conv =
-        insert_conversation(&pool, org, open, alice, "slack-ext-open-only").await?;
+    let ext_open_conv = insert_conversation(&pool, org, open, alice, "slack-ext-open-only").await?;
     let ext_open_conn = insert_connection(&pool, org, open, alice, "slack").await?;
     insert_chat_link_and_ask(
         &pool,
@@ -1381,13 +1472,9 @@ Quartz decision content in Open project.
         ..state.clone()
     };
     let mcp_ctx_rev = with_rev(&mcp_ctx);
-    let mcp_list = super::organization::execute(
-        &mcp_fenced,
-        &mcp_ctx_rev,
-        "organization.list",
-        json!({}),
-    )
-    .await?;
+    let mcp_list =
+        super::organization::execute(&mcp_fenced, &mcp_ctx_rev, "organization.list", json!({}))
+            .await?;
     assert_eq!(
         item_ids(&mcp_list),
         [open].into_iter().collect(),
@@ -2010,8 +2097,16 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
     add_member_with_role(&state, org, alice, bob, "Read only").await?;
     add_member_with_role(&state, org, alice, carol, "Read only").await?;
 
-    let restricted_a =
-        create_project(&pool, org, alice, "RestrictedA", "restricted-a", true, false).await?;
+    let restricted_a = create_project(
+        &pool,
+        org,
+        alice,
+        "RestrictedA",
+        "restricted-a",
+        true,
+        false,
+    )
+    .await?;
     let open = create_project(&pool, org, alice, "Open", "open", false, false).await?;
     grant_project_role(&state, org, restricted_a, alice, alice, "Admin").await?;
 
@@ -2038,8 +2133,17 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
     // 1. Alice Slack DM (home = RestrictedA, org admin, verified chat link, !external && !fallback)
     let dm_conv = insert_conversation(&pool, org, restricted_a, alice, "slack-dm-alice").await?;
     let dm_conn = insert_connection(&pool, org, restricted_a, alice, "slack").await?;
-    insert_chat_link_and_ask(&pool, org, restricted_a, alice, dm_conn, dm_conv, "D_ALICE", &[])
-        .await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        restricted_a,
+        alice,
+        dm_conn,
+        dm_conv,
+        "D_ALICE",
+        &[],
+    )
+    .await?;
     let dm_fenced = AppState {
         authz: Arc::new(state.authz.within_project(org, restricted_a, dm_conn)),
         ..state.clone()
@@ -2057,7 +2161,17 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
     // 3. Mixed private channel (Alice admin + Bob non-admin, fallback = false)
     let priv_conv = insert_conversation(&pool, org, open, alice, "slack-priv-mixed").await?;
     let priv_conn = insert_connection(&pool, org, open, alice, "slack").await?;
-    insert_chat_link_and_ask(&pool, org, open, alice, priv_conn, priv_conv, "G_MIXED", &[]).await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        open,
+        alice,
+        priv_conn,
+        priv_conv,
+        "G_MIXED",
+        &[],
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
          VALUES($1,$2,'slack-priv-mixed',$3,false,false)",
@@ -2075,8 +2189,17 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
     // 4. Fallback channel (home = RestrictedA, audience = {Alice, Bob}, fallback = true)
     let pub_conv = insert_conversation(&pool, org, restricted_a, alice, "slack-pub-fb").await?;
     let pub_conn = insert_connection(&pool, org, restricted_a, alice, "slack").await?;
-    insert_chat_link_and_ask(&pool, org, restricted_a, alice, pub_conn, pub_conv, "C_PUB", &[])
-        .await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        restricted_a,
+        alice,
+        pub_conn,
+        pub_conv,
+        "C_PUB",
+        &[],
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
          VALUES($1,$2,'slack-pub-fb',$3,false,true)",
@@ -2094,8 +2217,17 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
     // 5. External Slack Connect channel (external = true)
     let ext_conv = insert_conversation(&pool, org, open, alice, "slack-ext-conn").await?;
     let ext_conn = insert_connection(&pool, org, open, alice, "slack").await?;
-    insert_chat_link_and_ask(&pool, org, open, alice, ext_conn, ext_conv, "C_EXT", &[open])
-        .await?;
+    insert_chat_link_and_ask(
+        &pool,
+        org,
+        open,
+        alice,
+        ext_conn,
+        ext_conv,
+        "C_EXT",
+        &[open],
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) \
          VALUES($1,$2,'slack-ext-conn',$3,true,false)",
@@ -2127,8 +2259,22 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
         ctx
     };
 
-    let dm_ctx = with_rev(make_ctx(org, alice, restricted_a, dm_conv, vec![alice], Some(dm_conn)));
-    let bob_ctx = with_rev(make_ctx(org, bob, open, bob_conv, vec![bob], Some(bob_conn)));
+    let dm_ctx = with_rev(make_ctx(
+        org,
+        alice,
+        restricted_a,
+        dm_conv,
+        vec![alice],
+        Some(dm_conn),
+    ));
+    let bob_ctx = with_rev(make_ctx(
+        org,
+        bob,
+        open,
+        bob_conv,
+        vec![bob],
+        Some(bob_conn),
+    ));
     let priv_ctx = with_rev(make_ctx(
         org,
         alice,
@@ -2145,13 +2291,28 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
         vec![alice, bob],
         Some(pub_conn),
     ));
-    let ext_ctx = with_rev(make_ctx(org, alice, open, ext_conv, vec![alice], Some(ext_conn)));
-    let mcp_ctx = with_rev(make_ctx(org, alice, open, mcp_conv, vec![alice], Some(mcp_conn)));
+    let ext_ctx = with_rev(make_ctx(
+        org,
+        alice,
+        open,
+        ext_conv,
+        vec![alice],
+        Some(ext_conn),
+    ));
+    let mcp_ctx = with_rev(make_ctx(
+        org,
+        alice,
+        open,
+        mcp_conv,
+        vec![alice],
+        Some(mcp_conn),
+    ));
 
     // --- Part A: `organization.directory` ---
     // Alice Slack DM (org admin, verified chat link, !external && !fallback): succeeds + sources::capture passes.
-    let dm_dir = super::organization::execute(&dm_fenced, &dm_ctx, "organization.directory", json!({}))
-        .await?;
+    let dm_dir =
+        super::organization::execute(&dm_fenced, &dm_ctx, "organization.directory", json!({}))
+            .await?;
     assert!(
         dm_dir["people"].as_array().is_some_and(|p| p.len() >= 3),
         "Alice Slack DM organization.directory should return org people"
@@ -2165,8 +2326,13 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
     // Non-admin Bob Slack DM: Forbidden.
     assert!(
         matches!(
-            super::organization::execute(&bob_fenced, &bob_ctx, "organization.directory", json!({}))
-                .await,
+            super::organization::execute(
+                &bob_fenced,
+                &bob_ctx,
+                "organization.directory",
+                json!({})
+            )
+            .await,
             Err(AppError::Forbidden)
         ),
         "non-admin Bob Slack DM must get Forbidden on organization.directory"
@@ -2175,8 +2341,13 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
     // Mixed admin + non-admin private channel: Forbidden.
     assert!(
         matches!(
-            super::organization::execute(&priv_fenced, &priv_ctx, "organization.directory", json!({}))
-                .await,
+            super::organization::execute(
+                &priv_fenced,
+                &priv_ctx,
+                "organization.directory",
+                json!({})
+            )
+            .await,
             Err(AppError::Forbidden)
         ),
         "mixed admin/non-admin private channel must get Forbidden on organization.directory"
@@ -2204,8 +2375,13 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
     // External Slack Connect channel (even with admin-only audience): Forbidden.
     assert!(
         matches!(
-            super::organization::execute(&ext_fenced, &ext_ctx, "organization.directory", json!({}))
-                .await,
+            super::organization::execute(
+                &ext_fenced,
+                &ext_ctx,
+                "organization.directory",
+                json!({})
+            )
+            .await,
             Err(AppError::Forbidden)
         ),
         "external Slack Connect channel must get Forbidden on organization.directory"
@@ -2214,8 +2390,13 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
     // Non-Slack single-project MCP grant (even for org admin): Forbidden.
     assert!(
         matches!(
-            super::organization::execute(&mcp_fenced, &mcp_ctx, "organization.directory", json!({}))
-                .await,
+            super::organization::execute(
+                &mcp_fenced,
+                &mcp_ctx,
+                "organization.directory",
+                json!({})
+            )
+            .await,
             Err(AppError::Forbidden)
         ),
         "non-Slack single-project MCP grant must get Forbidden on organization.directory"

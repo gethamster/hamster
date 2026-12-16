@@ -345,16 +345,16 @@ pub(super) async fn deliver_and_commit(
                 all_delivered = false;
             }
         }
-        if all_delivered && let Some(through) = sub_sweep.observed_through {
-            if let Err(error) =
+        if all_delivered
+            && let Some(through) = sub_sweep.observed_through
+            && let Err(error) =
                 store::observed_through(&state.pool, &sub_sweep.subscription_id, through).await
-            {
-                tracing::warn!(
-                    subscription = %sub_sweep.subscription_id,
-                    %error,
-                    "MCP Events cursor advance pending"
-                );
-            }
+        {
+            tracing::warn!(
+                subscription = %sub_sweep.subscription_id,
+                %error,
+                "MCP Events cursor advance pending"
+            );
         }
     }
 }

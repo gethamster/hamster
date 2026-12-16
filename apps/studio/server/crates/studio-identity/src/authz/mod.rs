@@ -1388,9 +1388,7 @@ impl Authorization {
         sqlx::query("SET TRANSACTION READ ONLY")
             .execute(&mut *tx)
             .await?;
-        sqlx::query("SET LOCAL jit = off")
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
         let rows = sqlx::query(&format!(
             "WITH base AS MATERIALIZED ( \
                 SELECT p.id, p.org_id, p.name, p.archived_at IS NOT NULL AS archived, \

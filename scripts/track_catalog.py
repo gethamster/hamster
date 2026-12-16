@@ -78,7 +78,8 @@ def template(value, env=None):
     def contract(text):
         if text == instance + '-linux-x86_64' and text != 'standalone-linux-x86_64':
             return '${SYSTEM_INSTANCE_ID}-linux-x86_64'
-        text = text.replace('gs://' + bucket + '/', 'gs://${SYSTEM_ARTIFACT_BUCKET}/')
+        for scheme in ('gs://', 's3://'):
+            text = text.replace(scheme + bucket + '/', scheme + '${SYSTEM_ARTIFACT_BUCKET}/')
         text = text.replace('.pkg.dev/' + project + '/', '.pkg.dev/${SYSTEM_PROJECT_ID}/')
         prefix = instance + '-v'
         if text.startswith(prefix):

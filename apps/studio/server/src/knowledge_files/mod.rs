@@ -21,8 +21,8 @@ pub(crate) mod lesson_uses;
 mod lesson_uses_smoke;
 mod lessons;
 pub(crate) mod maintenance;
-pub use maintenance::run as run_maintenance;
 pub(crate) use decisions::{SameDecision, find_same_decision};
+pub use maintenance::run as run_maintenance;
 #[cfg(test)]
 mod lifecycle_smoke;
 mod normalize;
@@ -974,7 +974,14 @@ pub(crate) async fn get_project_document_native_with_storage(
         grant: None,
         native: Some(context),
     };
-    execute_authorized(state, &authority, "knowledge.get", &json!({ "id": id }), storage).await
+    execute_authorized(
+        state,
+        &authority,
+        "knowledge.get",
+        &json!({ "id": id }),
+        storage,
+    )
+    .await
 }
 
 /// Native history reads use the same project, file and audience authority as
@@ -1116,7 +1123,10 @@ async fn execute_authorized(
             authorize(state, grant, "read").await?;
             empty_read(operation)
         }
-        "knowledge.search" | "knowledge.list" | "knowledge.neighbors" | "knowledge.lesson_index" => {
+        "knowledge.search"
+        | "knowledge.list"
+        | "knowledge.neighbors"
+        | "knowledge.lesson_index" => {
             retrieval::execute(state, grant, operation, args, storage).await
         }
         "knowledge.get" => {

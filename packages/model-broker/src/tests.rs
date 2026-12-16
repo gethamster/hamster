@@ -551,6 +551,15 @@ fn endpoint_configuration_keeps_models_and_credentials_bound_to_the_tenant() {
         .remove("federation");
     value["tenants"][0]["connections"][0]["endpoint"] =
         json!({"base_url":"https://models.example/v1","api_key_file":key,"transport":"chat"});
+    value.as_object_mut().unwrap().remove("google_subject");
+    value.as_object_mut().unwrap().remove("google_email");
+    value["tenants"][0]["connections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":Uuid::new_v4(), "revision":1, "verified":true,
+            "models":["us.anthropic.claude-sonnet-4-6"], "bedrock":{"region":"us-west-2"}
+        }));
     let config = config::Config::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
     assert!(config.authority_files().contains(key));
     let authorities = [
@@ -568,6 +577,16 @@ fn endpoint_configuration_keeps_models_and_credentials_bound_to_the_tenant() {
     .into();
     let checked = config.validate(&authorities, None).unwrap();
     assert!(checked.skipped.is_empty());
+    assert!(checked.bindings[0].connections[1].platform_funded);
+    value["tenants"][0]["connections"][0]["bedrock"] = json!({"region":"us-west-2"});
+    let mixed = config::Config::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(
+        mixed
+            .validate(&authorities, None)
+            .unwrap()
+            .bindings
+            .is_empty()
+    );
     let connection = &checked.bindings[0].connections[0];
     assert!(!connection.platform_funded);
     assert_eq!(connection.route, "openai.chat");
@@ -2253,6 +2272,173 @@ async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
             assert!(metadata.received_requests().await.unwrap().is_empty());
         }
         assert!(f.studio.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[test]
+fn bedrock_configuration_needs_no_google_identity() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "b".repeat(64)).unwrap();
+    let mut value = config_value(file.path());
+    value.as_object_mut().unwrap().remove("google_subject");
+    value.as_object_mut().unwrap().remove("google_email");
+    let connection = &mut value["tenants"][0]["connections"][0];
+    connection.as_object_mut().unwrap().remove("federation");
+    connection["bedrock"] = json!({"region":"us-west-2"});
+    connection["models"] = json!(["us.anthropic.claude-sonnet-5-5"]);
+    let loaded = config::Config::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    let authorities = [(
+        file.path().to_owned(),
+        Ok(zeroize::Zeroizing::new("b".repeat(64))),
+    )]
+    .into();
+    let validated = loaded.validate(&authorities, None).unwrap();
+    assert!(validated.skipped.is_empty());
+    assert!(validated.bindings[0].connections[0].platform_funded);
+    assert_eq!(
+        validated.bindings[0].connections[0].route,
+        "anthropic.messages"
+    );
+    assert!(matches!(
+        validated.bindings[0].connections[0].source,
+        config::SourceBinding::Bedrock(_)
+    ));
+}
+
+#[tokio::test]
+async fn bedrock_stream_uses_signed_workload_credentials_and_retains_usage() {
+    for outcome in ["completed", "failed", "unknown"] {
+        let mut fixture = Fixture::new().await;
+        let tenant = only_tenant(&mut fixture.broker);
+        tenant.binding.connections[0].route = "anthropic.messages";
+        tenant.binding.connections[0].models = vec!["us.anthropic.claude-sonnet-5-5".into()];
+        tenant.sources[0] = Arc::new(config::CredentialSource::Bedrock(Arc::new(
+            crate::bedrock::Source::fixture(),
+        )));
+        let mut lease = fixture.lease();
+        lease["provider"] = json!("anthropic.messages");
+        lease["model_id"] = json!("us.anthropic.claude-sonnet-5-5");
+        fixture.claim(lease).await;
+        fixture.completion().await;
+        let mut native = crate::bedrock::fixture_stream(&[
+            json!({"type":"message_start","message":{"usage":{"input_tokens":2,"cache_read_input_tokens":4}}}),
+            json!({"type":"message_delta","usage":{"output_tokens":1}}),
+        ]);
+        if outcome == "failed" {
+            native.extend(crate::bedrock::fixture_exception());
+        } else {
+            native.extend(crate::bedrock::fixture_stream(&[
+                json!({"type":"message_stop"}),
+            ]));
+            if outcome == "unknown" {
+                *native.last_mut().unwrap() ^= 1;
+            }
+        }
+        Mock::given(path(
+            "/model/us.anthropic.claude-sonnet-5-5/invoke-with-response-stream",
+        ))
+        .and(header("x-amz-security-token", "test-session"))
+        .and(header("x-amzn-bedrock-accept", "application/json"))
+        .and(|request: &wiremock::Request| {
+            request
+                .headers
+                .get("authorization")
+                .is_some_and(|value| value.to_str().unwrap().starts_with("AWS4-HMAC-SHA256 "))
+                && request.headers.get("x-api-key").is_none()
+        })
+        .and(|request: &wiremock::Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            body["anthropic_version"] == "bedrock-2023-05-31"
+                && body.get("model").is_none()
+                && body.get("stream").is_none()
+        })
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(native, "application/vnd.amazon.eventstream"),
+        )
+        .expect(1)
+        .mount(&fixture.upstream)
+        .await;
+        let request = Request::post("/anthropic/v1/messages")
+        .header("authorization", "Bearer opaque-permit")
+        .header("x-model-service-authorization", format!("Bearer {}", "a".repeat(64)))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"model":"us.anthropic.claude-sonnet-5-5","messages":[{"role":"user","content":"hello"}],"stream":true,"max_tokens":12}).to_string())).unwrap();
+        let response = fixture
+            .broker
+            .clone()
+            .router()
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 4096).await;
+        if outcome == "unknown" {
+            if let Ok(body) = body {
+                assert!(!String::from_utf8_lossy(&body).contains("message_stop"));
+            }
+        } else {
+            let body = body.unwrap();
+            assert!(!String::from_utf8_lossy(&body).contains("test-session"));
+            assert!(!String::from_utf8_lossy(&body).contains("private provider detail"));
+        }
+        let receipt = fixture.receipt().await;
+        assert_eq!(receipt["outcome"], outcome);
+        if outcome == "completed" {
+            assert_eq!(receipt["input_tokens"], 6);
+            assert_eq!(receipt["output_tokens"], 1);
+        }
+    }
+}
+
+#[test]
+fn anthropic_metadata_accepts_only_a_bounded_safety_digest() {
+    let request = |metadata| {
+        serde_json::to_vec(&json!({
+            "model":"us.anthropic.claude-sonnet-4-6", "messages":[],
+            "stream":true, "max_tokens":16, "metadata":metadata
+        }))
+        .unwrap()
+    };
+    assert!(
+        policy::inspect(
+            "anthropic.messages",
+            &request(json!({"user_id":"a".repeat(64)}))
+        )
+        .is_ok()
+    );
+    for metadata in [
+        json!({"user_id":"arbitrary"}),
+        json!({"user_id":null}),
+        json!({"userId":"a".repeat(64)}),
+        json!({}),
+        json!({"user_id":"a".repeat(64),"extra":"value"}),
+    ] {
+        assert!(policy::inspect("anthropic.messages", &request(metadata)).is_err());
+    }
+}
+
+#[test]
+fn anthropic_prompt_cache_markers_preserve_stateless_tool_boundaries() {
+    let request = |cache| {
+        serde_json::to_vec(&json!({
+            "model":"us.anthropic.claude-sonnet-4-6", "stream":true, "max_tokens":16,
+            "system":[{"type":"text","text":"hello","cache_control":cache}],
+            "messages":[{"role":"user","content":"hi"}]
+        }))
+        .unwrap()
+    };
+    for cache in [
+        json!({"type":"ephemeral"}),
+        json!({"type":"ephemeral","ttl":"1h"}),
+    ] {
+        assert!(policy::inspect("anthropic.messages", &request(cache)).is_ok());
+    }
+    for cache in [
+        json!({"type":"persistent"}),
+        json!({"type":"ephemeral","ttl":"1d"}),
+        json!({"type":"ephemeral","source":"external"}),
+    ] {
+        assert!(policy::inspect("anthropic.messages", &request(cache)).is_err());
     }
 }
 

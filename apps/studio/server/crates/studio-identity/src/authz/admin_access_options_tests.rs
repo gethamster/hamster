@@ -282,7 +282,14 @@ async fn postgres_project_access_options_are_scoped_and_redacted() -> anyhow::Re
         let options = response_json(response).await?;
         assert_keys(
             &options,
-            &["project", "members", "groups", "roles", "tiers", "resources"],
+            &[
+                "project",
+                "members",
+                "groups",
+                "roles",
+                "tiers",
+                "resources",
+            ],
         );
         assert_eq!(
             options["resources"],

@@ -1620,6 +1620,7 @@ impl Owner {
             .ok()
             .map(|config| match config.provider {
                 ModelProvider::Vertex => "gcp",
+                ModelProvider::Bedrock => "bedrock",
                 ModelProvider::OpenRouter => "openrouter",
                 ModelProvider::Tuara => "tuara",
                 ModelProvider::OpenAi => "openai",
@@ -2585,6 +2586,27 @@ impl Owner {
     }
 }
 
+/// Studio records at most this many bytes of a loss reason, and refuses a longer one
+/// (`team_work.rs` `text(input, "reason", 200)`). A refused report leaves the loss
+/// unrecorded, and the next report fails the same way.
+const LOSS_REASON_BYTES: usize = 200;
+
+/// A loss reason Studio accepts: the cause it names first, its tail cut at a character
+/// boundary and ended with "…" to fit LOSS_REASON_BYTES. NUL, which Studio refuses, is
+/// replaced.
+fn loss_reason(reason: &str) -> String {
+    let reason = reason.replace('\0', " ");
+    if reason.len() <= LOSS_REASON_BYTES {
+        return reason;
+    }
+    const MORE: &str = "…";
+    let mut end = LOSS_REASON_BYTES - MORE.len();
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{MORE}", &reason[..end])
+}
+
 #[cfg(test)]
 mod recheck_tests {
     use super::{CHECK_INTERVAL, RECHECK_INTERVAL, recheck_pause};
@@ -2607,25 +2629,4 @@ mod recheck_tests {
         }
         assert_eq!(checks, 9);
     }
-}
-
-/// Studio records at most this many bytes of a loss reason, and refuses a longer one
-/// (`team_work.rs` `text(input, "reason", 200)`). A refused report leaves the loss
-/// unrecorded, and the next report fails the same way.
-const LOSS_REASON_BYTES: usize = 200;
-
-/// A loss reason Studio accepts: the cause it names first, its tail cut at a character
-/// boundary and ended with "…" to fit LOSS_REASON_BYTES. NUL, which Studio refuses, is
-/// replaced.
-fn loss_reason(reason: &str) -> String {
-    let reason = reason.replace('\0', " ");
-    if reason.len() <= LOSS_REASON_BYTES {
-        return reason;
-    }
-    const MORE: &str = "…";
-    let mut end = LOSS_REASON_BYTES - MORE.len();
-    while !reason.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{MORE}", &reason[..end])
 }

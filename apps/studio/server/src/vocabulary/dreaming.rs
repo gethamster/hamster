@@ -692,9 +692,7 @@ async fn context(
                             })
                         })
                 });
-                !messages.is_empty()
-                    && messages.iter().all(|s| revoked.contains(*s))
-                    && !anchored
+                !messages.is_empty() && messages.iter().all(|s| revoked.contains(*s)) && !anchored
             })
             .map(|t| t.id)
             .collect();

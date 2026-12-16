@@ -43,14 +43,185 @@ async fn admin(state: &AppState, user: &CurrentUser) -> AppResult<()> {
     }
     Ok(())
 }
+const HOSTED_DAGGER_BUILDS_METHOD: &str = "build_access";
+const HOSTED_DAGGER_BUILDS_PROVIDER_NAME: &str = "hosted-dagger-builds";
+const HOSTED_DAGGER_BUILDS_LABEL: &str = "Hosted Dagger Builds";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HostedDaggerBuildsConfig {
+    url: String,
+    audience: String,
+    tier: String,
+    cache_size_gib: u64,
+    concurrency: u64,
+}
+
+impl HostedDaggerBuildsConfig {
+    fn parse(
+        raw_url: &str,
+        audience: Option<&str>,
+        tier: Option<&str>,
+        cache_gib: Option<&str>,
+        concurrency: Option<&str>,
+    ) -> Option<Self> {
+        let parsed = url::Url::parse(raw_url.trim()).ok()?;
+        let allowed_origin = parsed.scheme() == "https"
+            || (parsed.scheme() == "http"
+                && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")));
+        if !allowed_origin
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || !matches!(parsed.path(), "" | "/")
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return None;
+        }
+        let audience = audience
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
+            .unwrap_or("build-access")
+            .to_owned();
+        let tier = match tier.map(str::trim) {
+            Some("standard" | "performance" | "large") => tier.unwrap().trim().to_owned(),
+            _ => "standard".to_owned(),
+        };
+        let cache_size_gib = cache_gib
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|v| (50..=500).contains(v))
+            .unwrap_or(50);
+        let concurrency = concurrency
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|v| (1..=32).contains(v))
+            .unwrap_or(4);
+        Some(Self {
+            url: raw_url.trim().trim_end_matches('/').to_owned(),
+            audience,
+            tier,
+            cache_size_gib,
+            concurrency,
+        })
+    }
+
+    fn from_env() -> Option<Self> {
+        let raw_url = std::env::var("STUDIO_HOSTED_DAGGER_BUILDS_URL").ok()?;
+        if raw_url.trim().is_empty() {
+            return None;
+        }
+        Self::parse(
+            &raw_url,
+            std::env::var("STUDIO_HOSTED_DAGGER_BUILDS_AUDIENCE")
+                .ok()
+                .as_deref(),
+            std::env::var("STUDIO_HOSTED_DAGGER_BUILDS_TIER")
+                .ok()
+                .as_deref(),
+            std::env::var("STUDIO_HOSTED_DAGGER_BUILDS_CACHE_GIB")
+                .ok()
+                .as_deref(),
+            std::env::var("STUDIO_HOSTED_DAGGER_BUILDS_CONCURRENCY")
+                .ok()
+                .as_deref(),
+        )
+    }
+
+    fn connection_id(tenant_id: &str) -> Uuid {
+        let digest = Sha256::digest(format!("hosted-dagger-builds:{tenant_id}").as_bytes());
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        bytes[6] = (bytes[6] & 0x0f) | 0x50;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        Uuid::from_bytes(bytes)
+    }
+
+    fn tenant_hash(tenant_id: &str) -> String {
+        let hex = format!("{:x}", Sha256::digest(tenant_id.as_bytes()));
+        hex[..20].to_owned()
+    }
+
+    fn public_config(&self) -> Value {
+        json!({
+            "transport": "build_access",
+            "builtIn": true,
+            "tier": self.tier,
+            "cacheSizeGib": self.cache_size_gib,
+            "concurrency": self.concurrency,
+            "platforms": ["linux/amd64"],
+        })
+    }
+
+    fn execution_candidate(&self, tenant_id: &str, revision: i64, config: &Value) -> Value {
+        let concurrency = config
+            .get("concurrency")
+            .and_then(Value::as_u64)
+            .filter(|v| (1..=32).contains(v))
+            .unwrap_or(self.concurrency);
+        let supported = platforms(config)
+            .into_iter()
+            .filter(|p| p == "linux/amd64" || p == "linux/arm64")
+            .collect::<Vec<_>>();
+        let supported = if supported.is_empty() {
+            vec!["linux/amd64".to_owned()]
+        } else {
+            supported
+        };
+        json!({
+            "binding": format!("hosted-dagger-builds:{tenant_id}:{revision}"),
+            "capacity_key": format!("hosted-dagger-builds:{}", Self::tenant_hash(tenant_id)),
+            "concurrency": concurrency,
+            "platforms": supported,
+            "transport": "build_access",
+            "build_access": {
+                "url": self.url,
+                "audience": self.audience,
+                "tier": self.tier,
+            },
+            "dagger": { "port": 1234 },
+            "native": Value::Null,
+        })
+    }
+}
+
+async fn ensure_hosted_dagger_builds(
+    pool: &sqlx::PgPool,
+    tenant_id: &str,
+) -> AppResult<Option<HostedDaggerBuildsConfig>> {
+    let Some(cfg) = HostedDaggerBuildsConfig::from_env() else {
+        return Ok(None);
+    };
+    let id = HostedDaggerBuildsConfig::connection_id(tenant_id);
+    sqlx::query(
+        "INSERT INTO provider_connections\
+         (id,tenant_id,library_id,method,slot,scope,label,provider_name,profile_name,public_config,state) \
+         VALUES($1,$2,'dagger',$3,'dagger','instance',$4,$5,'default',$6,'active') \
+         ON CONFLICT(tenant_id,provider_name) DO UPDATE \
+         SET label=EXCLUDED.label,state='active',updated_at=now() \
+         WHERE provider_connections.method=$3 AND provider_connections.state<>'active'",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .bind(HOSTED_DAGGER_BUILDS_METHOD)
+    .bind(HOSTED_DAGGER_BUILDS_LABEL)
+    .bind(HOSTED_DAGGER_BUILDS_PROVIDER_NAME)
+    .bind(cfg.public_config())
+    .execute(pool)
+    .await?;
+    Ok(Some(cfg))
+}
+
 async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(kind): Path<String>,
 ) -> AppResult<Json<Value>> {
     admin(&state, &user).await?;
+    let tenant_id = tenant()?;
+    if kind == "builds" {
+        ensure_hosted_dagger_builds(&state.pool, &tenant_id).await?;
+    }
     let rows = sqlx::query("SELECT * FROM provider_connections WHERE tenant_id=$1 AND library_id=$2 AND state<>'revoked' ORDER BY label,id")
-        .bind(tenant()?).bind(library(&kind)?).fetch_all(&state.pool).await?;
+        .bind(&tenant_id).bind(library(&kind)?).fetch_all(&state.pool).await?;
     Ok(Json(
         json!({"connections":rows.iter().map(|row|repository::projection(row,true)).collect::<Vec<_>>()}),
     ))
@@ -208,7 +379,11 @@ async fn update_capacity(
     let mut config: Value = row.get("public_config");
     config["concurrency"] = json!(input.concurrency);
     config["platforms"] = json!(input.platforms);
-    configuration("builds", &config)?;
+    if row.get::<String, _>("method") == HOSTED_DAGGER_BUILDS_METHOD {
+        validate_capacity(&config)?;
+    } else {
+        configuration("builds", &config)?;
+    }
     let row = sqlx::query("UPDATE provider_connections SET public_config=$4,revision=revision+1,updated_at=now() WHERE id=$1 AND tenant_id=$2 AND revision=$3 RETURNING *")
         .bind(id).bind(tenant()?).bind(input.revision).bind(config).fetch_optional(&state.pool).await?
         .ok_or_else(|| AppError::Conflict("The connection changed. Reload Settings.".into()))?;
@@ -365,9 +540,15 @@ async fn revoke(
 ) -> AppResult<Json<Value>> {
     admin(&state, &user).await?;
     let _guard = mutations::guard().await?;
-    let reference: Option<String> = sqlx::query_scalar("SELECT secret_reference FROM provider_connections WHERE id=$1 AND tenant_id=$2 AND library_id=$3 AND revision=$4")
+    let row = sqlx::query("SELECT method,secret_reference FROM provider_connections WHERE id=$1 AND tenant_id=$2 AND library_id=$3 AND revision=$4")
         .bind(id).bind(tenant()?).bind(library(&kind)?).bind(input.revision).fetch_optional(&state.pool).await?
         .ok_or_else(|| AppError::Conflict("The connection changed. Reload Settings.".into()))?;
+    if row.get::<String, _>("method") == HOSTED_DAGGER_BUILDS_METHOD {
+        return Err(invalid(
+            "Hosted Dagger Builds is managed by your installation.",
+        ));
+    }
+    let reference: Option<String> = row.get("secret_reference");
     if let Some(reference) = reference {
         crate::variables::secret_store::revoke(id, &reference).await?;
     }
@@ -463,7 +644,20 @@ async fn selection(
     Path((org, project)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
     project_access(&state, &user, org, project).await?;
-    let rows=sqlx::query("SELECT p.id,p.label,p.state FROM provider_connections p JOIN build_connection_projects a ON a.connection_id=p.id WHERE a.project_id=$1 AND p.tenant_id=$2 AND p.library_id='dagger' ORDER BY p.label,p.id").bind(project).bind(tenant()?).fetch_all(&state.pool).await?;
+    let tenant_id = tenant()?;
+    ensure_hosted_dagger_builds(&state.pool, &tenant_id).await?;
+    let rows = sqlx::query(
+        "SELECT p.id,p.label,p.state FROM provider_connections p \
+         LEFT JOIN build_connection_projects a ON a.connection_id=p.id AND a.project_id=$1 \
+         WHERE p.tenant_id=$2 AND p.library_id='dagger' \
+           AND (a.project_id IS NOT NULL OR (p.method=$3 AND p.state='active')) \
+         ORDER BY p.label,p.id",
+    )
+    .bind(project)
+    .bind(&tenant_id)
+    .bind(HOSTED_DAGGER_BUILDS_METHOD)
+    .fetch_all(&state.pool)
+    .await?;
     let ids = selected_ids(&state.pool, project).await?;
     Ok(Json(
         json!({"connectionId":ids.first(),"connectionIds":ids,"connections":rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("label"),"state":r.get::<String,_>("state")})).collect::<Vec<_>>()}),
@@ -488,8 +682,23 @@ async fn select(
     } else {
         Vec::new()
     };
+    let tenant_id = tenant()?;
+    ensure_hosted_dagger_builds(&state.pool, &tenant_id).await?;
     for id in &ids {
-        let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM build_connection_projects a JOIN provider_connections p ON p.id=a.connection_id WHERE a.project_id=$1 AND p.id=$2 AND p.tenant_id=$3 AND p.library_id='dagger' AND p.scope='instance' AND (p.state='active' OR p.id=ANY($4)))").bind(project).bind(id).bind(tenant()?).bind(&previous).fetch_one(&mut *tx).await?;
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM provider_connections p \
+             LEFT JOIN build_connection_projects a ON a.connection_id=p.id AND a.project_id=$1 \
+             WHERE p.id=$2 AND p.tenant_id=$3 AND p.library_id='dagger' AND p.scope='instance' \
+               AND (a.project_id IS NOT NULL OR p.method=$5) \
+               AND (p.state='active' OR p.id=ANY($4)))",
+        )
+        .bind(project)
+        .bind(id)
+        .bind(&tenant_id)
+        .bind(&previous)
+        .bind(HOSTED_DAGGER_BUILDS_METHOD)
+        .fetch_one(&mut *tx)
+        .await?;
         if !allowed {
             return Err(AppError::Forbidden);
         }
@@ -543,9 +752,20 @@ async fn execution_connections(state: &AppState, project: Uuid) -> AppResult<Val
         return Ok(Value::Null);
     }
     let mut connections = Vec::new();
+    let tenant_id = tenant()?;
     for id in ids {
-        let row = sqlx::query("SELECT p.* FROM provider_connections p JOIN build_connection_projects a ON a.connection_id=p.id WHERE p.id=$1 AND a.project_id=$2 AND p.tenant_id=$3 AND p.library_id='dagger' AND p.scope='instance' AND p.state='active'")
-            .bind(id).bind(project).bind(tenant()?).fetch_optional(&state.pool).await?;
+        let row = sqlx::query(
+            "SELECT p.* FROM provider_connections p \
+             LEFT JOIN build_connection_projects a ON a.connection_id=p.id AND a.project_id=$2 \
+             WHERE p.id=$1 AND p.tenant_id=$3 AND p.library_id='dagger' AND p.scope='instance' AND p.state='active' \
+               AND (a.project_id IS NOT NULL OR p.method=$4)",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(&tenant_id)
+        .bind(HOSTED_DAGGER_BUILDS_METHOD)
+        .fetch_optional(&state.pool)
+        .await?;
         let Some(row) = row else {
             continue;
         };
@@ -562,6 +782,16 @@ async fn execution_candidate(
     row: &sqlx::postgres::PgRow,
 ) -> AppResult<Option<Value>> {
     let config: Value = row.get("public_config");
+    if row.get::<String, _>("method") == HOSTED_DAGGER_BUILDS_METHOD {
+        let Some(hosted) = HostedDaggerBuildsConfig::from_env() else {
+            return Ok(None);
+        };
+        let tenant_id: String = row.get("tenant_id");
+        let revision: i64 = row.get("revision");
+        return Ok(Some(
+            hosted.execution_candidate(&tenant_id, revision, &config),
+        ));
+    }
     let network_id = Uuid::parse_str(config["network"].as_str().unwrap_or(""))
         .map_err(|_| AppError::Forbidden)?;
     let network=sqlx::query("SELECT * FROM provider_connections WHERE id=$1 AND tenant_id=$2 AND library_id='tailcat' AND state='active'").bind(network_id).bind(tenant()?).fetch_optional(&state.pool).await?;
@@ -651,6 +881,51 @@ mod tests {
         assert_eq!(
             platforms(&json!({"nativePort":22})),
             vec!["linux/amd64", "darwin/arm64"]
+        );
+    }
+
+    #[test]
+    fn hosted_dagger_builds_config_and_execution_candidate() {
+        let cfg = HostedDaggerBuildsConfig::parse(
+            "https://build-access.internal.example.test",
+            Some("build-access"),
+            Some("performance"),
+            Some("100"),
+            Some("8"),
+        )
+        .expect("valid HTTPS build-access origin");
+        let candidate = cfg.execution_candidate("tenant-alpha", 3, &cfg.public_config());
+        assert_eq!(candidate["transport"], "build_access");
+        assert_eq!(candidate["binding"], "hosted-dagger-builds:tenant-alpha:3");
+        assert_eq!(candidate["concurrency"], 8);
+        assert_eq!(
+            candidate["build_access"]["url"],
+            "https://build-access.internal.example.test"
+        );
+        assert_eq!(candidate["build_access"]["audience"], "build-access");
+        assert_eq!(candidate["build_access"]["tier"], "performance");
+        assert_eq!(candidate["platforms"], json!(["linux/amd64"]));
+        assert_eq!(candidate["dagger"]["port"], 1234);
+
+        assert!(
+            HostedDaggerBuildsConfig::parse(
+                "http://build-access.internal.example.test",
+                None,
+                None,
+                None,
+                None
+            )
+            .is_none()
+        );
+        assert!(
+            HostedDaggerBuildsConfig::parse(
+                "https://build-access.internal.example.test/v1",
+                None,
+                None,
+                None,
+                None
+            )
+            .is_none()
         );
     }
     #[tokio::test]

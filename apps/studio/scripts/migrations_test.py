@@ -234,6 +234,23 @@ class RollbackSafetyTest(unittest.TestCase):
         )
         self.assertTrue(migrations.rollback_problems({"20261204000000_wrong_col.sql": wrong_col}, self.HISTORY))
 
+    def test_named_check_may_add_only_a_complete_alternative(self):
+        add = "ALTER TABLE bindings ADD CONSTRAINT enabled CHECK"
+        drop = "ALTER TABLE bindings DROP CONSTRAINT enabled"
+        old = "state <> 'active' OR owner='service'"
+        extra = "COALESCE((owner='platform' AND binding->>'kind'='hosted'), false)"
+        history = [f"{add}({old}) NOT VALID"]
+
+        def problems(expression):
+            sql = f"{drop}; {add}({expression}) NOT VALID;"
+            return migrations.rollback_problems({"20261206000000_binding.sql": sql}, history)
+
+        self.assertEqual(problems(f"{old} OR {extra}"), [])
+        for rejected in (f"{old} AND {extra}", f"owner='service' OR {extra}",
+                         f"{old} OR {extra}) , DROP COLUMN state, ADD CHECK (true",
+                         f"{old} OR {extra} AND state='active'", f"{old} OR arbitrary()"):
+            self.assertTrue(problems(rejected), rejected)
+
     def test_marker_does_not_pass_a_refused_migration(self):
         # The release build refuses these whatever the comment says, so the guard must too.
         cases = {

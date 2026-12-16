@@ -551,7 +551,7 @@ pub fn walgit(raw: &str, dependency: &Value) -> Result<()> {
         || ["allowed_emails", "allowed_domains"]
             .iter()
             .all(|k| a[k].as_array().is_none_or(Vec::is_empty))
-        || v["store"]["backend"] != "gcs"
+        || !matches!(v["store"]["backend"].as_str(), Some("gcs" | "s3"))
         || v["store"]["bucket"] != dependency["bucket"]
         || v["cache"]["dir"] != "/var/lib/walgit"
         || v["cache"]["mode"] != "budget"
@@ -572,4 +572,30 @@ pub fn walgit(raw: &str, dependency: &Value) -> Result<()> {
         bail!("WALGIT cache budget exceeds 80% of PVC");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod aws_tests {
+    use super::*;
+
+    #[test]
+    fn s3_git_storage_retains_bucket_and_identity_validation() {
+        let configuration = "[server]\nlisten='0.0.0.0:8080'\n[server.auth]\nmode='oidc'\nanonymous_read=false\nissuer='https://identity.example.test'\nallowed_emails=['owner@example.test']\n[store]\nbackend='s3'\nbucket='tenant-git'\n[cache]\ndir='/var/lib/walgit'\nmode='budget'\nmax_bytes='8GiB'\n";
+        let dependency = serde_json::json!({"bucket": "tenant-git", "cache_gib": 10});
+        assert!(walgit(configuration, &dependency).is_ok());
+        assert!(
+            walgit(
+                &configuration.replace("tenant-git", "another-tenant"),
+                &dependency
+            )
+            .is_err()
+        );
+        assert!(
+            walgit(
+                &configuration.replace("backend='s3'", "backend='file'"),
+                &dependency
+            )
+            .is_err()
+        );
+    }
 }

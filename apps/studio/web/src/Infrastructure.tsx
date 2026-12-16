@@ -146,10 +146,14 @@ export function Infrastructure({ kind, heading, onOpenNetworks }: { kind: Kind; 
         </fieldset>
       </form>}
       {!adding && error && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
-      <DividedList card>{rows.map(row => <DetailRow icon={null} key={row.id} title={row.name} meta={connectionStates[row.state]} actions={<>
+      <DividedList card>{rows.map(row => {
+        const builtIn = (row.configuration as Record<string, unknown>).builtIn === true;
+        const meta = builtIn ? `${connectionStates[row.state]} · Hosted` : connectionStates[row.state];
+        return <DetailRow icon={null} key={row.id} title={row.name} meta={meta} actions={<>
         {kind === 'builds' && <Button size="sm" variant="secondary" disabled={busy || row.state !== 'active'} aria-expanded={editing === row.id} onClick={() => {setEditing(editing === row.id ? undefined : row.id); setRemoving(undefined); setError('');}}>Settings</Button>}
-        <Button size="sm" variant="secondary" disabled={busy || row.state === 'revoking'} aria-expanded={removing === row.id} onClick={() => {setRemoving(removing === row.id ? undefined : row.id); setEditing(undefined); setError('');}}>Disconnect</Button>
-      </>} panel={removing === row.id ? <ConfirmInline label={`Disconnect ${row.name}`} message={`Disconnect ${row.name}?`} confirmLabel="Disconnect" busy={busy} onConfirm={() => void revoke(row)} onCancel={() => {setRemoving(undefined);setError('');}} /> : editing === row.id ? <ProviderCapacity key={row.revision} row={row} saved={async () => {setEditing(undefined); await reloadAfterChange();}} onCancel={() => setEditing(undefined)} /> : undefined} />)}</DividedList>
+        {!builtIn && <Button size="sm" variant="secondary" disabled={busy || row.state === 'revoking'} aria-expanded={removing === row.id} onClick={() => {setRemoving(removing === row.id ? undefined : row.id); setEditing(undefined); setError('');}}>Disconnect</Button>}
+      </>} panel={removing === row.id ? <ConfirmInline label={`Disconnect ${row.name}`} message={`Disconnect ${row.name}?`} confirmLabel="Disconnect" busy={busy} onConfirm={() => void revoke(row)} onCancel={() => {setRemoving(undefined);setError('');}} /> : editing === row.id ? <ProviderCapacity key={row.revision} row={row} saved={async () => {setEditing(undefined); await reloadAfterChange();}} onCancel={() => setEditing(undefined)} /> : undefined} />;
+      })}</DividedList>
       {!adding && !rows.length && !missingNetwork && <SettingsStatus label={`No ${kind === 'networks' ? 'networks' : 'build providers'} connected`} />}
     </>}
   </section>;

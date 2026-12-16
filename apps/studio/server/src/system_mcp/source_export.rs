@@ -102,14 +102,9 @@ pub(super) async fn execute(
         }
         EXPORT_MODE => {
             let mode = args["mode"].as_str().unwrap_or_default();
-            let mut result = agent::export_mode(
-                state,
-                grant.actor_id,
-                grant.org_id,
-                grant.project_id,
-                mode,
-            )
-            .await?;
+            let mut result =
+                agent::export_mode(state, grant.actor_id, grant.org_id, grant.project_id, mode)
+                    .await?;
             result["guidance"] = json!(mode_guidance(&result));
             result["readAfter"] = json!({
                 "tool": "read",
@@ -169,7 +164,8 @@ fn import_guidance(result: &Value) -> String {
             )
         }
         "up_to_date" => "Our Git and the other Git host are already at the same commit.".into(),
-        _ => "Imported commits from the other Git host into Our Git. The export is up to date.".into(),
+        _ => "Imported commits from the other Git host into Our Git. The export is up to date."
+            .into(),
     }
 }
 

@@ -628,7 +628,14 @@ mod tests {
         assert_eq!(inv, paced);
 
         let index = inv.candidate_index();
-        for phrase in ["brief", "briefs", "release brief", "cohort", "unmatched", ""] {
+        for phrase in [
+            "brief",
+            "briefs",
+            "release brief",
+            "cohort",
+            "unmatched",
+            "",
+        ] {
             for limit in [0, 1, 2, 6, 50] {
                 assert_eq!(
                     index.candidates(phrase, limit),
@@ -639,9 +646,6 @@ mod tests {
         }
         // Repeated stem in `BriefBriefs` scores 2 against "brief", beating single-match anchors.
         let top = index.candidates("brief", 1);
-        assert_eq!(
-            top[0].to_string(),
-            "code:src/brief.rs#BriefBriefs"
-        );
+        assert_eq!(top[0].to_string(), "code:src/brief.rs#BriefBriefs");
     }
 }

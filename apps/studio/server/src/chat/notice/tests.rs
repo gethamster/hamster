@@ -327,7 +327,10 @@ fn question_splits_compact_live_card_from_lightweight_thread_prompt() {
     );
     let short_json = serde_json::to_string(&short).unwrap();
     assert!(short_json.contains("Keep the old export?"), "{short_json}");
-    assert!(!short_json.contains("> Keep the old export?"), "{short_json}");
+    assert!(
+        !short_json.contains("> Keep the old export?"),
+        "{short_json}"
+    );
     assert!(
         short_json.contains("Reply in this thread to answer."),
         "{short_json}"

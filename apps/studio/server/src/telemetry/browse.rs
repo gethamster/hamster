@@ -547,6 +547,83 @@ async fn investigate(
 }
 
 #[cfg(test)]
+async fn thread_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    title: &str,
+    brief: &str,
+) -> anyhow::Result<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id)
+         VALUES($1,$2,$3,$3,'thread',$4)",
+    )
+    .bind(id)
+    .bind(org)
+    .bind(project)
+    .bind(actor)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$3)")
+        .bind(id)
+        .bind(title)
+        .bind(brief)
+        .execute(&mut **tx)
+        .await?;
+    Ok(id)
+}
+
+#[cfg(test)]
+async fn approved_merge(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    thread: Uuid,
+    repository: Uuid,
+    actor: Uuid,
+    commit: &str,
+    tree: &str,
+    branch: &str,
+    approved: bool,
+) -> anyhow::Result<()> {
+    let submission = Uuid::new_v4();
+    let approver = if approved { Some(actor) } else { None };
+    sqlx::query(
+        "INSERT INTO source_submissions(
+            id, project_id, thread_id, repository_id, base_sha, head_sha, tree_sha,
+            state, requested_by, approved_by, approved_at, merge_sha
+         ) VALUES($1,$2,$3,$4,$5,$5,$6,'merged',$7,$8,$9,$5)",
+    )
+    .bind(submission)
+    .bind(project)
+    .bind(thread)
+    .bind(repository)
+    .bind(commit)
+    .bind(tree)
+    .bind(actor)
+    .bind(approver)
+    .bind(approved.then(chrono::Utc::now))
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO source_merged_revisions(
+            project_id, provider, repository_id, branch_ref, commit_sha, tree_sha,
+            approval_reference, merged_at
+         ) VALUES($1,'our_git',$2,$3,$4,$5,$6,now())",
+    )
+    .bind(project)
+    .bind(repository.to_string())
+    .bind(branch)
+    .bind(commit)
+    .bind(tree)
+    .bind(format!("our_git:{submission}"))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use super::{approved_merge, thread_row};
@@ -1276,81 +1353,4 @@ mod tests {
         })
         .await
     }
-}
-
-#[cfg(test)]
-async fn thread_row(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    org: Uuid,
-    project: Uuid,
-    actor: Uuid,
-    title: &str,
-    brief: &str,
-) -> anyhow::Result<Uuid> {
-    let id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id)
-         VALUES($1,$2,$3,$3,'thread',$4)",
-    )
-    .bind(id)
-    .bind(org)
-    .bind(project)
-    .bind(actor)
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$3)")
-        .bind(id)
-        .bind(title)
-        .bind(brief)
-        .execute(&mut **tx)
-        .await?;
-    Ok(id)
-}
-
-#[cfg(test)]
-async fn approved_merge(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    project: Uuid,
-    thread: Uuid,
-    repository: Uuid,
-    actor: Uuid,
-    commit: &str,
-    tree: &str,
-    branch: &str,
-    approved: bool,
-) -> anyhow::Result<()> {
-    let submission = Uuid::new_v4();
-    let approver = if approved { Some(actor) } else { None };
-    sqlx::query(
-        "INSERT INTO source_submissions(
-            id, project_id, thread_id, repository_id, base_sha, head_sha, tree_sha,
-            state, requested_by, approved_by, approved_at, merge_sha
-         ) VALUES($1,$2,$3,$4,$5,$5,$6,'merged',$7,$8,$9,$5)",
-    )
-    .bind(submission)
-    .bind(project)
-    .bind(thread)
-    .bind(repository)
-    .bind(commit)
-    .bind(tree)
-    .bind(actor)
-    .bind(approver)
-    .bind(approved.then(chrono::Utc::now))
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO source_merged_revisions(
-            project_id, provider, repository_id, branch_ref, commit_sha, tree_sha,
-            approval_reference, merged_at
-         ) VALUES($1,'our_git',$2,$3,$4,$5,$6,now())",
-    )
-    .bind(project)
-    .bind(repository.to_string())
-    .bind(branch)
-    .bind(commit)
-    .bind(tree)
-    .bind(format!("our_git:{submission}"))
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
 }

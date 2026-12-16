@@ -2298,7 +2298,13 @@ mod tests {
         std::fs::write(repo.join("worker.rs"), &large)?;
         std::fs::write(repo.join("blob.bin"), [0u8, 1, 2, 3, 255])?;
         git(repo, None, &["add", "--all"], false).await?;
-        git(repo, None, &["commit", "--quiet", "-m", "large file fixture"], false).await?;
+        git(
+            repo,
+            None,
+            &["commit", "--quiet", "-m", "large file fixture"],
+            false,
+        )
+        .await?;
 
         let (_, head_slice) =
             read_tree(repo, None, "HEAD", Request::Read("worker.rs", (1, 50))).await?;
@@ -2307,8 +2313,18 @@ mod tests {
         assert_eq!(head_slice["totalLines"], 6000);
         assert_eq!(head_slice["truncated"], true);
         assert_eq!(head_slice["version"], expected_version);
-        assert!(head_slice["content"].as_str().unwrap().contains("handler_0001"));
-        assert!(head_slice["content"].as_str().unwrap().contains("handler_0050"));
+        assert!(
+            head_slice["content"]
+                .as_str()
+                .unwrap()
+                .contains("handler_0001")
+        );
+        assert!(
+            head_slice["content"]
+                .as_str()
+                .unwrap()
+                .contains("handler_0050")
+        );
 
         let (_, mid_slice) =
             read_tree(repo, None, "HEAD", Request::Read("worker.rs", (4500, 100))).await?;
@@ -2317,8 +2333,18 @@ mod tests {
         assert_eq!(mid_slice["totalLines"], 6000);
         assert_eq!(mid_slice["truncated"], true);
         assert_eq!(mid_slice["version"], expected_version);
-        assert!(mid_slice["content"].as_str().unwrap().contains("handler_4500"));
-        assert!(mid_slice["content"].as_str().unwrap().contains("handler_4599"));
+        assert!(
+            mid_slice["content"]
+                .as_str()
+                .unwrap()
+                .contains("handler_4500")
+        );
+        assert!(
+            mid_slice["content"]
+                .as_str()
+                .unwrap()
+                .contains("handler_4599")
+        );
 
         let (_, tail_slice) =
             read_tree(repo, None, "HEAD", Request::Read("worker.rs", (5995, 50))).await?;
@@ -2348,7 +2374,13 @@ mod tests {
             "pub fn handle_slack_dm_ingress() {}\npub fn dispatch_chief_turn() {}\n",
         )?;
         git(repo, None, &["add", "--all"], false).await?;
-        git(repo, None, &["commit", "--quiet", "-m", "search fixture"], false).await?;
+        git(
+            repo,
+            None,
+            &["commit", "--quiet", "-m", "search fixture"],
+            false,
+        )
+        .await?;
 
         // Long (>256 bytes, <=1024 bytes) regex alternation succeeds instead of 400.
         let mut long_regex = String::from("(handle_slack_dm_ingress");

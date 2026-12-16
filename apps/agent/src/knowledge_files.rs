@@ -286,14 +286,13 @@ where
         let known = local_revision.filter(|_| local_file_ids.is_some());
         let candidate = read_if_changed(known).await?;
         if candidate["unchanged"] == true {
-            let remote_ids = serde_json::from_value::<Vec<uuid::Uuid>>(
-                candidate["fileIds"].clone(),
-            )
-            .ok()
-            .map(|mut ids| {
-                ids.sort();
-                ids
-            });
+            let remote_ids =
+                serde_json::from_value::<Vec<uuid::Uuid>>(candidate["fileIds"].clone())
+                    .ok()
+                    .map(|mut ids| {
+                        ids.sort();
+                        ids
+                    });
             if let (Some(local_ids), Some(remote_ids)) = (local_file_ids, remote_ids)
                 && remote_ids == local_ids
             {
@@ -2082,14 +2081,20 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(if_changed_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            if_changed_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
         assert_eq!(full_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(cold.revision.as_deref(), Some(rev.as_str()));
         assert_eq!(
             sandbox.text(&format!("{PUBLISHED}/.revision")).as_deref(),
             Some(rev.as_str())
         );
-        assert_eq!(read_local_file_ids(&sandbox).await.unwrap(), Some(expected_ids.clone()));
+        assert_eq!(
+            read_local_file_ids(&sandbox).await.unwrap(),
+            Some(expected_ids.clone())
+        );
 
         // Plant a sentinel inside published/ to prove warm unchanged skips materialize().
         sandbox
@@ -2187,7 +2192,10 @@ mod tests {
             !sandbox.contains(&format!("{PUBLISHED}/notes/b.md")),
             "revoked document must be removed from published/ on ACL delta"
         );
-        assert_eq!(read_local_file_ids(&sandbox).await.unwrap(), Some(vec![id_a]));
+        assert_eq!(
+            read_local_file_ids(&sandbox).await.unwrap(),
+            Some(vec![id_a])
+        );
     }
 }
 

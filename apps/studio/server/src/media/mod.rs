@@ -105,9 +105,9 @@ pub(crate) mod share_link;
 mod share_link_tests;
 pub(crate) mod store;
 mod sweep;
-mod text_preview;
 #[cfg(test)]
 pub(crate) mod tests;
+mod text_preview;
 mod upload;
 
 pub(crate) use access::{

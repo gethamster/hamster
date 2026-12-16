@@ -1757,7 +1757,7 @@ fn seal_login_flow_token(
     )
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn open_login_flow_token(
     configured_secret: Option<&str>,
     id_hash: &str,
@@ -1908,6 +1908,7 @@ pub(super) async fn ensure_identity(
 const ADMITTING: &str = "issuer=$1 AND subject=$2 AND revoked_at IS NULL \
     AND (expires_at IS NULL OR expires_at>now()) \
     AND (NOT (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash IS NOT NULL ELSE proof_required END) OR (CASE WHEN ((projects IS NOT NULL OR tier IS NOT NULL) AND proof_required AND join_token_hash IS NULL) THEN scope_join_token_hash ELSE join_token_hash END)=$3)";
+#[cfg(test)]
 pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
@@ -2618,6 +2619,7 @@ fn session_live_for(result: &Value, subject: &str) -> bool {
             == Some(subject)
 }
 
+#[cfg(test)]
 pub(super) async fn provider_session_valid(
     z: &ZitadelClient,
     id: &str,
@@ -3285,7 +3287,8 @@ fn invitation_password_refusal(policy: &Value, password: &str) -> Option<&'stati
     if (password.len() as u64) < min_length {
         return Some(PASSWORD_TOO_SHORT);
     }
-    let classes: [(&str, fn(&u8) -> bool, &'static str); 4] = [
+    type PasswordClass = (&'static str, fn(&u8) -> bool, &'static str);
+    let classes: [PasswordClass; 4] = [
         (
             "hasLowercase",
             u8::is_ascii_lowercase,
@@ -4124,7 +4127,11 @@ mod recovery_email_tests {
 #[cfg(test)]
 mod active_role_cache_tests {
     use super::*;
-    use axum::{Json, Router, http::StatusCode, routing::{get, post}};
+    use axum::{
+        Json, Router,
+        http::StatusCode,
+        routing::{get, post},
+    };
     use std::io::Write;
     use std::sync::{
         Arc,

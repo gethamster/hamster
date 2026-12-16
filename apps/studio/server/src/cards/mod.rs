@@ -187,9 +187,7 @@ impl CardLink {
             return false;
         }
         if url.chars().any(|c| {
-            c.is_control()
-                || c.is_whitespace()
-                || matches!(c, '<' | '>' | '|' | '(' | ')')
+            c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '|' | '(' | ')')
         }) {
             return false;
         }
@@ -445,7 +443,10 @@ mod tests {
                 kind,
                 "Connect source repositories",
                 "Connect GitHub or choose project repositories.",
-                link("/#settings/projects/p-1/source", "Connect GitHub in Hamster"),
+                link(
+                    "/#settings/projects/p-1/source",
+                    "Connect GitHub in Hamster",
+                ),
             )
             .with_draw(DrawReason::Act),
             CardKind::Change => Descriptor::v1(
@@ -532,7 +533,10 @@ mod tests {
             // Every kind must have a non-empty summary, safe link fallback, and no forbidden meta keys.
             let descriptor = fixture_for(kind);
             assert_eq!(descriptor.v, DESCRIPTOR_VERSION);
-            assert!(!descriptor.title.trim().is_empty(), "empty title for `{name}`");
+            assert!(
+                !descriptor.title.trim().is_empty(),
+                "empty title for `{name}`"
+            );
             assert!(
                 !descriptor.summary.trim().is_empty(),
                 "empty summary for `{name}`"
@@ -541,7 +545,11 @@ mod tests {
                 descriptor.safe_link().is_some(),
                 "unsafe or empty link fallback for `{name}`"
             );
-            assert_eq!(descriptor.draw, Some(row.draw), "draw reason mismatch for `{name}`");
+            assert_eq!(
+                descriptor.draw,
+                Some(row.draw),
+                "draw reason mismatch for `{name}`"
+            );
 
             let serialized = serde_json::to_value(&descriptor).expect("descriptor serializes");
             assert_eq!(
@@ -561,8 +569,14 @@ mod tests {
                 .unwrap_or_else(|| panic!("Slack fallback_blocks returned None for `{name}`"));
             assert!(!blocks.is_empty(), "empty fallback blocks for `{name}`");
             let plain = crate::chat::card_render::fallback_text(&descriptor);
-            assert!(plain.contains(&descriptor.summary), "fallback text missing summary");
-            assert!(plain.contains(&descriptor.link.url), "fallback text missing url");
+            assert!(
+                plain.contains(&descriptor.summary),
+                "fallback text missing summary"
+            );
+            assert!(
+                plain.contains(&descriptor.link.url),
+                "fallback text missing url"
+            );
 
             // Sanity-check that parity.json names valid modes for all three surfaces.
             let _ = (row.mcp_card_view, row.studio_web_chief);
@@ -653,13 +667,34 @@ mod tests {
 
     #[test]
     fn prompt_kinds_map_to_unified_card_kinds() {
-        assert_eq!(CardKind::from_prompt_kind("discovery_input"), Some(CardKind::Question));
-        assert_eq!(CardKind::from_prompt_kind("thread_question"), Some(CardKind::Question));
-        assert_eq!(CardKind::from_prompt_kind("proposal"), Some(CardKind::Decision));
-        assert_eq!(CardKind::from_prompt_kind("review"), Some(CardKind::Decision));
-        assert_eq!(CardKind::from_prompt_kind("message"), Some(CardKind::Message));
-        assert_eq!(CardKind::from_prompt_kind("comment_mention"), Some(CardKind::Thread));
-        assert_eq!(CardKind::from_prompt_kind("approval"), Some(CardKind::Change));
+        assert_eq!(
+            CardKind::from_prompt_kind("discovery_input"),
+            Some(CardKind::Question)
+        );
+        assert_eq!(
+            CardKind::from_prompt_kind("thread_question"),
+            Some(CardKind::Question)
+        );
+        assert_eq!(
+            CardKind::from_prompt_kind("proposal"),
+            Some(CardKind::Decision)
+        );
+        assert_eq!(
+            CardKind::from_prompt_kind("review"),
+            Some(CardKind::Decision)
+        );
+        assert_eq!(
+            CardKind::from_prompt_kind("message"),
+            Some(CardKind::Message)
+        );
+        assert_eq!(
+            CardKind::from_prompt_kind("comment_mention"),
+            Some(CardKind::Thread)
+        );
+        assert_eq!(
+            CardKind::from_prompt_kind("approval"),
+            Some(CardKind::Change)
+        );
         assert_eq!(CardKind::from_prompt_kind("notice"), Some(CardKind::Notice));
         assert_eq!(CardKind::from_prompt_kind("github"), Some(CardKind::Source));
     }

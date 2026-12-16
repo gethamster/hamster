@@ -327,7 +327,7 @@ async fn notify_in_organization(
 ) {
     // A Studio webhook hears every setup step; a client's MCP Events subscription only
     // when it subscribed to setup.updated, and then carries its subscription ID.
-    let rows: Vec<(
+    type SubscriptionRow = (
         String,
         Uuid,
         bool,
@@ -336,7 +336,8 @@ async fn notify_in_organization(
         Option<String>,
         Option<String>,
         Option<String>,
-    )> = match sqlx::query_as(
+    );
+    let rows: Vec<SubscriptionRow> = match sqlx::query_as(
         "SELECT s.id, s.grant_id, s.origin='studio', s.url, s.secret, s.secret_sealed, s.auth_header, s.auth_header_sealed \
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.revoked_at IS NULL \

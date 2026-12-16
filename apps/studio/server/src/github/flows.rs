@@ -421,9 +421,7 @@ pub(super) async fn callback(
     // install. Never exchange the code or require a session; send the browser
     // to the friendly Studio landing without logging a failure or notifying
     // the member's agent.
-    if input.state.is_none()
-        && (input.installation_id.is_some() || input.setup_action.is_some())
-    {
+    if input.state.is_none() && (input.installation_id.is_some() || input.setup_action.is_some()) {
         return error_redirect("finish-in-studio", "&githubScope=organization");
     }
     let user = match user {

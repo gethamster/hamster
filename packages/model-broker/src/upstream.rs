@@ -49,10 +49,11 @@ pub(crate) fn rate_limited(status: u16, retry_after: Option<Duration>) -> bool {
 }
 
 /// The provider's id for the call from its response headers (OpenRouter's
-/// `X-Generation-Id`).
+/// `X-Generation-Id` or Bedrock’s `x-amzn-requestid`).
 pub(crate) fn generation_id(headers: &HeaderMap) -> Option<String> {
     headers
         .get("x-generation-id")
+        .or_else(|| headers.get("x-amzn-requestid"))
         .and_then(|value| value.to_str().ok())
         .and_then(valid_id)
 }
@@ -164,6 +165,14 @@ mod tests {
 
     #[test]
     fn records_only_well_formed_ids_and_codes() {
+        assert_eq!(
+            generation_id(&headers(&[("x-amzn-requestid", "abc-123")])),
+            Some("abc-123".into())
+        );
+        assert_eq!(
+            generation_id(&headers(&[("x-amzn-requestid", "bad id")])),
+            None
+        );
         assert_eq!(
             generation_id(&headers(&[("x-generation-id", "gen-1764710887-AbC123")])),
             Some("gen-1764710887-AbC123".into())

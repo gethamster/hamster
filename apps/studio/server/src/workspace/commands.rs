@@ -1270,15 +1270,11 @@ fn comment_data(media: &[Uuid], p: &Value) -> Value {
         data["kind"] = json!(crate::thread_conversation::remaining::KIND);
         data["item"] = p["item"].clone();
     }
-    if let Some(milestone) = p
-        .get("milestone")
-        .and_then(Value::as_str)
-        .and_then(|raw| {
-            crate::thread_conversation::parse_milestone(Some(raw))
-                .ok()
-                .flatten()
-        })
-    {
+    if let Some(milestone) = p.get("milestone").and_then(Value::as_str).and_then(|raw| {
+        crate::thread_conversation::parse_milestone(Some(raw))
+            .ok()
+            .flatten()
+    }) {
         data["milestone"] = json!(milestone);
     }
     data

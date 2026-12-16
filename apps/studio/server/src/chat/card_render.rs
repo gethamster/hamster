@@ -92,7 +92,10 @@ pub(crate) fn source_picker_from_list(
     let mut repositories = Vec::with_capacity(available.len());
     for item in available {
         let full_name = item["fullName"].as_str()?.trim();
-        if full_name.is_empty() || full_name.len() > super::slack::SOURCE_VALUE_MAX || !full_name.contains('/') {
+        if full_name.is_empty()
+            || full_name.len() > super::slack::SOURCE_VALUE_MAX
+            || !full_name.contains('/')
+        {
             return None;
         }
         let account = item["account"].as_str().map(str::trim).unwrap_or_default();
@@ -373,7 +376,11 @@ fn badge_label(raw: &str) -> String {
     }
     let mut chars = trimmed.chars();
     let titled = match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str().to_ascii_lowercase()),
+        Some(first) => format!(
+            "{}{}",
+            first.to_uppercase(),
+            chars.as_str().to_ascii_lowercase()
+        ),
         None => String::new(),
     };
     mrkdwn_inline(&titled, 32)
@@ -387,7 +394,10 @@ fn badge_label(raw: &str) -> String {
 /// decide buttons — only a single safe `open_link` button to Hamster.
 pub fn read_card_blocks(card: &Value) -> Option<Vec<Value>> {
     let kind = card.get("kind")?.as_str().and_then(CardKind::parse)?;
-    if !matches!(kind, CardKind::Decisions | CardKind::Threads | CardKind::Guidance) {
+    if !matches!(
+        kind,
+        CardKind::Decisions | CardKind::Threads | CardKind::Guidance
+    ) {
         return None;
     }
     let link = Descriptor::fallback_link_from_json(card)?;
@@ -530,13 +540,19 @@ pub fn read_card_blocks(card: &Value) -> Option<Vec<Value>> {
                 .unwrap_or(methods.len())
                 .max(methods.len());
             let p_total = data
-                .and_then(|d| d.get("openProposalsCount").or_else(|| d.get("proposalsCount")))
+                .and_then(|d| {
+                    d.get("openProposalsCount")
+                        .or_else(|| d.get("proposalsCount"))
+                })
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
                 .unwrap_or(proposals.len())
                 .max(proposals.len());
             let q_total = data
-                .and_then(|d| d.get("openQuestionsCount").or_else(|| d.get("questionsCount")))
+                .and_then(|d| {
+                    d.get("openQuestionsCount")
+                        .or_else(|| d.get("questionsCount"))
+                })
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
                 .unwrap_or(questions.len())
@@ -570,7 +586,11 @@ pub fn read_card_blocks(card: &Value) -> Option<Vec<Value>> {
                     mrkdwn_row_title(row_title, item["studioUrl"].as_str()),
                     tag,
                 );
-                if let Some(why) = item["why"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(why) = item["why"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     line.push_str(&format!(" · {}", mrkdwn_inline(why, 100)));
                 }
                 rows.push(line);
@@ -593,11 +613,19 @@ pub fn read_card_blocks(card: &Value) -> Option<Vec<Value>> {
 
             let mut extra_counts = Vec::new();
             if p_total > 0 && proposals.is_empty() {
-                let noun = if p_total == 1 { "open proposal" } else { "open proposals" };
+                let noun = if p_total == 1 {
+                    "open proposal"
+                } else {
+                    "open proposals"
+                };
                 extra_counts.push(format!("{p_total} {noun}"));
             }
             if q_total > 0 && questions.is_empty() {
-                let noun = if q_total == 1 { "open question" } else { "open questions" };
+                let noun = if q_total == 1 {
+                    "open question"
+                } else {
+                    "open questions"
+                };
                 extra_counts.push(format!("{q_total} {noun}"));
             }
             if g_total > 0 && gaps.is_empty() {
@@ -941,7 +969,9 @@ pub fn change_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Opt
     let mut body = format!("*{}* · {}", mrkdwn_inline(title, 140), status_label);
 
     let mut meta: Vec<String> = Vec::new();
-    if let Some(branch) = data.and_then(|d| non_empty_str(&d["branch"]).or_else(|| non_empty_str(&d["headBranch"]))) {
+    if let Some(branch) =
+        data.and_then(|d| non_empty_str(&d["branch"]).or_else(|| non_empty_str(&d["headBranch"])))
+    {
         let safe_branch = mrkdwn_inline(branch, 60).replace('`', "'");
         meta.push(format!("`{safe_branch}`"));
     }
@@ -979,7 +1009,11 @@ pub fn change_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Opt
         meta.push(format!("head `{}`", short_sha.replace('`', "")));
     }
     if let Some(ev_count) = data
-        .and_then(|d| d["evidenceCount"].as_u64().or_else(|| d["evidenceCheck"]["count"].as_u64()))
+        .and_then(|d| {
+            d["evidenceCount"]
+                .as_u64()
+                .or_else(|| d["evidenceCheck"]["count"].as_u64())
+        })
         .filter(|&n| n > 0)
     {
         meta.push(format!("Evidence attached ({ev_count})"));
@@ -1029,9 +1063,7 @@ pub fn change_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Opt
         .unwrap_or_else(|| action_allowed(card, "approve"));
 
     let mut elements = Vec::new();
-    if can_approve
-        && let (Some(pid), Some(cid), Some(sha)) = (project_id, change_id, head_sha)
-    {
+    if can_approve && let (Some(pid), Some(cid), Some(sha)) = (project_id, change_id, head_sha) {
         let value = format!("{pid}:{cid}:{sha}");
         if value.len() <= 256 {
             elements.push(json!({
@@ -1191,7 +1223,10 @@ pub(crate) fn message_acked_blocks(
 /// Renders a compact native Slack Block Kit card for any supported Chief reply `card` descriptor:
 /// list read cards (`decisions`, `threads`, `guidance`) and single-hit interactive cards
 /// (`decision`, `thread`, `change`, `message`).
-pub fn chief_reply_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Option<Vec<Value>> {
+pub fn chief_reply_card_blocks(
+    card: &Value,
+    default_project_id: Option<Uuid>,
+) -> Option<Vec<Value>> {
     let kind = card.get("kind")?.as_str().and_then(CardKind::parse)?;
     match kind {
         CardKind::Decisions | CardKind::Threads | CardKind::Guidance => read_card_blocks(card),
@@ -1275,7 +1310,11 @@ pub(crate) fn compact_lead_for_card(text: &str, card: &Value) -> String {
         return plain_text_cut(candidate, 240);
     }
 
-    match card.get("kind").and_then(Value::as_str).and_then(CardKind::parse) {
+    match card
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(CardKind::parse)
+    {
         Some(CardKind::Decision) => "Here's the decision:".to_owned(),
         Some(CardKind::Decisions) => "Here are the decisions:".to_owned(),
         Some(CardKind::Thread) => "Here's the thread:".to_owned(),
@@ -1351,8 +1390,14 @@ mod tests {
             },
         );
         let text = fallback_text(&descriptor);
-        assert!(!text.contains("<!channel>"), "must neutralize broadcast mention: {text}");
-        assert!(!text.contains("[now]"), "must escape markdown brackets: {text}");
+        assert!(
+            !text.contains("<!channel>"),
+            "must neutralize broadcast mention: {text}"
+        );
+        assert!(
+            !text.contains("[now]"),
+            "must escape markdown brackets: {text}"
+        );
         assert!(!text.contains('|'), "must neutralize pipe: {text}");
         assert!(text.contains("&amp;"), "must escape ampersand: {text}");
         assert!(text.contains("&lt;\u{200b}!channel&gt;"), "{text}");
@@ -1386,7 +1431,8 @@ mod tests {
                 {"fullName": "acme/web", "account": "acme", "installationId": 42, "private": false, "selected": false}
             ]
         });
-        let settings_url = format!("https://foundry.tryhamster.dev/#settings/projects/{project_id}/source");
+        let settings_url =
+            format!("https://foundry.tryhamster.dev/#settings/projects/{project_id}/source");
         let picker = source_picker_from_list(
             project_id,
             &listed,
@@ -1398,14 +1444,29 @@ mod tests {
         assert_eq!(blocks.len(), 3);
         assert_eq!(blocks[0]["type"], "section");
         assert_eq!(blocks[1]["type"], "actions");
-        assert_eq!(blocks[1]["block_id"], super::super::slack::SOURCE_REPOS_BLOCK_ID);
+        assert_eq!(
+            blocks[1]["block_id"],
+            super::super::slack::SOURCE_REPOS_BLOCK_ID
+        );
         assert_eq!(blocks[1]["elements"][0]["type"], "checkboxes");
         assert_eq!(
             blocks[1]["elements"][0]["action_id"],
             super::super::slack::SOURCE_REPOS_CHECKBOXES_ACTION_ID
         );
-        assert_eq!(blocks[1]["elements"][0]["options"].as_array().unwrap().len(), 2);
-        assert_eq!(blocks[1]["elements"][0]["initial_options"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            blocks[1]["elements"][0]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            blocks[1]["elements"][0]["initial_options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(
             blocks[1]["elements"][0]["initial_options"][0]["value"],
             "acme/api"
@@ -1428,13 +1489,15 @@ mod tests {
         let eleven: Vec<Value> = (0..11)
             .map(|i| json!({"fullName": format!("acme/repo-{i}"), "account": "acme", "installationId": 1, "selected": false}))
             .collect();
-        assert!(source_picker_from_list(
-            project_id,
-            &json!({"provider": "github", "canConfigure": true, "available": eleven}),
-            url.clone(),
-            "Open".into(),
-        )
-        .is_none());
+        assert!(
+            source_picker_from_list(
+                project_id,
+                &json!({"provider": "github", "canConfigure": true, "available": eleven}),
+                url.clone(),
+                "Open".into(),
+            )
+            .is_none()
+        );
 
         // Multiple accounts -> None
         assert!(source_picker_from_list(
@@ -1527,18 +1590,34 @@ mod tests {
         assert_eq!(blocks[0]["type"], "section");
         let mrkdwn = blocks[0]["text"]["text"].as_str().unwrap();
         assert!(mrkdwn.chars().count() <= 3000);
-        assert!(!mrkdwn.contains("<!channel>"), "must escape broadcast mention: {mrkdwn}");
-        assert!(!mrkdwn.contains("javascript:alert"), "must reject unsafe row URL: {mrkdwn}");
+        assert!(
+            !mrkdwn.contains("<!channel>"),
+            "must escape broadcast mention: {mrkdwn}"
+        );
+        assert!(
+            !mrkdwn.contains("javascript:alert"),
+            "must reject unsafe row URL: {mrkdwn}"
+        );
         assert!(mrkdwn.contains("Decision 1"), "{mrkdwn}");
         assert!(mrkdwn.contains("Decision 5"), "{mrkdwn}");
-        assert!(!mrkdwn.contains("Decision 6"), "must cap at 5 rows: {mrkdwn}");
+        assert!(
+            !mrkdwn.contains("Decision 6"),
+            "must cap at 5 rows: {mrkdwn}"
+        );
         assert!(mrkdwn.contains("+2 more"), "{mrkdwn}");
         assert!(mrkdwn.contains("*Proposed* · Waiting on you"), "{mrkdwn}");
         // Strictly link-only (622a688a): only one open_link button, <= 75 chars.
         let elements = blocks[1]["elements"].as_array().unwrap();
         assert_eq!(elements.len(), 1);
         assert_eq!(elements[0]["action_id"], "open_link");
-        assert!(elements[0]["text"]["text"].as_str().unwrap().chars().count() <= 75);
+        assert!(
+            elements[0]["text"]["text"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 75
+        );
 
         // 2. threads: renders stage/state badges and safe links.
         let threads_card = json!({
@@ -1557,7 +1636,12 @@ mod tests {
         });
         let thread_blocks = read_card_blocks(&threads_card).expect("threads read card");
         let thread_text = thread_blocks[0]["text"]["text"].as_str().unwrap();
-        assert!(thread_text.contains("<https://foundry.tryhamster.dev/threads/t-1|Card parity P2> — *Running* · delivery"), "{thread_text}");
+        assert!(
+            thread_text.contains(
+                "<https://foundry.tryhamster.dev/threads/t-1|Card parity P2> — *Running* · delivery"
+            ),
+            "{thread_text}"
+        );
         assert!(thread_text.contains("*Waiting*"), "{thread_text}");
         assert_eq!(thread_blocks[1]["elements"][0]["action_id"], "open_link");
 
@@ -1577,21 +1661,33 @@ mod tests {
         });
         let guidance_blocks = read_card_blocks(&guidance_card).expect("guidance read card");
         let guidance_text = guidance_blocks[0]["text"]["text"].as_str().unwrap();
-        assert!(guidance_text.contains("Card parity> — *Decision* · Shared descriptor"), "{guidance_text}");
-        assert!(guidance_text.contains("Verified delivery — *Method* · Ship with proof"), "{guidance_text}");
+        assert!(
+            guidance_text.contains("Card parity> — *Decision* · Shared descriptor"),
+            "{guidance_text}"
+        );
+        assert!(
+            guidance_text.contains("Verified delivery — *Method* · Ship with proof"),
+            "{guidance_text}"
+        );
         assert_eq!(guidance_blocks[1]["elements"][0]["action_id"], "open_link");
 
         // 4. Non-read kinds and unsafe card links return None.
-        assert!(read_card_blocks(&json!({
-            "kind": "change",
-            "title": "Approve change",
-            "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Review"}
-        })).is_none());
-        assert!(read_card_blocks(&json!({
-            "kind": "decisions",
-            "title": "Bad link",
-            "link": {"url": "javascript:alert(1)", "label": "Open"}
-        })).is_none());
+        assert!(
+            read_card_blocks(&json!({
+                "kind": "change",
+                "title": "Approve change",
+                "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Review"}
+            }))
+            .is_none()
+        );
+        assert!(
+            read_card_blocks(&json!({
+                "kind": "decisions",
+                "title": "Bad link",
+                "link": {"url": "javascript:alert(1)", "label": "Open"}
+            }))
+            .is_none()
+        );
 
         // 5. Empty list cards return None so they never post as trailing empty Slack boxes.
         assert!(read_card_blocks(&json!({
@@ -1639,9 +1735,18 @@ mod tests {
         });
         let blocks = read_card_blocks(&card).expect("guidance 5-section card");
         let text = blocks[0]["text"]["text"].as_str().unwrap();
-        assert!(text.contains("Private channels only — *Decision*"), "{text}");
-        assert!(text.contains("Use Forge for Rust builds — *Method*"), "{text}");
-        assert!(text.contains("Slack Alignment channel — *Open proposal*"), "{text}");
+        assert!(
+            text.contains("Private channels only — *Decision*"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Use Forge for Rust builds — *Method*"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Slack Alignment channel — *Open proposal*"),
+            "{text}"
+        );
         assert!(text.contains("1 open question"), "{text}");
         assert!(text.contains("2 gaps"), "{text}");
         assert!(text.contains("3 lessons"), "{text}");
@@ -1685,19 +1790,32 @@ mod tests {
         assert!(text.contains("decisions/chief-ranked-search.md"), "{text}");
         let els = blocks[1]["elements"].as_array().unwrap();
         assert_eq!(els.len(), 4);
-        assert_eq!(els[0]["action_id"], super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID);
-        assert_eq!(els[1]["action_id"], super::super::slack::CHIEF_CARD_DECISION_REJECT_ACTION_ID);
-        assert_eq!(els[2]["action_id"], super::super::slack::OPEN_DECISION_ACTION_ID);
+        assert_eq!(
+            els[0]["action_id"],
+            super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
+        );
+        assert_eq!(
+            els[1]["action_id"],
+            super::super::slack::CHIEF_CARD_DECISION_REJECT_ACTION_ID
+        );
+        assert_eq!(
+            els[2]["action_id"],
+            super::super::slack::OPEN_DECISION_ACTION_ID
+        );
         assert_eq!(els[2]["text"]["text"], "Review & decide");
         assert_eq!(els[3]["action_id"], "open_link");
 
         // Unpermitted decider -> no Accept/Reject, keeps Review & decide + Open in Hamster.
         let mut unpermitted = decision.clone();
         unpermitted["actions"][0]["allowed"] = json!(false);
-        let blocks_ro = chief_reply_card_blocks(&unpermitted, Some(project_id)).expect("ro decision");
+        let blocks_ro =
+            chief_reply_card_blocks(&unpermitted, Some(project_id)).expect("ro decision");
         let els_ro = blocks_ro[1]["elements"].as_array().unwrap();
         assert_eq!(els_ro.len(), 2);
-        assert_eq!(els_ro[0]["action_id"], super::super::slack::OPEN_DECISION_ACTION_ID);
+        assert_eq!(
+            els_ro[0]["action_id"],
+            super::super::slack::OPEN_DECISION_ACTION_ID
+        );
         assert_eq!(els_ro[1]["action_id"], "open_link");
 
         // 2. Change card: with headSha + canApprove -> Approve & merge + Request changes + Open.
@@ -1734,8 +1852,14 @@ mod tests {
         assert!(c_text.contains("+1 more"), "{c_text}");
         let c_els = c_blocks[1]["elements"].as_array().unwrap();
         assert_eq!(c_els.len(), 3);
-        assert_eq!(c_els[0]["action_id"], super::super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID);
-        assert_eq!(c_els[1]["action_id"], super::super::slack::CHIEF_CARD_CHANGE_REJECT_ACTION_ID);
+        assert_eq!(
+            c_els[0]["action_id"],
+            super::super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID
+        );
+        assert_eq!(
+            c_els[1]["action_id"],
+            super::super::slack::CHIEF_CARD_CHANGE_REJECT_ACTION_ID
+        );
         assert_eq!(c_els[2]["action_id"], "open_link");
 
         // 3. Thread card with changeUrl -> Open in Hamster + Review change.
@@ -1771,7 +1895,10 @@ mod tests {
         let m_blocks = chief_reply_card_blocks(&message, Some(project_id)).expect("message card");
         let m_els = m_blocks[1]["elements"].as_array().unwrap();
         assert_eq!(m_els.len(), 2);
-        assert_eq!(m_els[0]["action_id"], super::super::slack::CHIEF_CARD_MESSAGE_ACK_ACTION_ID);
+        assert_eq!(
+            m_els[0]["action_id"],
+            super::super::slack::CHIEF_CARD_MESSAGE_ACK_ACTION_ID
+        );
         assert_eq!(m_els[0]["text"]["text"], "Got it");
         assert_eq!(m_els[0]["value"], msg_id.to_string());
         assert_eq!(m_els[1]["action_id"], "open_link");

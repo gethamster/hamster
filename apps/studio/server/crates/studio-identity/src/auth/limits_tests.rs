@@ -231,7 +231,7 @@ async fn a_loopback_request_without_the_proxys_secret_is_keyed_by_the_peer() -> 
     let other_process = |n: u16| {
         let peer = SocketAddr::from(([127, 0, 0, 4], 33000 + n));
         let mut request = register(&numbered(50, n.into()), peer);
-        if n % 2 == 0 {
+        if n.is_multiple_of(2) {
             request.headers_mut().remove(PROXY_SECRET_HEADER);
         } else {
             let wrong = HeaderValue::from_static("a-guessed-secret");

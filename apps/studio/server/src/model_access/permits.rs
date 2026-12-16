@@ -25,9 +25,39 @@ pub(super) async fn reserve_scoped(
     reserve_owned(state, cfg, args, None, None, false, pre_scoped).await
 }
 
-/// A brokered Vertex reservation: the one path where `hostedCoding` is true, so the only
-/// one that admits the coding class, while the off-switch is not set.
-pub(super) async fn reserve_vertex_scoped(
+/// Keep the installation model inside both the active window and the current policy.
+pub(super) async fn platform_policy(
+    conn: &mut PgConnection,
+    cfg: &config::Config,
+    org: Uuid,
+    conversation: Uuid,
+    connection: &PgRow,
+) -> AppResult<Value> {
+    let (budget, input, output, calls, deadline) = {
+        let row = interactive_window(&mut *conn, cfg, org, conversation, "FOR SHARE").await?;
+        (
+            row.get::<Uuid, _>("id"),
+            row.get::<i64, _>("max_input_bytes"),
+            row.get::<i64, _>("max_output_bytes"),
+            row.get::<i32, _>("max_calls"),
+            row.get::<DateTime<Utc>, _>("deadline"),
+        )
+    };
+    // Admission is charged to the current aggregate window; its end does not bound the
+    // call (see `call_deadline`).
+    aggregate(&mut *conn, cfg, org).await?;
+    if deadline <= Utc::now() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(json!({"kind":"bounded_calls","budgetId":budget,
+        "connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),
+        "maxModelCalls":calls,"maxInputBytes":input.min(cfg.policy.max_input_bytes).min(MAX_CALL_INPUT_BYTES),
+        "maxOutputBytes":output.min(cfg.policy.max_output_bytes),"maxTokens":cfg.policy.max_output_tokens,
+        "deadlineUnixMs":deadline.timestamp_millis()}))
+}
+
+/// Only the installation's brokered Vertex and Bedrock paths admit hosted coding.
+pub(super) async fn reserve_platform_scoped(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
@@ -89,7 +119,7 @@ pub(crate) async fn reserve_selected_scoped(
     let coding = selection.wire_provider() == vertex::PROVIDER && coding::switched_on();
     if !coding && BudgetClass::of(args)? == BudgetClass::Coding {
         return Err(denied(
-            "reserve: coding class needs the brokered Vertex path",
+            "reserve: coding class needs the installation’s brokered model",
         ));
     }
     if args["hostedBroker"] != true {
@@ -174,7 +204,7 @@ async fn reserve_steps(
     let class = BudgetClass::of(args)?;
     if class == BudgetClass::Coding && !coding_path {
         return Err(denied(
-            "reserve: coding class needs the brokered Vertex path",
+            "reserve: coding class needs the installation’s brokered model",
         ));
     }
     let session = text(&args["scope"], "sessionId", 256)?;
@@ -208,7 +238,7 @@ async fn reserve_steps(
         .await?;
     }
     let (connection_id, provider_connection_id, revision) = if let Some(selection) = selection {
-        crate::provider_models::authorize_selected(&mut tx, &context, selection).await?;
+        crate::provider_models::authorize_selected(&mut tx, context, selection).await?;
         (
             None,
             Some(selection.connection_id),
@@ -228,7 +258,7 @@ async fn reserve_steps(
             .await?;
         }
         let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or_else(|| no_hosted_connection(provider))?;
-        connections::authorized(&scoped, &mut tx, &connection).await?;
+        connections::authorized(scoped, &mut tx, &connection).await?;
         (
             Some(connection.get::<Uuid, _>("id")),
             None,

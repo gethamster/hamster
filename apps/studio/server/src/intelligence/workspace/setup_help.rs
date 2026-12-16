@@ -507,14 +507,8 @@ fn source_help(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions)
         .as_deref()
         .map(|url| md_link("Settings → Project → Source", url));
     let org_source_link = md_link(SettingsPage::OrganizationSource.label(), &org_source_url);
-    let instance_source_link = md_link(
-        SettingsPage::InstanceSource.label(),
-        &instance_source_url,
-    );
-    let personal_source_link = md_link(
-        SettingsPage::PersonalSource.label(),
-        &personal_source_url,
-    );
+    let instance_source_link = md_link(SettingsPage::InstanceSource.label(), &instance_source_url);
+    let personal_source_link = md_link(SettingsPage::PersonalSource.label(), &personal_source_url);
     let primary_url = project_source_url
         .clone()
         .unwrap_or_else(|| org_source_url.clone());
@@ -811,7 +805,9 @@ mod tests {
                 .map(|v| v.as_str().unwrap())
                 .collect();
             assert!(
-                steps.iter().any(|step| step.contains("](https://noodler.tryhamster.dev/")),
+                steps
+                    .iter()
+                    .any(|step| step.contains("](https://noodler.tryhamster.dev/")),
                 "topic {topic} should embed inline Hamster links in steps: {steps:?}"
             );
             for step in &steps {
@@ -849,7 +845,9 @@ mod tests {
         // Without a project_id, project-scoped Settings paths remain plain text rather than broken links.
         let invite_no_project = build_help(ORIGIN, None, Some("invite"), perms).unwrap();
         let invite_note = invite_no_project["permissionNote"].as_str().unwrap();
-        assert!(invite_note.contains("[Settings → Organization → People](https://noodler.tryhamster.dev/#settings/people)"));
+        assert!(invite_note.contains(
+            "[Settings → Organization → People](https://noodler.tryhamster.dev/#settings/people)"
+        ));
         assert!(invite_note.contains("in Settings → Project → Access."));
         let source_no_project = build_help(ORIGIN, None, Some("source"), perms).unwrap();
         assert!(

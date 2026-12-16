@@ -228,10 +228,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     unsafe {
         std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", identity.path());
         std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1");
-        std::env::set_var(
-            "STUDIO_HARNESS_SERVICE_SECRET",
-            "01234567890123456789012345678901",
-        );
         std::env::set_var("STUDIO_SIGNALS_URL", evaluation_url);
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"backend":{"organizationId":org,"tenantId":"tenant","signalsToken":"test-operator-token"}}).to_string());
     }

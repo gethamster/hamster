@@ -147,7 +147,11 @@ impl Client {
     /// or when the member has no usable stored user token yet.
     pub(crate) async fn sync(&self, member: Uuid) -> AppResult<Option<wire::Linked>> {
         let path = wire::path(wire::route::MEMBER_SYNC, &[("member", &member.to_string())]);
-        match self.access.github::<_, wire::Linked>(Method::POST, &path, NONE).await {
+        match self
+            .access
+            .github::<_, wire::Linked>(Method::POST, &path, NONE)
+            .await
+        {
             Ok(linked) => Ok(Some(linked)),
             Err(Error::Http {
                 status: 404,
@@ -160,7 +164,10 @@ impl Client {
             }) if matches!(
                 Refusal::from_code(&code),
                 Some(Refusal::MemberNotLinked | Refusal::MemberCredentialUnusable)
-            ) => Ok(None),
+            ) =>
+            {
+                Ok(None)
+            }
             Err(error) => Err(failed(&path, error)),
         }
     }
@@ -286,9 +293,9 @@ impl Client {
                 Some(Refusal::PullRequestRefused) => Ok(OpenPullOutcome::Refused),
                 Some(Refusal::GitHubNotFound) => Ok(OpenPullOutcome::NotFound),
                 Some(Refusal::GitHubRefused) => Ok(OpenPullOutcome::Forbidden),
-                Some(Refusal::GitHubUnavailable) => {
-                    Ok(OpenPullOutcome::Uncertain(from_refusal(Refusal::GitHubUnavailable)))
-                }
+                Some(Refusal::GitHubUnavailable) => Ok(OpenPullOutcome::Uncertain(from_refusal(
+                    Refusal::GitHubUnavailable,
+                ))),
                 Some(other) if status >= 500 => Ok(OpenPullOutcome::Uncertain(from_refusal(other))),
                 _ => Err(answer(status, Some(&code))),
             },

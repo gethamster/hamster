@@ -140,14 +140,14 @@ pub(super) async fn record_step_up(
     ) {
         return Ok(());
     }
-    if crate::workspace::lifecycle::closed_as(&mut **tx, thread)
+    if crate::workspace::lifecycle::closed_as(tx, thread)
         .await?
         .is_some()
     {
         return Ok(());
     }
     crate::thread_conversation::record(
-        &mut **tx,
+        tx,
         crate::thread_conversation::Entry {
             org: env.get("org_id"),
             project: Some(env.get("project_id")),

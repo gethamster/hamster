@@ -423,7 +423,8 @@ pub(super) async fn create_standalone_with(
     .await?;
     let cleanup = |pool: sqlx::PgPool, grant_id: Uuid| async move {
         if let Ok(mut tx) = pool.begin().await {
-            let _ = agent_access::end_internal(&mut tx, grant_id, agent_access::WEBHOOK_CLIENT).await;
+            let _ =
+                agent_access::end_internal(&mut tx, grant_id, agent_access::WEBHOOK_CLIENT).await;
             let _ = tx.commit().await;
         }
     };

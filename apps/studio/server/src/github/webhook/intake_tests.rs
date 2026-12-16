@@ -244,6 +244,7 @@ async fn postgres_github_dispatch_releases_the_connection_during_http() -> anyho
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_github_enabled_rule_uses_the_manager_editing_routes() -> anyhow::Result<()> {
     let _serial = WEBHOOK_TEST_LOCK.lock().await;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     studio_db::test_util::isolated("github_editor", |pool| async move {
         let state = test_state(&pool).await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
