@@ -208,8 +208,19 @@ SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \
 SYSTEM_AGENT_PROFILE=${SYSTEM_AGENT_PROFILE:-local}
 # Native calls keep Studio model budgets for local providers too.
 SYSTEM_AGENT_NATIVE_BUDGETS=${SYSTEM_AGENT_NATIVE_BUDGETS:-1}
-# The model profile the definitions were compiled with.
+# The AWS owner can select the broker's Particle-1 binding. Keep that exact
+# relay selection when starting a sandbox from its shared Bedrock bundle.
+relay_particle=0
+if [ "${SYSTEM_AGENT_MODEL_BROKER_RELAY:-}" = 1 ] &&
+   [ "${SYSTEM_AGENT_MODEL_PROVIDER:-}" = openrouter ] &&
+   [ "${SYSTEM_AGENT_MODEL_ID:-}" = particle-ai/particle-1 ]; then
+  relay_particle=1
+fi
 . "$bundle/model.env"
+if [ "$relay_particle" = 1 ] && [ "$SYSTEM_AGENT_MODEL_PROVIDER" = bedrock ]; then
+  SYSTEM_AGENT_MODEL_PROVIDER=openrouter
+  SYSTEM_AGENT_MODEL_ID=particle-ai/particle-1
+fi
 SYSTEM_AGENT_SANDBOX_BACKEND=process
 ADAM_FROZEN_ARTIFACTS=1
 # Preserve the operator-reviewed list supplied by the lifecycle owner.
