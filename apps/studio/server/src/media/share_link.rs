@@ -191,7 +191,10 @@ async fn is_chief_prototype(pool: &sqlx::PgPool, media_id: Uuid) -> AppResult<bo
 }
 
 fn external_sharing_disabled_message(origin: &str) -> String {
-    let settings_url = format!("{}/#settings/organization-agents", origin.trim_end_matches('/'));
+    let settings_url = format!(
+        "{}/#settings/organization-agents",
+        origin.trim_end_matches('/')
+    );
     format!(
         "External prototype share links are disabled for this organization. Ask an organization admin to enable them in Settings -> Organization -> Agents ({settings_url})."
     )
