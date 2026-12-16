@@ -225,6 +225,7 @@ pub(super) fn question_prompt(provider: Provider, data: &Value) -> CardElement {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn card(
     provider: Provider,
     change: &str,
@@ -232,6 +233,18 @@ pub(crate) fn card(
     state: &CardState,
     starter: Option<&str>,
     is_dm: bool,
+) -> CardElement {
+    card_with_sync(provider, change, data, state, starter, is_dm, None)
+}
+
+pub(crate) fn card_with_sync(
+    provider: Provider,
+    change: &str,
+    data: &Value,
+    state: &CardState,
+    starter: Option<&str>,
+    is_dm: bool,
+    sync_link: Option<&super::thread_list::SyncThreadLink>,
 ) -> CardElement {
     let (stage_name, dot, line) = stage(change, data);
     let status_line = match change {
@@ -276,7 +289,9 @@ pub(crate) fn card(
             label: "View thread".into(),
         });
     }
-    let footer = footer(provider, change, stage_name, data, state, starter, is_dm);
+    let footer = footer(
+        provider, change, stage_name, data, state, starter, is_dm, sync_link,
+    );
     if !footer.is_empty() {
         children.push(CardChild::Text {
             content: footer,
@@ -299,7 +314,9 @@ fn capitalized(line: &str) -> String {
 }
 
 /// Single muted context footer combining non-redundant metadata (short commit SHA, repository or
-/// parent thread title, `Started by` in shared channels) and the compact stage timeline.
+/// parent thread title, `Started by` in shared channels), compact stage timeline, and optional
+/// 2-way synced Slack thread + Studio links.
+#[allow(clippy::too_many_arguments)]
 fn footer(
     provider: Provider,
     change: &str,
@@ -308,6 +325,7 @@ fn footer(
     state: &CardState,
     starter: Option<&str>,
     is_dm: bool,
+    sync_link: Option<&super::thread_list::SyncThreadLink>,
 ) -> String {
     let source_change = &data["sourceChange"];
     let mut parts = Vec::new();
@@ -342,6 +360,18 @@ fn footer(
         }
         for (name, at) in &state.timeline {
             parts.push(format!("{name} {}", provider.time(*at)));
+        }
+    }
+    if let Some(sync) = sync_link {
+        if !sync.permalink.trim().is_empty() {
+            parts.push(format!("<{}|Follow in Slack>", sync.permalink));
+        }
+        if !sync.studio_url.trim().is_empty() {
+            parts.push(format!(
+                "<{}|Open in {}>",
+                sync.studio_url,
+                studio_core::PRODUCT_NAME
+            ));
         }
     }
     parts.join(" · ")
@@ -394,6 +424,22 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
                 Ok(controls) => origin.controls = controls,
                 Err(error) => {
                     tracing::warn!(%error, %delivery, "delivery lifecycle controls skipped")
+                }
+            }
+        }
+        if !origin.external {
+            match super::thread_list::ensure_sync_link(
+                state,
+                &install,
+                delivery,
+                Some(&origin.conversation),
+                origin.external,
+            )
+            .await
+            {
+                Ok(sync_link) => origin.sync_link = sync_link,
+                Err(error) => {
+                    tracing::warn!(%error, %delivery, "delivery notice sync thread link skipped")
                 }
             }
         }
@@ -460,7 +506,7 @@ async fn handle(
 /// The chat threads that started `delivery`, with the chat user who started each.
 async fn origins(pool: &sqlx::PgPool, delivery: Uuid, key: &str) -> AppResult<Vec<Origin>> {
     let rows = sqlx::query(
-        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL AND NOT coalesce((t.notice_card->'seen') ? $2,false)",
+        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, t.external, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL AND NOT coalesce((t.notice_card->'seen') ? $2,false)",
     )
     .bind(delivery)
     .bind(key)
@@ -473,9 +519,11 @@ async fn origins(pool: &sqlx::PgPool, delivery: Uuid, key: &str) -> AppResult<Ve
             key: row.get("thread_key"),
             conversation: row.get("origin_channel"),
             thread: row.get("origin_thread"),
+            external: row.get("external"),
             starter: row.get("starter"),
             review: None,
             controls: None,
+            sync_link: None,
         })
         .collect())
 }
@@ -486,9 +534,11 @@ struct Origin {
     key: String,
     conversation: String,
     thread: String,
+    external: bool,
     starter: Option<String>,
     review: Option<review::Review>,
     controls: Option<review::Controls>,
+    sync_link: Option<super::thread_list::SyncThreadLink>,
 }
 
 /// Records `key` as handled for this origin, under a row lock. `None` when it was handled
@@ -581,13 +631,14 @@ async fn show(
     now: i64,
 ) -> AppResult<()> {
     let provider = install.provider;
-    let mut live = self::card(
+    let mut live = self::card_with_sync(
         provider,
         change,
         data,
         card,
         origin.starter.as_deref(),
         provider.private_conversation(&origin.conversation),
+        origin.sync_link.as_ref(),
     );
     let interactive =
         change == "question" && super::slack::views::question::render(install, data, &mut live);
