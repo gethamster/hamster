@@ -811,7 +811,7 @@ pub(crate) async fn stream(
         ));
     }
     // A route the sandbox's model relay does not carry is refused inside the sandbox with a
-    // bare 403, which reads as the model refusing: say what happened before reserving.
+    // bare 403: say what happened before reserving.
     if !relayable(model.provider(), model.model_id()) {
         tracing::warn!(
             provider = model.provider(),
@@ -1182,8 +1182,8 @@ mod tests {
             describe_model_call_failure(&adam_harness::HarnessError::from(error)).code
         };
         assert_eq!(reported(error), FailureCode::ModelCallNotStarted);
-        // What the relay's bare 403 read as before: the model refusing the request.
-        let relay_refusal = ModelError::ApiCall {
+        // A relay's bare 403 is not the model refusing: it is a rejected call with its status.
+        let relay_rejection = ModelError::ApiCall {
             provider: "openai.chat".into(),
             status: 403,
             message: "HTTP 403".into(),
@@ -1191,7 +1191,10 @@ mod tests {
             data: None,
             retryable: None,
         };
-        assert_eq!(reported(relay_refusal), FailureCode::ModelRequestRefused);
+        let rejected =
+            describe_model_call_failure(&adam_harness::HarnessError::from(relay_rejection));
+        assert_eq!(rejected.code, FailureCode::ModelCallRejected);
+        assert_eq!(rejected.upstream_status, Some(403));
     }
 
     #[test]
