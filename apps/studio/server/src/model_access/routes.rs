@@ -203,10 +203,12 @@ async fn change(
             .is_some_and(|binding| binding["kind"] == "bedrock");
     match text(&args, "action", 16)? {
         "select" if row.get::<String, _>("state") == "active" => {
-            if provider == platform::PROVIDER
-                && !platform_bedrock
-                && platform::from_env()?.is_some()
-            {
+            if platform_reserves(
+                platform::from_env()?.as_ref(),
+                &provider,
+                &row.get::<String, _>("ownership"),
+                row.get::<Option<Value>, _>("provider_binding").as_ref(),
+            ) {
                 return Err(AppError::Forbidden);
             }
             sqlx::query("UPDATE model_connections SET is_default=false WHERE org_id=$1 AND provider=$2 AND is_default").bind(org).bind(row.get::<String,_>("provider")).execute(&mut *tx).await?;
@@ -243,6 +245,20 @@ async fn change(
         .await?;
     tx.commit().await?;
     Ok(private(connections::projection(&row)))
+}
+/// The installation's platform model owns its provider: only the platform's own derived
+/// connection may be the default for it, so `policy` always finds that connection.
+fn platform_reserves(
+    platform: Option<&platform::Config>,
+    provider: &str,
+    ownership: &str,
+    binding: Option<&Value>,
+) -> bool {
+    platform.is_some_and(|model| {
+        provider == model.provider()
+            && !(ownership == "platform"
+                && binding.is_some_and(|binding| binding["kind"] == model.value()["kind"]))
+    })
 }
 async fn authorize_sandbox(
     State(state): State<AppState>,
@@ -393,4 +409,84 @@ async fn enroll(
         return Err(vertex::platform_provided("enrolled"));
     }
     Ok(private(connections::enroll(&state, &cfg, &args).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn installation(region: &str, model_id: &str) -> platform::Config {
+        platform::Config {
+            binding: platform::Binding {
+                region: region.into(),
+                model_id: model_id.into(),
+            },
+            admission: super::super::smoke::config(),
+        }
+    }
+    #[test]
+    fn platform_reserves_only_the_active_platform_provider() {
+        let customer = json!({"kind":"openshell"});
+        let bedrock = installation("us-west-2", "us.anthropic.claude-sonnet-5-5");
+        let router = installation("", "particle-ai/particle-1");
+        let bedrock_binding = bedrock.value();
+        let router_binding = router.value();
+        // No installation model: nothing is reserved.
+        assert!(!platform_reserves(
+            None,
+            platform::PROVIDER,
+            "customer",
+            None
+        ));
+        // Bedrock: the derived Bedrock connection stays selectable, any other Anthropic one is refused.
+        assert!(!platform_reserves(
+            Some(&bedrock),
+            platform::PROVIDER,
+            "platform",
+            Some(&bedrock_binding)
+        ));
+        assert!(platform_reserves(
+            Some(&bedrock),
+            platform::PROVIDER,
+            "customer",
+            None
+        ));
+        assert!(platform_reserves(
+            Some(&bedrock),
+            platform::PROVIDER,
+            "customer",
+            Some(&customer)
+        ));
+        assert!(!platform_reserves(
+            Some(&bedrock),
+            "openai.responses",
+            "customer",
+            None
+        ));
+        // OpenRouter: the customer's own Anthropic connection is not the platform's provider.
+        assert!(!platform_reserves(
+            Some(&router),
+            platform::PROVIDER,
+            "customer",
+            None
+        ));
+        assert!(!platform_reserves(
+            Some(&router),
+            platform::PROVIDER,
+            "customer",
+            Some(&customer)
+        ));
+        // The OpenRouter provider stays reserved to its derived connection.
+        assert!(!platform_reserves(
+            Some(&router),
+            platform::ROUTER,
+            "platform",
+            Some(&router_binding)
+        ));
+        assert!(platform_reserves(
+            Some(&router),
+            platform::ROUTER,
+            "customer",
+            Some(&customer)
+        ));
+    }
 }
