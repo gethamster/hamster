@@ -197,12 +197,35 @@ async fn postgres_external_share_links_enforce_bounds_permissions_kill_switch_re
         .await?;
         let upload_html = finish(&state, upload_html.id, creator, raw_html).await?;
 
-        // 1. Org kill-switch defaults to OFF -> minting is blocked.
+        // 1. Org kill-switch defaults to OFF -> minting is blocked with direct settings URL.
         assert!(!share_link::org_sharing_enabled(&pool, org).await?);
-        assert!(share_link::mint(&state, creator, media_id, None, None).await.is_err());
+        let expected_settings_url = format!(
+            "{}/#settings/organization-agents",
+            state.config.origin().trim_end_matches('/')
+        );
+        match share_link::mint(&state, creator, media_id, None, None).await {
+            Err(AppError::Invalid(message)) => {
+                assert!(
+                    message.contains(&expected_settings_url),
+                    "expected settings URL {expected_settings_url} in error: {message}"
+                );
+            }
+            other => panic!("expected Invalid error with settings URL, got {other:?}"),
+        }
+
+        // HTTP endpoint also returns 400 with the direct settings URL when disabled.
+        let creator_session = session(&pool, &app, creator, &"c".repeat(43)).await;
+        let (st, body) = creator_session
+            .post(&format!("/api/v1/media/{media_id}/share-links"), json!({}))
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400: {body}");
+        let err_msg = body["error"].as_str().unwrap_or_default();
+        assert!(
+            err_msg.contains(&expected_settings_url),
+            "expected settings URL {expected_settings_url} in HTTP 400 error: {body}"
+        );
 
         // Non-admin cannot toggle kill-switch.
-        let creator_session = session(&pool, &app, creator, &"c".repeat(43)).await;
         let (st, _) = creator_session
             .put(
                 &format!("/api/v1/admin/organizations/{org}/media/external-sharing"),
