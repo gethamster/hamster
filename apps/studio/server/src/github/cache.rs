@@ -221,9 +221,9 @@ where
                                 let now = Instant::now();
                                 if state.entries.len() >= self.max_entries {
                                     let ttl = self.ttl;
-                                    state
-                                        .entries
-                                        .retain(|_, entry| now.saturating_duration_since(entry.stored_at) < ttl);
+                                    state.entries.retain(|_, entry| {
+                                        now.saturating_duration_since(entry.stored_at) < ttl
+                                    });
                                     if state.entries.len() >= self.max_entries
                                         && let Some(oldest) = state
                                             .entries
@@ -358,9 +358,8 @@ pub(crate) fn invalidate_member_installations(member: Uuid, installations: &[u64
 
 /// Invalidate cached branch listing for one repository (e.g. after seeding an empty repository).
 pub(crate) fn invalidate_repository_branches(installation: u64, repository: u64) {
-    BRANCHES.invalidate_where(|key| {
-        key.installation == installation && key.repository == repository
-    });
+    BRANCHES
+        .invalidate_where(|key| key.installation == installation && key.repository == repository);
 }
 
 /// Invalidate cached listings and existence checks for `installation`.
@@ -429,7 +428,8 @@ mod tests {
         let k2 = k.clone();
         let fut2 = async {
             tokio::task::yield_now().await;
-            let res = cache
+
+            cache
                 .get_or_fetch(k2, false, move || {
                     let c = Arc::clone(&c2);
                     async move {
@@ -437,8 +437,7 @@ mod tests {
                         Ok(vec![repo(2, "acme/two")])
                     }
                 })
-                .await;
-            res
+                .await
         };
 
         // Release barrier once the second caller is waiting.
@@ -625,8 +624,14 @@ mod tests {
         assert_eq!(first.branches, vec!["main"]);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        let cached = branches(key.clone(), false, fetch("develop")).await.unwrap();
-        assert_eq!(cached.branches, vec!["main"], "second read hits 60s TTL cache");
+        let cached = branches(key.clone(), false, fetch("develop"))
+            .await
+            .unwrap();
+        assert_eq!(
+            cached.branches,
+            vec!["main"],
+            "second read hits 60s TTL cache"
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         invalidate_repository_branches(77, 88);

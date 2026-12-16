@@ -171,7 +171,11 @@ async fn spa_headers_sets_clickjacking_and_csp_while_boundary_keeps_stricter_con
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
             .unwrap();
-        assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY", "{path}");
+        assert_eq!(
+            response.headers()[header::X_FRAME_OPTIONS],
+            "DENY",
+            "{path}"
+        );
         assert_eq!(
             response.headers()[header::CONTENT_SECURITY_POLICY],
             SPA_CONTENT_SECURITY_POLICY,

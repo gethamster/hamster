@@ -504,8 +504,8 @@ fn build_thread(result: &Value, origin: &str) -> Option<Descriptor> {
         .map(|text| truncate_text(text, MAX_SUMMARY_CHARS))
         .unwrap_or_else(|| format!("Thread status: {}.", status_label));
 
-    let url = safe_url(result["studioUrl"].as_str())
-        .unwrap_or_else(|| links::thread(origin, &id_str));
+    let url =
+        safe_url(result["studioUrl"].as_str()).unwrap_or_else(|| links::thread(origin, &id_str));
     let link = CardLink {
         url,
         label: "Open in Hamster".into(),
@@ -528,8 +528,8 @@ fn build_thread(result: &Value, origin: &str) -> Option<Descriptor> {
     if let Some(change_url) = safe_url(result["sourceChange"]["studioUrl"].as_str()) {
         data["changeUrl"] = json!(change_url);
     }
-    if let Some(pid) = non_empty_str(&result["project"]["id"])
-        .or_else(|| non_empty_str(&result["projectId"]))
+    if let Some(pid) =
+        non_empty_str(&result["project"]["id"]).or_else(|| non_empty_str(&result["projectId"]))
     {
         data["projectId"] = json!(pid);
     }
@@ -717,7 +717,9 @@ fn build_capture(result: &Value, origin: &str, project_id: Option<Uuid>) -> Opti
         }
     } else if let Some(doc_id) = non_empty_str(&result["documentId"]) {
         let path = non_empty_str(&result["path"]);
-        let title = non_empty_str(&result["title"]).or(path).unwrap_or("Document");
+        let title = non_empty_str(&result["title"])
+            .or(path)
+            .unwrap_or("Document");
         let mut row = json!({
             "id": doc_id,
             "title": truncate_text(title, 120),
@@ -834,7 +836,8 @@ fn build_message(capability: &str, result: &Value, origin: &str) -> Option<Descr
     if let Some(id) = thread_id {
         data.insert("threadId".into(), json!(id.to_string()));
     }
-    if let Some(msg_id) = non_empty_str(&result["messageId"]).or_else(|| non_empty_str(&result["id"]))
+    if let Some(msg_id) =
+        non_empty_str(&result["messageId"]).or_else(|| non_empty_str(&result["id"]))
     {
         data.insert("messageId".into(), json!(msg_id));
     }
@@ -850,7 +853,8 @@ fn build_message(capability: &str, result: &Value, origin: &str) -> Option<Descr
 
     let mut actions = Vec::new();
     if capability == "messages.get"
-        && let Some(msg_id) = non_empty_str(&result["messageId"]).or_else(|| non_empty_str(&result["id"]))
+        && let Some(msg_id) =
+            non_empty_str(&result["messageId"]).or_else(|| non_empty_str(&result["id"]))
         && Uuid::parse_str(msg_id).is_ok()
     {
         actions.push(Action {
@@ -956,7 +960,10 @@ pub fn sanitize_projected_card(parsed_kind: CardKind, declared: &Value) -> Optio
         card.insert("draw".into(), json!(draw));
     }
     if let Some(summary) = non_empty_str(&declared["summary"]) {
-        card.insert("summary".into(), json!(truncate_text(summary, MAX_SUMMARY_CHARS)));
+        card.insert(
+            "summary".into(),
+            json!(truncate_text(summary, MAX_SUMMARY_CHARS)),
+        );
     }
     card.insert("link".into(), json!({"url": link.url, "label": link.label}));
     if let Some(data) = declared.get("data").filter(|v| v.is_object()) {
@@ -1037,14 +1044,26 @@ mod tests {
         assert_eq!(decision.actions[0].id, "accept");
         assert_eq!(decision.actions[0].needs, TrustNeed::Decide);
         assert!(decision.actions[0].allowed);
-        assert_eq!(decision.actions[0].arguments["documentId"], doc_id.to_string());
-        assert_eq!(decision.actions[0].arguments["revision"], rev_id.to_string());
+        assert_eq!(
+            decision.actions[0].arguments["documentId"],
+            doc_id.to_string()
+        );
+        assert_eq!(
+            decision.actions[0].arguments["revision"],
+            rev_id.to_string()
+        );
         assert_eq!(decision.actions[0].arguments["action"], "accept");
         assert_eq!(decision.actions[1].id, "reject");
         assert_eq!(decision.actions[1].needs, TrustNeed::Decide);
         assert!(decision.actions[1].allowed);
-        assert_eq!(decision.actions[1].arguments["documentId"], doc_id.to_string());
-        assert_eq!(decision.actions[1].arguments["revision"], rev_id.to_string());
+        assert_eq!(
+            decision.actions[1].arguments["documentId"],
+            doc_id.to_string()
+        );
+        assert_eq!(
+            decision.actions[1].arguments["revision"],
+            rev_id.to_string()
+        );
         assert_eq!(decision.actions[1].arguments["action"], "reject");
 
         // 3. thread
@@ -1156,8 +1175,13 @@ mod tests {
     fn rejects_unsafe_origin_and_unsafe_item_urls() {
         let project = Uuid::new_v4();
         assert!(
-            descriptor_for_capability("collaboration.decisions", &json!({}), "javascript:alert(1)", Some(project))
-                .is_none()
+            descriptor_for_capability(
+                "collaboration.decisions",
+                &json!({}),
+                "javascript:alert(1)",
+                Some(project)
+            )
+            .is_none()
         );
         let decisions = descriptor_for_capability(
             "collaboration.decisions",
@@ -1233,7 +1257,12 @@ mod tests {
         )
         .expect("denied decision descriptor");
         assert_eq!(denied.actions.len(), 2);
-        assert!(denied.actions.iter().all(|a| !a.allowed && a.needs == TrustNeed::Decide));
+        assert!(
+            denied
+                .actions
+                .iter()
+                .all(|a| !a.allowed && a.needs == TrustNeed::Decide)
+        );
 
         // Already-accepted decision emits no accept/reject actions.
         let accepted = descriptor_for_capability_for_actor(
@@ -1286,7 +1315,10 @@ mod tests {
         )
         .expect("real decisions overview descriptor");
         assert_eq!(decisions.kind, CardKind::Decisions);
-        assert_eq!(decisions.status.as_ref().unwrap().label, "56 waiting on you");
+        assert_eq!(
+            decisions.status.as_ref().unwrap().label,
+            "56 waiting on you"
+        );
         assert_eq!(decisions.data["mineCount"], 56);
         assert_eq!(decisions.data["recentCount"], 12);
         assert_eq!(decisions.data["total"], 68);

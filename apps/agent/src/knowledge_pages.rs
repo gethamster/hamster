@@ -320,10 +320,7 @@ mod tests {
             json!({"revision": null, "page": {"after": null, "ifNoneMatch": "r1"}})
         );
         // Falls back to standard paged read, NOT unpaged!
-        assert_eq!(
-            calls[1],
-            json!({"revision": null, "page": {"after": null}})
-        );
+        assert_eq!(calls[1], json!({"revision": null, "page": {"after": null}}));
         assert_eq!(
             calls[2],
             json!({"revision": "r1", "page": {"after": "b.md"}})

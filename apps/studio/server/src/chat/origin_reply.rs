@@ -91,20 +91,34 @@ pub(super) async fn route(
         return Ok(Outcome::Pass);
     };
     if closed {
-        note_once(state, install, message, thread, "origin-closed-note", CLOSED_NOTE).await?;
+        note_once(
+            state,
+            install,
+            message,
+            thread,
+            "origin-closed-note",
+            CLOSED_NOTE,
+        )
+        .await?;
         return Ok(Outcome::Handled(true));
     }
     let linked = super::audience::linked_actor(state, install.id, &message.user).await?;
     let reads = match (linked, project) {
-        (Some(actor), Some(project)) => state
-            .authz
-            .check(actor, org, project, "read")
-            .await
-            .is_ok(),
+        (Some(actor), Some(project)) => {
+            state.authz.check(actor, org, project, "read").await.is_ok()
+        }
         _ => false,
     };
     if !reads {
-        note_once(state, install, message, Uuid::nil(), "origin-link-note", LINK_NOTE).await?;
+        note_once(
+            state,
+            install,
+            message,
+            Uuid::nil(),
+            "origin-link-note",
+            LINK_NOTE,
+        )
+        .await?;
         return Ok(Outcome::Pass);
     }
     let in_sync_channel = super::thread_list::is_list_channel_for_thread(
@@ -114,8 +128,7 @@ pub(super) async fn route(
         &message.conversation,
     )
     .await?;
-    if !in_sync_channel
-        && !super::addressee::is_feedback(state, install, message, event_id).await?
+    if !in_sync_channel && !super::addressee::is_feedback(state, install, message, event_id).await?
     {
         return Ok(Outcome::Pass);
     }
@@ -133,7 +146,10 @@ async fn note_once(
     kind: &str,
     text: &str,
 ) -> AppResult<()> {
-    let key: String = format!("{kind}:{}", message.user).chars().take(256).collect();
+    let key: String = format!("{kind}:{}", message.user)
+        .chars()
+        .take(256)
+        .collect();
     if super::thread_list::remember_event(&state.pool, install.id, thread, &key).await? {
         super::worker::tell(install, message, text).await?;
     }

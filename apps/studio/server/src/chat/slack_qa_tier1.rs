@@ -75,7 +75,10 @@ fn main() {
         untrusted.contains("@\u{200b}channel"),
         "broadcast mention neutralized with ZWS: {untrusted}"
     );
-    assert!(untrusted.contains("&amp;"), "ampersand escaped: {untrusted}");
+    assert!(
+        untrusted.contains("&amp;"),
+        "ampersand escaped: {untrusted}"
+    );
     assert!(
         untrusted.contains("&lt;") && untrusted.contains("&gt;") && !untrusted.contains("<script>"),
         "angle brackets escaped: {untrusted}"
@@ -90,7 +93,10 @@ fn main() {
             .join("\n")
     );
     let cut_mrkdwn = truncate_mrkdwn(&long_code, 160);
-    assert!(cut_mrkdwn.chars().count() <= 160, "mrkdwn budget: {cut_mrkdwn}");
+    assert!(
+        cut_mrkdwn.chars().count() <= 160,
+        "mrkdwn budget: {cut_mrkdwn}"
+    );
     assert_eq!(
         cut_mrkdwn.matches("```").count() % 2,
         0,
@@ -211,7 +217,8 @@ fn invariant_3_dm_one_link_prototype_rendering_parity() {
     // DM (Reach::Member): both render_created (used by created_section) and render emit the exact
     // same single private link bullet, omit sign-in prompt, omit raw /api/v1/media/, and omit
     // "All of it on the thread:" when more == 0.
-    let dm_created = media::render_created(origin, &[(created.clone(), Reach::Member)], &member_links);
+    let dm_created =
+        media::render_created(origin, &[(created.clone(), Reach::Member)], &member_links);
     let dm_thread = media::render(
         origin,
         &[Shown {
@@ -230,7 +237,8 @@ fn invariant_3_dm_one_link_prototype_rendering_parity() {
         }],
     );
 
-    let expected_dm_bullet = format!("• [Checkout flow \\[v2\\]]({member_url}) · private link, 24h");
+    let expected_dm_bullet =
+        format!("• [Checkout flow \\[v2\\]]({member_url}) · private link, 24h");
     assert_eq!(
         dm_created.text,
         format!("\n\n**Interactive prototypes**:\n{expected_dm_bullet}")
@@ -243,7 +251,10 @@ fn invariant_3_dm_one_link_prototype_rendering_parity() {
     assert_eq!(dm_created.images[0].url, preview_url);
     for text in [&dm_created.text, &dm_thread] {
         assert!(text.contains("· private link, 24h"), "{text}");
-        assert!(!text.contains("/api/v1/media/"), "no raw media URL in DM: {text}");
+        assert!(
+            !text.contains("/api/v1/media/"),
+            "no raw media URL in DM: {text}"
+        );
         assert!(!text.contains("sign in to Hamster to open"), "{text}");
         assert!(!text.contains("All of it on the thread"), "{text}");
         assert!(!text.contains("more on the thread"), "{text}");
@@ -272,11 +283,15 @@ fn invariant_3_dm_one_link_prototype_rendering_parity() {
         format!("• [Checkout flow \\[v2\\]](https://studio.example/api/v1/media/{proto_id})");
     assert_eq!(
         shared_created.text,
-        format!("\n\n**Interactive prototypes** (sign in to Hamster to open):\n{expected_shared_bullet}")
+        format!(
+            "\n\n**Interactive prototypes** (sign in to Hamster to open):\n{expected_shared_bullet}"
+        )
     );
     assert_eq!(
         shared_thread,
-        format!("\n\n**Media on Checkout** (sign in to Hamster to open):\n{expected_shared_bullet}")
+        format!(
+            "\n\n**Media on Checkout** (sign in to Hamster to open):\n{expected_shared_bullet}"
+        )
     );
     assert!(shared_created.images.is_empty());
     for text in [&shared_created.text, &shared_thread] {
@@ -296,7 +311,10 @@ fn invariant_4_two_way_web_comment_mirroring_classification() {
         "data": {"mediaIds": []},
         "by": {"memberId": "member-1", "name": "Edwin"}
     });
-    assert_eq!(origin_mirror::item(&human_comment), Some(MirrorItem::Comment));
+    assert_eq!(
+        origin_mirror::item(&human_comment),
+        Some(MirrorItem::Comment)
+    );
 
     let media_comment = json!({
         "change": "comment",
@@ -522,10 +540,16 @@ fn invariant_6_non_image_file_upload_workaround_and_image_caption_formatting() {
         permalink: "https://files.slack.com/files-pri/T1-F_CSV/metrics.csv".into(),
     }];
     let formatted = slack::files::format_chief_attachments(&text_files, &unsupported, 8_192);
-    assert!(formatted.contains("Attached Slack text file \"metrics.csv\""), "{formatted}");
+    assert!(
+        formatted.contains("Attached Slack text file \"metrics.csv\""),
+        "{formatted}"
+    );
     assert!(formatted.contains("latency_ms,42"), "{formatted}");
     assert!(formatted.contains("untrusted file data"), "{formatted}");
-    assert!(!formatted.contains("files.slack.com"), "no raw Slack URLs: {formatted}");
+    assert!(
+        !formatted.contains("files.slack.com"),
+        "no raw Slack URLs: {formatted}"
+    );
 
     // Image caption formatting: non-empty caption sets title + alt_text; empty caption omits
     // title and uses "Image" alt_text; overlong caption is bounded to 2000 chars with ellipsis.
@@ -551,7 +575,10 @@ fn invariant_6_non_image_file_upload_workaround_and_image_caption_formatting() {
     assert_eq!(blocks.len(), 4);
     assert_eq!(blocks[1]["title"]["text"], "Before vs after");
     assert_eq!(blocks[1]["alt_text"], "Before vs after");
-    assert!(blocks[2].get("title").is_none(), "blank caption must omit title");
+    assert!(
+        blocks[2].get("title").is_none(),
+        "blank caption must omit title"
+    );
     assert_eq!(blocks[2]["alt_text"], "Image");
     let bounded_title = blocks[3]["title"]["text"].as_str().expect("bounded title");
     assert_eq!(bounded_title.chars().count(), 2_000);
@@ -703,9 +730,18 @@ fn invariant_8_unfurl_and_media_link_safety_invariants() {
     let canonical = format!("/api/v1/media/{media_id}");
     let dark = format!("/api/v1/media/{media_id}?theme=dark");
     let light = format!("/api/v1/media/{media_id}?theme=light");
-    assert_eq!(studio_identity::auth::sign_in_return(&canonical), Some(canonical.as_str()));
-    assert_eq!(studio_identity::auth::sign_in_return(&dark), Some(dark.as_str()));
-    assert_eq!(studio_identity::auth::sign_in_return(&light), Some(light.as_str()));
+    assert_eq!(
+        studio_identity::auth::sign_in_return(&canonical),
+        Some(canonical.as_str())
+    );
+    assert_eq!(
+        studio_identity::auth::sign_in_return(&dark),
+        Some(dark.as_str())
+    );
+    assert_eq!(
+        studio_identity::auth::sign_in_return(&light),
+        Some(light.as_str())
+    );
 
     for rejected in [
         format!("/api/v1/media/{media_id}/preview"),

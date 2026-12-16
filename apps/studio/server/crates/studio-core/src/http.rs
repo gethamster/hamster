@@ -110,8 +110,9 @@ impl RateLimitTable {
         let capacity_sweep =
             self.windows.len() >= MAX_TRACKED_CLIENTS && !self.windows.contains_key(&client);
         if periodic_sweep || capacity_sweep {
-            self.windows
-                .retain(|_, window| now.saturating_duration_since(window.started) < WINDOW_DURATION);
+            self.windows.retain(|_, window| {
+                now.saturating_duration_since(window.started) < WINDOW_DURATION
+            });
             self.last_sweep = now;
             #[cfg(test)]
             {

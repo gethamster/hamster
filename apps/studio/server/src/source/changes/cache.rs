@@ -511,9 +511,8 @@ type GithubRepoPrListStore = Mutex<(
     VecDeque<GithubRepoPrListKey>,
 )>;
 type GithubRepoPrListFlightKey = (GithubRepoPrListKey, u64);
-type GithubRepoPrListFlightMap = Mutex<
-    HashMap<GithubRepoPrListFlightKey, watch::Receiver<Option<Vec<serde_json::Value>>>>,
->;
+type GithubRepoPrListFlightMap =
+    Mutex<HashMap<GithubRepoPrListFlightKey, watch::Receiver<Option<Vec<serde_json::Value>>>>>;
 
 static GITHUB_REPO_PR_LIST_CACHE: OnceLock<GithubRepoPrListStore> = OnceLock::new();
 static GITHUB_REPO_PR_LIST_FLIGHTS: OnceLock<GithubRepoPrListFlightMap> = OnceLock::new();
@@ -959,7 +958,9 @@ mod tests {
             head_sha: "a".repeat(40),
             base_sha: Some("b".repeat(40)),
             thread_id: None,
-            url: Some(format!("https://github.com/org/repo-{repo_id}/pull/{number}")),
+            url: Some(format!(
+                "https://github.com/org/repo-{repo_id}/pull/{number}"
+            )),
             author: Some("alice".into()),
             state: "open".into(),
             reason: None,
@@ -1039,7 +1040,11 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(50));
         assert!(errs2.is_empty());
         assert_eq!(second.len(), 2);
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "warm hit must make 0 extra fetches");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "warm hit must make 0 extra fetches"
+        );
 
         // 2. Different reachable_repo_ids MUST NOT share cached entry (zero cross-user leakage).
         let key_subset = GithubListCacheKey {
@@ -1097,7 +1102,10 @@ mod tests {
                 let calls = Arc::clone(&calls);
                 async move {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    Ok((vec![sample_change(101, 4, "After invalidation")], Vec::new()))
+                    Ok((
+                        vec![sample_change(101, 4, "After invalidation")],
+                        Vec::new(),
+                    ))
                 }
             },
         )
@@ -1188,11 +1196,16 @@ mod tests {
             let key = key.clone();
             let calls = Arc::clone(&calls);
             tasks.push(tokio::spawn(async move {
-                get_or_fetch_github_list_with_ttl(key, epoch, Duration::from_secs(30), || async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(40)).await;
-                    Ok((vec![sample_change(303, 9, "Coalesced PR")], Vec::new()))
-                })
+                get_or_fetch_github_list_with_ttl(
+                    key,
+                    epoch,
+                    Duration::from_secs(30),
+                    || async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        Ok((vec![sample_change(303, 9, "Coalesced PR")], Vec::new()))
+                    },
+                )
                 .await
                 .unwrap()
             }));
@@ -1605,7 +1618,11 @@ mod tests {
         let r2 = t2.await.unwrap().unwrap();
         assert_eq!(r1, r2);
         assert_eq!(r1[0]["number"], 11);
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "single-flight must coalesce");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "single-flight must coalesce"
+        );
 
         // 2. Warm TTL hit makes 0 extra fetches.
         let warm = get_or_fetch_github_repo_pr_list_with_ttl(

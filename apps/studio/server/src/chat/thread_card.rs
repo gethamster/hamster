@@ -99,6 +99,7 @@ pub(crate) struct StateDescriptor {
 
 impl ThreadCardState {
     /// Every canonical thread card state, useful for exhaustive tests and asset verification.
+    #[cfg(test)]
     pub(crate) const ALL: [Self; 10] = [
         Self::Working,
         Self::InReview,
@@ -675,10 +676,7 @@ mod tests {
         let elems = blocks[1]["elements"].as_array().unwrap();
         assert_eq!(elems.len(), 1);
         assert_eq!(elems[0]["type"], "mrkdwn");
-        assert_eq!(
-            elems[0]["text"],
-            "⚪ *Working* · Started by Max Tuzzolino"
-        );
+        assert_eq!(elems[0]["text"], "⚪ *Working* · Started by Max Tuzzolino");
 
         // Active state with waiting_on: Paused -> blue dot emoji + bold label + first name dedup
         let paused_meta = thread_list::ParentMeta {

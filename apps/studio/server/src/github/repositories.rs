@@ -182,8 +182,7 @@ async fn resolve_selected(
         let checks = installations
             .into_iter()
             .filter(|installation| {
-                !links
-                    .is_some_and(|links| !links.installations.contains(&(*installation as u64)))
+                !links.is_some_and(|links| !links.installations.contains(&(*installation as u64)))
             })
             .map(|installation| {
                 let key = InstallationCacheKey {
@@ -193,7 +192,10 @@ async fn resolve_selected(
                 };
                 async move {
                     let result = cache::installation_exists(key, force_refresh, || async {
-                        app.authority.installation(installation as u64).await.map(|_| ())
+                        app.authority
+                            .installation(installation as u64)
+                            .await
+                            .map(|_| ())
                     })
                     .await;
                     (installation, result)
@@ -332,6 +334,7 @@ pub(crate) fn reach_from_decided(decided: &system_github_authority::wire::Decide
 
 /// What `member`'s own linked GitHub account holds on this repository now, as GitHub answers
 /// the key holder for that account's id. Never the recorded snapshot, never the binder's standing.
+#[cfg(test)]
 pub(crate) async fn member_reach(
     pool: &sqlx::PgPool,
     app: &GitHubApp,
@@ -375,12 +378,12 @@ pub(crate) async fn member_reach_for_account(
 }
 
 async fn member_has_reach(pool: &sqlx::PgPool, member: Uuid) -> AppResult<Option<bool>> {
-    Ok(sqlx::query_scalar(
-        "SELECT reach IS NOT NULL FROM member_github_accounts WHERE user_id=$1",
+    Ok(
+        sqlx::query_scalar("SELECT reach IS NOT NULL FROM member_github_accounts WHERE user_id=$1")
+            .bind(member)
+            .fetch_optional(pool)
+            .await?,
     )
-    .bind(member)
-    .fetch_optional(pool)
-    .await?)
 }
 
 fn member_authorized_from_links(
@@ -465,7 +468,8 @@ async fn resolve_reachable(
         };
         async move {
             let result = cache::repositories(key, force_refresh, || {
-                app.authority.repositories(pool, installation as u64, member)
+                app.authority
+                    .repositories(pool, installation as u64, member)
             })
             .await;
             (installation, account, result)
@@ -527,7 +531,17 @@ pub(crate) async fn reachable(
         },
         member_has_reach(pool, member),
     )?;
-    Ok(resolve_reachable(pool, app, org, member, &installations, has_reach, None, false).await)
+    Ok(resolve_reachable(
+        pool,
+        app,
+        org,
+        member,
+        &installations,
+        has_reach,
+        None,
+        false,
+    )
+    .await)
 }
 
 pub(super) async fn overview(
@@ -572,6 +586,7 @@ pub(super) async fn project_overview(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn overview_with(
     state: &AppState,
     user: &CurrentUser,
@@ -611,7 +626,10 @@ async fn overview_scoped(
                     .authz
                     .permissions(user.user_id, org, project, &["git_merge"]),
             )?;
-            (admin_perms.allows("manage_org"), project_perms.allows("git_merge"))
+            (
+                admin_perms.allows("manage_org"),
+                project_perms.allows("git_merge"),
+            )
         }
     };
     if !allowed {

@@ -41,6 +41,7 @@ pub(crate) async fn delivery_execute_for_tests(
 ) -> crate::error::AppResult<serde_json::Value> {
     delivery::execute(state, grant, delivery::SAVE, args).await
 }
+mod connect_setup;
 pub mod events;
 pub(crate) mod feedback;
 pub(crate) mod hosted_feedback;
@@ -52,7 +53,6 @@ mod models;
 mod overview;
 mod people;
 mod prompts;
-mod connect_setup;
 mod server;
 pub(crate) mod setup;
 mod signals;

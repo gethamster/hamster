@@ -146,7 +146,10 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
         .values()
         .map(|data| String::from_utf8_lossy(data).into_owned())
         .collect();
-    assert!(!text.contains("Bearer "));
+    // The hook builds an authorization header at runtime. Reject a bundled
+    // bearer value, while allowing the scheme followed by a closing quote.
+    let bearer = regex::Regex::new(r"(?i)\bBearer[ \t]+[a-z0-9._~+/-]").unwrap();
+    assert!(!bearer.is_match(&text));
 
     let served = kit.manifest();
     assert_eq!(

@@ -615,7 +615,7 @@ async fn postgres_suspended_member_kept_out_keeps_the_invitation() -> anyhow::Re
         };
 
         let (_, before) = invite().await?;
-        crate::authz::change_membership_as(&state, owner.user_id, org, user, false).await?;
+        crate::authz::change_membership_as(state, owner.user_id, org, user, false).await?;
         let before = kept_out(before).await?;
 
         let (unmanaged_id, unmanaged) = invite().await?;
@@ -641,7 +641,7 @@ async fn postgres_suspended_member_kept_out_keeps_the_invitation() -> anyhow::Re
             [true; 3],
             "still pending: before the suspension, unmanaged sender, same time"
         );
-        assert!(restorations(&pool, org, user).await?.is_empty());
+        assert!(restorations(pool, org, user).await?.is_empty());
 
         let refused = refused_restores(&log)?;
         assert_eq!(refused.len(), 1, "{refused:?}");

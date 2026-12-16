@@ -505,8 +505,17 @@ mod tests {
         let expected_b = format!(r#"- image "Second item": /sandbox/media/items/{id_b}.png"#);
         let pos_a = note.find(&expected_a).expect("sorted first item present");
         let pos_b = note.find(&expected_b).expect("sorted second item present");
-        assert!(pos_a < pos_b, "items must be sorted deterministically:\n{note}");
-        assert!(!note.contains("etc/passwd"), "traversal path must be skipped:\n{note}");
-        assert!(!note.contains("Not placed"), "unplaced item must be skipped:\n{note}");
+        assert!(
+            pos_a < pos_b,
+            "items must be sorted deterministically:\n{note}"
+        );
+        assert!(
+            !note.contains("etc/passwd"),
+            "traversal path must be skipped:\n{note}"
+        );
+        assert!(
+            !note.contains("Not placed"),
+            "unplaced item must be skipped:\n{note}"
+        );
     }
 }

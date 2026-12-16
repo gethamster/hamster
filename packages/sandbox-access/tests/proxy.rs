@@ -205,7 +205,7 @@ pub(crate) struct ServerState {
     #[allow(dead_code)]
     pub(crate) stable_placeholder_unsupported: Arc<AtomicBool>,
 }
-pub(crate) struct Fixture {
+pub struct Fixture {
     pub(crate) app: App,
     pub(crate) _dir: tempfile::TempDir,
     server: tokio::task::JoinHandle<()>,
@@ -507,6 +507,7 @@ pub(crate) async fn fixture() -> Fixture {
         studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
         local_provisioner_token_file: None,
+        provisioner_token_file: None,
         provisioner_emails: ["manager@example.iam.gserviceaccount.com".into()].into(),
         state_dir: dir.path().join("state"),
         service_identity_file,
@@ -577,7 +578,7 @@ pub(crate) async fn fixture() -> Fixture {
 }
 
 /// Register a Studio using the fixture's existing issuer and gateway binding.
-pub(crate) fn register(fixture: &Fixture, tenant: &str) {
+pub fn register(fixture: &Fixture, tenant: &str) {
     let store = &fixture.app.store;
     let issuer = fixture.app.config.issuer.clone();
     let ca = store
@@ -2333,7 +2334,7 @@ async fn unread_exec_responses_do_not_block_another_upstream_response() {
             .header("content-type", "application/grpc")
             .header("authorization", format!("Bearer {}", f.token))
             .body(Body::empty())
-            .unwrap()
+            .expect("upstream request")
     };
     let mut exports = Vec::new();
     for _ in 0..3 {
@@ -2342,18 +2343,23 @@ async fn unread_exec_responses_do_not_block_another_upstream_response() {
                 .upstream
                 .request(request("ExecSandboxInteractive"))
                 .await
-                .unwrap(),
+                .expect("gateway request"),
         );
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let response = f.app.upstream.request(request("Health")).await.unwrap();
+    let response = f
+        .app
+        .upstream
+        .request(request("Health"))
+        .await
+        .expect("health response");
     let result = tokio::time::timeout(Duration::from_secs(2), response.into_body().collect()).await;
     drop(exports);
     assert!(
         result.is_ok(),
         "unread exec streams consumed the shared connection window"
     );
-    assert!(result.unwrap().is_ok());
+    assert!(result.expect("request deadline").is_ok());
 }
 
 #[tokio::test]

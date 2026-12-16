@@ -41,12 +41,7 @@ fn exec_ctx(
     }
 }
 
-async fn insert_conversation(
-    pool: &sqlx::PgPool,
-    org: Uuid,
-    project: Uuid,
-    creator: Uuid,
-) -> Uuid {
+async fn insert_conversation(pool: &sqlx::PgPool, org: Uuid, project: Uuid, creator: Uuid) -> Uuid {
     let conv_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)",

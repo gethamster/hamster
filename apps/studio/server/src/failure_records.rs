@@ -149,9 +149,7 @@ pub(crate) fn sanitize_reason(raw: &str) -> String {
 
     let url_query =
         URL_QUERY.get_or_init(|| Regex::new(r"(?i)(https?://[^\s?#]+)\?[^\s#]+").unwrap());
-    text = url_query
-        .replace_all(&text, "$1?[redacted]")
-        .into_owned();
+    text = url_query.replace_all(&text, "$1?[redacted]").into_owned();
 
     // 4. Scrub prompt/message/payload key-value echoes before truncation.
     let prompt_kv = PROMPT_KV.get_or_init(|| {
@@ -164,21 +162,26 @@ pub(crate) fn sanitize_reason(raw: &str) -> String {
 
     // 5. Scrub embedded JSON / customer payload blobs (>= 24 chars inside braces).
     let json_blob = JSON_BLOB.get_or_init(|| Regex::new(r"\{[^{}]{22,}\}").unwrap());
-    text = json_blob.replace_all(&text, "[redacted-payload]").into_owned();
+    text = json_blob
+        .replace_all(&text, "[redacted-payload]")
+        .into_owned();
 
     // 6. Scrub SQL VALUES (...) clauses so customer data in DB errors never leaks.
     let sql_values = SQL_VALUES.get_or_init(|| Regex::new(r"(?i)\bVALUES\s*\([^)]*\)").unwrap());
-    text = sql_values.replace_all(&text, "VALUES ([redacted])").into_owned();
+    text = sql_values
+        .replace_all(&text, "VALUES ([redacted])")
+        .into_owned();
 
     // 7. Scrub email addresses and IPv4 addresses.
-    let email = EMAIL.get_or_init(|| {
-        Regex::new(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b").unwrap()
-    });
+    let email = EMAIL
+        .get_or_init(|| Regex::new(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b").unwrap());
     text = email.replace_all(&text, "[redacted-email]").into_owned();
 
     let ipv4 = IPV4.get_or_init(|| {
-        Regex::new(r"\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b")
-            .unwrap()
+        Regex::new(
+            r"\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b",
+        )
+        .unwrap()
     });
     text = ipv4.replace_all(&text, "[redacted-ip]").into_owned();
 
@@ -357,7 +360,12 @@ pub(crate) async fn lookup(
             return Err(AppError::NotFound);
         }
         for &actor in actors {
-            if state.authz.check(actor, org_id, project, "read").await.is_err() {
+            if state
+                .authz
+                .check(actor, org_id, project, "read")
+                .await
+                .is_err()
+            {
                 return Err(AppError::NotFound);
             }
         }
@@ -374,7 +382,12 @@ pub(crate) async fn lookup(
         }
     } else {
         for &actor in actors {
-            if state.authz.check(actor, org_id, org_id, "read").await.is_err() {
+            if state
+                .authz
+                .check(actor, org_id, org_id, "read")
+                .await
+                .is_err()
+            {
                 return Err(AppError::NotFound);
             }
             if let Some(ctx_project) = scoped_project
@@ -523,7 +536,12 @@ async fn lookup_platform(
     }
     // 3. Every actor in the audience must have `read` on the private-Signals project.
     for &actor in actors {
-        if state.authz.check(actor, org_id, project, "read").await.is_err() {
+        if state
+            .authz
+            .check(actor, org_id, project, "read")
+            .await
+            .is_err()
+        {
             return Err(AppError::NotFound);
         }
     }
@@ -640,12 +658,11 @@ pub(crate) async fn observe_http(
                 let mut thread_id = thread_hint;
                 if org_id.is_none()
                     && let Some(pid) = project_id
-                    && let Ok(found) = sqlx::query_scalar::<_, Uuid>(
-                        "SELECT org_id FROM projects WHERE id = $1",
-                    )
-                    .bind(pid)
-                    .fetch_optional(&pool)
-                    .await
+                    && let Ok(found) =
+                        sqlx::query_scalar::<_, Uuid>("SELECT org_id FROM projects WHERE id = $1")
+                            .bind(pid)
+                            .fetch_optional(&pool)
+                            .await
                 {
                     org_id = found;
                 }
@@ -721,7 +738,8 @@ mod tests {
 
     #[test]
     fn sanitize_reason_handles_sql_values_and_empty_and_long_inputs() {
-        let sql = "database error: insert failed VALUES ('user-secret', 'token-xyz') DETAIL: sensitive";
+        let sql =
+            "database error: insert failed VALUES ('user-secret', 'token-xyz') DETAIL: sensitive";
         let clean_sql = sanitize_reason(sql);
         assert!(!clean_sql.contains("user-secret"), "{clean_sql}");
         assert!(!clean_sql.contains("sensitive"), "{clean_sql}");

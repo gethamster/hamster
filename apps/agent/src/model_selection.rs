@@ -322,7 +322,7 @@ async fn resolve(
     anyhow::ensure!(
         matches!(
             selection.provider.as_str(),
-            "openrouter" | "tuara" | "openai" | "anthropic" | "vertex" | "chatgpt"
+            "openrouter" | "tuara" | "openai" | "anthropic" | "vertex" | "chatgpt" | "bedrock"
         ) || selection.provider == OPENAI_COMPATIBLE,
         "Unsupported selected API provider"
     );

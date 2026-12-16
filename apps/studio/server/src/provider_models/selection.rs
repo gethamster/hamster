@@ -36,7 +36,7 @@ impl Selection {
             "openrouter" => "openrouter.chat",
             "tuara" => "tuara.chat",
             "openai" => "openai.responses",
-            "anthropic" => "anthropic.messages",
+            "anthropic" | "bedrock" => "anthropic.messages",
             "chatgpt" => "codex.responses",
             // The connection names its wire API; older connections default to Chat Completions.
             "openai-compatible" if self.transport.as_deref() == Some("responses") => {
@@ -87,17 +87,25 @@ pub(crate) fn hosted_transport() -> AppResult<bool> {
 
 /// Whether a delivery thread may use the built-in coding session (`hostedCoding` in its
 /// desired environment). Two installations admit it:
-/// - the hosted transport with the installation's Vertex binding, so its calls can reserve
+/// - the hosted transport with the installation's Bedrock or Vertex binding, so calls can reserve
 ///   the coding budget class;
 /// - no hosted transport at all (a self-hosted install with its own provider keys or a
 ///   local model), where the session calls the thread's Delivery model with the credential
 ///   placed in the sandbox, as the delivery agent's own calls do.
 ///
-/// Native Vertex (sandbox credentials) and a broker without a Vertex binding admit none.
+/// Native Vertex (sandbox credentials) and a broker without an installation binding admit none.
 /// A model configuration Studio cannot read admits no coding session; it does not fail the
 /// owner's whole desired-state read.
 /// Off while the operator's off-switch (`model_access::coding::SWITCH`) is off.
 pub(crate) fn hosted_coding() -> bool {
+    match crate::model_access::bedrock::from_env() {
+        Ok(Some(_)) => return crate::model_access::coding::switched_on(),
+        Err(error) => {
+            tracing::error!(%error, "hosted coding is off: invalid Bedrock configuration");
+            return false;
+        }
+        Ok(None) => {}
+    }
     crate::model_access::coding::switched_on()
         && hosted_coding_from(crate::model_access::vertex::from_env(), || {
             crate::model_access::config::from_env().map(|broker| broker.is_some())
@@ -185,6 +193,11 @@ pub(super) fn hosted_provider_unusable_reason(
 
 /// The public installation fallback, from the same validated native configuration.
 pub(super) fn installation_default() -> AppResult<Option<Value>> {
+    if let Some(config) = crate::model_access::bedrock::from_env()? {
+        return Ok(Some(
+            json!({"provider":"bedrock","modelId":config.binding.model_id,"source":"installation"}),
+        ));
+    }
     Ok(crate::model_access::vertex::from_env()?.map(|config| {
         json!({"provider":"vertex","modelId":config.binding.model_id,"source":"installation"})
     }))
@@ -462,7 +475,7 @@ pub(crate) async fn native(
 fn compatible_provider(provider: &str) -> bool {
     matches!(
         provider,
-        "openrouter" | "tuara" | "openai" | "anthropic" | "chatgpt" | "vertex"
+        "openrouter" | "tuara" | "openai" | "anthropic" | "chatgpt" | "vertex" | "bedrock"
     )
 }
 pub(super) fn model_for_library(library: &str, model: &str) -> bool {

@@ -507,7 +507,8 @@ pub(crate) async fn copy_for_thread(
                                 match existing.state {
                                     State::Ready => Some(copied_poster_id),
                                     State::Uploading if existing.sha256 == poster_sha => {
-                                        finish(state, copied_poster_id, actor, poster_bytes).await?;
+                                        finish(state, copied_poster_id, actor, poster_bytes)
+                                            .await?;
                                         Some(copied_poster_id)
                                     }
                                     _ => None,

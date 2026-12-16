@@ -20,6 +20,12 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn('actual-', str(portable))
         self.assertEqual(value['release_id'], 'actual-instance-v1.2.3')
 
+    def test_s3_keeps_the_storage_provider_and_private_bucket_out_of_source(self):
+        value = {'uri': 's3://actual-artifacts/releases/build/manifest.json'}
+        source = template(value, ENV)
+        self.assertEqual(source['uri'], 's3://${SYSTEM_ARTIFACT_BUCKET}/releases/build/manifest.json')
+        self.assertEqual(resolve(source, ENV), value)
+
     def test_enrolled_target_round_trips_without_renaming_future_target(self):
         enrolled = ENV['SYSTEM_INSTANCE_ID'] + '-linux-x86_64'
         artifact = {'uri': 'gs://actual-artifacts/releases/actual-instance-v1/app.tar',

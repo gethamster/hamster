@@ -10,10 +10,7 @@ fn main() {
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
     names.sort();
-    println!(
-        "cargo:rustc-env=STUDIO_DB_MIGRATION_COUNT={}",
-        names.len()
-    );
+    println!("cargo:rustc-env=STUDIO_DB_MIGRATION_COUNT={}", names.len());
     if let Some(last) = names.last() {
         println!("cargo:rustc-env=STUDIO_DB_MIGRATION_HEAD={last}");
     }

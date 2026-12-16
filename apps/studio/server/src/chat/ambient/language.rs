@@ -30,7 +30,7 @@ pub(crate) fn looks_english(text: &str) -> bool {
 fn without_code(text: &str) -> String {
     let drop_odd = |text: &str, fence: &str| -> String {
         let parts: Vec<&str> = text.split(fence).collect();
-        if parts.len() % 2 == 0 {
+        if parts.len().is_multiple_of(2) {
             return text.to_owned();
         }
         parts

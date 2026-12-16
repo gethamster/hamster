@@ -974,7 +974,10 @@ async fn postgres_only_signals_auto_start_is_quiet() -> anyhow::Result<()> {
             .map(|(_, event)| (event["change"].clone(), event["threadId"].clone()));
         assert_eq!(
             (watched_start, retry_start),
-            (Some(json!("started")), Some((json!("started"), json!(automatic)))),
+            (
+                Some(json!("started")),
+                Some((json!("started"), json!(automatic)))
+            ),
             "the explicit watch sees the automatic start; the broad watch sees the manual retry"
         );
 
@@ -4465,7 +4468,7 @@ async fn postgres_standalone_webhooks_end_to_end() -> anyhow::Result<()> {
         // 8. DELETE .../webhook on standalone WEBHOOK_CLIENT removes subscriptions AND revokes connection.
         let status = settings::remove(
             axum::extract::State(state.clone()),
-            user.clone(),
+            user,
             axum::extract::Path(id_1),
         )
         .await?;

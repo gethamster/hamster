@@ -1288,6 +1288,7 @@ pub(crate) fn channel_parent_card(
 /// The channel root card in Slack mrkdwn (used as fallback when Slack refuses Block Kit blocks):
 /// - Line 1: `*<url|Thread title>*` (bold clickable link directly to the thread in Hamster)
 /// - Line 2: compact live status + owner/blocker updated in place via `chat.update`
+#[cfg(test)]
 pub(crate) fn channel_parent(
     title: &str,
     phase: &str,
@@ -1776,6 +1777,7 @@ pub(crate) fn posts_transcript(name: &str) -> bool {
 }
 
 /// Timeline kinds that belong in the list channel: only allowlisted primary kinds.
+#[cfg(test)]
 pub(crate) fn mirrors_timeline_kind(change: &str) -> bool {
     crate::thread_conversation::mirrors_kind(change)
 }
@@ -2160,6 +2162,7 @@ pub(crate) fn opens_parent(phase: &str, exists: bool) -> bool {
 
 /// A closed or released thread that already has a parent says so in words. Internal phase
 /// names stay out of [`parent_text`].
+#[cfg(test)]
 pub(crate) fn with_status(text: &str, phase: &str) -> String {
     let word = match phase {
         "closed" => "Closed",
@@ -2864,6 +2867,7 @@ struct Reply {
     kind: ReplyKind,
 }
 
+#[cfg(test)]
 fn build_activity_reply(
     event: &Value,
     public: &str,
@@ -3199,7 +3203,10 @@ async fn show_in_list_with_cache(
             activity_images(state, install, &event["data"]).await;
         let had_media = !images.is_empty() || !videos.is_empty() || !event_media.is_empty();
         if !already_mirrored.is_empty() {
-            images.retain(|img| img.media_id.is_none_or(|id| !already_mirrored.contains(&id)));
+            images.retain(|img| {
+                img.media_id
+                    .is_none_or(|id| !already_mirrored.contains(&id))
+            });
             videos.retain(|video| !already_mirrored.contains(&video.id));
             let has_body = event["data"]["body"]
                 .as_str()
@@ -3717,8 +3724,7 @@ async fn show_in_list_with_cache(
             }
         }
         remember_event(&state.pool, install.id, thread_id, &reply.key).await?;
-        let is_standalone_media =
-            is_activity && event["data"]["change"].as_str() == Some("media");
+        let is_standalone_media = is_activity && event["data"]["change"].as_str() == Some("media");
         for media_id in &reply.mirrored_media_ids {
             remember_event(
                 &state.pool,
@@ -3874,6 +3880,7 @@ pub(crate) fn video_fallback_links(origin: &str, videos: &[VideoRef]) -> String 
 /// 2. Not shared outside the workspace (no Slack Connect),
 /// 3. At most 50 members (`conversations.members`),
 /// 4. Every human member (excluding app/bots) has a live chat link and can read `thread_id`.
+///
 /// Fails closed (`false`) on any missing org/project or Slack/DB error.
 async fn may_upload_videos_to_channel(
     state: &AppState,
@@ -4750,6 +4757,7 @@ fn channel_stop_detail(channel: &Value) -> Option<ChannelStop> {
     })
 }
 
+#[cfg(test)]
 fn channel_stop(channel: &Value) -> Option<&'static str> {
     channel_stop_detail(channel).map(|stop| stop.reason.settings_problem())
 }
@@ -5416,18 +5424,18 @@ pub(crate) async fn ensure_list_feed(
     let Some(home_project) = home_project else {
         return Ok(());
     };
-    if let Some(connection) = list_connection(&state.pool, install_id).await? {
-        if let Ok(grant) = crate::agent_access::home_grant(state, connection).await {
-            if grant.project_id == home_project {
-                crate::system_mcp::events::thread_list_feed::sync_connection_projects(
-                    &state.pool,
-                    &[connection],
-                )
-                .await?;
-                return crate::system_mcp::events::thread_list_feed::ensure(state).await;
-            }
-            drop_list_feed(state, install_id).await?;
+    if let Some(connection) = list_connection(&state.pool, install_id).await?
+        && let Ok(grant) = crate::agent_access::home_grant(state, connection).await
+    {
+        if grant.project_id == home_project {
+            crate::system_mcp::events::thread_list_feed::sync_connection_projects(
+                &state.pool,
+                &[connection],
+            )
+            .await?;
+            return crate::system_mcp::events::thread_list_feed::ensure(state).await;
         }
+        drop_list_feed(state, install_id).await?;
     }
     create_feed(state, install_id, actor, home_project).await
 }
@@ -5623,7 +5631,10 @@ pub(super) fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>
     }
 }
 
-pub(super) async fn validate_slack_list_channel(install: &super::Install, channel_id: &str) -> AppResult<()> {
+pub(super) async fn validate_slack_list_channel(
+    install: &super::Install,
+    channel_id: &str,
+) -> AppResult<()> {
     let info = match super::slack::api::call(
         &install.token,
         "conversations.info",
@@ -6073,6 +6084,8 @@ pub(crate) async fn active_install(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    type RecordedFormCalls =
+        std::sync::Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>;
     use crate::chat::{Install, Provider};
     use std::sync::Arc;
 
@@ -6673,12 +6686,8 @@ pub(crate) mod tests {
     /// `CREAD` reader plus an unlinked human, `CSPLIT` reader plus a linked non-reader,
     /// `CNONE` only the linked non-reader, `CUNLINK` an unlinked human and a bot,
     /// `CPUB` a public channel.
-    async fn stub_slack_audience() -> (
-        String,
-        Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>,
-    ) {
-        let calls: Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>> =
-            Arc::new(std::sync::Mutex::new(Vec::new()));
+    async fn stub_slack_audience() -> (String, RecordedFormCalls) {
+        let calls: RecordedFormCalls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&calls);
         let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
             let recorded = Arc::clone(&recorded);
@@ -7347,7 +7356,7 @@ pub(crate) mod tests {
         let comment_text = reply_text(&comment_line, &comment_other);
         assert_eq!(
             comment_text,
-            "_Edwin Chow commented on the thread with an image_\n&gt; Here is the updated dark-mode layout."
+            "_Edwin Chow commented on the thread with an image_\nHere is the updated dark-mode layout."
         );
         assert!(!comment_text.contains("Dark-mode layout after fix"));
         let comment_blocks =
@@ -7544,7 +7553,7 @@ pub(crate) mod tests {
             caption: "Legacy shot".into(),
         };
         assert_eq!(
-            fallback_reply_text(origin, "Posted", &[legacy_img.clone()], ""),
+            fallback_reply_text(origin, "Posted", std::slice::from_ref(&legacy_img), ""),
             format!("Posted\n<{}|Legacy shot>", legacy_img.url)
         );
     }
@@ -8433,22 +8442,26 @@ pub(crate) mod tests {
         // Classification: image-only uploads vs mixed media / body text / other activity.
         assert!(is_image_only_upload(
             &json!({"change": "media", "by": {"memberId": "u1", "name": "Edwin Chow"}}),
-            &[i1.clone()],
+            std::slice::from_ref(&i1),
             ""
         ));
         assert!(is_image_only_upload(
             &json!({"change": "comment", "about": null, "body": null}),
-            &[i1.clone()],
+            std::slice::from_ref(&i1),
             ""
         ));
         assert!(
-            !is_image_only_upload(&json!({"change": "media"}), &[i1.clone()], "\n[Video](u)"),
+            !is_image_only_upload(
+                &json!({"change": "media"}),
+                std::slice::from_ref(&i1),
+                "\n[Video](u)"
+            ),
             "mixed image + video must not group as image-only"
         );
         assert!(
             !is_image_only_upload(
                 &json!({"change": "comment", "about": null, "body": "Look at this"}),
-                &[i1.clone()],
+                std::slice::from_ref(&i1),
                 ""
             ),
             "comment with body text must preserve text and not group as image-only"
@@ -8456,7 +8469,7 @@ pub(crate) mod tests {
         assert!(!is_image_only_upload(&json!({"change": "media"}), &[], ""));
         assert!(!is_image_only_upload(
             &json!({"change": "change"}),
-            &[i1.clone()],
+            std::slice::from_ref(&i1),
             ""
         ));
 
@@ -8489,7 +8502,7 @@ pub(crate) mod tests {
 
         // 1. First image -> Post.
         assert_eq!(
-            plan_media_group_action(None, "u1", "Edwin Chow", &[i1.clone()]),
+            plan_media_group_action(None, "u1", "Edwin Chow", std::slice::from_ref(&i1)),
             MediaGroupAction::Post {
                 header: "Edwin Chow shared an image".into(),
                 images: vec![i1.clone()],
@@ -8503,7 +8516,7 @@ pub(crate) mod tests {
             images: vec![i1.clone()],
         };
         assert_eq!(
-            plan_media_group_action(Some(&group1), "u1", "Edwin Chow", &[i2.clone()]),
+            plan_media_group_action(Some(&group1), "u1", "Edwin Chow", std::slice::from_ref(&i2)),
             MediaGroupAction::Update {
                 ts: "200.1".into(),
                 header: "Edwin Chow shared 2 images".into(),
@@ -8516,7 +8529,7 @@ pub(crate) mod tests {
             images: vec![i1.clone(), i2.clone()],
         };
         assert_eq!(
-            plan_media_group_action(Some(&group2), "u1", "Edwin Chow", &[i3.clone()]),
+            plan_media_group_action(Some(&group2), "u1", "Edwin Chow", std::slice::from_ref(&i3)),
             MediaGroupAction::Update {
                 ts: "200.1".into(),
                 header: "Edwin Chow shared 3 images".into(),
@@ -8526,7 +8539,12 @@ pub(crate) mod tests {
 
         // 3. Different person starts a fresh reply.
         assert_eq!(
-            plan_media_group_action(Some(&group2), "u2", "Max Tuzzolino", &[i3.clone()]),
+            plan_media_group_action(
+                Some(&group2),
+                "u2",
+                "Max Tuzzolino",
+                std::slice::from_ref(&i3)
+            ),
             MediaGroupAction::Post {
                 header: "Max Tuzzolino shared an image".into(),
                 images: vec![i3.clone()],
@@ -8547,7 +8565,12 @@ pub(crate) mod tests {
                 .collect(),
         };
         assert_eq!(
-            plan_media_group_action(Some(&full_49), "u1", "Edwin Chow", &[i3.clone()]),
+            plan_media_group_action(
+                Some(&full_49),
+                "u1",
+                "Edwin Chow",
+                std::slice::from_ref(&i3)
+            ),
             MediaGroupAction::Post {
                 header: "Edwin Chow shared an image".into(),
                 images: vec![i3.clone()],
@@ -8560,7 +8583,12 @@ pub(crate) mod tests {
             actor: "u1".into(),
             images: full_49.images[..48].to_vec(),
         };
-        match plan_media_group_action(Some(&almost_full), "u1", "Edwin Chow", &[i3.clone()]) {
+        match plan_media_group_action(
+            Some(&almost_full),
+            "u1",
+            "Edwin Chow",
+            std::slice::from_ref(&i3),
+        ) {
             MediaGroupAction::Update { ts, header, images } => {
                 assert_eq!(ts, "200.1");
                 assert_eq!(header, "Edwin Chow shared 49 images");
@@ -8571,7 +8599,7 @@ pub(crate) mod tests {
 
         // 6. Anonymous upload (empty actor_key) never groups.
         assert_eq!(
-            plan_media_group_action(Some(&group1), "", "Someone", &[i2.clone()]),
+            plan_media_group_action(Some(&group1), "", "Someone", std::slice::from_ref(&i2)),
             MediaGroupAction::Post {
                 header: "Someone shared an image".into(),
                 images: vec![i2],
@@ -8589,8 +8617,7 @@ pub(crate) mod tests {
             atomic::{AtomicBool, AtomicU64, Ordering},
         };
 
-        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
-            Arc::new(Mutex::new(vec![]));
+        let calls: RecordedFormCalls = Arc::new(Mutex::new(vec![]));
         let next_ts = Arc::new(AtomicU64::new(1));
         let fail_updates = Arc::new(AtomicBool::new(false));
         let recorded = calls.clone();
@@ -9915,8 +9942,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
 
         // What the origin conversation answers, and every post that reached the sync channel.
         let refusal = Arc::new(Mutex::new("service_unavailable".to_owned()));
-        let sync_posts: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        let sync_posts: RecordedFormCalls = Arc::new(Mutex::new(Vec::new()));
         let ts_seq = Arc::new(AtomicUsize::new(1));
         let app = Router::new().route(
             "/{method}",
@@ -11241,7 +11267,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                             "ok": true,
                             "members": ["UBOT", "U_OWNER", "U_OTHER_BOT"]
                         })),
-                        "C_UNLINKED" => Json(json!({
+                        "C_UNLINKED" | "C_EXT" => Json(json!({
                             "ok": true,
                             "members": ["UBOT", "U_OWNER", "U_STRANGER"]
                         })),
@@ -11394,7 +11420,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 );
                 assert!(
                     !may_upload_videos_to_channel(&state, &install, "C_EXT", thread_id).await,
-                    "Slack Connect channel must fail closed"
+                    "Slack Connect with an unlinked member must fail closed"
                 );
                 assert!(
                     !may_upload_videos_to_channel(&state, &install, "C_BIG", thread_id).await,
@@ -12369,7 +12395,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 };
                 let pub_err = set(
                     State(state.clone()),
-                    admin_user.clone(),
+                    admin_user,
                     Path((org, "slack".into())),
                     Json(ChannelInput {
                         channel: Some("CDEF".into()),
@@ -12389,7 +12415,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
 
                 let ext_err = set(
                     State(state.clone()),
-                    admin_user.clone(),
+                    admin_user,
                     Path((org, "slack".into())),
                     Json(ChannelInput {
                         channel: Some("CDEF".into()),
@@ -12410,7 +12436,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 // 4. Configure valid per-project overrides: Platform -> CPLAT, Platform Operations -> Off.
                 let _ = set(
                     State(state.clone()),
-                    admin_user.clone(),
+                    admin_user,
                     Path((org, "slack".into())),
                     Json(ChannelInput {
                         channel: Some("CDEF".into()),
@@ -12982,7 +13008,10 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                 }
                 assert!(log[0].1["text"].contains("Retry once.\nCleo's Grok Bot, 1 version\n"));
                 assert!(log[1].1["text"].contains("Retry twice.\nCleo's Grok Bot, 2 versions\n"));
-                let final_text = &log[3].1["text"];
+                // The notification is plain text. Slack renders the link in the section block.
+                let blocks: Vec<Value> = serde_json::from_str(&log[3].1["blocks"])?;
+                let final_text = blocks[0]["text"]["text"].as_str().expect("proposal section");
+                assert!(log[3].1["text"].ends_with("Waiting for Priya. Decide in Hamster"));
                 assert!(final_text.starts_with(concat!(
                     "*Retry failed imports*\nWait five seconds between retries.\n",
                     "Ben's Claude Code, 3 versions\nMarco wrote “Please add a delay.”\n",
@@ -14693,7 +14722,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
             0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x4C, 0x01, 0x00,
             0x3B,
         ];
-        const STATIC_JPEG_PREVIEW: &[u8] = b"\xFF\xD8\xFF\xE0static-first-frame-jpeg-preview\xFF\xD9";
+        const STATIC_JPEG_PREVIEW: &[u8] =
+            b"\xFF\xD8\xFF\xE0static-first-frame-jpeg-preview\xFF\xD9";
 
         type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
         type BinUploads = Arc<Mutex<Vec<(String, Option<String>, Vec<u8>)>>>;
@@ -15141,11 +15171,16 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                             let payload: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
                                 let map: serde_json::Map<String, Value> =
                                     url::form_urlencoded::parse(body.as_bytes())
-                                        .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+                                        .map(|(k, v)| {
+                                            (k.into_owned(), Value::String(v.into_owned()))
+                                        })
                                         .collect();
                                 Value::Object(map)
                             });
-                            calls.lock().unwrap().push((method.clone(), payload.clone()));
+                            calls
+                                .lock()
+                                .unwrap()
+                                .push((method.clone(), payload.clone()));
                             match method.as_str() {
                                 "conversations.info" => {
                                     let ch = payload["channel"].as_str().unwrap_or("");

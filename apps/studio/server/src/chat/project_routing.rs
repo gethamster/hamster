@@ -281,10 +281,7 @@ async fn load_project_rows(
         .collect())
 }
 
-async fn attach_repositories(
-    pool: &PgPool,
-    candidates: &mut [ProjectCandidate],
-) -> AppResult<()> {
+async fn attach_repositories(pool: &PgPool, candidates: &mut [ProjectCandidate]) -> AppResult<()> {
     if candidates.is_empty() {
         return Ok(());
     }
@@ -405,11 +402,7 @@ pub(crate) fn explicit_project_override(
         }
     }
 
-    if tied {
-        None
-    } else {
-        best.map(|(idx, _)| idx)
-    }
+    if tied { None } else { best.map(|(idx, _)| idx) }
 }
 
 fn matches_explicit_phrase(lower: &str, name: &str) -> bool {
@@ -452,7 +445,7 @@ fn matches_explicit_phrase(lower: &str, name: &str) -> bool {
         return true;
     }
     // 4. Trailing "... in/for/under [the] [project] <name>[ project][?.!]"
-    let no_punct = lower.trim_end_matches(|c: char| matches!(c, '?' | '.' | '!' | ' '));
+    let no_punct = lower.trim_end_matches(['?', '.', '!', ' ']);
     let suffixes = [
         format!(" in {name}"),
         format!(" in project {name}"),
@@ -516,7 +509,10 @@ fn format_candidate_line(idx: usize, candidate: &ProjectCandidate) -> String {
         parts.push(format!("Description: {desc}"));
     }
     if !candidate.repositories.is_empty() {
-        parts.push(format!("Repositories: {}", candidate.repositories.join(", ")));
+        parts.push(format!(
+            "Repositories: {}",
+            candidate.repositories.join(", ")
+        ));
     }
     if !candidate.recent_threads.is_empty() {
         parts.push(format!(
@@ -958,7 +954,11 @@ pub(crate) async fn cited_project_cue(
     } else {
         None
     };
-    Ok(format_project_cue(home_project_id, &cited, home_name.as_deref()))
+    Ok(format_project_cue(
+        home_project_id,
+        &cited,
+        home_name.as_deref(),
+    ))
 }
 
 /// Computes the Slack reply footer cue for a completed Chief reply in a multi-project organization,
@@ -984,10 +984,8 @@ pub(crate) async fn cited_project_cue_for_reply(
         return Ok(ProjectCue::default());
     }
     let readable = readable_rows(state, actor_id, org_id, None).await?;
-    let readable_map: HashMap<Uuid, String> = readable
-        .into_iter()
-        .map(|c| (c.id, c.name))
-        .collect();
+    let readable_map: HashMap<Uuid, String> =
+        readable.into_iter().map(|c| (c.id, c.name)).collect();
 
     let mut cited: Vec<(Uuid, String)> = Vec::new();
     let push_readable = |id: Uuid, out: &mut Vec<(Uuid, String)>| {
@@ -1131,11 +1129,13 @@ pub(crate) async fn resolve_for_ambient(
     )
     .await
     {
-        Ok(call) => match decide_from_answers(&call.decision.answers, &candidates, default_project_id) {
-            RouteOutcome::Routed { project_id, .. } => Ok(Some(project_id)),
-            // Ambient bursts are read-only observations, never clarify; use fallback.
-            _ => Ok(fallback_project(default_project_id, &candidates).map(|(id, _)| id)),
-        },
+        Ok(call) => {
+            match decide_from_answers(&call.decision.answers, &candidates, default_project_id) {
+                RouteOutcome::Routed { project_id, .. } => Ok(Some(project_id)),
+                // Ambient bursts are read-only observations, never clarify; use fallback.
+                _ => Ok(fallback_project(default_project_id, &candidates).map(|(id, _)| id)),
+            }
+        }
         Err(err) => {
             tracing::debug!(
                 %install_id,
@@ -1165,9 +1165,7 @@ async fn call_jev(
 ) -> Result<JevCallResult, JevCallError> {
     let resolved = settings::resolve(&state.pool, org_id, default_project_id)
         .await
-        .map_err(|f| JevCallError {
-            message: f.message,
-        })?;
+        .map_err(|f| JevCallError { message: f.message })?;
     let decision = provider::decide(
         resolved.provider.as_ref(),
         resolved.key.as_ref().map(|k| k.as_str()),
@@ -1223,7 +1221,11 @@ mod tests {
             "this lives in the system project",
             "can you just start a new deliveyr thread in system?",
         ] {
-            assert_eq!(explicit_project_override(text, &candidates), Some(1), "{text}");
+            assert_eq!(
+                explicit_project_override(text, &candidates),
+                Some(1),
+                "{text}"
+            );
         }
         assert_eq!(
             explicit_project_override("the personal provider screen is empty", &candidates),
@@ -1435,7 +1437,15 @@ mod tests {
 
         // 3. Single readable project fast path.
         assert_eq!(
-            resolve_home_project("hi", true, false, &[], None, None, std::slice::from_ref(&beta)),
+            resolve_home_project(
+                "hi",
+                true,
+                false,
+                &[],
+                None,
+                None,
+                std::slice::from_ref(&beta)
+            ),
             RouteOutcome::Routed {
                 project_id: beta.id,
                 reason: RouteReason::SingleProject,
@@ -1527,8 +1537,18 @@ mod tests {
 
     #[test]
     fn decide_from_answers_picks_confident_best_guess_or_fallback() {
-        let c0 = candidate("System", "system", Some("Core studio"), &["gethamster/oss-system"]);
-        let c1 = candidate("Platform", "platform", Some("Infra"), &["gethamster/platform"]);
+        let c0 = candidate(
+            "System",
+            "system",
+            Some("Core studio"),
+            &["gethamster/oss-system"],
+        );
+        let c1 = candidate(
+            "Platform",
+            "platform",
+            Some("Infra"),
+            &["gethamster/platform"],
+        );
         let candidates = vec![c0.clone(), c1.clone()];
 
         let confident = choice_answers(&[("p0", 0.12), ("p1", 0.88)], 0.90);
@@ -1587,7 +1607,9 @@ mod tests {
         );
         let state = routing_state("yes, check staging too", false, &[c0, c1]);
         assert!(state.contains("[p0] System — Description: Studio and agent harness — Repositories: gethamster/oss-system"));
-        assert!(state.contains("[p1] Platform — Description: Cloud infra — Repositories: gethamster/oss-sre"));
+        assert!(state.contains(
+            "[p1] Platform — Description: Cloud infra — Repositories: gethamster/oss-sre"
+        ));
     }
 
     #[test]
@@ -1620,7 +1642,10 @@ mod tests {
             None,
         )
         .expect("multi-project cited cue builds blocks");
-        assert_eq!(multi[1]["elements"][0]["text"], "Projects: System, Platform");
+        assert_eq!(
+            multi[1]["elements"][0]["text"],
+            "Projects: System, Platform"
+        );
     }
 
     #[tokio::test]

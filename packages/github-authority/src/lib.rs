@@ -1507,7 +1507,8 @@ impl App {
             .await?
             .items;
         use futures::stream::{self, StreamExt};
-        let checked: Vec<Result<Option<(usize, u64, BTreeSet<u64>, Installation)>>> =
+        type InstallationReach = (usize, u64, BTreeSet<u64>, Installation);
+        let checked: Vec<Result<Option<InstallationReach>>> =
             stream::iter(listed.into_iter().enumerate())
                 .map(|(index, item)| {
                     let id = item.id;

@@ -401,7 +401,7 @@ fn handle_hook(
                 Some((best.len(), e, format!("code area `{best}`")))
             })
             .collect();
-        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0));
         let rendered = select_and_record(&mut state, "trigger:path", candidates);
         save_state(state_path, &state);
         return rendered.map(|ctx| {
@@ -504,7 +504,7 @@ fn handle_hook(
             None
         })
         .collect();
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0));
     let before_events = state.events.len();
     let rendered = select_and_record(&mut state, "trigger:error", candidates);
     if state.events.len() > before_events {

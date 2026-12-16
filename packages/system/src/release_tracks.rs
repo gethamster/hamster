@@ -167,7 +167,7 @@ impl Artifact {
                     "invalid immutable release asset"
                 );
             }
-            "gs" => {
+            "gs" | "s3" => {
                 let (_, key) = crate::host_update::model::object_uri(&self.uri)?;
                 ensure!(
                     key.starts_with("releases/"),
@@ -175,6 +175,12 @@ impl Artifact {
                 );
             }
             "oci" => {
+                static ECR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(
+                        r"^[0-9]{12}\.dkr\.ecr\.[a-z]{2}(?:-[a-z]+)+-[0-9]+\.amazonaws\.com$",
+                    )
+                    .expect("valid ECR host expression")
+                });
                 let (image, digest) = self
                     .uri
                     .rsplit_once("@sha256:")
@@ -184,9 +190,11 @@ impl Artifact {
                     "OCI artifact digest mismatch"
                 );
                 ensure!(
-                    uri.host_str().is_some_and(|host| host == "ghcr.io"
-                        || host == "docker.io"
-                        || host.ends_with("-docker.pkg.dev")),
+                    uri.port().is_none()
+                        && uri.host_str().is_some_and(|host| host == "ghcr.io"
+                            || host == "docker.io"
+                            || host.ends_with("-docker.pkg.dev")
+                            || ECR.is_match(host)),
                     "unsupported OCI registry"
                 );
             }

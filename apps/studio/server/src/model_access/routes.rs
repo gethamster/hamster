@@ -83,11 +83,15 @@ async fn list(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let providers = available_providers(
-        config.is_some() && !native.as_ref().is_some_and(|cfg| cfg.brokered),
-        native.is_some(),
-        config.is_none() && !native.as_ref().is_some_and(|cfg| cfg.brokered),
-    );
+    let providers = if bedrock::from_env()?.is_some() {
+        vec![bedrock::PROVIDER]
+    } else {
+        available_providers(
+            config.is_some() && !native.as_ref().is_some_and(|cfg| cfg.brokered),
+            native.is_some(),
+            config.is_none() && !native.as_ref().is_some_and(|cfg| cfg.brokered),
+        )
+    };
     Ok(private(
         json!({"connections":rows.iter().map(connections::projection).collect::<Vec<_>>(),"configured":!providers.is_empty(),"providers":providers}),
     ))
@@ -117,6 +121,9 @@ async fn create(
         return Err(AppError::Invalid(
             "The operation ID must be a random (version 4) UUID. Generate a new one and send the request again.".into(),
         ));
+    }
+    if bedrock::from_env()?.is_some() {
+        return Err(vertex::platform_provided("added"));
     }
     if native.as_ref().is_some_and(|cfg| cfg.brokered) && provider != vertex::PROVIDER {
         return Err(AppError::Forbidden);
@@ -189,8 +196,17 @@ async fn change(
             "Manage this connection in Providers.".into(),
         ));
     }
+    let platform_bedrock = provider == bedrock::PROVIDER
+        && row.get::<String, _>("ownership") == "platform"
+        && row
+            .get::<Option<Value>, _>("provider_binding")
+            .is_some_and(|binding| binding["kind"] == "bedrock");
     match text(&args, "action", 16)? {
         "select" if row.get::<String, _>("state") == "active" => {
+            if provider == bedrock::PROVIDER && !platform_bedrock && bedrock::from_env()?.is_some()
+            {
+                return Err(AppError::Forbidden);
+            }
             sqlx::query("UPDATE model_connections SET is_default=false WHERE org_id=$1 AND provider=$2 AND is_default").bind(org).bind(row.get::<String,_>("provider")).execute(&mut *tx).await?;
             sqlx::query("UPDATE model_connections SET is_default=true,authorized_by=$2,updated_at=now() WHERE id=$1").bind(id).bind(user.user_id).execute(&mut *tx).await?;
         }
@@ -199,15 +215,16 @@ async fn change(
             // and an administrator can neither create nor enroll another, so revoking it
             // would leave the organization with no hosted model until the operator repairs it.
             if row.get::<String, _>("state") != "revoked"
-                && native.as_ref().is_some_and(|cfg| {
-                    cfg.derived_connection_only
-                        && id
-                            == connections::platform_connection_id(
-                                &cfg.admission.tenant,
-                                org,
-                                vertex::PROVIDER,
-                            )
-                })
+                && (platform_bedrock
+                    || native.as_ref().is_some_and(|cfg| {
+                        cfg.derived_connection_only
+                            && id
+                                == connections::platform_connection_id(
+                                    &cfg.admission.tenant,
+                                    org,
+                                    vertex::PROVIDER,
+                                )
+                    }))
             {
                 return Err(AppError::Conflict(
                     "This AI model connection belongs to the platform, so an administrator can’t revoke it."
@@ -367,8 +384,9 @@ async fn enroll(
     )?;
     // In the brokered Vertex mode this route answers with the Vertex broker authority. Where
     // the broker lists only the derived connection, an enrolled Vertex row is never served.
-    if native.is_some_and(|native| native.derived_connection_only)
-        && text(&args, "provider", 128)? == vertex::PROVIDER
+    if bedrock::from_env()?.is_some()
+        || (native.is_some_and(|native| native.derived_connection_only)
+            && text(&args, "provider", 128)? == vertex::PROVIDER)
     {
         return Err(vertex::platform_provided("enrolled"));
     }

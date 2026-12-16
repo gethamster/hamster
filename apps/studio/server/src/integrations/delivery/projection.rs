@@ -36,11 +36,12 @@ pub async fn project_thread_with_preloaded(
             .bind(id)
             .fetch_optional(&state.pool)
             .await?;
-            let backend_run_evidence =
-                sqlx::query_scalar::<_, Value>("SELECT evidence FROM backend_runs WHERE thread_id=$1")
-                    .bind(id)
-                    .fetch_optional(&state.pool)
-                    .await?;
+            let backend_run_evidence = sqlx::query_scalar::<_, Value>(
+                "SELECT evidence FROM backend_runs WHERE thread_id=$1",
+            )
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
             let provisioned = sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM resources r JOIN projects p ON p.id=r.project_id AND p.org_id=r.org_id WHERE r.id=$1 AND p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL)",
             )

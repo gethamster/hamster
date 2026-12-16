@@ -259,12 +259,16 @@ impl Engine<'_> {
             .contains(&status),
             "invalid runtime report status"
         );
-        ensure!(
+        let valid_instance = if self.config.update_manifest_uri.starts_with("s3://") {
+            instance_id.strip_prefix("i-").is_some_and(|id| {
+                matches!(id.len(), 8 | 17) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        } else {
             !instance_id.is_empty()
                 && instance_id.len() <= 128
-                && instance_id.bytes().all(|b| b.is_ascii_digit()),
-            "invalid GCE instance identity"
-        );
+                && instance_id.bytes().all(|byte| byte.is_ascii_digit())
+        };
+        ensure!(valid_instance, "invalid cloud instance identity");
         let selection = self.state.selection()?;
         let ack = self
             .state

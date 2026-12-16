@@ -488,7 +488,10 @@ pub(crate) fn request_bytes(
                 content: AssistantMessageContent::Parts(parts),
                 ..
             } => parts.iter().all(|p| match p {
-                AssistantContentPart::File { .. } | AssistantContentPart::Custom { .. } => false,
+                AssistantContentPart::File { .. } => false,
+                // The Anthropic client retains this response diagnostic in
+                // history but never projects it into a provider request.
+                AssistantContentPart::Custom { kind, .. } => kind == "anthropic.message_start",
                 AssistantContentPart::ToolResult {
                     output,
                     provider_executed,
@@ -545,6 +548,16 @@ pub(crate) fn request_bytes(
                                     adam_harness::provider_safety::invocation_owner_key(Some(auth))
                                         .as_str(),
                                 )
+                        });
+                }
+                if key == "metadata" {
+                    // Adam adds Anthropic's equivalent safety identifier. It must
+                    // be the authenticated principal digest, with no extra fields.
+                    return provider != "anthropic"
+                        || auth.is_none_or(|auth| {
+                            object[key] != json!({
+                                "userId": adam_harness::provider_safety::invocation_owner_key(Some(auth))
+                            })
                         });
                 }
                 ![
@@ -1291,6 +1304,39 @@ mod tests {
         assert!(request_bytes(&request).is_err());
     }
     #[test]
+    fn anthropic_metadata_accepts_only_the_authenticated_safety_identifier() {
+        let auth = adam_protocol::SessionAuthContext {
+            authenticator: "oidc".into(),
+            issuer: Some("https://identity.example".into()),
+            principal_id: "member".into(),
+            principal_type: "user".into(),
+            subject: Some("member".into()),
+            attributes: Default::default(),
+        };
+        let metadata = json!({
+            "userId": adam_harness::provider_safety::invocation_owner_key(Some(&auth))
+        });
+        let request = |provider: &str, metadata: Value| ModelRequest {
+            provider_options: Some(
+                json!({provider: {"metadata": metadata}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+            ..ModelRequest::new(vec![ModelMessage::user_text("hello")])
+        };
+        assert!(super::request_bytes(&request("anthropic", metadata.clone()), Some(&auth)).is_ok());
+        assert!(super::request_bytes(&request("anthropic", metadata.clone()), None).is_err());
+        assert!(super::request_bytes(&request("openai", metadata), Some(&auth)).is_err());
+        for wrong in [
+            json!({"userId":"forged"}),
+            json!({"userId":null}),
+            json!({"userId":adam_harness::provider_safety::invocation_owner_key(Some(&auth)),"extra":"value"}),
+        ] {
+            assert!(super::request_bytes(&request("anthropic", wrong), Some(&auth)).is_err());
+        }
+    }
+    #[test]
     fn standard_request_options_contribute_to_bounded_input_and_identity() {
         let mut request = ModelRequest::new(vec![ModelMessage::user_text("same prompt")]);
         let baseline = request_bytes(&request).unwrap();
@@ -1510,3 +1556,29 @@ mod tests {
 #[cfg(test)]
 #[path = "budgets/smoke.rs"]
 pub(crate) mod smoke;
+
+#[cfg(test)]
+mod anthropic_history_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_anthropic_response_metadata_can_continue_after_tools() {
+        let request = |kind: &str| {
+            ModelRequest {
+            messages: vec![ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(vec![AssistantContentPart::Custom {
+                    kind: kind.into(),
+                    provider_options: Some(json!({"anthropic":{"id":"msg_test","model":"test","usage":{"input_tokens":2}}}).as_object().unwrap().clone()),
+                }]),
+                provider_options: None,
+            }],
+            ..ModelRequest::new(vec![])
+        }
+        };
+        let bytes = request_bytes(&request("anthropic.message_start"), None).unwrap();
+        assert!(String::from_utf8(bytes).unwrap().contains("msg_test"));
+        for kind in ["anthropic.fallback", "provider.custom", ""] {
+            assert!(request_bytes(&request(kind), None).is_err());
+        }
+    }
+}

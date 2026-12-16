@@ -326,7 +326,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(second["changed"][0]["id"], json!(file));
     // The link opens the document on its current version, so it pins no revision.
     let url = second["changed"][0]["studioUrl"].as_str().unwrap();
-    assert!(url.ends_with(&format!("&doc={file}")), "{url}");
+    assert!(url.ends_with(&format!("/knowledge/{file}")), "{url}");
     assert!(!url.contains("revision="), "{url}");
     // A whole new document from a person's agent: published from its exact bytes, keeping
     // every other file, replayed by its key, and never overwriting or deciding anything.

@@ -152,6 +152,25 @@ fn advertised_id(provider: &str, model: &str) -> Option<String> {
         "openrouter" | "tuara" => Some(model.to_owned()),
         "vertex" => Some(format!("google/{model}")),
         "anthropic" => Some(format!("anthropic/{model}")),
+        "bedrock" => {
+            // The catalog uses dotted Claude versions. Keep the regional inference
+            // profile unchanged everywhere except this lookup.
+            let name = model
+                .strip_prefix("us.")
+                .unwrap_or(model)
+                .strip_prefix("anthropic.")?;
+            let version = match name.rsplit_once('-') {
+                Some((base, minor))
+                    if minor.len() == 1
+                        && minor.as_bytes()[0].is_ascii_digit()
+                        && base.ends_with(|c: char| c.is_ascii_digit()) =>
+                {
+                    format!("{base}.{minor}")
+                }
+                _ => name.to_owned(),
+            };
+            Some(format!("anthropic/{version}"))
+        }
         "openai" => Some(format!("openai/{model}")),
         _ => None,
     }
@@ -212,6 +231,7 @@ mod advertised_tests {
         let models = parse(&json!({"data":[
             {"id":"google/gemini-4-argon","name":"Argon","context_length":1_048_576},
             {"id":"anthropic/claude-sonnet-5","context_length":1_000_000},
+            {"id":"anthropic/claude-sonnet-4.6","context_length":200_000},
             {"id":"openai/unadvertised"}
         ]}))
         .unwrap();
@@ -219,6 +239,14 @@ mod advertised_tests {
         assert_eq!(window("vertex", "gemini-4-argon"), Some(1_048_576));
         assert_eq!(window("tuara", "google/gemini-4-argon"), Some(1_048_576));
         assert_eq!(window("anthropic", "claude-sonnet-5"), Some(1_000_000));
+        assert_eq!(
+            window("bedrock", "us.anthropic.claude-sonnet-4-6"),
+            Some(200_000)
+        );
+        assert_eq!(
+            window("bedrock", "anthropic.claude-sonnet-5"),
+            Some(1_000_000)
+        );
         assert_eq!(window("openai", "unadvertised"), None);
         assert_eq!(advertised_id("chatgpt", "gpt-6.1-sol"), None);
     }

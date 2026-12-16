@@ -11,6 +11,7 @@ import struct
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('kubernetes_metadata', Path(__file__).with_name('package-kubernetes-track.py'))
 producer = importlib.util.module_from_spec(spec)
@@ -24,6 +25,9 @@ def package(root):
     (app / 'Cargo.lock').write_text('[[package]]\nname = "adam"\nversion = "0.1.29"\nsource = "git+https://github.com/gethamster/adam.git?rev=' + 'c'*40 + '#' + 'c'*40 + '"\n')
     (app / 'build.rs').write_text('fn main() {}\n')
     (app / 'LICENSE').write_text('fixture source license\n')
+    kit = app / owner.KIT_FILE
+    kit.parent.mkdir(parents=True)
+    kit.write_text("Fixture thread-writing rules.\n")
     sources = owner.source_files(app)
     compile_dir = app / '.adam/compile'; compile_dir.mkdir(parents=True)
     discovery = app / '.adam/discovery'; discovery.mkdir()
@@ -270,6 +274,43 @@ class RegistryReaderTests(unittest.TestCase):
         self.assertEqual(result['components']['agent']['native_deployment_id'], self.manifest['artifacts']['nativeDeploymentId'])
         self.assertTrue(all(url.startswith(('https://registry-1.docker.io/v2/fixture/', 'https://auth.docker.io/'))
                             for url in registry.requests))
+
+    def test_ecr_publication_and_track_agree_on_registry_region(self):
+        source = Path(__file__).resolve().parents[1] / '.dagger/src/system_build/registry.py'
+        spec = importlib.util.spec_from_file_location('registry', source)
+        registry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(registry)
+        host = '123456789012.dkr.ecr.us-west-2.amazonaws.com'
+        self.assertEqual(registry.username(host + '/app/agent', 'agent'), 'AWS')
+        for invalid in (host.replace('us-west-2', 'invalid'), host + '.invalid', host + ':443'):
+            self.assertIsNone(producer.ECR_HOST.fullmatch(invalid))
+            with self.assertRaises(ValueError):
+                registry.username(invalid + '/app/agent', 'agent')
+
+    def test_ecr_pins_use_only_matching_registry_credentials(self):
+        host = '123456789012.dkr.ecr.us-west-2.amazonaws.com'
+        registry = FixtureRegistry(FixtureDocker(self.path, self.path / 'agent'), self.path / 'agent')
+        pin = registry.root['tracks']['developer-preview']['components']['agent']['artifacts'][producer.TARGET]
+        pin['uri'] = pin['uri'].replace('docker.io', host)
+        with patch.object(producer.subprocess, 'run') as aws, patch.object(registry, 'open', wraps=registry.open) as opened:
+            aws.return_value.returncode = 0
+            aws.return_value.stdout = json.dumps({'authorizationData': [
+                {'proxyEndpoint': 'https://' + host, 'authorizationToken': 'fixture'}]})
+            result = self.generate(registry)
+            self.assertTrue(result['components']['agent']['image'].startswith(host + '/'))
+            aws.assert_called_once()
+            self.assertEqual(aws.call_args.args[0][3:7], ['--region', 'us-west-2', '--registry-ids', '123456789012'])
+            requests = [call.args[0] for call in opened.call_args_list if getattr(call.args[0], 'host', None) == host]
+            self.assertTrue(requests)
+            for request in requests:
+                self.assertEqual(request.unredirected_hdrs.get('Authorization'), 'Basic fixture')
+                self.assertNotIn('Authorization', request.headers)
+            aws.return_value.stdout = json.dumps({'authorizationData': [
+                {'proxyEndpoint': 'https://other.example', 'authorizationToken': 'wrong'}]})
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                self.generate(registry)
+            with self.assertRaises(ValueError):
+                producer.image_reference(dict(pin, uri=pin['uri'].replace(host, host + '.example')))
 
     def test_agent_image_without_its_sandbox_bundle_is_refused(self):
         registry = FixtureRegistry(FixtureDocker(self.path, self.path / 'agent'), self.path / 'agent',
