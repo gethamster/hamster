@@ -7,7 +7,10 @@
 pub(super) use super::canvas::Rgba;
 use super::canvas::{Canvas, Weight, alpha, rgb};
 use sha2::{Digest, Sha256};
-use std::sync::LazyLock;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+};
 
 const SCALE: f32 = 2.0;
 const WIDTH: f32 = 560.0;
@@ -24,6 +27,7 @@ pub(super) const GREEN: Rgba = rgb(0x2bd98b);
 /// Names the stages a thread moves through, in order.
 pub(super) const STAGES: [&str; 4] = ["Shape", "Build", "Review", "Live"];
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Pulse {
     pub(super) project: String,
     pub(super) person: String,
@@ -164,6 +168,7 @@ pub(super) fn pulse(p: &Pulse) -> Vec<u8> {
     c.png()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Build {
     pub(super) title: String,
     /// Index into [`STAGES`] of the current stage.
@@ -229,6 +234,7 @@ pub(super) fn pipeline(builds: &[Build]) -> Vec<u8> {
     c.png()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Shipped {
     /// Per day, oldest first, ending today: the colours of who merged each change.
     pub(super) days: Vec<(String, Vec<Rgba>)>,
@@ -400,6 +406,95 @@ impl Kind {
 pub(super) struct CachedPng {
     pub(super) bytes: Vec<u8>,
     pub(super) sha256: [u8; 32],
+}
+
+/// Bounded LRU cache of rendered chart & avatar PNG bytes (no Slack file IDs: `images::UPLOADED`
+/// remains the single source of truth for Slack uploads and `images::forget` recovery).
+const MAX_RENDERED_CHARTS: usize = 128;
+
+#[derive(PartialEq, Eq, Hash)]
+enum ChartKey {
+    Pulse(Pulse),
+    Pipeline(Vec<Build>),
+    Shipped(Shipped),
+    Avatar(String),
+}
+
+#[derive(Default)]
+struct RenderedCharts {
+    entries: HashMap<ChartKey, (Arc<CachedPng>, u64)>,
+    tick: u64,
+}
+
+static RENDERED_CHARTS: LazyLock<Mutex<RenderedCharts>> = LazyLock::new(Mutex::default);
+
+fn cached_chart(key: ChartKey, render: impl FnOnce(&ChartKey) -> Vec<u8>) -> Arc<CachedPng> {
+    {
+        let mut cache = RENDERED_CHARTS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        cache.tick += 1;
+        let tick = cache.tick;
+        if let Some((png, used)) = cache.entries.get_mut(&key) {
+            *used = tick;
+            return Arc::clone(png);
+        }
+    }
+    let bytes = render(&key);
+    let sha256 = Sha256::digest(&bytes).into();
+    let png = Arc::new(CachedPng { bytes, sha256 });
+    let mut cache = RENDERED_CHARTS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    cache.tick += 1;
+    let tick = cache.tick;
+    if !cache.entries.contains_key(&key) && cache.entries.len() >= MAX_RENDERED_CHARTS {
+        let min_tick = cache
+            .entries
+            .values()
+            .map(|(_, used)| *used)
+            .min()
+            .unwrap_or(0);
+        let mut removed = false;
+        cache.entries.retain(|_, (_, used)| {
+            if !removed && *used == min_tick {
+                removed = true;
+                false
+            } else {
+                true
+            }
+        });
+    }
+    cache.entries.insert(key, (Arc::clone(&png), tick));
+    png
+}
+
+pub(super) fn pulse_cached(input: Pulse) -> Arc<CachedPng> {
+    cached_chart(ChartKey::Pulse(input), |k| match k {
+        ChartKey::Pulse(p) => pulse(p),
+        _ => unreachable!(),
+    })
+}
+
+pub(super) fn pipeline_cached(builds: Vec<Build>) -> Arc<CachedPng> {
+    cached_chart(ChartKey::Pipeline(builds), |k| match k {
+        ChartKey::Pipeline(b) => pipeline(b),
+        _ => unreachable!(),
+    })
+}
+
+pub(super) fn shipped_cached(input: Shipped) -> Arc<CachedPng> {
+    cached_chart(ChartKey::Shipped(input), |k| match k {
+        ChartKey::Shipped(s) => shipped(s),
+        _ => unreachable!(),
+    })
+}
+
+pub(super) fn avatar_cached(name: &str) -> Arc<CachedPng> {
+    cached_chart(ChartKey::Avatar(name.to_owned()), |k| match k {
+        ChartKey::Avatar(n) => avatar(n),
+        _ => unreachable!(),
+    })
 }
 
 static KIND_ICONS: LazyLock<[CachedPng; 6]> = LazyLock::new(|| {
