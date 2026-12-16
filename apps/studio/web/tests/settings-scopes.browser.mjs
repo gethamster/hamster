@@ -53,7 +53,7 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/access-options'
   optionsReads.push(path);
   const project = session.projects.find(project => path === `/api/v1/admin/organizations/org-1/projects/${project.id}/access-options`);
   assert.ok(project?.canManageAccess, `Options must request an explicitly manageable project: ${path}`);
-  return reply(route, { project: { id: project.id, name: project.name }, members, groups: [], roles });
+  return reply(route, { project: { id: project.id, name: project.name }, members, groups: [], roles, resources: [{ id: 'org-1', name: 'Fixture', kind: 'organization' }] });
 });
 await page.route('**/api/v1/admin/organizations/org-1/grants', route => {
   assert.equal(route.request().method(), 'POST');
@@ -194,7 +194,7 @@ try {
   await access.getByRole('button', { name: 'Add access', exact: true }).waitFor();
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/resources/project-1/access'));
   assert.equal(await access.getByText('Open a project to manage its access.', { exact: true }).count(), 0);
-  assert.ok(overviewReads.length > 0, 'Owners load the organization overview for parent controls');
+  assert.deepEqual(overviewReads, [], 'Project access uses access-options and never loads the organization overview');
   assert.deepEqual(optionsReads, ['/api/v1/admin/organizations/org-1/projects/project-1/access-options']);
   assert.equal(await access.getByRole('combobox', { name: 'Resource', exact: true }).count(), 0);
   // Switching projects stays on Access and preserves that scope in the deep link.

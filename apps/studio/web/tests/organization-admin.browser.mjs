@@ -84,7 +84,7 @@ try {
   overview = route => reply(route, catalog);
   accessOptions = route => {
     assert.equal(route.request().method(), 'GET');
-    return reply(route, { project: catalog.projects[0], members: catalog.members, groups: catalog.groups, roles: catalog.roles });
+    return reply(route, { project: catalog.projects[0], members: catalog.members, groups: catalog.groups, roles: catalog.roles, resources: [{ id: 'org-1', name: 'Acme', kind: 'organization' }] });
   };
   access = route => reply(route, {
     resource: { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1', parentId: 'org-1', private: false },
