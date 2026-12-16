@@ -19,7 +19,7 @@ export type Resource = Named & { kind: string; parentId?: string | null; project
 export type Activity = { id: number; action: string; created_at: string; actorName?: string | null; targetName?: string | null; detail?: Record<string, unknown> };
 export type AdminData = { units: Unit[]; projects: Project[]; groups: Group[]; roles: Role[]; tiers?: Tier[]; members: Member[]; memberCount?: number; resources: Resource[]; actions: string[]; audit: Activity[]; repositories?: Named[]; repositoriesUnavailable?: boolean };
 export type AccessData = Pick<AdminData, 'projects' | 'members' | 'groups' | 'resources'> & { roles: AccessRole[]; tiers?: Tier[] };
-export type ProjectAccessOptions = { project: Named; members: Pick<Member, 'id' | 'name' | 'active' | 'kind'>[]; groups: Named[]; roles: AccessRole[]; tiers?: Tier[] };
+export type ProjectAccessOptions = { project: Named; members: Pick<Member, 'id' | 'name' | 'active' | 'kind'>[]; groups: Named[]; roles: AccessRole[]; tiers?: Tier[]; resources?: Resource[] };
 export type Grant = { id: string; resource_id: string; subject_type: string; subject_id: string; roleName: string; subjectName?: string; scopeName?: string; effect: string; actions: string[]; depth: number; delegable: boolean; canRevoke: boolean; expires_at?: string | null };
 export type Access = { resource: Resource & { private: boolean }; grants: Grant[]; effectiveActions: string[]; canChangeInheritance: boolean };
 /** Buttons pass `toastId`; forms pass `onFormError` so rejected and uncertain changes stay with their fields. */

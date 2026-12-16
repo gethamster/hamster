@@ -282,7 +282,22 @@ async fn postgres_project_access_options_are_scoped_and_redacted() -> anyhow::Re
         let options = response_json(response).await?;
         assert_keys(
             &options,
-            &["project", "members", "groups", "roles", "tiers"],
+            &["project", "members", "groups", "roles", "tiers", "resources"],
+        );
+        assert_eq!(
+            options["resources"],
+            json!([]),
+            "project-only stewards see no unauthorized organization or unit parents"
+        );
+        let owner_options = response_json(f.options(f.owner, f.org, f.project).await?).await?;
+        assert_eq!(
+            owner_options["resources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| (r["id"].clone(), r["kind"].clone()))
+                .collect::<Vec<_>>(),
+            vec![(json!(f.org), json!("organization"))]
         );
         assert_eq!(
             options["project"],
