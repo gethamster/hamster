@@ -386,6 +386,38 @@ async fn postgres_external_share_links_enforce_bounds_permissions_kill_switch_re
         let (st, _, _) = fetch_public(&app, &share_url).await;
         assert_eq!(st, StatusCode::OK);
 
+        // 6b. Rolling-deploy / rollback-rollforward fail-closed regression:
+        //     New pod wrote `external_prototype_sharing_override = true`, then an older pod turns
+        //     the kill-switch OFF by updating only `external_prototype_sharing_enabled = false`.
+        //     New pods must immediately read `false`, block minting (400), and reject fetches (404).
+        sqlx::query("UPDATE organizations SET external_prototype_sharing_enabled = false WHERE id = $1")
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        assert!(
+            !share_link::org_sharing_enabled(&pool, org).await?,
+            "old-pod kill-switch disable must fail closed even when override column is true"
+        );
+        let (st, _) = creator_session
+            .post(&format!("/api/v1/media/{media_id}/share-links"), json!({}))
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(share_link::mint(&state, creator, media_id, None, None).await.is_err());
+        let (st, headers, _) = fetch_public(&app, &share_url).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+
+        // Restore enabled for remaining checks.
+        let (st, _) = admin_session
+            .put(
+                &format!("/api/v1/admin/organizations/{org}/media/external-sharing"),
+                json!({ "enabled": true }),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _, _) = fetch_public(&app, &share_url).await;
+        assert_eq!(st, StatusCode::OK);
+
         // 7. Instant revocation by creator -> uniform 404 immediately.
         let (st, revoked_body) = creator_session
             .post(

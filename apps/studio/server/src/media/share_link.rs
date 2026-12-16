@@ -133,19 +133,24 @@ pub(crate) fn validate_ttl_days(ttl_days: Option<i64>) -> AppResult<i64> {
 /// Defaults to `true` as an organization admin kill-switch for newly created and untouched
 /// organizations, while preserving explicit disables recorded before
 /// `external_prototype_sharing_override` was introduced.
+///
+/// Uses `external_prototype_sharing_override IS NOT NULL` purely as a post-migration sentinel
+/// and reads `external_prototype_sharing_enabled` as the authoritative value so an older pod
+/// toggling the kill-switch off during a rolling deploy or rollback (updating only
+/// `external_prototype_sharing_enabled = false`) always fails closed on newer pods too.
 pub(crate) async fn org_sharing_enabled(pool: &sqlx::PgPool, org_id: Uuid) -> AppResult<bool> {
     let enabled: Option<bool> = sqlx::query_scalar(
-        "SELECT COALESCE(
-             o.external_prototype_sharing_override,
-             o.external_prototype_sharing_enabled
-             OR NOT EXISTS (
-                 SELECT 1
-                 FROM audit_events a
-                 WHERE a.org_id = o.id
-                   AND a.action = 'organization.external_prototype_sharing_updated'
-                   AND a.data->>'enabled' = 'false'
-             )
-         )
+        "SELECT CASE
+             WHEN o.external_prototype_sharing_override IS NOT NULL THEN o.external_prototype_sharing_enabled
+             ELSE o.external_prototype_sharing_enabled
+                  OR NOT EXISTS (
+                      SELECT 1
+                      FROM audit_events a
+                      WHERE a.org_id = o.id
+                        AND a.action = 'organization.external_prototype_sharing_updated'
+                        AND a.data->>'enabled' = 'false'
+                  )
+         END
          FROM organizations o
          WHERE o.id = $1",
     )
