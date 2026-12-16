@@ -91,6 +91,79 @@ impl FlexpaneDecisionClick {
     }
 }
 
+/// Queued Approve & merge or Reject button click from Slack's Work Object Flexpane on a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FlexpaneChangeClick {
+    pub action: String,
+    pub user: String,
+    pub trigger_id: String,
+    pub project_id: Uuid,
+    pub submission_id: Uuid,
+    pub head_sha: String,
+}
+
+impl FlexpaneChangeClick {
+    pub(crate) const KIND: &'static str = "flexpane_change_click";
+
+    pub(crate) fn of(envelope: &Value) -> Option<Self> {
+        if envelope["kind"].as_str() != Some(Self::KIND) {
+            return None;
+        }
+        let action = envelope["action"].as_str()?;
+        if !matches!(action, "approve" | "reject") {
+            return None;
+        }
+        let user = envelope["user"].as_str().filter(|s| !s.is_empty())?;
+        let trigger_id = envelope["triggerId"].as_str().filter(|s| !s.is_empty())?;
+        let project_id = Uuid::parse_str(envelope["projectId"].as_str()?).ok()?;
+        let submission_id = Uuid::parse_str(envelope["submissionId"].as_str()?).ok()?;
+        let head_sha = envelope["headSha"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        Some(Self {
+            action: action.to_owned(),
+            user: user.to_owned(),
+            trigger_id: trigger_id.to_owned(),
+            project_id,
+            submission_id,
+            head_sha: head_sha.to_owned(),
+        })
+    }
+}
+
+/// Queued Close or Reopen thread button click from Slack's Work Object Flexpane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FlexpaneThreadLifecycleClick {
+    pub action: String,
+    pub user: String,
+    pub trigger_id: String,
+    pub thread_id: Uuid,
+}
+
+impl FlexpaneThreadLifecycleClick {
+    pub(crate) const KIND: &'static str = "flexpane_thread_lifecycle_click";
+
+    pub(crate) fn of(envelope: &Value) -> Option<Self> {
+        if envelope["kind"].as_str() != Some(Self::KIND) {
+            return None;
+        }
+        let action = envelope["action"].as_str()?;
+        if !matches!(action, "close" | "reopen") {
+            return None;
+        }
+        let user = envelope["user"].as_str().filter(|s| !s.is_empty())?;
+        let trigger_id = envelope["triggerId"].as_str().filter(|s| !s.is_empty())?;
+        let thread_id = Uuid::parse_str(envelope["threadId"].as_str()?).ok()?;
+        Some(Self {
+            action: action.to_owned(),
+            user: user.to_owned(),
+            trigger_id: trigger_id.to_owned(),
+            thread_id,
+        })
+    }
+}
+
 /// Audience scope verified for a `link_shared` channel before evaluating individual links.
 enum UnfurlAudience {
     DirectIm,
@@ -1895,6 +1968,7 @@ pub(crate) async fn handle_entity_details(
                 &public_origin,
                 project,
                 submission,
+                None,
             )
             .await
         }
@@ -2258,6 +2332,609 @@ async fn handle_flexpane_decision_inner(
                 "Could not save decision",
                 notice,
                 "flexpane_decision_conflict_or_invalid",
+            )
+            .await;
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn flexpane_change_conflict_or_invalid_notice(err: &crate::error::AppError) -> &str {
+    match err {
+        crate::error::AppError::Conflict(msg) => {
+            let trimmed = msg.trim();
+            if trimmed.is_empty() {
+                "This change moved or is already settled. Review the latest state before acting."
+            } else {
+                trimmed
+            }
+        }
+        crate::error::AppError::ConflictWithRecovery { message, .. } => {
+            let trimmed = message.trim();
+            if trimmed.is_empty() {
+                "This change moved or is already settled. Review the latest state before acting."
+            } else {
+                trimmed
+            }
+        }
+        crate::error::AppError::Invalid(msg) => {
+            let trimmed = msg.trim();
+            if trimmed.is_empty() {
+                "This change moved or cannot be updated from Slack. Open it in Hamster."
+            } else {
+                trimmed
+            }
+        }
+        _ => "This change moved or is already settled. Review the latest state before acting.",
+    }
+}
+
+/// Handles an Approve & merge or Reject button click from Slack's Work Object Flexpane on a change.
+pub(crate) async fn handle_flexpane_change(
+    state: &AppState,
+    install: &Install,
+    click: FlexpaneChangeClick,
+    event_id: &str,
+) -> AppResult<bool> {
+    let product = studio_core::product_name!();
+    match handle_flexpane_change_inner(state, install, &click, event_id).await {
+        Ok(acted) => Ok(acted),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                submission = %click.submission_id,
+                project = %click.project_id,
+                action = %click.action,
+                "Flexpane change action failed unexpectedly"
+            );
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                "Could not update change",
+                &format!(
+                    "{product} could not update this change right now. Try again in a moment, or open it in {product}."
+                ),
+                "flexpane_change_unexpected_error",
+            )
+            .await;
+            Ok(true)
+        }
+    }
+}
+
+async fn handle_flexpane_change_inner(
+    state: &AppState,
+    install: &Install,
+    click: &FlexpaneChangeClick,
+    event_id: &str,
+) -> AppResult<bool> {
+    let public_origin = super::public_origin(state);
+    let product = studio_core::product_name!();
+    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
+        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+
+    let project_org: Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
+            .bind(click.project_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    if project_org != Some(install_org_id) {
+        present_entity_error_best_effort(
+            &install.token,
+            &click.trigger_id,
+            "Access required",
+            &format!("You do not have access to this change. Open it in {product}."),
+            "flexpane_change_cross_org",
+        )
+        .await;
+        return Ok(true);
+    }
+
+    let grant = match super::worker::flexpane_grant_for_project(
+        state,
+        install.id,
+        &click.user,
+        click.project_id,
+    )
+    .await?
+    {
+        super::worker::FlexpaneGrant::Granted(grant) => grant,
+        super::worker::FlexpaneGrant::Unlinked => {
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                &format!("Link your {product} account"),
+                &format!(
+                    "Your Slack account is not linked to {product}. Check your direct messages from {product} to link it."
+                ),
+                "flexpane_change_unlinked",
+            )
+            .await;
+            maybe_nudge_unlinked_user(state, install, &click.user).await;
+            return Ok(true);
+        }
+        super::worker::FlexpaneGrant::NoAccess => {
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                "Access required",
+                "You cannot access this project. Ask an organization admin for access.",
+                "flexpane_change_no_access",
+            )
+            .await;
+            return Ok(true);
+        }
+    };
+
+    if !super::worker::slack_member_proven(state, install, &grant).await? {
+        present_entity_error_best_effort(
+            &install.token,
+            &click.trigger_id,
+            "Workspace membership required",
+            &format!(
+                "Slack could not verify your workspace membership. Open this change in {product}."
+            ),
+            "flexpane_change_not_proven",
+        )
+        .await;
+        return Ok(true);
+    }
+
+    let change_ref = format!("submission:{}", click.submission_id);
+    let mut base_sha: Option<String> = None;
+    if click.action == "approve" {
+        let detail = match crate::source::changes::change_for_actor(
+            state,
+            grant.actor_id,
+            install_org_id,
+            click.project_id,
+            &change_ref,
+        )
+        .await
+        {
+            Ok(detail) => detail,
+            Err(crate::error::AppError::Forbidden) => {
+                present_entity_error_best_effort(
+                    &install.token,
+                    &click.trigger_id,
+                    "Approval permission required",
+                    "You cannot approve this change. Ask an organization admin for access.",
+                    "flexpane_change_forbidden",
+                )
+                .await;
+                return Ok(true);
+            }
+            Err(crate::error::AppError::NotFound) => {
+                present_entity_error_best_effort(
+                    &install.token,
+                    &click.trigger_id,
+                    "Change not found",
+                    &format!(
+                        "{product} cannot find this change. Open {product} to view current changes."
+                    ),
+                    "flexpane_change_not_found",
+                )
+                .await;
+                return Ok(true);
+            }
+            Err(error) => return Err(error),
+        };
+
+        let head_matches = detail["headSha"].as_str() == Some(click.head_sha.as_str());
+        let is_ready = detail["canApprove"] == true && super::notice::review::ready(&detail);
+        if !head_matches || !is_ready {
+            if head_matches && detail["canApprove"] != true && detail["state"] == "pending" {
+                present_entity_error_best_effort(
+                    &install.token,
+                    &click.trigger_id,
+                    "Approval permission required",
+                    "You cannot approve this change. Ask an organization admin for merge access.",
+                    "flexpane_change_approve_forbidden",
+                )
+                .await;
+                return Ok(true);
+            }
+            let note = if !head_matches {
+                "This change moved to a newer commit. Review the latest state before approving."
+            } else if detail["state"] != "pending" {
+                "This change is no longer pending approval."
+            } else {
+                "This change is not ready to merge yet. Open it to check blockers or evidence."
+            };
+            let metadata = match flexpane_change(
+                state,
+                install_org_id,
+                grant.actor_id,
+                &public_origin,
+                click.project_id,
+                click.submission_id,
+                Some(note),
+            )
+            .await
+            {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    tracing::warn!(%error, submission = %click.submission_id, "Flexpane change metadata load failed for readiness guard");
+                    None
+                }
+            };
+            present_entity_details_or_error(
+                &install.token,
+                &click.trigger_id,
+                metadata,
+                "Could not approve change",
+                note,
+                "flexpane_change_not_ready",
+            )
+            .await;
+            return Ok(true);
+        }
+        base_sha = detail["baseSha"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+
+    let op_name = if click.action == "approve" {
+        "changes.approve"
+    } else {
+        "changes.reject"
+    };
+    let operation =
+        crate::system_mcp::change_operation(op_name, &grant, &format!("flexpane:{event_id}"));
+    let outcome = if click.action == "approve" {
+        crate::source::approve_as_member(
+            state,
+            &grant,
+            &change_ref,
+            click.head_sha.clone(),
+            base_sha,
+            None,
+            operation,
+        )
+        .await
+    } else {
+        crate::source::reject_as_member(
+            state,
+            &grant,
+            &change_ref,
+            click.head_sha.clone(),
+            operation,
+        )
+        .await
+    };
+
+    match outcome {
+        Ok(_) => {
+            let metadata = match flexpane_change(
+                state,
+                install_org_id,
+                grant.actor_id,
+                &public_origin,
+                click.project_id,
+                click.submission_id,
+                None,
+            )
+            .await
+            {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    tracing::warn!(%error, submission = %click.submission_id, "Flexpane change metadata load failed after commit");
+                    None
+                }
+            };
+            present_entity_details_or_error(
+                &install.token,
+                &click.trigger_id,
+                metadata,
+                "Change updated",
+                &format!(
+                    "Your action was saved, but {product} could not refresh this view. Open it in {product}."
+                ),
+                "flexpane_change_post_commit",
+            )
+            .await;
+            Ok(true)
+        }
+        Err(crate::error::AppError::Forbidden) => {
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                "Permission required",
+                "You cannot perform this action on this change. Ask an organization admin for access.",
+                "flexpane_change_forbidden",
+            )
+            .await;
+            Ok(true)
+        }
+        Err(crate::error::AppError::NotFound) => {
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                "Change not found",
+                &format!(
+                    "{product} cannot find this change. Open {product} to view current changes."
+                ),
+                "flexpane_change_not_found",
+            )
+            .await;
+            Ok(true)
+        }
+        Err(
+            err @ (crate::error::AppError::Conflict(_)
+            | crate::error::AppError::ConflictWithRecovery { .. }
+            | crate::error::AppError::Invalid(_)),
+        ) => {
+            let notice = flexpane_change_conflict_or_invalid_notice(&err);
+            let metadata = match flexpane_change(
+                state,
+                install_org_id,
+                grant.actor_id,
+                &public_origin,
+                click.project_id,
+                click.submission_id,
+                Some(notice),
+            )
+            .await
+            {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    tracing::warn!(%error, submission = %click.submission_id, "Flexpane change metadata load failed after conflict/invalid");
+                    None
+                }
+            };
+            present_entity_details_or_error(
+                &install.token,
+                &click.trigger_id,
+                metadata,
+                "Could not update change",
+                notice,
+                "flexpane_change_conflict_or_invalid",
+            )
+            .await;
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Handles a Close or Reopen thread button click from Slack's Work Object Flexpane.
+pub(crate) async fn handle_flexpane_thread_lifecycle(
+    state: &AppState,
+    install: &Install,
+    click: FlexpaneThreadLifecycleClick,
+    event_id: &str,
+) -> AppResult<bool> {
+    let product = studio_core::product_name!();
+    match handle_flexpane_thread_lifecycle_inner(state, install, &click, event_id).await {
+        Ok(acted) => Ok(acted),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                thread = %click.thread_id,
+                action = %click.action,
+                "Flexpane thread lifecycle action failed unexpectedly"
+            );
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                "Could not update thread",
+                &format!(
+                    "{product} could not update this thread right now. Try again in a moment, or open it in {product}."
+                ),
+                "flexpane_thread_unexpected_error",
+            )
+            .await;
+            Ok(true)
+        }
+    }
+}
+
+async fn handle_flexpane_thread_lifecycle_inner(
+    state: &AppState,
+    install: &Install,
+    click: &FlexpaneThreadLifecycleClick,
+    event_id: &str,
+) -> AppResult<bool> {
+    let public_origin = super::public_origin(state);
+    let product = studio_core::product_name!();
+    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
+        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT org_id, project_id FROM resources WHERE id=$1 AND kind='thread'",
+    )
+    .bind(click.thread_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((org_id, project_id)) = row else {
+        present_entity_error_best_effort(
+            &install.token,
+            &click.trigger_id,
+            "Thread not found",
+            &format!("{product} cannot find this thread. Open {product} to view current threads."),
+            "flexpane_thread_not_found",
+        )
+        .await;
+        return Ok(true);
+    };
+    if org_id != install_org_id {
+        present_entity_error_best_effort(
+            &install.token,
+            &click.trigger_id,
+            "Access required",
+            &format!("You do not have access to this thread. Open it in {product}."),
+            "flexpane_thread_cross_org",
+        )
+        .await;
+        return Ok(true);
+    }
+
+    let grant = match super::worker::flexpane_grant_for_project(
+        state,
+        install.id,
+        &click.user,
+        project_id,
+    )
+    .await?
+    {
+        super::worker::FlexpaneGrant::Granted(grant) => grant,
+        super::worker::FlexpaneGrant::Unlinked => {
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                &format!("Link your {product} account"),
+                &format!(
+                    "Your Slack account is not linked to {product}. Check your direct messages from {product} to link it."
+                ),
+                "flexpane_thread_unlinked",
+            )
+            .await;
+            maybe_nudge_unlinked_user(state, install, &click.user).await;
+            return Ok(true);
+        }
+        super::worker::FlexpaneGrant::NoAccess => {
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                "Access required",
+                "You cannot access this project. Ask an organization admin for access.",
+                "flexpane_thread_no_access",
+            )
+            .await;
+            return Ok(true);
+        }
+    };
+
+    if !super::worker::slack_member_proven(state, install, &grant).await? {
+        present_entity_error_best_effort(
+            &install.token,
+            &click.trigger_id,
+            "Workspace membership required",
+            &format!(
+                "Slack could not verify your workspace membership. Open this thread in {product}."
+            ),
+            "flexpane_thread_not_proven",
+        )
+        .await;
+        return Ok(true);
+    }
+
+    let payload = if click.action == "close" {
+        json!({ "reason": "finished", "note": "Closed from Slack Flexpane." })
+    } else {
+        json!({ "reason": "Reopened from Slack Flexpane." })
+    };
+    let outcome = crate::workspace::execute_command(
+        state,
+        grant.actor_id,
+        click.thread_id,
+        crate::workspace::Command {
+            operation_id: format!("flexpane-{}-{event_id}", click.action),
+            expected_version: None,
+            action: click.action.clone(),
+            payload,
+        },
+    )
+    .await;
+
+    match outcome {
+        Ok(_) => {
+            let metadata = match flexpane_thread(
+                state,
+                install_org_id,
+                grant.actor_id,
+                &public_origin,
+                click.thread_id,
+            )
+            .await
+            {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    tracing::warn!(%error, thread = %click.thread_id, "Flexpane thread metadata load failed after lifecycle commit");
+                    None
+                }
+            };
+            present_entity_details_or_error(
+                &install.token,
+                &click.trigger_id,
+                metadata,
+                "Thread updated",
+                &format!(
+                    "The thread was updated, but {product} could not refresh this view. Open it in {product}."
+                ),
+                "flexpane_thread_post_commit",
+            )
+            .await;
+            Ok(true)
+        }
+        Err(crate::error::AppError::Forbidden) => {
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                "Permission required",
+                "Only the thread owner or a project admin can close or reopen this thread.",
+                "flexpane_thread_forbidden",
+            )
+            .await;
+            Ok(true)
+        }
+        Err(crate::error::AppError::NotFound) => {
+            present_entity_error_best_effort(
+                &install.token,
+                &click.trigger_id,
+                "Thread not found",
+                &format!(
+                    "{product} cannot find this thread. Open {product} to view current threads."
+                ),
+                "flexpane_thread_not_found",
+            )
+            .await;
+            Ok(true)
+        }
+        Err(
+            crate::error::AppError::Conflict(_)
+            | crate::error::AppError::ConflictWithRecovery { .. }
+            | crate::error::AppError::Invalid(_),
+        ) => {
+            let metadata = match flexpane_thread(
+                state,
+                install_org_id,
+                grant.actor_id,
+                &public_origin,
+                click.thread_id,
+            )
+            .await
+            {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    tracing::warn!(%error, thread = %click.thread_id, "Flexpane thread metadata load failed after conflict/invalid");
+                    None
+                }
+            };
+            present_entity_details_or_error(
+                &install.token,
+                &click.trigger_id,
+                metadata,
+                "Thread already updated",
+                &format!("This thread already changed state. Open it in {product}."),
+                "flexpane_thread_conflict",
             )
             .await;
             Ok(true)
@@ -2918,6 +3595,59 @@ async fn flexpane_thread(
         }));
     }
 
+    let can_comment = state
+        .authz
+        .check(actor_id, snapshot.org_id, thread_id, "comment")
+        .await
+        .is_ok();
+    let can_close = super::notice::review::can_close_thread(
+        state,
+        actor_id,
+        snapshot.org_id,
+        snapshot.project_id,
+        thread_id,
+    )
+    .await?;
+    let mut conn = state.pool.acquire().await?;
+    let is_closed = crate::workspace::lifecycle::closed_as(&mut conn, thread_id)
+        .await?
+        .is_some();
+    drop(conn);
+
+    let mut primary_actions = Vec::new();
+    if can_comment {
+        primary_actions.push(json!({
+            "text": "Comment",
+            "action_id": super::slack::FLEXPANE_THREAD_COMMENT_ACTION_ID,
+            "value": thread_id.to_string(),
+        }));
+    }
+    if can_close {
+        if is_closed {
+            primary_actions.push(json!({
+                "text": "Reopen thread",
+                "action_id": super::slack::FLEXPANE_THREAD_REOPEN_ACTION_ID,
+                "value": thread_id.to_string(),
+                "processing_state": { "enabled": true },
+            }));
+        } else {
+            primary_actions.push(json!({
+                "text": "Close thread",
+                "action_id": super::slack::FLEXPANE_THREAD_CLOSE_ACTION_ID,
+                "value": thread_id.to_string(),
+                "processing_state": { "enabled": true },
+            }));
+        }
+    }
+    let actions = if primary_actions.is_empty() {
+        default_flexpane_actions(&canonical_url)
+    } else {
+        json!({
+            "primary_actions": primary_actions,
+            "overflow_actions": [open_in_hamster_action(&canonical_url)],
+        })
+    };
+
     Ok(Some(build_flexpane_metadata(FlexpaneDetails {
         entity_type: "slack#/entities/task",
         external_ref_type: "thread",
@@ -2929,10 +3659,11 @@ async fn flexpane_thread(
         description: description.as_deref(),
         date_updated: ctx.updated_at,
         custom_fields,
-        actions: default_flexpane_actions(&canonical_url),
+        actions,
     })))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn flexpane_change(
     state: &AppState,
     install_org_id: Uuid,
@@ -2940,6 +3671,7 @@ async fn flexpane_change(
     public_origin: &str,
     project_id: Uuid,
     submission_id: Uuid,
+    note: Option<&str>,
 ) -> AppResult<Option<Value>> {
     let query = format!(
         "SELECT p.org_id, p.name AS project_name, s.state, s.source_branch, s.file_stats, \
@@ -3044,8 +3776,69 @@ async fn flexpane_change(
         custom_fields
             .push(json!({"key": "author", "label": "Author", "value": author, "type": "string"}));
     }
+    if let Some(note_value) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        custom_fields.push(json!({
+            "key": "note",
+            "label": "Note",
+            "value": fit_chars(note_value, FLEXPANE_NOTE_MAX_CHARS),
+            "type": "string",
+        }));
+    }
 
     let canonical_url = change_url_for_origin(public_origin, project_id, submission_id);
+    let actions = match crate::source::changes::change_for_actor(
+        state,
+        actor_id,
+        org_id,
+        project_id,
+        &format!("submission:{submission_id}"),
+    )
+    .await
+    {
+        Ok(detail) => {
+            let head_sha = detail["headSha"].as_str().map(str::trim).filter(|s| {
+                !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            let can_approve_ready = head_sha.is_some()
+                && detail["canApprove"] == true
+                && super::notice::review::ready(&detail);
+            let can_reject = head_sha.is_some()
+                && detail["canReject"] == true
+                && matches!(detail["state"].as_str(), Some("pending" | "held"));
+            let mut primary_actions = Vec::new();
+            if let Some(sha) = head_sha {
+                let value = format!("{project_id}:{submission_id}:{sha}");
+                if can_approve_ready {
+                    primary_actions.push(json!({
+                        "text": "Approve & merge",
+                        "action_id": super::slack::FLEXPANE_CHANGE_APPROVE_ACTION_ID,
+                        "value": value,
+                        "style": "primary",
+                        "processing_state": { "enabled": true },
+                    }));
+                }
+                if can_reject {
+                    primary_actions.push(json!({
+                        "text": "Reject",
+                        "action_id": super::slack::FLEXPANE_CHANGE_REJECT_ACTION_ID,
+                        "value": value,
+                        "style": "danger",
+                        "processing_state": { "enabled": true },
+                    }));
+                }
+            }
+            if primary_actions.is_empty() {
+                default_flexpane_actions(&canonical_url)
+            } else {
+                json!({
+                    "primary_actions": primary_actions,
+                    "overflow_actions": [open_in_hamster_action(&canonical_url)],
+                })
+            }
+        }
+        Err(_) => default_flexpane_actions(&canonical_url),
+    };
+
     Ok(Some(build_flexpane_metadata(FlexpaneDetails {
         entity_type: "slack#/entities/task",
         external_ref_type: "change",
@@ -3057,7 +3850,7 @@ async fn flexpane_change(
         description: description.as_deref(),
         date_updated: None,
         custom_fields,
-        actions: default_flexpane_actions(&canonical_url),
+        actions,
     })))
 }
 
@@ -3257,6 +4050,28 @@ async fn flexpane_incident(
     }
 
     let canonical_url = incident_url_for_origin(public_origin, project_id, incident_id);
+    let is_open = !matches!(status.as_str(), "closed" | "resolved");
+    let can_close = is_open
+        && state
+            .authz
+            .check(actor_id, org_id, project_id, "manage_access")
+            .await
+            .is_ok();
+    let actions = if can_close {
+        json!({
+            "primary_actions": [
+                {
+                    "text": "Close incident",
+                    "action_id": super::slack::FLEXPANE_INCIDENT_CLOSE_ACTION_ID,
+                    "value": format!("{project_id}:{incident_id}"),
+                    "style": "danger",
+                }
+            ],
+            "overflow_actions": [open_in_hamster_action(&canonical_url)],
+        })
+    } else {
+        default_flexpane_actions(&canonical_url)
+    };
     Ok(Some(build_flexpane_metadata(FlexpaneDetails {
         entity_type: "slack#/entities/incident",
         external_ref_type: "incident",
@@ -3268,7 +4083,7 @@ async fn flexpane_incident(
         description,
         date_updated: None,
         custom_fields,
-        actions: default_flexpane_actions(&canonical_url),
+        actions,
     })))
 }
 
@@ -5085,6 +5900,14 @@ mod tests {
                     );
                     assert_eq!(
                         details[0].1["metadata"]["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                        "Comment"
+                    );
+                    assert_eq!(
+                        details[0].1["metadata"]["entity_payload"]["actions"]["primary_actions"][1]["text"],
+                        "Close thread"
+                    );
+                    assert_eq!(
+                        details[0].1["metadata"]["entity_payload"]["actions"]["overflow_actions"][0]["text"],
                         "Open in Hamster"
                     );
                 }
@@ -7536,6 +8359,1028 @@ mod tests {
             match prev_s3_sec {
                 Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
                 None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_flexpane_actionable_changes_threads_incidents_postgres_suite()
+    -> anyhow::Result<()> {
+        let _guard = SLACK_ENV_LOCK.lock().await;
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        use axum::{Router, routing::post};
+        use std::sync::{Arc, Mutex};
+        use tokio::net::TcpListener;
+
+        let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let slack_calls = calls.clone();
+        let slack_app = Router::new().route(
+            "/{method}",
+            post(
+                move |axum::extract::Path(method): axum::extract::Path<String>,
+                      body: axum::body::Bytes| {
+                    let calls = slack_calls.clone();
+                    async move {
+                        let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| {
+                            let pairs: serde_json::Map<String, Value> =
+                                url::form_urlencoded::parse(&body)
+                                    .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+                                    .collect();
+                            Value::Object(pairs)
+                        });
+                        calls.lock().unwrap().push((method.clone(), parsed.clone()));
+                        let response = match method.as_str() {
+                            "users.info" => {
+                                let u = parsed["user"].as_str().unwrap_or_default();
+                                if u == "U_GUEST" {
+                                    json!({
+                                        "ok": true,
+                                        "user": {
+                                            "id": "U_GUEST",
+                                            "team_id": "T_ACT",
+                                            "is_restricted": true,
+                                            "is_ultra_restricted": false,
+                                            "is_bot": false,
+                                            "deleted": false,
+                                            "is_stranger": false
+                                        }
+                                    })
+                                } else {
+                                    json!({
+                                        "ok": true,
+                                        "user": {
+                                            "id": u,
+                                            "team_id": "T_ACT",
+                                            "is_restricted": false,
+                                            "is_ultra_restricted": false,
+                                            "is_bot": false,
+                                            "deleted": false,
+                                            "is_stranger": false
+                                        }
+                                    })
+                                }
+                            }
+                            "conversations.open" => json!({"ok": true, "channel": {"id": "D_DM"}}),
+                            _ => json!({"ok": true}),
+                        };
+                        axum::Json(response)
+                    }
+                },
+            ),
+        );
+        let slack_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let slack_addr = slack_listener.local_addr()?;
+        let _slack_server = tokio::spawn(async move {
+            let _ = axum::serve(slack_listener, slack_app).await;
+        });
+
+        let incident_id = Uuid::new_v4();
+        let incident_status = Arc::new(Mutex::new("open".to_owned()));
+        let signals_project = Arc::new(Mutex::new(String::new()));
+        let inc_status_get = incident_status.clone();
+        let inc_status_close = incident_status.clone();
+        let sig_proj_get = signals_project.clone();
+        let sig_proj_close = signals_project.clone();
+
+        let base_sha = "1111111111111111111111111111111111111111".to_owned();
+        let head_sha = "abcdef0123456789abcdef0123456789abcdef01".to_owned();
+        let tree_sha = "2222222222222222222222222222222222222222".to_owned();
+        let refs_base = base_sha.clone();
+        let refs_head = head_sha.clone();
+        let commits_base = base_sha.clone();
+        let commits_head = head_sha.clone();
+        let signals_app = Router::new()
+            .route(
+                "/org/core/api/refs/branches",
+                axum::routing::get(move || {
+                    let base = refs_base.clone();
+                    let head = refs_head.clone();
+                    async move {
+                        axum::Json(json!({
+                            "refs": [
+                                {"name": "main", "sha": base},
+                                {"name": "feat/flexpane", "sha": head}
+                            ],
+                            "more": false
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/org/core/api/commits",
+                axum::routing::get(
+                    move |axum::extract::Query(params): axum::extract::Query<
+                        std::collections::HashMap<String, String>,
+                    >| {
+                        let base = commits_base.clone();
+                        let head = commits_head.clone();
+                        async move {
+                            let r = params.get("ref").map(String::as_str).unwrap_or("");
+                            if r == "refs/heads/main" {
+                                axum::Json(json!({
+                                    "sha": base,
+                                    "commits": [{"sha": base, "parents": []}],
+                                    "more": false
+                                }))
+                            } else {
+                                axum::Json(json!({
+                                    "sha": head,
+                                    "commits": [
+                                        {"sha": head, "parents": [base]},
+                                        {"sha": base, "parents": []}
+                                    ],
+                                    "more": false
+                                }))
+                            }
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/v1/incidents/{id}",
+                axum::routing::get(
+                    move |axum::extract::Path(id): axum::extract::Path<String>| {
+                        let status = inc_status_get.clone();
+                        let proj = sig_proj_get.clone();
+                        async move {
+                            let st = status.lock().unwrap().clone();
+                            let p = proj.lock().unwrap().clone();
+                            axum::Json(json!({
+                                "id": id,
+                                "tenant_id": "workspace",
+                                "project_id": p,
+                                "scope": "product",
+                                "title": "API latency spike",
+                                "status": st,
+                                "severity": "high",
+                                "service": "api",
+                                "environment": "production",
+                                "opened_at": "2026-12-15T00:00:00Z"
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/v1/incidents/{id}/close",
+                post(
+                    move |axum::extract::Path(id): axum::extract::Path<String>| {
+                        let status = inc_status_close.clone();
+                        let proj = sig_proj_close.clone();
+                        async move {
+                            *status.lock().unwrap() = "closed".to_owned();
+                            let p = proj.lock().unwrap().clone();
+                            axum::Json(json!({
+                                "id": id,
+                                "tenant_id": "workspace",
+                                "project_id": p,
+                                "status": "closed"
+                            }))
+                        }
+                    },
+                ),
+            );
+        let signals_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let signals_addr = signals_listener.local_addr()?;
+        let _signals_server = tokio::spawn(async move {
+            let _ = axum::serve(signals_listener, signals_app).await;
+        });
+
+        let origin = "https://studio.example";
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_origin = std::env::var("STUDIO_CHAT_PUBLIC_ORIGIN").ok();
+        let prev_signals = std::env::var("STUDIO_SIGNALS_URL").ok();
+        let prev_harness = std::env::var("STUDIO_HARNESS_URL").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        let prev_tenant = std::env::var("STUDIO_SANDBOX_ACCESS_TENANT").ok();
+        let prev_creds = std::env::var("STUDIO_BACKEND_CREDENTIALS_JSON").ok();
+        let prev_merge_token = std::env::var("STUDIO_OUR_GIT_MERGE_TOKEN").ok();
+
+        let result = studio_db::test_util::isolated(
+            "slack_flexpane_actionable_changes_threads_incidents",
+            |pool| {
+                let calls = calls.clone();
+                let signals_project = signals_project.clone();
+                Box::pin(async move {
+                    let state = unfurl_test_state(pool.clone(), origin).await;
+                    let owner = Uuid::new_v4();
+                    let reader = Uuid::new_v4();
+                    let guest = Uuid::new_v4();
+                    let other_owner = Uuid::new_v4();
+                    for (uid, name) in [
+                        (owner, "Owner"),
+                        (reader, "Reader"),
+                        (guest, "Guest"),
+                        (other_owner, "OtherOwner"),
+                    ] {
+                        sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,$3)")
+                            .bind(uid)
+                            .bind(format!("{uid}@example.com"))
+                            .bind(name)
+                            .execute(&pool)
+                            .await?;
+                    }
+                    let org = state.authz.bootstrap_org(owner).await?;
+                    let other_org = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO organizations(id,name,slug) VALUES($1,'Other Org',$2)",
+                    )
+                    .bind(other_org)
+                    .bind(format!("other-{other_org}"))
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)",
+                    )
+                    .bind(other_org)
+                    .bind(other_owner)
+                    .execute(&pool)
+                    .await?;
+                    for uid in [reader, guest] {
+                        sqlx::query(
+                            "INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)",
+                        )
+                        .bind(org)
+                        .bind(uid)
+                        .execute(&pool)
+                        .await?;
+                    }
+
+                    let project = Uuid::new_v4();
+                    let other_project = Uuid::new_v4();
+                    *signals_project.lock().unwrap() = project.to_string();
+
+                    unsafe {
+                        std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{slack_addr}"));
+                        std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", origin);
+                        std::env::set_var("STUDIO_SIGNALS_URL", format!("http://{signals_addr}"));
+                        std::env::set_var("STUDIO_HARNESS_URL", format!("http://{signals_addr}"));
+                        std::env::set_var(
+                            "STUDIO_HARNESS_SERVICE_SECRET",
+                            "unfurl-test-secret-of-32-bytes!!",
+                        );
+                        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "unfurl-test");
+                        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "test-merge-token");
+                        std::env::set_var(
+                            "STUDIO_BACKEND_CREDENTIALS_JSON",
+                            json!({
+                                studio_core::project_bindings::INSTANCE_SIGNALS: {
+                                    "organizationId": org,
+                                    "tenantId": "workspace",
+                                    "signalsToken": "test-signals-token"
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+
+                    for (pid, oid, name, creator) in [
+                        (project, org, "Core", owner),
+                        (other_project, other_org, "Other", other_owner),
+                    ] {
+                        sqlx::query(
+                            "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)",
+                        )
+                        .bind(pid)
+                        .bind(oid)
+                        .bind(name)
+                        .bind(format!("{name}-{pid}").to_lowercase())
+                        .execute(&pool)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                             VALUES($1,$2,$1,$2,'project','{}',$3)",
+                        )
+                        .bind(pid)
+                        .bind(oid)
+                        .bind(creator)
+                        .execute(&pool)
+                        .await?;
+                    }
+
+                    // Reader gets read-only role on project (no comment, no manage_access, no git_merge).
+                    let read_only_role = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO authz_roles(id,org_id,name,actions) \
+                         VALUES($1,$2,'ReadOnly',ARRAY['read','git_read'])",
+                    )
+                    .bind(read_only_role)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
+                         VALUES($1,$2,$3,'user',$4,$5,'allow','role')",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(org)
+                    .bind(project)
+                    .bind(reader)
+                    .bind(read_only_role)
+                    .execute(&pool)
+                    .await?;
+
+                    // Guest gets admin role on project so only slack_member_proven blocks mutations.
+                    let admin_role = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO authz_roles(id,org_id,name,actions) \
+                         VALUES($1,$2,'AdminRole',ARRAY['read','comment','manage_access','git_read','git_write','git_merge'])",
+                    )
+                    .bind(admin_role)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
+                         VALUES($1,$2,$3,'user',$4,$5,'allow','role')",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(org)
+                    .bind(project)
+                    .bind(guest)
+                    .bind(admin_role)
+                    .execute(&pool)
+                    .await?;
+
+                    let install_id = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) \
+                         VALUES($1,$2,'slack','T_ACT','U_BOT','ref-act',$3,$4)",
+                    )
+                    .bind(install_id)
+                    .bind(org)
+                    .bind(super::super::slack::MANIFEST_VERSION_WORK_OBJECTS)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+
+                    let owner_conn = Uuid::new_v4();
+                    let guest_conn = Uuid::new_v4();
+                    let reader_conn = Uuid::new_v4();
+                    for (cid, actor, slack_user) in [
+                        (owner_conn, owner, "U_OWNER"),
+                        (guest_conn, guest, "U_GUEST"),
+                        (reader_conn, reader, "U_READER"),
+                    ] {
+                        sqlx::query(
+                            "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) \
+                             VALUES($1,$2,$3,$4,'slack','Slack',$5,now()+interval '1 day')",
+                        )
+                        .bind(cid)
+                        .bind(actor)
+                        .bind(org)
+                        .bind(project)
+                        .bind(format!("hash-{cid}"))
+                        .execute(&pool)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                             VALUES($1,$2,$3,$4,$5)",
+                        )
+                        .bind(Uuid::new_v4())
+                        .bind(install_id)
+                        .bind(slack_user)
+                        .bind(actor)
+                        .bind(cid)
+                        .execute(&pool)
+                        .await?;
+                    }
+
+                    let install = Install {
+                        id: install_id,
+                        provider: super::super::Provider::Slack,
+                        app_user_id: "U_BOT".into(),
+                        token: "xoxb-test".into(),
+                        project_id: Some(project),
+                        app_version: super::super::slack::MANIFEST_VERSION_WORK_OBJECTS,
+                        managed: true,
+                    };
+
+                    let thread_id =
+                        seed_thread(&pool, org, project, owner, "Actionable thread", "discovery")
+                            .await?;
+                    let other_thread = seed_thread(
+                        &pool,
+                        other_org,
+                        other_project,
+                        other_owner,
+                        "Other org thread",
+                        "discovery",
+                    )
+                    .await?;
+
+                    // ── 1. Thread Flexpane permission gating ──────────────────────────
+                    let owner_meta = flexpane_thread(&state, org, owner, origin, thread_id)
+                        .await?
+                        .expect("owner thread flexpane");
+                    let owner_primary = owner_meta["entity_payload"]["actions"]["primary_actions"]
+                        .as_array()
+                        .unwrap();
+                    assert_eq!(owner_primary.len(), 2);
+                    assert_eq!(owner_primary[0]["text"], "Comment");
+                    assert_eq!(
+                        owner_primary[0]["action_id"],
+                        super::super::slack::FLEXPANE_THREAD_COMMENT_ACTION_ID
+                    );
+                    assert!(
+                        owner_primary[0].get("processing_state").is_none(),
+                        "modal Comment action must omit processing_state"
+                    );
+                    assert_eq!(owner_primary[1]["text"], "Close thread");
+                    assert_eq!(
+                        owner_primary[1]["action_id"],
+                        super::super::slack::FLEXPANE_THREAD_CLOSE_ACTION_ID
+                    );
+                    assert_eq!(owner_primary[1]["processing_state"]["enabled"], true);
+                    assert_eq!(
+                        owner_meta["entity_payload"]["actions"]["overflow_actions"][0]["text"],
+                        "Open in Hamster"
+                    );
+
+                    let reader_meta = flexpane_thread(&state, org, reader, origin, thread_id)
+                        .await?
+                        .expect("reader thread flexpane");
+                    let reader_primary = reader_meta["entity_payload"]["actions"]["primary_actions"]
+                        .as_array()
+                        .unwrap();
+                    assert_eq!(reader_primary.len(), 1);
+                    assert_eq!(reader_primary[0]["text"], "Open in Hamster");
+
+                    // ── 2. Thread 1-click Close & Reopen + fail-closed ACLs ───────────
+                    // Cross-org thread fails closed.
+                    calls.lock().unwrap().clear();
+                    assert!(
+                        handle_flexpane_thread_lifecycle(
+                            &state,
+                            &install,
+                            FlexpaneThreadLifecycleClick {
+                                action: "close".into(),
+                                user: "U_OWNER".into(),
+                                trigger_id: "TRIG_XORG".into(),
+                                thread_id: other_thread,
+                            },
+                            "ev_th_xorg",
+                        )
+                        .await?
+                    );
+                    assert_eq!(
+                        calls.lock().unwrap().last().unwrap().1["error"]["status"],
+                        "custom_partial_view"
+                    );
+
+                    // Unlinked user fails closed and receives DM nudge.
+                    calls.lock().unwrap().clear();
+                    assert!(
+                        handle_flexpane_thread_lifecycle(
+                            &state,
+                            &install,
+                            FlexpaneThreadLifecycleClick {
+                                action: "close".into(),
+                                user: "U_UNLINKED".into(),
+                                trigger_id: "TRIG_UNL".into(),
+                                thread_id,
+                            },
+                            "ev_th_unl",
+                        )
+                        .await?
+                    );
+                    assert!(calls.lock().unwrap().iter().any(|(m, b)| {
+                        m == "entity.presentDetails" && b["error"]["status"] == "custom_partial_view"
+                    }));
+
+                    // Restricted guest fails closed via slack_member_proven.
+                    calls.lock().unwrap().clear();
+                    assert!(
+                        handle_flexpane_thread_lifecycle(
+                            &state,
+                            &install,
+                            FlexpaneThreadLifecycleClick {
+                                action: "close".into(),
+                                user: "U_GUEST".into(),
+                                trigger_id: "TRIG_GUEST".into(),
+                                thread_id,
+                            },
+                            "ev_th_guest",
+                        )
+                        .await?
+                    );
+                    assert_eq!(
+                        calls
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|(m, _)| m == "entity.presentDetails")
+                            .unwrap()
+                            .1["error"]["status"],
+                        "custom_partial_view"
+                    );
+
+                    // Proven owner closes thread -> Flexpane refreshes in-place to Closed + Reopen thread.
+                    calls.lock().unwrap().clear();
+                    assert!(
+                        handle_flexpane_thread_lifecycle(
+                            &state,
+                            &install,
+                            FlexpaneThreadLifecycleClick {
+                                action: "close".into(),
+                                user: "U_OWNER".into(),
+                                trigger_id: "TRIG_CLOSE".into(),
+                                thread_id,
+                            },
+                            "ev_th_close",
+                        )
+                        .await?
+                    );
+                    {
+                        let rec = calls.lock().unwrap();
+                        let det = rec
+                            .iter()
+                            .find(|(m, _)| m == "entity.presentDetails")
+                            .expect("presentDetails called");
+                        assert_eq!(
+                            det.1["metadata"]["entity_payload"]["fields"]["status"]["value"],
+                            "Closed"
+                        );
+                        assert_eq!(
+                            det.1["metadata"]["entity_payload"]["actions"]["primary_actions"][1]
+                                ["text"],
+                            "Reopen thread"
+                        );
+                    }
+
+                    // Proven owner reopens thread -> Flexpane refreshes in-place back to open + Close thread.
+                    calls.lock().unwrap().clear();
+                    assert!(
+                        handle_flexpane_thread_lifecycle(
+                            &state,
+                            &install,
+                            FlexpaneThreadLifecycleClick {
+                                action: "reopen".into(),
+                                user: "U_OWNER".into(),
+                                trigger_id: "TRIG_REOPEN".into(),
+                                thread_id,
+                            },
+                            "ev_th_reopen",
+                        )
+                        .await?
+                    );
+                    {
+                        let rec = calls.lock().unwrap();
+                        let det = rec
+                            .iter()
+                            .find(|(m, _)| m == "entity.presentDetails")
+                            .expect("presentDetails called");
+                        assert_eq!(
+                            det.1["metadata"]["entity_payload"]["actions"]["primary_actions"][1]
+                                ["text"],
+                            "Close thread"
+                        );
+                    }
+
+                    // ── 3. Thread Comment modal submit (proven vs guest) ──────────────
+                    for (slack_user, conn, ev_id, text, expect_proven) in [
+                        (
+                            "U_OWNER",
+                            owner_conn,
+                            "view:V_OWNER_COMMENT",
+                            "Proven member comment",
+                            true,
+                        ),
+                        (
+                            "U_GUEST",
+                            guest_conn,
+                            "view:V_GUEST_COMMENT",
+                            "Guest comment",
+                            false,
+                        ),
+                    ] {
+                        calls.lock().unwrap().clear();
+                        let env = json!({
+                            "kind": super::super::slack::views::DECIDE,
+                            "form": {
+                                "user": slack_user,
+                                "connection": conn,
+                                "request": {
+                                    "ThreadComment": {
+                                        "project": project,
+                                        "thread": thread_id,
+                                    }
+                                }
+                            },
+                            "fields": { "text": text }
+                        });
+                        sqlx::query(
+                            "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)",
+                        )
+                        .bind(install_id)
+                        .bind(ev_id)
+                        .bind(&env)
+                        .execute(&pool)
+                        .await?;
+                        assert!(
+                            super::super::slack::views::submit(&state, &install, ev_id, &env)
+                                .await?
+                        );
+                        let (body, data): (String, Value) = sqlx::query_as(
+                            "SELECT body, data FROM thread_activity WHERE thread_id=$1 AND kind='comment' ORDER BY created_at DESC LIMIT 1",
+                        )
+                        .bind(thread_id)
+                        .fetch_one(&pool)
+                        .await?;
+                        assert_eq!(body, text);
+                        assert_eq!(data["via"], "slack");
+                        assert_eq!(data["chatProven"] == true, expect_proven);
+                        assert!(
+                            calls
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|(m, _)| m == "chat.postMessage"),
+                            "DM receipt must be sent"
+                        );
+                    }
+
+                    // ── 4. Change Flexpane: permission gating, stale headSha, guest refusal, Reject ──
+                    let repo_id = Uuid::new_v4();
+                    let submission_id = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state,public_config) \
+                         VALUES($1,'act','our-git','token','act','organization',$2,'act','act','act','active',$3)",
+                    )
+                    .bind(repo_id)
+                    .bind(org)
+                    .bind(json!({"remote": format!("http://{signals_addr}/org/core.git")}))
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) \
+                         VALUES($1,$2,'org/core','main',true)",
+                    )
+                    .bind(repo_id)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,file_stats) \
+                         VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,'feat/flexpane','{\"files\":[{\"path\":\"a.rs\",\"additions\":1,\"deletions\":0}]}'::jsonb)",
+                    )
+                    .bind(submission_id)
+                    .bind(project)
+                    .bind(thread_id)
+                    .bind(repo_id)
+                    .bind(&base_sha)
+                    .bind(&head_sha)
+                    .bind(&tree_sha)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO source_change_patches(repository_id,head_sha,base_sha,format,files,diff) \
+                         VALUES($1,$2,$3,1,$4,'+pub fn ok() -> bool { true }\n')",
+                    )
+                    .bind(repo_id)
+                    .bind(&head_sha)
+                    .bind(&base_sha)
+                    .bind(json!([{"path":"a.rs","status":"added","additions":1,"deletions":0}]))
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO source_change_landings(repository_id,head_sha,base_sha,merge_base_sha,landing,conflicts) \
+                         VALUES($1,$2,$3,$3,'clean','[]'::jsonb)",
+                    )
+                    .bind(repo_id)
+                    .bind(&head_sha)
+                    .bind(&base_sha)
+                    .execute(&pool)
+                    .await?;
+
+                    // Owner sees Approve & merge + Reject; read-only reader sees only Open in Hamster.
+                    let owner_ch = flexpane_change(
+                        &state,
+                        org,
+                        owner,
+                        origin,
+                        project,
+                        submission_id,
+                        None,
+                    )
+                    .await?
+                    .expect("owner change flexpane");
+                    let ch_primary = owner_ch["entity_payload"]["actions"]["primary_actions"]
+                        .as_array()
+                        .unwrap();
+                    assert_eq!(ch_primary.len(), 2);
+                    assert_eq!(ch_primary[0]["text"], "Approve & merge");
+                    assert_eq!(ch_primary[0]["processing_state"]["enabled"], true);
+                    assert_eq!(ch_primary[1]["text"], "Reject");
+                    assert_eq!(ch_primary[1]["processing_state"]["enabled"], true);
+                    assert_eq!(
+                        owner_ch["entity_payload"]["actions"]["overflow_actions"][0]["text"],
+                        "Open in Hamster"
+                    );
+
+                    let reader_ch = flexpane_change(
+                        &state,
+                        org,
+                        reader,
+                        origin,
+                        project,
+                        submission_id,
+                        None,
+                    )
+                    .await?
+                    .expect("reader change flexpane");
+                    assert_eq!(
+                        reader_ch["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                        "Open in Hamster"
+                    );
+
+                    // Cross-org change fails closed.
+                    calls.lock().unwrap().clear();
+                    assert!(
+                        handle_flexpane_change(
+                            &state,
+                            &install,
+                            FlexpaneChangeClick {
+                                action: "reject".into(),
+                                user: "U_OWNER".into(),
+                                trigger_id: "TRIG_CH_XORG".into(),
+                                project_id: other_project,
+                                submission_id,
+                                head_sha: head_sha.clone(),
+                            },
+                            "ev_ch_xorg",
+                        )
+                        .await?
+                    );
+                    assert_eq!(
+                        calls.lock().unwrap().last().unwrap().1["error"]["status"],
+                        "custom_partial_view"
+                    );
+
+                    // Guest fails closed via slack_member_proven.
+                    calls.lock().unwrap().clear();
+                    assert!(
+                        handle_flexpane_change(
+                            &state,
+                            &install,
+                            FlexpaneChangeClick {
+                                action: "reject".into(),
+                                user: "U_GUEST".into(),
+                                trigger_id: "TRIG_CH_GUEST".into(),
+                                project_id: project,
+                                submission_id,
+                                head_sha: head_sha.clone(),
+                            },
+                            "ev_ch_guest",
+                        )
+                        .await?
+                    );
+                    assert_eq!(
+                        calls
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|(m, _)| m == "entity.presentDetails")
+                            .unwrap()
+                            .1["error"]["status"],
+                        "custom_partial_view"
+                    );
+
+                    // Stale headSha on approve refreshes Flexpane with a Note instead of mutating.
+                    calls.lock().unwrap().clear();
+                    assert!(
+                        handle_flexpane_change(
+                            &state,
+                            &install,
+                            FlexpaneChangeClick {
+                                action: "approve".into(),
+                                user: "U_OWNER".into(),
+                                trigger_id: "TRIG_CH_STALE".into(),
+                                project_id: project,
+                                submission_id,
+                                head_sha: "0000000000000000000000000000000000000000".into(),
+                            },
+                            "ev_ch_stale",
+                        )
+                        .await?
+                    );
+                    {
+                        let rec = calls.lock().unwrap();
+                        let det = rec
+                            .iter()
+                            .find(|(m, _)| m == "entity.presentDetails")
+                            .expect("presentDetails called on stale headSha");
+                        let custom = det.1["metadata"]["entity_payload"]["custom_fields"]
+                            .as_array()
+                            .unwrap();
+                        assert!(
+                            custom.iter().any(|f| f["key"] == "note"),
+                            "stale headSha refresh must include Note field"
+                        );
+                    }
+
+                    // Proven owner rejects change -> Flexpane refreshes in-place to Closed.
+                    calls.lock().unwrap().clear();
+                    assert!(
+                        handle_flexpane_change(
+                            &state,
+                            &install,
+                            FlexpaneChangeClick {
+                                action: "reject".into(),
+                                user: "U_OWNER".into(),
+                                trigger_id: "TRIG_CH_REJ".into(),
+                                project_id: project,
+                                submission_id,
+                                head_sha: head_sha.clone(),
+                            },
+                            "ev_ch_rej",
+                        )
+                        .await?
+                    );
+                    {
+                        let rec = calls.lock().unwrap();
+                        let det = rec
+                            .iter()
+                            .find(|(m, _)| m == "entity.presentDetails")
+                            .expect("presentDetails called after reject");
+                        assert_eq!(
+                            det.1["metadata"]["entity_payload"]["fields"]["status"]["value"],
+                            "Closed"
+                        );
+                        assert_eq!(
+                            det.1["metadata"]["entity_payload"]["actions"]["primary_actions"][0]
+                                ["text"],
+                            "Open in Hamster"
+                        );
+                    }
+
+                    // ── 5. Incident Flexpane permission gating & modal Close ──────────
+                    let _ =
+                        crate::telemetry::read_incident(&state, owner, org, project, incident_id)
+                            .await?;
+                    let owner_inc =
+                        flexpane_incident(&state, org, owner, origin, project, incident_id)
+                            .await?
+                            .expect("owner incident flexpane");
+                    let inc_primary = owner_inc["entity_payload"]["actions"]["primary_actions"]
+                        .as_array()
+                        .unwrap();
+                    assert_eq!(inc_primary.len(), 1);
+                    assert_eq!(inc_primary[0]["text"], "Close incident");
+                    assert_eq!(
+                        inc_primary[0]["action_id"],
+                        super::super::slack::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
+                    );
+                    assert!(
+                        inc_primary[0].get("processing_state").is_none(),
+                        "modal Close incident action must omit processing_state"
+                    );
+
+                    let reader_inc =
+                        flexpane_incident(&state, org, reader, origin, project, incident_id)
+                            .await?
+                            .expect("reader incident flexpane");
+                    assert_eq!(
+                        reader_inc["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                        "Open in Hamster"
+                    );
+
+                    // Guest fails closed on CloseIncident modal submission.
+                    calls.lock().unwrap().clear();
+                    let guest_inc_env = json!({
+                        "kind": super::super::slack::views::DECIDE,
+                        "form": {
+                            "user": "U_GUEST",
+                            "connection": guest_conn,
+                            "request": {
+                                "CloseIncident": {
+                                    "project": project,
+                                    "incident": incident_id,
+                                }
+                            }
+                        },
+                        "fields": { "reason": "Trying as guest" }
+                    });
+                    sqlx::query(
+                        "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)",
+                    )
+                    .bind(install_id)
+                    .bind("view:V_GUEST_INC")
+                    .bind(&guest_inc_env)
+                    .execute(&pool)
+                    .await?;
+                    assert!(
+                        super::super::slack::views::submit(
+                            &state,
+                            &install,
+                            "view:V_GUEST_INC",
+                            &guest_inc_env,
+                        )
+                        .await?
+                    );
+                    assert_eq!(
+                        *incident_status.lock().unwrap(),
+                        "open",
+                        "guest must not close incident"
+                    );
+
+                    // Proven manage_access owner closes incident -> Signals closes, DM sent, Flexpane shows Closed.
+                    calls.lock().unwrap().clear();
+                    let owner_inc_env = json!({
+                        "kind": super::super::slack::views::DECIDE,
+                        "form": {
+                            "user": "U_OWNER",
+                            "connection": owner_conn,
+                            "request": {
+                                "CloseIncident": {
+                                    "project": project,
+                                    "incident": incident_id,
+                                }
+                            }
+                        },
+                        "fields": { "reason": "Rolled back faulty release." }
+                    });
+                    sqlx::query(
+                        "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)",
+                    )
+                    .bind(install_id)
+                    .bind("view:V_OWNER_INC")
+                    .bind(&owner_inc_env)
+                    .execute(&pool)
+                    .await?;
+                    assert!(
+                        super::super::slack::views::submit(
+                            &state,
+                            &install,
+                            "view:V_OWNER_INC",
+                            &owner_inc_env,
+                        )
+                        .await?
+                    );
+                    assert_eq!(*incident_status.lock().unwrap(), "closed");
+                    assert!(
+                        calls
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|(m, _)| m == "chat.postMessage"),
+                        "DM receipt must be sent after incident close"
+                    );
+
+                    let closed_inc =
+                        flexpane_incident(&state, org, owner, origin, project, incident_id)
+                            .await?
+                            .expect("closed incident flexpane");
+                    assert_eq!(
+                        closed_inc["entity_payload"]["fields"]["status"]["value"],
+                        "Closed"
+                    );
+                    assert_eq!(
+                        closed_inc["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                        "Open in Hamster"
+                    );
+
+                    Ok(())
+                })
+            },
+        )
+        .await;
+
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_origin {
+                Some(v) => std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", v),
+                None => std::env::remove_var("STUDIO_CHAT_PUBLIC_ORIGIN"),
+            }
+            match prev_signals {
+                Some(v) => std::env::set_var("STUDIO_SIGNALS_URL", v),
+                None => std::env::remove_var("STUDIO_SIGNALS_URL"),
+            }
+            match prev_harness {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_URL", v),
+                None => std::env::remove_var("STUDIO_HARNESS_URL"),
+            }
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+            match prev_tenant {
+                Some(v) => std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", v),
+                None => std::env::remove_var("STUDIO_SANDBOX_ACCESS_TENANT"),
+            }
+            match prev_creds {
+                Some(v) => std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", v),
+                None => std::env::remove_var("STUDIO_BACKEND_CREDENTIALS_JSON"),
+            }
+            match prev_merge_token {
+                Some(v) => std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", v),
+                None => std::env::remove_var("STUDIO_OUR_GIT_MERGE_TOKEN"),
             }
         }
         result

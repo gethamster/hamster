@@ -52,7 +52,7 @@ pub(super) struct Review {
     pub notify: bool,
 }
 
-fn ready(detail: &Value) -> bool {
+pub(in crate::chat) fn ready(detail: &Value) -> bool {
     detail["state"] == "pending"
         && detail["heldReason"].is_null()
         && detail["blockers"].as_array().is_some_and(Vec::is_empty)
@@ -423,7 +423,7 @@ async fn retryable_delivery_id(
         .await?)
 }
 
-async fn can_close_thread(
+pub(in crate::chat) async fn can_close_thread(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
