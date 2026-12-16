@@ -90,3 +90,17 @@ test('scoreSearchMatch supports out-of-order multi-token partial queries', () =>
   assert.ok(scoreSearchMatch('rel chk', 'Release checklist automation') > 0);
   assert.equal(scoreSearchMatch('rel xyz', 'Release checklist automation'), 0);
 });
+
+test('long pasted tokens skip quadratic typo DP and return cleanly without stalling', () => {
+  const longToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'.repeat(20); // 720 chars
+  const longCandidate = `${longToken.slice(0, -3)}xyz`;
+  const start = performance.now();
+  for (let i = 0; i < 50; i += 1) {
+    assert.equal(fuzzyScore(longToken, longCandidate), 0);
+    assert.equal(scoreSearchMatch(longToken, longCandidate, [longCandidate]), 0);
+  }
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 200, `Expected 50 long-token evaluations to stay fast, took ${elapsedMs.toFixed(1)}ms`);
+  // Exact/substring matches on long strings still work cleanly
+  assert.equal(fuzzyScore(longToken, longToken), 1);
+});

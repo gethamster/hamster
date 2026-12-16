@@ -88,8 +88,8 @@ function editDistance(left, right) {
 /** Typo-tolerant score in [0, 0.55] against candidate words (handles transpositions/omissions).
  * @param {string} queryLower @param {string} candidateRaw */
 function typoScore(queryLower, candidateRaw) {
-  if (queryLower.length < 4) return 0;
-  const maxDistance = Math.max(1, Math.floor(queryLower.length / 4));
+  if (queryLower.length < 4 || queryLower.length > 32) return 0;
+  const maxDistance = Math.min(2, Math.max(1, Math.floor(queryLower.length / 4)));
   const words = extractWords(candidateRaw);
   let best = 0;
   for (const word of words) {
