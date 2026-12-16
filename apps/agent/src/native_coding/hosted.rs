@@ -107,7 +107,7 @@ impl Relay {
             .context("This sandbox does not send hosted model calls through its relay")?;
         let provider = std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").unwrap_or_default();
         ensure!(
-            matches!(provider.as_str(), "vertex" | "bedrock"),
+            matches!(provider.as_str(), "vertex" | "bedrock" | "openrouter"),
             "The built-in coding session requires the configured hosted model"
         );
         let model_id =
@@ -124,7 +124,16 @@ impl Relay {
         provider: &str,
     ) -> Self {
         // A descriptor only: each call builds its remote with the call's permit.
-        let model: SharedModel = if provider == "bedrock" {
+        let model: SharedModel = if provider == "openrouter" {
+            Arc::new(
+                adam::model::providers::OpenAiChatModel::new(
+                    model,
+                    model_broker::descriptor_auth(),
+                )
+                .with_base_url(adam::model::resolve::OPENROUTER_BASE_URL)
+                .with_provider("openrouter.chat", "openrouter"),
+            )
+        } else if provider == "bedrock" {
             Arc::new(adam::model::providers::AnthropicModel::new(
                 model,
                 model_broker::descriptor_auth(),

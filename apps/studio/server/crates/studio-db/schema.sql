@@ -6632,7 +6632,7 @@ ALTER TABLE public.model_connections
 CASE provider
     WHEN 'openrouter.chat'::text THEN 'openrouter-'::text
     ELSE 'tuara-'::text
-END || replace((id)::text, '-'::text, ''::text)))), false) OR ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text])) AND (enrollment_id IS NOT NULL) AND (google_subject IS NOT NULL) AND (exchange_verified_at IS NOT NULL) AND (inference_verified_at IS NOT NULL)) OR COALESCE(((provider = 'anthropic.messages'::text) AND (ownership = 'platform'::text) AND ((provider_binding ->> 'kind'::text) = 'bedrock'::text) AND (jsonb_typeof((provider_binding -> 'region'::text)) = 'string'::text) AND (jsonb_typeof((provider_binding -> 'model_id'::text)) = 'string'::text)), false))) NOT VALID;
+END || replace((id)::text, '-'::text, ''::text)))), false) OR ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text])) AND (enrollment_id IS NOT NULL) AND (google_subject IS NOT NULL) AND (exchange_verified_at IS NOT NULL) AND (inference_verified_at IS NOT NULL)) OR COALESCE(((provider = 'anthropic.messages'::text) AND (ownership = 'platform'::text) AND ((provider_binding ->> 'kind'::text) = 'bedrock'::text) AND (jsonb_typeof((provider_binding -> 'region'::text)) = 'string'::text) AND (jsonb_typeof((provider_binding -> 'model_id'::text)) = 'string'::text)), false) OR COALESCE(((provider = 'openrouter.chat'::text) AND (ownership = 'platform'::text) AND ((provider_binding ->> 'kind'::text) = 'openrouter'::text) AND (jsonb_typeof((provider_binding -> 'model_id'::text)) = 'string'::text)), false))) NOT VALID;
 
 --
 -- Name: model_connections model_connections_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -

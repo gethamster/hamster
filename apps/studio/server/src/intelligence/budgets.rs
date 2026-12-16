@@ -119,8 +119,8 @@ async fn execute_inner(
     {
         return Ok(result);
     }
-    if let Some(config) = crate::model_access::bedrock::from_env()? {
-        return crate::model_access::bedrock::execute_scoped(
+    if let Some(config) = crate::model_access::platform::from_env()? {
+        return crate::model_access::platform::execute_scoped(
             state, &config, capability, &args, pre_scoped,
         )
         .await;

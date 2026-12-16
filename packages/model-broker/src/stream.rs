@@ -186,6 +186,7 @@ pub(crate) fn platform_funded(tenant: &Tenant, lease: &Lease) -> bool {
             c.id == lease.connection_id
                 && c.revision == lease.connection_revision
                 && c.platform_funded
+                && tenant.billing_enabled(c.route)
         })
 }
 

@@ -366,6 +366,7 @@ async fn admit(
         // settles as failed below and the caller may reserve a fresh call. A refusal or a
         // late reply denies payment.
         if connection.platform_funded
+            && tenant.billing_enabled(route)
             && let Some(billing) = &tenant.billing
         {
             billing.reserve(&lease).await.map_err(|error| {
@@ -439,7 +440,10 @@ async fn admit(
             };
             timing.stage("model.credentials", credential_started);
             let upstream_started = std::time::Instant::now();
-            let request = client.post(&endpoint);
+            let mut request = client.post(&endpoint);
+            if matches!(&*source, config::CredentialSource::OpenRouter(_)) {
+                request = request.headers(crate::decisions::platform_headers(&lease.tenant_id));
+            }
             let request = if route == "anthropic.messages"
                 && matches!(&*source, config::CredentialSource::Selected(_))
             {
@@ -723,12 +727,13 @@ pub(crate) async fn authorized(tenant: &Tenant, lease: &Lease) -> bool {
         .is_ok_and(|v| v == serde_json::json!({"authorized":true}))
 }
 
+pub(crate) const OPENROUTER: &str = "https://openrouter.ai/api/v1/chat/completions";
 pub(crate) fn selected_connection(
     route: &'static str,
     credential: &crate::contract::ProviderCredential,
 ) -> Result<config::Connection, StatusCode> {
     let endpoint = match route {
-        "openrouter.chat" => "https://openrouter.ai/api/v1/chat/completions",
+        "openrouter.chat" => OPENROUTER,
         "tuara.chat" => "https://tuara.com/router/v1/chat/completions",
         "openai.responses" => "https://api.openai.com/v1/responses",
         "anthropic.messages" => "https://api.anthropic.com/v1/messages",

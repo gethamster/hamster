@@ -111,6 +111,7 @@ impl Binding {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Authority {
     pub client: reqwest::Client,
     pub base: String,

@@ -30,9 +30,9 @@ fn validate_router_key(key: Option<&str>, name: &str) -> ModelAuthResult<()> {
 /// Install before Adam's normal entry point. The deployment retains an installed broker.
 #[allow(clippy::disallowed_methods)] // Process bootstrap, before the runtime starts.
 pub fn install_from_env() -> ModelAuthResult<()> {
-    let provider = crate::execution::ExecutionConfig::from_env()
-        .map_err(|_| ModelAuthError::message("Invalid System model configuration."))?
-        .provider;
+    let config = crate::execution::ExecutionConfig::from_env()
+        .map_err(|_| ModelAuthError::message("Invalid System model configuration."))?;
+    let provider = config.provider;
     crate::model_broker::configure().map_err(ModelAuthError::message)?;
     if provider == crate::execution::ModelProvider::Bedrock {
         return crate::model_broker::install_bedrock().map_err(ModelAuthError::message);
@@ -50,8 +50,16 @@ pub fn install_from_env() -> ModelAuthResult<()> {
     };
     if let Some(key_name) = key_name {
         if crate::model_broker::enabled() {
+            if provider == crate::execution::ModelProvider::OpenRouter
+                && config.model_id == "particle-ai/particle-1"
+            {
+                adam::model::resolve::install_host_model_factory(Some(Arc::new(
+                    crate::model_selection::attached_model,
+                )));
+                return Ok(());
+            }
             return Err(ModelAuthError::message(
-                "OpenRouter and Tuara require an attached OpenShell provider, outside hosted broker mode.",
+                "This router model requires an attached provider outside hosted broker mode.",
             ));
         }
         // Absent access must not prevent Settings from selecting another provider.

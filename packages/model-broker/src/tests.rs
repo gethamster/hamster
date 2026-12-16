@@ -2700,3 +2700,122 @@ async fn openrouter_inline_png_passes_proxy_while_remote_image_url_is_refused() 
         .unwrap();
     assert_eq!(refused_response.status(), StatusCode::BAD_REQUEST);
 }
+
+#[test]
+fn platform_openrouter_requires_exact_model_one_source_and_billing_outbox() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut value = config_value(file.path());
+    let authorities = [(
+        file.path().to_owned(),
+        Ok(zeroize::Zeroizing::new("b".repeat(64))),
+    )]
+    .into();
+    let connection = &mut value["tenants"][0]["connections"][0];
+    connection.as_object_mut().unwrap().remove("federation");
+    connection["openrouter"] = json!(true);
+    connection["models"] = json!(["particle-ai/particle-1"]);
+    let validate = |value: &serde_json::Value, root: Option<&std::path::Path>| {
+        config::Config::parse(&serde_json::to_vec(value).unwrap())
+            .unwrap()
+            .validate(&authorities, root)
+            .unwrap()
+    };
+    let root = Some(std::path::Path::new("/run/outbox"));
+    let loaded = validate(&value, root);
+    assert!(loaded.skipped.is_empty());
+    let binding = &loaded.bindings[0];
+    let source = &binding.connections[0];
+    assert!(source.platform_funded);
+    assert_eq!(source.route, "openrouter.chat");
+    assert_eq!(
+        source.endpoint,
+        "https://openrouter.ai/api/v1/chat/completions"
+    );
+    assert!(
+        binding
+            .shared_billing_dir
+            .as_ref()
+            .unwrap()
+            .starts_with("/run/outbox/inference")
+    );
+    assert!(validate(&value, None).bindings.is_empty());
+    let connection = &mut value["tenants"][0]["connections"][0];
+    connection["bedrock"] = json!({"region":"us-west-2"});
+    assert!(validate(&value, root).bindings.is_empty());
+    let connection = &mut value["tenants"][0]["connections"][0];
+    connection.as_object_mut().unwrap().remove("bedrock");
+    connection["models"] = json!(["other/model"]);
+    assert!(validate(&value, root).bindings.is_empty());
+}
+
+#[tokio::test]
+async fn platform_openrouter_reserves_and_settles_the_tenants_actual_tokens() {
+    let mut f = Fixture::new().await;
+    let authority = MockServer::start().await;
+    let outbox = tempfile::tempdir().unwrap();
+    let tenant = only_tenant(&mut f.broker);
+    let binding = &mut tenant.binding.connections[0];
+    binding.platform_funded = true;
+    binding.route = "openrouter.chat";
+    binding.models = vec!["particle-ai/particle-1".into()];
+    binding.endpoint = format!("{}/api/v1/chat/completions", f.upstream.uri());
+    tenant.sources[0] = Arc::new(config::CredentialSource::OpenRouter(
+        crate::contract::ProviderCredential("fixture-only".into()),
+    ));
+    tenant.binding.shared_billing_dir = Some(outbox.path().to_path_buf());
+    assert!(!tenant.billing_enabled("anthropic.messages"));
+    tenant.billing = Some(Arc::new(super::billing::Billing {
+        authority: super::authority::Authority {
+            client: reqwest::Client::new(),
+            base: authority.uri(),
+            token: zeroize::Zeroizing::new("billing-only".to_owned()),
+        },
+        outbox: Arc::new(
+            super::outbox::Outbox::open(
+                outbox.path().to_path_buf(),
+                super::outbox::Settled::Archive,
+            )
+            .unwrap(),
+        ),
+        tenant: "one".to_owned(),
+    }));
+    let mut lease = f.lease();
+    lease["provider"] = json!("openrouter.chat");
+    lease["model_id"] = json!("particle-ai/particle-1");
+    let mut request = f.request();
+    *request.uri_mut() = "/openrouter/v1/chat/completions".parse().unwrap();
+    *request.body_mut() = Body::from(json!({"model":lease["model_id"],"messages":[{"role":"user","content":"hello"}],"stream":true,"max_completion_tokens":12,"stream_options":{"include_usage":true}}).to_string());
+    for (route, payload) in [
+        ("reservations", json!({"requestId":f.call,"units":1036})),
+        (
+            "usage",
+            json!({"eventId":f.call,"reservationId":f.call,"units":5}),
+        ),
+    ] {
+        Mock::given(path(format!("/api/internal/billing/{route}")))
+            .and(wiremock::matchers::body_partial_json(
+                json!({"resourceId":"one","meter":"inference","connectionOwnership":"platform"}),
+            ))
+            .and(wiremock::matchers::body_partial_json(payload))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&authority)
+            .await;
+    }
+    f.claim(lease).await;
+    f.completion().await;
+    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n";
+    Mock::given(path("/api/v1/chat/completions"))
+        .and(header("authorization", "Bearer fixture-only"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+        .expect(1)
+        .mount(&f.upstream)
+        .await;
+    let response = f.broker.clone().router().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(to_bytes(response.into_body(), 8192).await.unwrap(), body);
+    assert_eq!(f.receipt().await["outcome"], "completed");
+    for req in authority.received_requests().await.unwrap() {
+        println!("{} {}", req.url.path(), String::from_utf8_lossy(&req.body));
+    }
+}
