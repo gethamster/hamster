@@ -141,8 +141,8 @@ pub(crate) fn suggested_prompts(channel_name: Option<&str>) -> Vec<Value> {
     if let Some(name) = channel_name.and_then(sanitize_channel_name) {
         return vec![
             json!({
-                "title": format!("Decisions for #{name}"),
-                "message": format!("What decisions and active threads relate to #{name}?")
+                "title": format!("Status for #{name}"),
+                "message": format!("Show status for #{name} and what's waiting on me.")
             }),
             json!({
                 "title": "What's waiting on me?",
@@ -176,6 +176,59 @@ pub(crate) fn suggested_prompts(channel_name: Option<&str>) -> Vec<Value> {
             "message": "Help me scope a new idea and check for overlapping threads."
         }),
     ]
+}
+
+/// Deterministic fast-path status shortcut triggered from Slack's assistant split pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StatusShortcut {
+    WaitingOnMe,
+    ChannelStatus { channel_name: String },
+}
+
+/// Matches a split-pane user message against the fast deterministic status shortcuts.
+/// Returns `ChannelStatus` ONLY when `ctx.channel_name` is `Some(name)` (already verified
+/// non-external and `is_member == true`).
+#[must_use]
+pub(crate) fn parse_status_shortcut(
+    text: &str,
+    ctx: Option<&AssistantContext>,
+) -> Option<StatusShortcut> {
+    let normalized = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    let waiting_exact = matches!(
+        normalized.as_str(),
+        "what's waiting on me?"
+            | "whats waiting on me?"
+            | "what's waiting on me"
+            | "whats waiting on me"
+            | "what decisions, reviews, or questions are waiting on me?"
+            | "what decisions, reviews, or questions are waiting on me"
+    );
+    if waiting_exact || crate::chat::prompts::asks_pending(text) {
+        return Some(StatusShortcut::WaitingOnMe);
+    }
+    if let Some(name) = ctx
+        .and_then(|c| c.channel_name.as_deref())
+        .and_then(sanitize_channel_name)
+    {
+        let lower_name = name.to_ascii_lowercase();
+        let prompt_msg = format!("show status for #{lower_name} and what's waiting on me.");
+        let prompt_msg_no_dot = format!("show status for #{lower_name} and what's waiting on me");
+        let prompt_title = format!("status for #{lower_name}");
+        if normalized == prompt_msg
+            || normalized == prompt_msg_no_dot
+            || normalized == prompt_title
+        {
+            return Some(StatusShortcut::ChannelStatus { channel_name: name });
+        }
+    }
+    None
 }
 
 fn sanitize_channel_name(raw: &str) -> Option<String> {
@@ -556,8 +609,12 @@ mod tests {
 
         let scoped = suggested_prompts(Some("checkout"));
         assert_eq!(scoped.len(), 4);
-        assert_eq!(scoped[0]["title"], "Decisions for #checkout");
-        assert!(scoped[0]["message"].as_str().unwrap().contains("#checkout"));
+        assert_eq!(scoped[0]["title"], "Status for #checkout");
+        assert_eq!(
+            scoped[0]["message"],
+            "Show status for #checkout and what's waiting on me."
+        );
+        assert_eq!(scoped[1]["title"], "What's waiting on me?");
 
         assert_eq!(
             format_thread_title("  What did we\ndecide   about checkout?  ").as_deref(),
@@ -568,6 +625,66 @@ mod tests {
         assert_eq!(titled.chars().count(), TITLE_MAX_CHARS);
         assert!(titled.ends_with('…'));
         assert_eq!(format_thread_title("   \n\t "), None);
+    }
+
+    #[test]
+    fn parse_status_shortcut_respects_verified_channel_context_fail_closed() {
+        let verified_ctx = AssistantContext {
+            channel_id: Some("C_CHECKOUT".into()),
+            channel_name: Some("checkout".into()),
+            project_id: Some(Uuid::new_v4()),
+        };
+        let unverified_ctx = AssistantContext {
+            channel_id: Some("C_EXT".into()),
+            channel_name: None,
+            project_id: None,
+        };
+
+        assert_eq!(
+            parse_status_shortcut(
+                "Show status for #checkout and what's waiting on me.",
+                Some(&verified_ctx)
+            ),
+            Some(StatusShortcut::ChannelStatus {
+                channel_name: "checkout".into()
+            })
+        );
+        // External or non-member channel (channel_name = None) fails closed.
+        assert_eq!(
+            parse_status_shortcut(
+                "Show status for #checkout and what's waiting on me.",
+                Some(&unverified_ctx)
+            ),
+            None
+        );
+        // Mismatched channel name fails closed.
+        assert_eq!(
+            parse_status_shortcut(
+                "Show status for #other and what's waiting on me.",
+                Some(&verified_ctx)
+            ),
+            None
+        );
+        // Waiting-on-me prompts match regardless of channel context.
+        assert_eq!(
+            parse_status_shortcut(
+                "What decisions, reviews, or questions are waiting on me?",
+                Some(&unverified_ctx)
+            ),
+            Some(StatusShortcut::WaitingOnMe)
+        );
+        assert_eq!(
+            parse_status_shortcut("What's waiting on me?", None),
+            Some(StatusShortcut::WaitingOnMe)
+        );
+        assert_eq!(
+            parse_status_shortcut("what's pending?", None),
+            Some(StatusShortcut::WaitingOnMe)
+        );
+        assert_eq!(
+            parse_status_shortcut("Explain the checkout architecture", Some(&verified_ctx)),
+            None
+        );
     }
 
     #[tokio::test]
@@ -736,7 +853,7 @@ mod tests {
                 .map(|(_, b)| b)
                 .collect();
             assert_eq!(prompt_calls.len(), 2);
-            assert!(prompt_calls[0].contains("Decisions for #checkout"));
+            assert!(prompt_calls[0].contains("Status for #checkout"));
             assert!(!prompt_calls[1].contains("partner-shared"));
 
             invalidate_install(install_id);

@@ -1952,6 +1952,15 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 })
             })
             .unwrap_or_default();
+        let block_id = click
+            .raw
+            .get("actions")
+            .and_then(Value::as_array)
+            .and_then(|actions| actions.first())
+            .and_then(|first| first.get("block_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
         return Some((
             id,
             json!({
@@ -1959,6 +1968,8 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 "user": click.user_id,
                 "conversation": conversation,
                 "messageTs": message_ts,
+                "threadTs": click.thread_ts.as_deref().unwrap_or_default(),
+                "blockId": block_id,
                 "actionId": action_id,
                 "value": value,
                 "title": card_title,

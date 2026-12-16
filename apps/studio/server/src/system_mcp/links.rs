@@ -531,6 +531,14 @@ pub(crate) fn signals_issue(origin: &str, project: Uuid, id: &str) -> String {
     format!("{origin}/#signals&view=issues&signal={id}&project={project}")
 }
 
+/// `{origin}/projects/{project}/incidents/{id}`: one incident's page in Studio.
+pub(crate) fn incident(origin: &str, project: Uuid, id: &str) -> String {
+    format!(
+        "{origin}/projects/{project}/incidents/{}",
+        super::tools::percent_encode(id)
+    )
+}
+
 /// `{origin}/projects/{project}/changes/{id}`: one source change in the project's Releases,
 /// where a person reviews and approves it.
 pub(crate) fn change(origin: &str, project: Uuid, id: &str) -> String {

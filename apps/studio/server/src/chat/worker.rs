@@ -1832,6 +1832,22 @@ async fn route(
             .await?;
         return Ok(EventOutcome::Done);
     }
+    // Fast deterministic split-pane status shortcut ("Status for #channel" / "What's waiting on me?"):
+    // returns a native Slack `table` block + fail-closed inline action buttons without waiting on Chief.
+    if message.direct
+        && install.provider == super::Provider::Slack
+        && ask.is_none()
+        && let Some(ctx) = super::slack::assistant::context_for(
+            install.id,
+            &message.conversation,
+            &message.thread,
+        )
+        && let Some(shortcut) =
+            super::slack::assistant::parse_status_shortcut(&message.text, Some(&ctx))
+    {
+        return handle_assistant_status_shortcut(state, install, &message, &active, &ctx, shortcut)
+            .await;
+    }
     // Thread continuity: once a Slack thread is bound to a project's Discovery ask, follow-up
     // replies stay pinned to that project without re-running Jev, unless the speaker names
     // another project they can read: then the work moves there as a new ask.
@@ -4777,6 +4793,357 @@ async fn source_select_click(
     Ok(true)
 }
 
+fn short_status_button_label(prefix: &str, title: &str) -> String {
+    let clean: String = title
+        .chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.is_empty() {
+        return prefix.to_owned();
+    }
+    let max_title = 28usize;
+    let short = if clean.chars().count() <= max_title {
+        clean
+    } else {
+        let mut cut: String = clean.chars().take(max_title - 1).collect();
+        cut.push('…');
+        cut
+    };
+    format!("{prefix}: {short}")
+}
+
+/// Fast deterministic split-pane status shortcut handler (`Status for #channel` / `What's waiting
+/// on me?`). Resolves target project fail-closed via `grant_for_project`, queries member-scoped
+/// decisions, source changes, and (for mapped channels) threads, checks the `REVISES` graph before
+/// emitting inline `Accept`, sets the split-pane thread title, and posts a native Slack `table`
+/// block with inline action buttons.
+async fn handle_assistant_status_shortcut(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    active: &ActiveLink,
+    ctx: &super::slack::assistant::AssistantContext,
+    shortcut: super::slack::assistant::StatusShortcut,
+) -> AppResult<EventOutcome> {
+    use super::card_render::{
+        STATUS_TABLE_MAX_ROWS, StatusQuickAction, StatusTableRow, assistant_status_blocks,
+    };
+    use super::slack::assistant::StatusShortcut;
+    use crate::system_mcp::links;
+
+    let (target_project, heading, subtitle, include_threads) = match shortcut {
+        StatusShortcut::ChannelStatus { channel_name } => {
+            if let Some(mapped_project) = ctx.project_id {
+                (
+                    mapped_project,
+                    format!("Status for #{channel_name}"),
+                    Some("Waiting on you and active work in this channel's project.".to_owned()),
+                    true,
+                )
+            } else {
+                (
+                    active.home_project_id,
+                    "What's waiting on me".to_owned(),
+                    Some(format!(
+                        "#{channel_name} isn't mapped to a project yet — showing what's waiting on you."
+                    )),
+                    false,
+                )
+            }
+        }
+        StatusShortcut::WaitingOnMe => (
+            active.home_project_id,
+            "What's waiting on me".to_owned(),
+            None,
+            false,
+        ),
+    };
+
+    let Some(grant) = grant_for_project(state, install, message, active, target_project).await?
+    else {
+        return Ok(EventOutcome::Done);
+    };
+
+    let origin = links::validated_origin(state.config.origin()).unwrap_or_default();
+    let decisions = run(
+        state,
+        &grant,
+        "collaboration.decisions",
+        json!({"group": "mine", "limit": 10}),
+    )
+    .await
+    .unwrap_or_else(|error| {
+        tracing::debug!(%error, project = %target_project, "assistant status decisions skipped");
+        json!({})
+    });
+    let changes = crate::source::changes_as_member(state, &grant, &[], Some(15), None)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::debug!(%error, project = %target_project, "assistant status changes skipped");
+            json!({"changes": []})
+        });
+    let threads = if include_threads {
+        crate::workspace::list_threads(
+            state,
+            grant.actor_id,
+            Some(grant.org_id),
+            Some(target_project),
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::debug!(%error, project = %target_project, "assistant status threads skipped");
+            json!([])
+        })
+    } else {
+        json!([])
+    };
+
+    let mine_items = decisions["mine"]["items"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let has_proposed_decisions = mine_items
+        .iter()
+        .any(|item| item["kind"] == "decision" && item["standing"] == "proposed");
+    let graph = if has_proposed_decisions {
+        crate::knowledge_files::current_graph(state, grant.actor_id, target_project)
+            .await
+            .ok()
+    } else {
+        None
+    };
+
+    let mut rows: Vec<StatusTableRow> = Vec::new();
+    let mut actions: Vec<StatusQuickAction> = Vec::new();
+
+    for item in mine_items {
+        if rows.len() >= STATUS_TABLE_MAX_ROWS {
+            break;
+        }
+        let Some(title) = item["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if item["kind"] == "decision" && item["standing"] == "proposed" {
+            let Some(doc_id) = item["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+                continue;
+            };
+            let revision = item["revision"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok());
+            let has_revises = graph.as_ref().is_some_and(|g| {
+                g.outgoing(doc_id)
+                    .any(|edge| edge.rel == crate::knowledge_files::okf::REVISES)
+            });
+            let can_decide = item["canDecide"] == true;
+            let owner = item["recordedBy"]["actor"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("—");
+            let url = (!origin.is_empty())
+                .then(|| links::document(origin, target_project, &doc_id.to_string()));
+            rows.push(StatusTableRow {
+                title: title.to_owned(),
+                url,
+                status: if has_revises {
+                    "Needs diff review".to_owned()
+                } else {
+                    "Waiting on you".to_owned()
+                },
+                owner: owner.to_owned(),
+            });
+            if actions.len() < 4 {
+                if can_decide && !has_revises && let Some(rev) = revision {
+                    actions.push(StatusQuickAction::AcceptDecision {
+                        label: short_status_button_label("Accept", title),
+                        project_id: target_project,
+                        doc_id,
+                        revision: rev,
+                    });
+                } else {
+                    actions.push(StatusQuickAction::ReviewDecision {
+                        label: short_status_button_label("Review", title),
+                        project_id: target_project,
+                        doc_id,
+                        revision,
+                    });
+                }
+            }
+        } else if item["kind"] == "question" && item["state"] == "pending" {
+            let url = item["threadId"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .filter(|_| !origin.is_empty())
+                .map(|tid| links::thread(origin, &tid.to_string()));
+            let owner = item["askedBy"]["actor"]
+                .as_str()
+                .or_else(|| item["recordedBy"]["actor"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("—");
+            rows.push(StatusTableRow {
+                title: title.to_owned(),
+                url,
+                status: "Open question".to_owned(),
+                owner: owner.to_owned(),
+            });
+        }
+    }
+
+    if let Some(change_items) = changes["changes"].as_array() {
+        for change in change_items {
+            if rows.len() >= STATUS_TABLE_MAX_ROWS {
+                break;
+            }
+            let state_str = change["state"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if matches!(
+                state_str.as_str(),
+                "merged" | "closed" | "abandoned" | "rejected"
+            ) {
+                continue;
+            }
+            let Some(change_id) = change["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let title = change["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(change_id);
+            let can_approve = change["canApprove"] == true;
+            let head_sha = change["headSha"]
+                .as_str()
+                .or_else(|| change["head_sha"].as_str())
+                .map(str::trim)
+                .unwrap_or_default();
+            let owner = change["author"]["name"]
+                .as_str()
+                .or_else(|| change["author"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("—");
+            let url = (!origin.is_empty()).then(|| links::change(origin, target_project, change_id));
+            rows.push(StatusTableRow {
+                title: title.to_owned(),
+                url,
+                status: if can_approve {
+                    "Ready to approve".to_owned()
+                } else {
+                    "Open change".to_owned()
+                },
+                owner: owner.to_owned(),
+            });
+            if actions.len() < 4 && can_approve && !head_sha.is_empty() {
+                let value_len = target_project.to_string().len() + 1 + change_id.len() + 1 + head_sha.len();
+                if value_len <= 256 {
+                    actions.push(StatusQuickAction::ApproveChange {
+                        label: short_status_button_label("Approve", title),
+                        project_id: target_project,
+                        change_id: change_id.to_owned(),
+                        head_sha: head_sha.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    if include_threads && let Some(thread_items) = threads.as_array() {
+        for thread in thread_items {
+            if rows.len() >= STATUS_TABLE_MAX_ROWS {
+                break;
+            }
+            let state_str = thread["state"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if matches!(
+                state_str.as_str(),
+                "done" | "completed" | "closed" | "cancelled" | "archived"
+            ) {
+                continue;
+            }
+            let Some(tid) = thread["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+                continue;
+            };
+            let Some(title) = thread["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let status = thread["stage"]
+                .as_str()
+                .or_else(|| thread["state"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Active");
+            let owner = thread["owner"]["name"]
+                .as_str()
+                .or_else(|| thread["creator"]["name"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("—");
+            let url = (!origin.is_empty()).then(|| links::thread(origin, &tid.to_string()));
+            rows.push(StatusTableRow {
+                title: title.to_owned(),
+                url,
+                status: status.to_owned(),
+                owner: owner.to_owned(),
+            });
+        }
+    }
+
+    super::slack::assistant::maybe_set_title(
+        install,
+        &message.conversation,
+        &message.thread,
+        message.in_thread,
+        &message.text,
+    );
+
+    let studio_url = (!origin.is_empty()).then(|| links::knowledge_page(origin, target_project));
+    let blocks = assistant_status_blocks(
+        &heading,
+        subtitle.as_deref(),
+        &rows,
+        &actions,
+        studio_url.as_deref(),
+    );
+    let fallback_text = if rows.is_empty() {
+        format!("{heading}: All caught up — nothing waiting on you right now.")
+    } else {
+        format!("{heading} ({} items)", rows.len())
+    };
+    super::slack::api::post_in_thread(
+        &install.token,
+        &message.conversation,
+        &message.thread,
+        &fallback_text,
+        blocks,
+    )
+    .await?;
+    Ok(EventOutcome::Done)
+}
+
 /// Verified `block_actions` click on an inline action button of a native Chief reply card
 /// (`Decision` Accept/Reject, `Change` Approve & merge/Request changes, `Message` Got it).
 #[derive(Debug, PartialEq, Eq)]
@@ -4784,6 +5151,8 @@ pub(crate) struct ChiefCardActionClick {
     pub(crate) user: String,
     pub(crate) conversation: String,
     pub(crate) message_ts: String,
+    pub(crate) thread_ts: String,
+    pub(crate) block_id: String,
     pub(crate) action_id: String,
     pub(crate) value: String,
     pub(crate) title: String,
@@ -4801,6 +5170,8 @@ impl ChiefCardActionClick {
             user: envelope["user"].as_str()?.to_owned(),
             conversation: envelope["conversation"].as_str()?.to_owned(),
             message_ts: envelope["messageTs"].as_str()?.to_owned(),
+            thread_ts: envelope["threadTs"].as_str().unwrap_or_default().to_owned(),
+            block_id: envelope["blockId"].as_str().unwrap_or_default().to_owned(),
             action_id: envelope["actionId"].as_str()?.to_owned(),
             value: envelope["value"].as_str()?.to_owned(),
             title: envelope["title"].as_str().unwrap_or_default().to_owned(),
@@ -4867,10 +5238,17 @@ async fn chief_card_action_click(
     click: ChiefCardActionClick,
     event_id: &str,
 ) -> AppResult<bool> {
+    let preserve_table =
+        click.block_id == super::card_render::ASSISTANT_STATUS_ACTIONS_BLOCK_ID;
+    let reply_thread = if !click.thread_ts.is_empty() {
+        click.thread_ts.clone()
+    } else {
+        click.message_ts.clone()
+    };
     let reply_message = Message {
         user: click.user.clone(),
         conversation: click.conversation.clone(),
-        thread: click.message_ts.clone(),
+        thread: reply_thread,
         in_thread: true,
         text: String::new(),
         direct: install.provider.private_conversation(&click.conversation),
@@ -4963,30 +5341,35 @@ async fn chief_card_action_click(
             .await
             {
                 Ok(_) => {
-                    let title = if click.title.is_empty() {
-                        "Decision"
+                    if preserve_table {
+                        let note = format!("Decision {outcome_label} by <@{}>.", click.user);
+                        tell(install, &reply_message, &note).await?;
                     } else {
-                        &click.title
-                    };
-                    let blocks = super::card_render::decision_settled_blocks(
-                        title,
-                        outcome_label,
-                        &click.user,
-                        Some(&click.value),
-                        link_url,
-                    );
-                    let plain = format!("{title} — {outcome_label}.");
-                    if let Err(error) = super::slack::api::update_blocks(
-                        &install.token,
-                        &click.conversation,
-                        &click.message_ts,
-                        &plain,
-                        blocks,
-                    )
-                    .await
-                    {
-                        tracing::warn!(%error, install = %install.id, "chief decision card update failed");
-                        tell(install, &reply_message, &plain).await?;
+                        let title = if click.title.is_empty() {
+                            "Decision"
+                        } else {
+                            &click.title
+                        };
+                        let blocks = super::card_render::decision_settled_blocks(
+                            title,
+                            outcome_label,
+                            &click.user,
+                            Some(&click.value),
+                            link_url,
+                        );
+                        let plain = format!("{title} — {outcome_label}.");
+                        if let Err(error) = super::slack::api::update_blocks(
+                            &install.token,
+                            &click.conversation,
+                            &click.message_ts,
+                            &plain,
+                            blocks,
+                        )
+                        .await
+                        {
+                            tracing::warn!(%error, install = %install.id, "chief decision card update failed");
+                            tell(install, &reply_message, &plain).await?;
+                        }
                     }
                 }
                 Err(AppError::Forbidden) => {
@@ -5076,29 +5459,34 @@ async fn chief_card_action_click(
             .await
             {
                 Ok(_) => {
-                    let title = if click.title.is_empty() {
-                        "Change"
+                    if preserve_table {
+                        let note = format!("Change {outcome_label} by <@{}>.", click.user);
+                        tell(install, &reply_message, &note).await?;
                     } else {
-                        &click.title
-                    };
-                    let blocks = super::card_render::change_settled_blocks(
-                        title,
-                        outcome_label,
-                        &click.user,
-                        link_url,
-                    );
-                    let plain = format!("{title} — {outcome_label}.");
-                    if let Err(error) = super::slack::api::update_blocks(
-                        &install.token,
-                        &click.conversation,
-                        &click.message_ts,
-                        &plain,
-                        blocks,
-                    )
-                    .await
-                    {
-                        tracing::warn!(%error, install = %install.id, "chief change card update failed");
-                        tell(install, &reply_message, &plain).await?;
+                        let title = if click.title.is_empty() {
+                            "Change"
+                        } else {
+                            &click.title
+                        };
+                        let blocks = super::card_render::change_settled_blocks(
+                            title,
+                            outcome_label,
+                            &click.user,
+                            link_url,
+                        );
+                        let plain = format!("{title} — {outcome_label}.");
+                        if let Err(error) = super::slack::api::update_blocks(
+                            &install.token,
+                            &click.conversation,
+                            &click.message_ts,
+                            &plain,
+                            blocks,
+                        )
+                        .await
+                        {
+                            tracing::warn!(%error, install = %install.id, "chief change card update failed");
+                            tell(install, &reply_message, &plain).await?;
+                        }
                     }
                 }
                 Err(AppError::Forbidden) => {
@@ -9623,6 +10011,8 @@ pub(in crate::chat) mod tests {
                                 user: "U_MEMBER".into(),
                                 conversation: "C_CHAN".into(),
                                 message_ts: "100.1".into(),
+                                thread_ts: String::new(),
+                                block_id: String::new(),
                                 action_id: super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID.into(),
                                 value: format!("{project}:{doc_id}:{rev_id}"),
                                 title: "Decision".into(),
@@ -9642,6 +10032,8 @@ pub(in crate::chat) mod tests {
                                 user: "U_MEMBER".into(),
                                 conversation: "C_CHAN".into(),
                                 message_ts: "100.2".into(),
+                                thread_ts: String::new(),
+                                block_id: String::new(),
                                 action_id: super::super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID.into(),
                                 value: format!("{project}:chg-1:deadbeef"),
                                 title: "Change".into(),
@@ -9661,6 +10053,8 @@ pub(in crate::chat) mod tests {
                                 user: "U_MEMBER".into(),
                                 conversation: "C_CHAN".into(),
                                 message_ts: "100.3".into(),
+                                thread_ts: String::new(),
+                                block_id: String::new(),
                                 action_id: super::super::slack::CHIEF_CARD_MESSAGE_ACK_ACTION_ID.into(),
                                 value: Uuid::new_v4().to_string(),
                                 title: "Teammate message".into(),
@@ -9700,6 +10094,8 @@ pub(in crate::chat) mod tests {
                                 user: "U_MEMBER".into(),
                                 conversation: "C_CHAN".into(),
                                 message_ts: "100.4".into(),
+                                thread_ts: String::new(),
+                                block_id: String::new(),
                                 action_id: super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID.into(),
                                 value: format!("{foreign_project}:{doc_id}:{rev_id}"),
                                 title: "Foreign Decision".into(),
@@ -9717,6 +10113,8 @@ pub(in crate::chat) mod tests {
                                 user: "U_MEMBER".into(),
                                 conversation: "C_CHAN".into(),
                                 message_ts: "100.5".into(),
+                                thread_ts: String::new(),
+                                block_id: String::new(),
                                 action_id: super::super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID.into(),
                                 value: format!("{foreign_project}:chg-1:deadbeef"),
                                 title: "Foreign Change".into(),
