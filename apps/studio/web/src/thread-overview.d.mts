@@ -27,32 +27,74 @@ export interface SingleVisualAid {
   at: string | null;
 }
 
-export interface BeforeAfterPair {
+export type AsBuiltScenarioKind = 'before_after' | 'single' | 'video';
+
+export interface AsBuiltScenarioVariant {
   id: string;
   caption: string;
-  before: MediaTileImage;
-  after: MediaTileImage;
+  beforeCaption: string | null;
+  afterCaption: string | null;
+  hasDistinctCaptions: boolean;
+  before?: MediaTileImage;
+  after?: MediaTileImage;
+  tile?: MediaTileImage;
   at: string | null;
   orientation: 'landscape' | 'portrait' | 'unknown';
   theme: 'light' | 'dark' | null;
+  headSha: string | null;
 }
 
-export interface BeforeAfterVisualAid {
-  mode: 'before_after';
+export interface AsBuiltScenario {
+  id: string;
+  scenarioKey: string;
+  label: string;
+  kind: AsBuiltScenarioKind;
+  viewport: 'desktop' | 'mobile' | 'unknown';
+  orientation: 'landscape' | 'portrait' | 'unknown';
+  theme: 'light' | 'dark' | null;
+  at: string | null;
+  caption: string;
+  beforeCaption: string | null;
+  afterCaption: string | null;
+  hasDistinctCaptions: boolean;
+  before?: MediaTileImage;
+  after?: MediaTileImage;
+  tile?: MediaTileImage;
+  variants?: {
+    light?: AsBuiltScenarioVariant;
+    dark?: AsBuiltScenarioVariant;
+  };
+}
+
+export interface AsBuiltTargetChange {
+  id: string;
+  state: string;
+  isActive: boolean;
+  isMerged: boolean;
+  title: string | null;
+  branch: string | null;
+  headSha: string | null;
+}
+
+export interface AsBuiltGalleryAid {
+  mode: 'gallery';
   label: string;
   badge: string;
-  caption: string;
-  before: MediaTileImage;
-  after: MediaTileImage;
+  targetChange: AsBuiltTargetChange | null;
+  hasNewerActiveChangeWithoutMedia: boolean;
+  capturedAtSha: string | null;
+  branchHeadSha: string | null;
+  isStale: boolean;
+  earlierMediaCount: number;
+  scenarios: AsBuiltScenario[];
   at: string | null;
-  pairs: BeforeAfterPair[];
 }
 
-export type VisualAid = SingleVisualAid | BeforeAfterVisualAid;
+export type VisualAid = SingleVisualAid | AsBuiltGalleryAid;
 
 export interface ThreadVisualAids {
-  proposed: VisualAid | null;
-  asBuilt: VisualAid | null;
+  proposed: SingleVisualAid | null;
+  asBuilt: AsBuiltGalleryAid | null;
   totalMediaCount: number;
 }
 
