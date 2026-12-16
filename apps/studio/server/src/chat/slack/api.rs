@@ -2010,7 +2010,7 @@ mod tests {
 
     #[test]
     fn update_body_keeps_markdown_links_without_blocks_and_plain_fallback_with_blocks() {
-        let url = "https://foundry.tryhamster.dev/#thread=1";
+        let url = "https://foundry.tryhamster.com/#thread=1";
         let short = format!("Title\nStatus\n[Open in Hamster]({url})");
         let md = update_body("C9", "1.1", &short, Vec::new());
         assert_eq!(md["channel"], "C9");
@@ -2132,7 +2132,7 @@ mod tests {
             "quote": "Please hold the merge until then",
             "hint": "Reply to answer"
         });
-        let link = "https://foundry.tryhamster.dev/#thread=1";
+        let link = "https://foundry.tryhamster.com/#thread=1";
 
         let initial_card = install
             .provider
@@ -2281,7 +2281,7 @@ mod tests {
         // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
 
-        let url = "https://foundry.tryhamster.dev/#thread=abc";
+        let url = "https://foundry.tryhamster.com/#thread=abc";
         let working = crate::chat::thread_list::ParentMeta {
             starter: Some("Max Tuzzolino".into()),
             ..Default::default()
@@ -2399,7 +2399,7 @@ mod tests {
         // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
 
-        let url = "https://foundry.tryhamster.dev/#thread=abc";
+        let url = "https://foundry.tryhamster.com/#thread=abc";
         let working = crate::chat::thread_list::ParentMeta {
             starter: Some("Max Tuzzolino".into()),
             ..Default::default()
@@ -2599,7 +2599,7 @@ mod tests {
             title: "Demo clip",
             content_type: "video/mp4",
             length: total_len,
-            initial_comment: "Edwin Chow shared a video: “Demo clip”\n<https://foundry.tryhamster.dev/api/v1/media/1111|Open in Hamster>",
+            initial_comment: "Edwin Chow shared a video: “Demo clip”\n<https://foundry.tryhamster.com/api/v1/media/1111|Open in Hamster>",
         };
         let uploaded = upload_external_file("xoxb-secret", &upload, stream).await;
 
@@ -2646,7 +2646,7 @@ mod tests {
         assert_eq!(
             api_calls[1].2["initial_comment"].as_str(),
             Some(
-                "Edwin Chow shared a video: “Demo clip”\n<https://foundry.tryhamster.dev/api/v1/media/1111|Open in Hamster>"
+                "Edwin Chow shared a video: “Demo clip”\n<https://foundry.tryhamster.com/api/v1/media/1111|Open in Hamster>"
             )
         );
         let files_val = match &api_calls[1].2["files"] {
@@ -3035,7 +3035,7 @@ mod tests {
         let slack = concat!("xoxb-", "1234567890-1234567890123-fixtureTokenABC");
         let aws = concat!("AKIA", "IOSFODNN7EXAMPLE");
         let anthropic = concat!("sk-", "ant-api03-fixtureAnthropicKey1234567890");
-        let safe_link = "*<https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993|Open in Hamster>*";
+        let safe_link = "*<https://foundry.tryhamster.com/#thread=de486aa3-64a9-4015-a79f-2d18839b1993|Open in Hamster>*";
         let safe_code = "`fn post(token: &str, session_id: Uuid)` commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff";
 
         // Markdown post_body without blocks
@@ -3085,7 +3085,7 @@ mod tests {
 
         // Work Object / unfurl metadata redacts string values while preserving URL keys
         let mut unfurls = json!({
-            "https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993": {
+            "https://foundry.tryhamster.com/#thread=de486aa3-64a9-4015-a79f-2d18839b1993": {
                 "blocks": [{
                     "type": "section",
                     "text": { "type": "mrkdwn", "text": format!("Preview {gh} {safe_code}") }
@@ -3094,7 +3094,7 @@ mod tests {
         });
         redact_json_strings(&mut unfurls);
         let preview =
-            unfurls["https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993"]
+            unfurls["https://foundry.tryhamster.com/#thread=de486aa3-64a9-4015-a79f-2d18839b1993"]
                 ["blocks"][0]["text"]["text"]
                 .as_str()
                 .unwrap();

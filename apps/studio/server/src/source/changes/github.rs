@@ -2586,7 +2586,7 @@ mod tests {
 
     #[test]
     fn pr_body_with_thread_link_appends_once_and_handles_empty() {
-        let url = "https://foundry.tryhamster.dev/threads/a76f7ac3-1025-4564-9897-2c12454433da";
+        let url = "https://foundry.tryhamster.com/threads/a76f7ac3-1025-4564-9897-2c12454433da";
         assert_eq!(
             pr_body_with_thread_link(None, url),
             format!("Thread: {url}")
@@ -2825,7 +2825,7 @@ mod tests {
         };
         let actor = Uuid::new_v4();
         let thread_id = Uuid::new_v4();
-        let thread_url = format!("https://foundry.tryhamster.dev/threads/{thread_id}");
+        let thread_url = format!("https://foundry.tryhamster.com/threads/{thread_id}");
         let make_adopt = |branch: &str, base: Option<&str>, number: Option<&str>| Adopt {
             operation_id: Uuid::new_v4(),
             thread_id,

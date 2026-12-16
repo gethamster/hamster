@@ -869,7 +869,7 @@ test("transient threads list card is cleared by follow-up tools or input request
             status:{label:"1 thread",tone:"neutral"},
             draw:"open",
             summary:"1 thread(s) in this project.",
-            link:{url:"https://foundry.tryhamster.dev/#threads",label:"Open in Hamster"},
+            link:{url:"https://foundry.tryhamster.com/#threads",label:"Open in Hamster"},
             data:{items:[{id:"t1",title:"Existing thread",state:"in_progress"}],total:1,truncated:false},
           },
         },

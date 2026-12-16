@@ -746,13 +746,13 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
                 "threadId": dm_delivery.to_string(),
                 "state": "queued",
                 "title": "Fix Soundfont loading errors for bright-piano",
-                "studioUrl": format!("https://foundry.tryhamster.dev/threads/{dm_delivery}")
+                "studioUrl": format!("https://foundry.tryhamster.com/threads/{dm_delivery}")
             }],
             "card": {
                 "kind": "thread",
                 "title": "Fix Soundfont loading errors for bright-piano",
                 "link": {
-                    "url": format!("https://foundry.tryhamster.dev/threads/{dm_delivery}"),
+                    "url": format!("https://foundry.tryhamster.com/threads/{dm_delivery}"),
                     "label": "Open in Hamster"
                 },
                 "data": {"id": dm_delivery.to_string()}
@@ -779,7 +779,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             "change": "started",
             "title": "Fix Soundfont loading errors for bright-piano",
             "progress": "Inspecting bright-piano soundfont loader",
-            "studioUrl": format!("https://foundry.tryhamster.dev/threads/{dm_delivery}")
+            "studioUrl": format!("https://foundry.tryhamster.com/threads/{dm_delivery}")
         });
         assert!(
             handle(
@@ -799,7 +799,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             "change": "started",
             "title": "Fix Soundfont loading errors for bright-piano",
             "progress": "Inspecting bright-piano soundfont loader",
-            "studioUrl": format!("https://foundry.tryhamster.dev/threads/{shared_delivery}")
+            "studioUrl": format!("https://foundry.tryhamster.com/threads/{shared_delivery}")
         });
         assert!(
             handle(
@@ -820,12 +820,12 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             "change": "submitted",
             "title": "Fix Soundfont loading errors for bright-piano",
             "repository": "oss-signals",
-            "studioUrl": format!("https://foundry.tryhamster.dev/threads/{shared_delivery}"),
+            "studioUrl": format!("https://foundry.tryhamster.com/threads/{shared_delivery}"),
             "sourceChange": {
                 "id": "chg-1",
                 "title": "Fix Soundfont loading errors for bright-piano",
                 "headSha": "abc1234567890def",
-                "studioUrl": format!("https://foundry.tryhamster.dev/threads/{shared_delivery}?change=chg-1")
+                "studioUrl": format!("https://foundry.tryhamster.com/threads/{shared_delivery}?change=chg-1")
             }
         });
         assert!(
@@ -945,7 +945,7 @@ async fn postgres_question_posts_lightweight_prompt_and_transitions_cleanly_to_d
             "change": "started",
             "title": "Add CSV export",
             "progress": "Inspecting export pipeline",
-            "studioUrl": "https://foundry.tryhamster.dev/#thread=1",
+            "studioUrl": "https://foundry.tryhamster.com/#thread=1",
             "questions": [{"id": "q1", "question": "Keep the legacy JSON export alongside CSV?"}]
         });
 

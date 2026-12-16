@@ -32,19 +32,19 @@ run failed (exit 125)`.
 To push, point `origin` at Foundry and sign Git in with your own Git credential:
 
 ```sh
-git remote set-url origin https://foundry.tryhamster.dev/git/gethamster/oss-system.git
+git remote set-url origin https://foundry.tryhamster.com/git/gethamster/oss-system.git
 ```
 
 With the Hamster OSS agent kit installed, its Git helper signs Git in on the first
 `git fetch` or `git push`: it opens the browser once and keeps the credential in
 your keychain. On a machine with no browser it prints a code to enter at
-<https://foundry.tryhamster.dev/device> from any other device. Without the kit,
+<https://foundry.tryhamster.com/device> from any other device. Without the kit,
 create a Git credential in Hamster under Settings → Agents → Git connections and
 store it with your system's credential helper:
 
 ```sh
-git config --global credential.https://foundry.tryhamster.dev/git.username hamster-oss
-git config --global credential.https://foundry.tryhamster.dev/git.helper osxkeychain
+git config --global credential.https://foundry.tryhamster.com/git.username hamster-oss
+git config --global credential.https://foundry.tryhamster.com/git.helper osxkeychain
 ```
 
 The next `git fetch` or `git push` asks once for the password: paste the `hog_`
