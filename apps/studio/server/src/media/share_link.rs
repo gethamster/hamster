@@ -190,6 +190,13 @@ async fn is_chief_prototype(pool: &sqlx::PgPool, media_id: Uuid) -> AppResult<bo
     .await?)
 }
 
+fn external_sharing_disabled_message(origin: &str) -> String {
+    let settings_url = format!("{}/#settings/organization-agents", origin.trim_end_matches('/'));
+    format!(
+        "External prototype share links are disabled for this organization. Ask an organization admin to enable them in Settings -> Organization -> Agents ({settings_url})."
+    )
+}
+
 fn format_url(state: &AppState, claims: &Claims) -> AppResult<String> {
     let sig = claims.sign(&key::derive_share(claims.version)?);
     let origin = state.config.origin().trim_end_matches('/');
@@ -267,9 +274,9 @@ pub(crate) async fn mint(
         }
     }
     if !org_sharing_enabled(&state.pool, item.org).await? {
-        return Err(AppError::Invalid(
-            "External prototype share links are disabled for this organization. Ask an organization admin to enable them in Settings.".into(),
-        ));
+        return Err(AppError::Invalid(external_sharing_disabled_message(
+            state.config.origin(),
+        )));
     }
 
     let version = key::current()?;
@@ -824,6 +831,19 @@ mod tests {
         assert_eq!(
             response.headers().get(header::REFERRER_POLICY).unwrap(),
             "no-referrer"
+        );
+    }
+
+    #[test]
+    fn external_sharing_disabled_message_includes_direct_settings_url() {
+        let expected = "External prototype share links are disabled for this organization. Ask an organization admin to enable them in Settings -> Organization -> Agents (https://studio.example/#settings/organization-agents).";
+        assert_eq!(
+            external_sharing_disabled_message("https://studio.example"),
+            expected
+        );
+        assert_eq!(
+            external_sharing_disabled_message("https://studio.example/"),
+            expected
         );
     }
 }
