@@ -85,7 +85,7 @@ try {
   await page.getByText('Latency: 100 ms baseline → 80 ms candidate · 20% lower · Required at least 10% lower (ratio ≤ 0.9) · 20 samples · synthetic', {exact:true}).waitFor();
   await page.getByText('Controls: Insufficient evidence (report only)', {exact:true}).waitFor();
   await page.getByText('Measurement unavailable.', {exact:true}).waitFor();
-  assert.doesNotMatch(await page.getByRole('region',{name:'Change review'}).innerText(), /NaN%|Infinity%/);
+  assert.doesNotMatch(await page.getByRole('region',{name:'Change review',exact:true}).innerText(), /NaN%|Infinity%/);
   await page.getByRole('link',{name:'Evidence #12'}).click();
   assert.equal(await page.locator('#verdict-evidence-7-12').count(),1);
   if (process.env.VERDICT_SCREENSHOT) await page.screenshot({path:process.env.VERDICT_SCREENSHOT,fullPage:true,animations:'disabled'});
