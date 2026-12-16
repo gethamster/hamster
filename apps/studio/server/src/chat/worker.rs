@@ -429,6 +429,8 @@ const FAST_ACTION_KINDS: &[&str] = &[
     super::prompts::Click::KIND,
     super::prompts::SetClick::KIND,
     super::unfurl::FlexpaneDecisionClick::KIND,
+    super::unfurl::FlexpaneChangeClick::KIND,
+    super::unfurl::FlexpaneThreadLifecycleClick::KIND,
     super::notice::review::KIND,
     SourceSelectClick::KIND,
     super::feedback::FeedbackClick::KIND,
@@ -1545,6 +1547,18 @@ async fn act(
     // An Accept or Reject click on a proposed knowledge document in Slack's Work Object Flexpane.
     if let Some(click) = super::unfurl::FlexpaneDecisionClick::of(envelope) {
         return super::unfurl::handle_flexpane_decision(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
+    }
+    // An Approve & merge or Reject click on a pending change in Slack's Work Object Flexpane.
+    if let Some(click) = super::unfurl::FlexpaneChangeClick::of(envelope) {
+        return super::unfurl::handle_flexpane_change(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
+    }
+    // A Close or Reopen thread click in Slack's Work Object Flexpane.
+    if let Some(click) = super::unfurl::FlexpaneThreadLifecycleClick::of(envelope) {
+        return super::unfurl::handle_flexpane_thread_lifecycle(state, &install, click, event_id)
             .await
             .map(EventOutcome::from_acted);
     }
