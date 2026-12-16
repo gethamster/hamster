@@ -222,21 +222,37 @@ except (KeyError, TypeError) as error:
         f"install: track {track!r} has no build for {platform}; no other platform will be substituted."
         + (f" This track has builds for {builds}." if builds else "")
     ) from error
-# Bootstrap the exact historical and pre-retirement readers with the authenticated
-# P384-only reader release, including byte-identical retained trust during updates.
-# The Mac reader also supports automatic updates in a headless login session.
-# This changes only the CLI; system install still uses TRACK.
-# Exact old digests keep future track helpers and other platforms untouched.
-reader_bridge = {'local-linux-x86_64': {'supersedes': ('35d73d808a2d5b8a7927b9b539d6bfd9550746ee814bce074dab8f3a2f88aaa8',
-                                          'ecd1c1875b4f2599670f6c6b0fc8cfcd84433bd0cc13ac6bbad5d5a49729007f'),
-                        'artifact': {'bytes': 6198077,
-                                     'sha256': '63dd8942c066040eae1b5654250feb46df12d4330318c442b3b447f4c36c338b',
-                                     'uri': 'https://dl.tryhamster.dev/releases/components/system-helper/local-linux-x86_64/1e0a64300ebf58c6b24639cf1bb5c0889fc1c05f/63dd8942c066040eae1b5654250feb46df12d4330318c442b3b447f4c36c338b/system-native-local-linux-x86_64-system-helper-63dd8942c066040e.tar.gz'}},
- 'local-darwin-arm64': {'supersedes': ('f3528b425cde5d3e15346842aa8f76a6687a007b5f06b68d033567ebb3facdd8',
-                                          '22720b8e0bb7d72c34085b54f359a0e337d8510b3f4ac498904535dc783237c2'),
-                        'artifact': {'bytes': 5470789,
-                                     'sha256': 'fc5fc4c56878978a953467983c447ca549a075c437538a99e5b0f255328e18d5',
-                                     'uri': 'https://dl.tryhamster.dev/releases/components/system-helper/local-darwin-arm64/1e0a64300ebf58c6b24639cf1bb5c0889fc1c05f/fc5fc4c56878978a953467983c447ca549a075c437538a99e5b0f255328e18d5/system-native-local-darwin-arm64-system-helper-fc5fc4c56878978a.tar.gz'}}}
+# Only replace known helpers that cannot authenticate the AWS-signed catalog.
+# The pinned P-384 readers also trust previous Google signatures. This changes
+# the bootstrap CLI only. The services still come from the requested track.
+reader_bridge = {
+    'local-linux-x86_64': {
+        'supersedes': (
+            '35d73d808a2d5b8a7927b9b539d6bfd9550746ee814bce074dab8f3a2f88aaa8',
+            'ecd1c1875b4f2599670f6c6b0fc8cfcd84433bd0cc13ac6bbad5d5a49729007f',
+            '63dd8942c066040eae1b5654250feb46df12d4330318c442b3b447f4c36c338b',
+            'fc5b4898ccf9cc98dcd9d77b9b33ae81e9fc02ac3aad803c298ad00597142d17',
+        ),
+        'artifact': {
+            'bytes': 6899442,
+            'sha256': '6ae0e97538470ed0801d4d2d1839d67af90f02837c1783d05e5c54b981a33bb9',
+            'uri': 'https://dl.tryhamster.dev/releases/components/system-helper/local-linux-x86_64/8fddc45cc3bf3804e07dd4f6d96b90ab7780e167/6ae0e97538470ed0801d4d2d1839d67af90f02837c1783d05e5c54b981a33bb9/system-native-local-linux-x86_64-system-helper-6ae0e97538470ed0.tar.gz',
+        },
+    },
+    'local-darwin-arm64': {
+        'supersedes': (
+            'f3528b425cde5d3e15346842aa8f76a6687a007b5f06b68d033567ebb3facdd8',
+            '22720b8e0bb7d72c34085b54f359a0e337d8510b3f4ac498904535dc783237c2',
+            'fc5fc4c56878978a953467983c447ca549a075c437538a99e5b0f255328e18d5',
+            '3af01a02d5cec57b734a7ebd9a8dcd7127575f363e9f195ae4594dfa148ad7ff',
+        ),
+        'artifact': {
+            'bytes': 5810795,
+            'sha256': '96d848958df57954ff0a532a2778831e32530bc47d65f0fc7c7e2b69fff0a63e',
+            'uri': 'https://dl.tryhamster.dev/releases/components/system-helper/local-darwin-arm64/8fddc45cc3bf3804e07dd4f6d96b90ab7780e167/96d848958df57954ff0a532a2778831e32530bc47d65f0fc7c7e2b69fff0a63e/system-native-local-darwin-arm64-system-helper-96d848958df57954.tar.gz',
+        },
+    },
+}
 bridge = reader_bridge.get(target)
 if bridge is not None and artifact.get("sha256") in bridge["supersedes"]:
     artifact = bridge["artifact"]
