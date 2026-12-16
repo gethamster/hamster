@@ -6,6 +6,9 @@ use crate::integrations::conversations::{
     self,
     transcripts::{Live, Read},
 };
+use crate::system_mcp::links;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use tokio::time::Instant;
 
 const FLUSH: Duration = Duration::from_millis(500);
@@ -13,9 +16,59 @@ const MAX_DRAFT: usize = 10_000;
 // Slack can stream more text than it accepts on an edit with a fallback and
 // action blocks (a 4,547-character answer returned msg_too_long in a live thread).
 const EDIT_TEXT_MAX: usize = 3_000;
+/// Maximum deduplicated source chips shown on a streaming `"Checking sources"` task card.
+const MAX_SOURCES: usize = 12;
+/// Maximum display characters for one source chip label.
+const SOURCE_TEXT_MAX: usize = 60;
+/// Upper bound on cached per-stream source chip lists waiting for `streaming::stop`.
+const STREAM_SOURCES_MAX_ENTRIES: usize = 1_024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceChip {
+    url: String,
+    text: String,
+}
+
+static STREAM_SOURCES: LazyLock<Mutex<HashMap<String, Vec<SourceChip>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn remember_stream_sources(ts: &str, sources: &[SourceChip]) {
+    let mut cache = STREAM_SOURCES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.len() >= STREAM_SOURCES_MAX_ENTRIES && !cache.contains_key(ts) {
+        cache.clear();
+    }
+    cache.insert(ts.to_owned(), sources.to_vec());
+}
+
+fn take_stream_sources(ts: &str) -> Option<Vec<SourceChip>> {
+    STREAM_SOURCES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(ts)
+}
 
 fn task(title: &str, status: &str) -> Value {
     json!({"type":"task_update","id":"chief","title":title,"status":status})
+}
+
+fn sources_task(status: &str, sources: &[SourceChip]) -> Value {
+    let mut chunk = json!({
+        "type": "task_update",
+        "id": "sources",
+        "title": "Checking sources",
+        "status": status,
+    });
+    if !sources.is_empty() {
+        chunk["sources"] = Value::Array(
+            sources
+                .iter()
+                .map(|s| json!({"type": "url", "url": s.url, "text": s.text}))
+                .collect(),
+        );
+    }
+    chunk
 }
 
 const CONTROLS: &str = "chief_live_controls";
@@ -127,7 +180,11 @@ pub(super) async fn stop(
     title: &str,
     status: &str,
 ) {
-    let mut chunks = vec![task(title, status)];
+    let mut chunks = Vec::new();
+    if let Some(sources) = take_stream_sources(ts) {
+        chunks.push(sources_task("complete", &sources));
+    }
+    chunks.push(task(title, status));
     if !install.provider.private_conversation(channel) {
         // Reusing the block ID replaces the button even when the turn needs
         // input and the next card is a separate message.
@@ -267,6 +324,87 @@ pub(super) async fn continue_reply(
     Ok(())
 }
 
+fn sanitize_source_text(raw: &str) -> Option<String> {
+    let stripped: String = raw
+        .chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let redacted = system_secret_redact::redact_secrets(&collapsed);
+    let trimmed = redacted.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() <= SOURCE_TEXT_MAX {
+        return Some(trimmed.to_owned());
+    }
+    let mut out: String = trimmed
+        .chars()
+        .take(SOURCE_TEXT_MAX.saturating_sub(1))
+        .collect();
+    out.push('…');
+    Some(out)
+}
+
+fn parse_uuid(value: &Value) -> Option<Uuid> {
+    value
+        .as_str()
+        .map(str::trim)
+        .and_then(|s| Uuid::parse_str(s).ok())
+}
+
+fn valid_change_id(raw: &str) -> Option<String> {
+    let (kind, rest) = raw.trim().split_once(':')?;
+    match kind {
+        "thread" if rest.contains(':') => {
+            let (thread, repo) = rest.split_once(':')?;
+            Some(format!(
+                "thread:{}:{}",
+                Uuid::parse_str(thread).ok()?,
+                Uuid::parse_str(repo).ok()?
+            ))
+        }
+        "thread" | "submission" => Some(format!("{kind}:{}", Uuid::parse_str(rest).ok()?)),
+        "github" => {
+            let (repo, num) = rest.split_once(':')?;
+            let repo = repo.parse::<i64>().ok().filter(|id| *id > 0)?;
+            let num = num.parse::<u64>().ok().filter(|n| *n > 0)?;
+            Some(format!("github:{repo}:{num}"))
+        }
+        _ => None,
+    }
+}
+
+fn valid_opaque_id(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn item_label<'a>(item: &'a Value, fallback: &'a str) -> &'a str {
+    for key in ["title", "name", "path", "summary", "question"] {
+        if let Some(s) = item[key].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return s;
+        }
+    }
+    fallback
+}
+
 #[derive(Default)]
 struct Draft {
     text: String,
@@ -274,15 +412,316 @@ struct Draft {
     full: bool,
     step: Option<&'static str>,
     shown: Option<&'static str>,
+    origin: String,
+    project_id: Uuid,
+    sources: Vec<SourceChip>,
+    sources_started: bool,
+    sources_dirty: bool,
+    sources_done: bool,
 }
 
 impl Draft {
+    fn new(origin: &str, project_id: Uuid) -> Self {
+        Self {
+            origin: links::validated_origin(origin)
+                .map(str::to_owned)
+                .unwrap_or_default(),
+            project_id,
+            ..Self::default()
+        }
+    }
+
+    fn same_origin(&self, url: &str) -> bool {
+        !self.origin.is_empty()
+            && url
+                .strip_prefix(&self.origin)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    fn push_source(&mut self, url: String, label: &str) {
+        if self.sources.len() >= MAX_SOURCES || !self.same_origin(&url) {
+            return;
+        }
+        if self.sources.iter().any(|s| s.url == url) {
+            return;
+        }
+        let Some(text) = sanitize_source_text(label) else {
+            return;
+        };
+        self.sources.push(SourceChip { url, text });
+        self.sources_dirty = true;
+    }
+
+    fn push_doc_item(&mut self, item: &Value, default_project: Uuid, fallback: &str) {
+        let Some(id) = parse_uuid(&item["id"]).or_else(|| parse_uuid(&item["documentId"])) else {
+            return;
+        };
+        let project = parse_uuid(&item["projectId"]).unwrap_or(default_project);
+        let url = links::document(&self.origin, project, &id.to_string());
+        self.push_source(url, item_label(item, fallback));
+    }
+
+    fn push_thread_item(&mut self, item: &Value, fallback: &str) {
+        let Some(id) = parse_uuid(&item["threadId"]).or_else(|| parse_uuid(&item["id"])) else {
+            return;
+        };
+        let url = links::thread(&self.origin, &id.to_string());
+        self.push_source(url, item_label(item, fallback));
+    }
+
+    fn push_change_item(&mut self, item: &Value, default_project: Uuid, fallback: &str) {
+        let Some(cid) = item["changeId"]
+            .as_str()
+            .or_else(|| item["id"].as_str())
+            .and_then(valid_change_id)
+        else {
+            return;
+        };
+        let project = parse_uuid(&item["projectId"]).unwrap_or(default_project);
+        let url = links::change(&self.origin, project, &cid);
+        self.push_source(url, item_label(item, fallback));
+    }
+
+    fn push_incident_item(&mut self, item: &Value, default_project: Uuid, fallback: &str) {
+        let Some(iid) = item["incidentId"]
+            .as_str()
+            .or_else(|| item["id"].as_str())
+            .and_then(valid_opaque_id)
+        else {
+            return;
+        };
+        let project = parse_uuid(&item["projectId"]).unwrap_or(default_project);
+        let url = links::incident(&self.origin, project, iid);
+        self.push_source(url, item_label(item, fallback));
+    }
+
+    fn push_signal_item(&mut self, item: &Value, default_project: Uuid, fallback: &str) {
+        let Some(sid) = item["signalId"]
+            .as_str()
+            .or_else(|| item["issueId"].as_str())
+            .or_else(|| item["id"].as_str())
+            .and_then(valid_opaque_id)
+        else {
+            return;
+        };
+        let project = parse_uuid(&item["projectId"]).unwrap_or(default_project);
+        let url = links::signals_issue(&self.origin, project, sid);
+        self.push_source(url, item_label(item, fallback));
+    }
+
+    fn push_pinned_studio_url(&mut self, item: &Value, fallback: &str) {
+        if self.origin.is_empty() {
+            return;
+        }
+        let Some(candidate) = item["studioUrl"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        if !self.same_origin(candidate) {
+            return;
+        }
+        if links::pin_origin(candidate, &self.origin) != candidate {
+            return;
+        }
+        let link = crate::cards::CardLink {
+            url: candidate.to_owned(),
+            label: "Open".to_owned(),
+        };
+        if !link.is_safe_http() {
+            return;
+        }
+        self.push_source(link.url, item_label(item, fallback));
+    }
+
+    fn extract_sources(&mut self, tool_name: &str, output: &Value) {
+        if self.origin.is_empty() || self.sources.len() >= MAX_SOURCES {
+            return;
+        }
+        let project = parse_uuid(&output["projectId"]).unwrap_or(self.project_id);
+        let before = self.sources.len();
+        match tool_name {
+            "create_thread" | "threads.join" => {
+                self.push_thread_item(output, "Thread");
+            }
+            "knowledge_files" => {
+                if let Some(items) = output
+                    .pointer("/publication/changed")
+                    .and_then(Value::as_array)
+                {
+                    for item in items {
+                        self.push_doc_item(item, project, "Document");
+                    }
+                }
+                for key in ["changed", "documents", "results"] {
+                    if let Some(items) = output[key].as_array() {
+                        for item in items {
+                            self.push_doc_item(item, project, "Document");
+                        }
+                    }
+                }
+                if let Some(doc) = output.get("document").filter(|v| v.is_object()) {
+                    self.push_doc_item(doc, project, "Document");
+                }
+                self.push_doc_item(output, project, "Document");
+            }
+            "knowledge.get" | "knowledge.search" | "knowledge.list" => {
+                if let Some(doc) = output.get("document").filter(|v| v.is_object()) {
+                    self.push_doc_item(doc, project, "Document");
+                }
+                for key in ["results", "documents"] {
+                    if let Some(items) = output[key].as_array() {
+                        for item in items {
+                            self.push_doc_item(item, project, "Document");
+                        }
+                    }
+                }
+                self.push_doc_item(output, project, "Document");
+            }
+            "decisions_list" | "collaboration.decisions" => {
+                for group in ["mine", "waitingOnOthers", "recent"] {
+                    if let Some(items) = output[group]["items"].as_array() {
+                        for item in items {
+                            self.push_doc_item(item, project, "Decision");
+                        }
+                    }
+                }
+                for key in ["items", "decisions"] {
+                    if let Some(items) = output[key].as_array() {
+                        for item in items {
+                            self.push_doc_item(item, project, "Decision");
+                        }
+                    }
+                }
+            }
+            "knowledge_context" => {
+                let containers = [Some(output), output.get("context").filter(|v| v.is_object())];
+                for container in containers.into_iter().flatten() {
+                    for key in [
+                        "decisions",
+                        "methods",
+                        "lessons",
+                        "openProposals",
+                        "proposals",
+                        "documents",
+                        "results",
+                    ] {
+                        if let Some(items) = container[key].as_array() {
+                            for item in items {
+                                self.push_doc_item(item, project, "Knowledge");
+                            }
+                        }
+                    }
+                }
+            }
+            "team_status" | "team.get" => {
+                self.push_thread_item(output, "Thread");
+                if let Some(threads) = output["threads"].as_array() {
+                    for item in threads {
+                        self.push_thread_item(item, "Thread");
+                    }
+                }
+                if let Some(knowledge) = output["knowledge"].as_array() {
+                    for item in knowledge {
+                        self.push_doc_item(item, project, "Document");
+                    }
+                }
+                if let Some(sc) = output.get("sourceChange").filter(|v| v.is_object()) {
+                    self.push_change_item(sc, project, "Change");
+                }
+                if let Some(changes) = output["sourceChanges"].as_array() {
+                    for item in changes {
+                        self.push_change_item(item, project, "Change");
+                    }
+                }
+            }
+            "list_threads" | "threads.list" => {
+                for key in ["threads", "items"] {
+                    if let Some(items) = output[key].as_array() {
+                        for item in items {
+                            self.push_thread_item(item, "Thread");
+                        }
+                    }
+                }
+            }
+            "source_changes_list" | "source_change_get" | "source_changes_get" => {
+                for key in ["changes", "items"] {
+                    if let Some(items) = output[key].as_array() {
+                        for item in items {
+                            self.push_change_item(item, project, "Change");
+                        }
+                    }
+                }
+                if let Some(sc) = output.get("change").filter(|v| v.is_object()) {
+                    self.push_change_item(sc, project, "Change");
+                }
+                self.push_change_item(output, project, "Change");
+            }
+            "signals_inspect" | "signals_investigate" => {
+                if let Some(incidents) = output["incidents"].as_array() {
+                    for item in incidents {
+                        self.push_incident_item(item, project, "Incident");
+                    }
+                }
+                if let Some(incident) = output.get("incident").filter(|v| v.is_object()) {
+                    self.push_incident_item(incident, project, "Incident");
+                }
+                for key in ["issues", "signals"] {
+                    if let Some(items) = output[key].as_array() {
+                        for item in items {
+                            self.push_signal_item(item, project, "Signal");
+                        }
+                    }
+                }
+                for key in ["issue", "signal"] {
+                    if let Some(item) = output.get(key).filter(|v| v.is_object()) {
+                        self.push_signal_item(item, project, "Signal");
+                    }
+                }
+            }
+            "incidents" | "incidents_list" | "incident_get" => {
+                for key in ["incidents", "items"] {
+                    if let Some(items) = output[key].as_array() {
+                        for item in items {
+                            self.push_incident_item(item, project, "Incident");
+                        }
+                    }
+                }
+                if let Some(incident) = output.get("incident").filter(|v| v.is_object()) {
+                    self.push_incident_item(incident, project, "Incident");
+                }
+                self.push_incident_item(output, project, "Incident");
+            }
+            _ => {}
+        }
+        if self.sources.len() == before {
+            self.push_pinned_studio_url(output, "Studio");
+        }
+    }
+
     fn observe(&mut self, event: &Value) {
         match event["type"].as_str() {
             Some("actions.requested" | "action.input.appended") => {
-                self.step = Some("Checking sources")
+                self.sources_started = true;
+                self.sources_done = false;
+                self.sources_dirty = true;
             }
-            Some("action.result") => self.step = Some("Reviewing what I found"),
+            Some("action.result") => {
+                self.sources_started = true;
+                self.sources_done = false;
+                self.sources_dirty = true;
+                let result = &event["data"]["result"];
+                let output = &result["output"];
+                if result["isError"] != true
+                    && output.is_object()
+                    && output.get("error").is_none()
+                    && let Some(tool_name) = result["toolName"].as_str()
+                {
+                    self.extract_sources(tool_name, output);
+                }
+            }
             Some("message.appended") => {
                 if !self.full
                     && let Some(delta) = event["data"]["messageDelta"].as_str()
@@ -290,6 +729,10 @@ impl Draft {
                     self.full = self.text.len() + delta.len() > MAX_DRAFT;
                     if !self.full {
                         self.step = Some("Writing the answer");
+                        if self.sources_started && !self.sources_done {
+                            self.sources_done = true;
+                            self.sources_dirty = true;
+                        }
                         self.text.push_str(delta);
                     }
                 }
@@ -300,6 +743,15 @@ impl Draft {
 
     fn chunks(&mut self) -> Vec<Value> {
         let mut chunks = Vec::new();
+        if self.sources_dirty {
+            self.sources_dirty = false;
+            let status = if self.sources_done {
+                "complete"
+            } else {
+                "in_progress"
+            };
+            chunks.push(sources_task(status, &self.sources));
+        }
         if self.shown != self.step
             && let Some(step) = self.step
         {
@@ -338,7 +790,7 @@ pub(super) async fn follow(
         // Still starting. Dispatch or the next transcript copy wakes the durable ask.
         return Ok(());
     };
-    let mut draft = Draft::default();
+    let mut draft = Draft::new(state.config.origin(), grant.project_id);
     if ts.is_some() {
         // A restarted worker must never replay text into an append-only stream. Keep its
         // timestamp for the final edit, but resume live delivery only on first attachment.
@@ -389,6 +841,11 @@ pub(super) async fn follow(
                     ) {
                         // Transcript storage wakes terminal reads, including ones copied by a
                         // different reader. The complete answer always uses chief.get.
+                        if let Some(stream) = ts.as_deref()
+                            && draft.sources_started
+                        {
+                            remember_stream_sources(stream, &draft.sources);
+                        }
                         notify_invocation_updated(&state.pool, invocation).await;
                         return Ok(());
                     }
@@ -467,6 +924,9 @@ pub(super) async fn follow(
                 pending = false;
                 flush = now + FLUSH;
                 let chunks = draft.chunks();
+                if draft.sources_started {
+                    remember_stream_sources(stream, &draft.sources);
+                }
                 if !chunks.is_empty() {
                     let body = json!({"channel":ask.conversation,"ts":stream,"chunks":chunks});
                     if let Err(error) =
@@ -595,13 +1055,143 @@ mod tests {
             &json!({"type":"message.appended","data":{"messageDelta":"Found it. sk-test"}}),
         );
         let first = draft.chunks();
-        assert_eq!(first[1]["text"], "Found it.");
+        assert_eq!(first[0]["id"], "sources");
+        assert_eq!(first[0]["status"], "complete");
+        assert_eq!(first[1]["id"], "chief");
+        assert_eq!(first[2]["text"], "Found it.");
         assert!(!json!(first).to_string().contains("private"));
         draft.observe(
             &json!({"type":"message.appended","data":{"messageDelta":"only012345678910 end "}}),
         );
         assert_eq!(draft.chunks()[0]["text"], " [redacted] end");
         assert!(draft.chunks().is_empty());
+    }
+
+    #[test]
+    fn draft_extracts_allowlisted_sources_dedupes_redacts_and_caps_at_12() {
+        let project = Uuid::new_v4();
+        let mut draft = Draft::new("https://studio.example/", project);
+        let d1 = Uuid::new_v4();
+        let d2 = Uuid::new_v4();
+        let t1 = Uuid::new_v4();
+        let t2 = Uuid::new_v4();
+        let c1 = Uuid::new_v4();
+
+        // Ignored events: action.input.appended, reasoning, isError, output.error, cross-origin, bad UUID.
+        draft.observe(&json!({
+            "type": "action.input.appended",
+            "data": {"toolName": "knowledge.get", "input": {"id": d1}}
+        }));
+        draft.observe(&json!({
+            "type": "reasoning.appended",
+            "data": {"messageDelta": "secret reasoning"}
+        }));
+        draft.observe(&json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "knowledge.get", "isError": true, "output": {"document": {"id": d1, "title": "Should Ignore"}}}}
+        }));
+        draft.observe(&json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "knowledge.get", "output": {"error": "forbidden", "document": {"id": d1, "title": "Should Ignore"}}}}
+        }));
+        draft.observe(&json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "custom_tool", "output": {"studioUrl": "https://studio.example.evil.com/threads/11111111-1111-1111-1111-111111111111", "title": "Phish"}}}
+        }));
+        draft.observe(&json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "create_thread", "output": {"threadId": "../evil", "title": "Bad"}}}
+        }));
+        assert!(draft.sources.is_empty());
+
+        // Valid allowlisted tool results: doc + secret redaction + whitespace/control collapse + 60-char cap.
+        let long_title = format!("  Decision\nwith\tskr sk-testonly012345678910 {}", "x".repeat(80));
+        draft.observe(&json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "knowledge.get", "output": {"document": {"id": d1, "title": long_title}}}}
+        }));
+        // Duplicate URL must be deduplicated.
+        draft.observe(&json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "decisions_list", "output": {"mine": {"items": [
+                {"id": d1, "title": "Duplicate"},
+                {"id": d2, "title": "Second Decision"}
+            ]}}}}
+        }));
+        draft.observe(&json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "create_thread", "output": {"threadId": t1, "title": "Checkout Thread"}}}
+        }));
+        draft.observe(&json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "team.get", "output": {
+                "threadId": t2,
+                "title": "Team Thread",
+                "sourceChange": {"id": format!("submission:{c1}"), "title": "Ship fix"}
+            }}}
+        }));
+        draft.observe(&json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "signals_inspect", "output": {
+                "issues": [{"id": "sig-42", "title": "Latency spike"}],
+                "incidents": [{"incidentId": "inc-9", "title": "API 503"}]
+            }}}
+        }));
+        // Origin-pinned studioUrl fallback on same origin works.
+        draft.observe(&json!({
+            "type": "action.result",
+            "data": {"result": {"toolName": "other_tool", "output": {
+                "studioUrl": format!("https://studio.example/#knowledge&project={project}"),
+                "title": "Project Knowledge"
+            }}}
+        }));
+
+        let mid = draft.chunks();
+        assert_eq!(mid.len(), 1);
+        assert_eq!(mid[0]["type"], "task_update");
+        assert_eq!(mid[0]["id"], "sources");
+        assert_eq!(mid[0]["title"], "Checking sources");
+        assert_eq!(mid[0]["status"], "in_progress");
+        let mid_sources = mid[0]["sources"].as_array().unwrap();
+        assert_eq!(mid_sources.len(), 8);
+        assert_eq!(mid_sources[0]["type"], "url");
+        assert_eq!(
+            mid_sources[0]["url"],
+            format!("https://studio.example/projects/{project}/knowledge/{d1}")
+        );
+        let first_text = mid_sources[0]["text"].as_str().unwrap();
+        assert!(!first_text.contains("sk-testonly"));
+        assert!(first_text.contains("[redacted]"));
+        assert!(first_text.chars().count() <= SOURCE_TEXT_MAX);
+        assert_eq!(
+            mid_sources[5]["url"],
+            format!("https://studio.example/projects/{project}/incidents/inc-9")
+        );
+        assert_eq!(
+            mid_sources[6]["url"],
+            format!("https://studio.example/#signals&view=issues&signal=sig-42&project={project}")
+        );
+
+        // Cap at 12 deduplicated chips.
+        for i in 0..10 {
+            let tid = Uuid::new_v4();
+            draft.observe(&json!({
+                "type": "action.result",
+                "data": {"result": {"toolName": "list_threads", "output": {"threads": [{"id": tid, "title": format!("Extra {i}")}]}}}
+            }));
+        }
+        assert_eq!(draft.sources.len(), MAX_SOURCES);
+
+        // message.appended marks "sources" complete while keeping "chief" separate.
+        draft.observe(&json!({"type": "message.appended", "data": {"messageDelta": "Ready now "}}));
+        let final_chunks = draft.chunks();
+        assert_eq!(final_chunks[0]["id"], "sources");
+        assert_eq!(final_chunks[0]["status"], "complete");
+        assert_eq!(final_chunks[0]["sources"].as_array().unwrap().len(), MAX_SOURCES);
+        assert_eq!(final_chunks[1]["id"], "chief");
+        assert_eq!(final_chunks[1]["title"], "Writing the answer");
+        assert_eq!(final_chunks[1]["status"], "in_progress");
+        assert_eq!(final_chunks[2]["text"], "Ready now");
     }
 
     #[test]

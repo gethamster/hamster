@@ -1840,7 +1840,7 @@ fn incident_card(content: Value, origin: &str, project: Uuid) -> Value {
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let studio_url = if !id.is_empty() {
-        format!("{origin}/projects/{project}/incidents/{id}")
+        links::incident(origin, project, id)
     } else {
         format!("{origin}/#signals&view=incidents&project={project}")
     };
