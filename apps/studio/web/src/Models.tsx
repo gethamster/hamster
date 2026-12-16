@@ -1,5 +1,6 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { usableModelConnection } from './first-model.mjs';
 import { useAuth } from './auth/AuthBoundary';
 import { settingsQueryKey } from './workspace-query-keys.mjs';
 import { Button } from './components/ui/button';
@@ -124,8 +125,9 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
       setError(userMessage(failure));
     } finally {applying.current=false;setBusy(undefined);}
   }
+  const connections=settings?.connections.filter(item=>visibleInScope(scope,item.scope))??[];
   const openProvidersLabel = embedded ? 'Open connections' : 'Open Connections';
-  const notice=settings?modelProviderNotice(settings,scope,openProvidersLabel):null;
+  const notice=settings&&!connections.some(usableModelConnection)?modelProviderNotice(settings,scope,openProvidersLabel):null;
 
   const content = settings && <>
       {scope==='instance'&&!settings.canManageInstance&&<SettingsStatus label="Instance defaults" description="Only an instance administrator can change these defaults." />}
@@ -137,7 +139,6 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
       <div className="grid gap-6">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??choice(settings.defaults,scope,role.id);
-          const connections=settings.connections.filter(item=>visibleInScope(scope,item.scope));
           const inheritedSettings={...settings,defaults:settings.defaults.filter(item=>item.scope!==scope||item.role!==role.id)};
           const effective=effectiveModel(settings,scope,role.id);
           const effectiveDefault=settings.defaults.find(item=>item.scope===effective?.source&&item.role===role.id)??settings.defaults.find(item=>item.scope===effective?.source&&item.role==='system');
@@ -204,7 +205,7 @@ function ModelChoice({userId,role,name,scope,selected,connections,effective,inhe
   if(selected.modelId&&!options.some(item=>item.value===selected.modelId))options.unshift({value:selected.modelId,label:selected.modelId});
   const defaultLabel=role!=='system'?'Use default':scope==='personal'?'Use instance default':'Use installation default';
   const fallbackProvider=inherited?.provider==='vertex'?'Vertex AI':inherited?.provider;
-  const providerOptions=[{value:'',label:fallbackProvider?`${defaultLabel} · ${fallbackProvider}`:defaultLabel},...connections.map(item=>({value:item.id,label:item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Connections`:item.usable===false?`${item.name} — Unavailable`:item.name,disabled:item.state!=='active'||!item.selected||item.usable===false}))];
+  const providerOptions=[{value:'',label:fallbackProvider?`${defaultLabel} · ${fallbackProvider}`:defaultLabel},...connections.map(item=>({value:item.id,label:item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Connections`:item.usable===false?`${item.name} — Unavailable`:item.name,disabled:!usableModelConnection(item)}))];
   const sourceLabel=unavailable||(!selected.connectionId&&inheritedUnavailable)?'Unavailable':effective?.source==='personal'?'Personal':effective?.source==='instance'?'Instance':effective?.source==='installation'?'Installation configuration':'Unavailable';
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider',disabled:true});
   return <section className="grid gap-2" aria-label={`${name} model`} aria-describedby={saveError ? errorId : undefined}>

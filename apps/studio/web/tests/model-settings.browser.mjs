@@ -102,13 +102,14 @@ try {
     assert.equal(await name.count(), 0);
     const aborted = page.waitForEvent('requestfailed', request => request.url().endsWith('/api/v1/models/settings'));
     await page.clock.fastForward(1);
+    // The project form loads lazily. Let React finish revealing it after the deadline.
+    await page.clock.resume();
     await name.fill('Fieldwork');
     lateAnswer.resolve();
     await aborted;
-    await page.clock.runFor(32);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await name.inputValue(), 'Fieldwork');
     assert.equal(await page.getByRole('heading', { name: 'Choose Chief’s model' }).count(), 0);
-    await page.clock.resume();
     await page.unroute('**/api/v1/models/settings', holdRead);
     await page.unroute('**/auth/session', newAdmin);
   }
@@ -228,11 +229,18 @@ try {
   await defaultModel.getByText('Inherited from installation configuration', { exact: true }).waitFor();
   assert.deepEqual(writes, [{ scope: 'personal', role: 'system', connectionId: null, modelId: null }]);
 
-  settings = { ...complete, connections: [{ ...connection, id: 'shared', scope: 'instance' }],
+  const claude = { name: 'Claude', scope: 'personal', category: 'Subscription' };
+  settings = { ...complete, unusable: [claude], installationDefault: null };
+  await open();
+  await dialog.getByText('No API-key providers connected', { exact: true }).waitFor();
+  settings = { ...complete, unusable: [claude], connections: [{ ...connection, id: 'shared', scope: 'instance' }],
     defaults: [{ ...personalDefault, scope: 'instance', connectionId: 'shared' }] };
   await open();
   await defaultModel.getByText('particle-ai/particle-1', { exact: true }).waitFor();
   await defaultModel.getByText('Inherited from instance', { exact: true }).waitFor();
+  assert.equal(await dialog.getByText('No API-key providers connected', { exact: true }).count(), 0, 'a personal Claude subscription does not trigger a warning when instance OpenRouter is usable');
+  assert.equal(await dialog.getByText('Using organization default models', { exact: true }).count(), 0, 'a personal Claude subscription does not trigger a notice when instance OpenRouter is usable');
+  assert.equal(await dialog.getByText('Model providers unavailable', { exact: true }).count(), 0, 'a personal Claude subscription does not trigger a warning when instance OpenRouter is usable');
 
   const transportMessage = refusals.sentences.hosted_provider_transport_not_configured;
   const unavailableConnection = { ...connection, usable: false, unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: transportMessage };
