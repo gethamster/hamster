@@ -1276,6 +1276,18 @@ pub(crate) fn assistant_status_blocks(
     }
 
     let mut elements: Vec<Value> = Vec::new();
+    let mut action_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    let mut unique_action_id = |base: &'static str| -> String {
+        let count = action_counts.entry(base).or_insert(0);
+        let id = if *count == 0 {
+            base.to_owned()
+        } else {
+            format!("{base}:{count}")
+        };
+        *count += 1;
+        id
+    };
     for action in actions {
         if elements.len() >= STATUS_TABLE_MAX_QUICK_ACTIONS {
             break;
@@ -1290,7 +1302,7 @@ pub(crate) fn assistant_status_blocks(
                 let value = format!("{project_id}:{doc_id}:{revision}");
                 elements.push(json!({
                     "type": "button",
-                    "action_id": super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID,
+                    "action_id": unique_action_id(super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID),
                     "style": "primary",
                     "text": {"type": "plain_text", "text": plain_text_cut(label.trim(), SLACK_BUTTON_LABEL_MAX)},
                     "value": value,
@@ -1308,7 +1320,7 @@ pub(crate) fn assistant_status_blocks(
                 };
                 elements.push(json!({
                     "type": "button",
-                    "action_id": super::slack::OPEN_DECISION_ACTION_ID,
+                    "action_id": unique_action_id(super::slack::OPEN_DECISION_ACTION_ID),
                     "text": {"type": "plain_text", "text": plain_text_cut(label.trim(), SLACK_BUTTON_LABEL_MAX)},
                     "value": value,
                 }));
@@ -1330,7 +1342,7 @@ pub(crate) fn assistant_status_blocks(
                 }
                 elements.push(json!({
                     "type": "button",
-                    "action_id": super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID,
+                    "action_id": unique_action_id(super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID),
                     "style": "primary",
                     "text": {"type": "plain_text", "text": plain_text_cut(label.trim(), SLACK_BUTTON_LABEL_MAX)},
                     "value": value,
@@ -2272,7 +2284,16 @@ mod tests {
             els[0]["action_id"],
             super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
         );
+        assert_eq!(
+            els[1]["action_id"],
+            format!("{}:1", super::super::slack::CHIEF_CARD_DECISION_ACCEPT_ACTION_ID)
+        );
         assert_eq!(els[4]["action_id"], "open_link");
+        let unique_ids: HashSet<&str> = els
+            .iter()
+            .filter_map(|e| e["action_id"].as_str())
+            .collect();
+        assert_eq!(unique_ids.len(), els.len(), "every Slack action_id must be unique");
 
         // Empty rows renders no table block.
         let empty = assistant_status_blocks(

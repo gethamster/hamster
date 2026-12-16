@@ -194,6 +194,7 @@ pub(crate) fn parse_status_shortcut(
     ctx: Option<&AssistantContext>,
 ) -> Option<StatusShortcut> {
     let normalized = text
+        .replace('\u{2019}', "'")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -676,6 +677,20 @@ mod tests {
         assert_eq!(
             parse_status_shortcut("What's waiting on me?", None),
             Some(StatusShortcut::WaitingOnMe)
+        );
+        // Slack auto-converts ASCII apostrophes to curly right single quotes (U+2019).
+        assert_eq!(
+            parse_status_shortcut("What\u{2019}s waiting on me?", None),
+            Some(StatusShortcut::WaitingOnMe)
+        );
+        assert_eq!(
+            parse_status_shortcut(
+                "Show status for #checkout and what\u{2019}s waiting on me.",
+                Some(&verified_ctx)
+            ),
+            Some(StatusShortcut::ChannelStatus {
+                channel_name: "checkout".into()
+            })
         );
         assert_eq!(
             parse_status_shortcut("what's pending?", None),

@@ -1837,16 +1837,25 @@ async fn route(
     if message.direct
         && install.provider == super::Provider::Slack
         && ask.is_none()
-        && let Some(ctx) = super::slack::assistant::context_for(
+    {
+        let ctx = super::slack::assistant::context_for(
             install.id,
             &message.conversation,
             &message.thread,
-        )
-        && let Some(shortcut) =
-            super::slack::assistant::parse_status_shortcut(&message.text, Some(&ctx))
-    {
-        return handle_assistant_status_shortcut(state, install, &message, &active, &ctx, shortcut)
+        );
+        if let Some(shortcut) =
+            super::slack::assistant::parse_status_shortcut(&message.text, ctx.as_ref())
+        {
+            return handle_assistant_status_shortcut(
+                state,
+                install,
+                &message,
+                &active,
+                ctx.as_ref(),
+                shortcut,
+            )
             .await;
+        }
     }
     // Thread continuity: once a Slack thread is bound to a project's Discovery ask, follow-up
     // replies stay pinned to that project without re-running Jev, unless the speaker names
@@ -4829,7 +4838,7 @@ async fn handle_assistant_status_shortcut(
     install: &Install,
     message: &Message,
     active: &ActiveLink,
-    ctx: &super::slack::assistant::AssistantContext,
+    ctx: Option<&super::slack::assistant::AssistantContext>,
     shortcut: super::slack::assistant::StatusShortcut,
 ) -> AppResult<EventOutcome> {
     use super::card_render::{
@@ -4840,7 +4849,7 @@ async fn handle_assistant_status_shortcut(
 
     let (target_project, heading, subtitle, include_threads) = match shortcut {
         StatusShortcut::ChannelStatus { channel_name } => {
-            if let Some(mapped_project) = ctx.project_id {
+            if let Some(mapped_project) = ctx.and_then(|c| c.project_id) {
                 (
                     mapped_project,
                     format!("Status for #{channel_name}"),

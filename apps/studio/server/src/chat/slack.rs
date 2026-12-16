@@ -1908,8 +1908,9 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             }),
         ));
     }
+    let base_action_id = action_id.split(':').next().unwrap_or(action_id);
     if matches!(
-        action_id,
+        base_action_id,
         CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
             | CHIEF_CARD_DECISION_REJECT_ACTION_ID
             | CHIEF_CARD_CHANGE_APPROVE_ACTION_ID
@@ -1970,7 +1971,7 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 "messageTs": message_ts,
                 "threadTs": click.thread_ts.as_deref().unwrap_or_default(),
                 "blockId": block_id,
-                "actionId": action_id,
+                "actionId": base_action_id,
                 "value": value,
                 "title": card_title,
                 "linkUrl": link_url,
