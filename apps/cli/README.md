@@ -20,14 +20,16 @@ provisioner. Then sign in:
 
 ```sh
 gcloud auth login
-gcloud auth configure-docker <registry host>
 gcloud auth application-default login
 ```
 
-The first two commands let Docker pull the Zitadel image. The third writes the
-Application Default Credentials that the model gateway uses. Without registry
-access, `cargo dev` stops with `the identity service did not start: docker
-run failed (exit 125)`.
+The first lets `cargo dev` mint the provisioner's enrollment token. The second
+writes the Application Default Credentials that the model gateway uses. The
+Zitadel image is public and needs no registry sign-in; only a private
+`SYSTEM_DEV_ZITADEL_REPOSITORY` needs one (for example `gcloud auth
+configure-docker <registry host>`). When Docker cannot pull the image,
+`cargo dev` stops with `the identity service did not start: docker run failed
+(exit 125)`.
 
 To push, point `origin` at Foundry and sign Git in with your own Git credential:
 
