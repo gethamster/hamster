@@ -129,9 +129,25 @@ pub(crate) fn validate_ttl_days(ttl_days: Option<i64>) -> AppResult<i64> {
 }
 
 /// Whether external prototype share links are enabled for `org_id`.
+///
+/// Defaults to `true` as an organization admin kill-switch for newly created and untouched
+/// organizations, while preserving explicit disables recorded before
+/// `external_prototype_sharing_override` was introduced.
 pub(crate) async fn org_sharing_enabled(pool: &sqlx::PgPool, org_id: Uuid) -> AppResult<bool> {
     let enabled: Option<bool> = sqlx::query_scalar(
-        "SELECT external_prototype_sharing_enabled FROM organizations WHERE id = $1",
+        "SELECT COALESCE(
+             o.external_prototype_sharing_override,
+             o.external_prototype_sharing_enabled
+             OR NOT EXISTS (
+                 SELECT 1
+                 FROM audit_events a
+                 WHERE a.org_id = o.id
+                   AND a.action = 'organization.external_prototype_sharing_updated'
+                   AND a.data->>'enabled' = 'false'
+             )
+         )
+         FROM organizations o
+         WHERE o.id = $1",
     )
     .bind(org_id)
     .fetch_optional(pool)
@@ -150,20 +166,24 @@ pub(crate) async fn set_org_sharing_enabled(
         .authz
         .check(actor_id, org_id, org_id, "manage_org")
         .await?;
-    let previous: Option<bool> = sqlx::query_scalar(
-        "SELECT external_prototype_sharing_enabled FROM organizations WHERE id = $1",
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizations WHERE id = $1)")
+            .bind(org_id)
+            .fetch_one(&state.pool)
+            .await?;
+    if !exists {
+        return Err(AppError::NotFound);
+    }
+    let previous = org_sharing_enabled(&state.pool, org_id).await?;
+    sqlx::query(
+        "UPDATE organizations \
+         SET external_prototype_sharing_enabled = $2, external_prototype_sharing_override = $2 \
+         WHERE id = $1",
     )
     .bind(org_id)
-    .fetch_optional(&state.pool)
+    .bind(enabled)
+    .execute(&state.pool)
     .await?;
-    let Some(previous) = previous else {
-        return Err(AppError::NotFound);
-    };
-    sqlx::query("UPDATE organizations SET external_prototype_sharing_enabled = $2 WHERE id = $1")
-        .bind(org_id)
-        .bind(enabled)
-        .execute(&state.pool)
-        .await?;
     sqlx::query(
         "INSERT INTO audit_events(org_id, actor_id, resource_id, action, data) VALUES ($1, $2, $3, 'organization.external_prototype_sharing_updated', $4)",
     )
@@ -181,7 +201,7 @@ pub(crate) async fn set_org_sharing_enabled(
 }
 
 /// Whether `media_id` has at least one live attachment created by Chief (`source = 'chief'`).
-async fn is_chief_prototype(pool: &sqlx::PgPool, media_id: Uuid) -> AppResult<bool> {
+pub(crate) async fn is_chief_prototype(pool: &sqlx::PgPool, media_id: Uuid) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM media_attachments WHERE media_id = $1 AND source = 'chief' AND removed_at IS NULL)",
     )

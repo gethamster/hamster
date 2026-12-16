@@ -242,10 +242,13 @@ pub(super) async fn continue_reply(
             None,
             None,
             None,
+            &[],
         )
         .await?;
     }
-    if let Some(section) = media.filter(|m| !m.text.trim().is_empty() || !m.images.is_empty()) {
+    if let Some(section) = media.filter(|m| {
+        !m.text.trim().is_empty() || !m.images.is_empty() || !m.share_prototypes.is_empty()
+    }) {
         let text = if section.text.trim().is_empty() {
             "Attachments"
         } else {
@@ -261,6 +264,7 @@ pub(super) async fn continue_reply(
             None,
             None,
             None,
+            &section.share_prototypes,
         )
         .await?;
     }
@@ -907,6 +911,7 @@ mod tests {
                 url: "https://example.org/screenshot.png".into(),
                 caption: "Checkout".into(),
             }],
+            share_prototypes: Vec::new(),
         };
         let long = format!("First part {} last part", "x".repeat(4526));
         assert_eq!(long.len(), 4547);
@@ -960,6 +965,7 @@ mod tests {
         let proto_media = crate::chat::media::Section {
             text: "\n\n**Interactive prototypes** (sign in to Hamster to open):\n• [Thread page layout](https://example.org/api/v1/media/11111111-1111-1111-1111-111111111111)".into(),
             images: Vec::new(),
+            share_prototypes: Vec::new(),
         };
         ask.post_once_with(
             state,
@@ -1035,6 +1041,7 @@ mod tests {
             None,
             None,
             None,
+            &[],
         )
         .await?;
         let log = calls.lock().unwrap();

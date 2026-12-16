@@ -3,6 +3,7 @@
 mod decision;
 mod home;
 pub(in crate::chat) mod question;
+pub(in crate::chat) mod share;
 mod shortcut;
 
 use super::{api, cut};
@@ -93,6 +94,11 @@ enum Request {
         cloud: Option<Uuid>,
         local: bool,
     },
+    SharePrototype {
+        project: Uuid,
+        media: Uuid,
+        title: String,
+    },
 }
 
 fn modal(form: Form, title: &str, submit: &str, blocks: Vec<Value>) -> AppResult<Value> {
@@ -111,6 +117,7 @@ fn modal(form: Form, title: &str, submit: &str, blocks: Vec<Value>) -> AppResult
 pub(super) fn handles(key: &str) -> bool {
     question::index(key).is_some()
         || matches!(key, CARD | REVIEW | GLOBAL | question::TYPE)
+        || share::handles(key)
         || home::handles(key)
 }
 
@@ -218,10 +225,20 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
     let user = word(&event["user"]).ok_or(AppError::Forbidden)?;
     let raw = &event["raw"];
     let action = word(&event["action"]).ok_or(AppError::Forbidden)?;
+    if share::is_revoke_action(action) {
+        share::revoke(state, &install, user, raw).await?;
+        tracing::info!(
+            action,
+            elapsed_ms = started.elapsed().as_millis(),
+            "Slack prototype share revoked"
+        );
+        return Ok(());
+    }
     if !matches!(
         action,
         GLOBAL | MESSAGE | CARD | REVIEW | home::REVIEW | question::TYPE
-    ) {
+    ) && !share::is_share_action(action)
+    {
         home::publish(state, &install, user, event).await?;
         tracing::info!(
             action,
@@ -365,7 +382,9 @@ async fn load(
             return Err(AppError::Unauthorized);
         }
     }
-    if action == question::TYPE {
+    if share::is_share_action(action) {
+        share::form(state, install, user, &person, raw).await
+    } else if action == question::TYPE {
         question::Target::from_click(raw)?
             .form(state, install, user, person.connection)
             .await
@@ -393,6 +412,24 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
     }
     let view_id = word(&view["id"]).ok_or(AppError::Forbidden)?;
     let values = &view["state"]["values"];
+    if let Request::SharePrototype {
+        project,
+        media,
+        title,
+    } = form.request
+    {
+        return share::submit_view(
+            state,
+            install,
+            user,
+            form.connection,
+            project,
+            media,
+            &title,
+            values,
+        )
+        .await;
+    }
     let fields = match &form.request {
         Request::Answer(target) => {
             target
@@ -401,6 +438,7 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
         }
         Request::Start { source } => shortcut::fields(values, source.is_some()),
         Request::Decide { cloud, local, .. } => decision::fields(values, *cloud, *local),
+        Request::SharePrototype { .. } => unreachable!(),
     };
     let fields = match fields {
         Ok(fields) => fields,
@@ -459,6 +497,7 @@ pub(crate) async fn submit(
         }
         Request::Start { .. } => id(&fields["project"]).ok_or(AppError::Forbidden)?,
         Request::Decide { project, .. } => *project,
+        Request::SharePrototype { .. } => return Ok(false),
     };
     let user = &form.user;
     let grant = match grant(state, install.id, user, project, form.connection).await {
@@ -471,7 +510,7 @@ pub(crate) async fn submit(
         return Ok(true);
     }
     match form.request {
-        Request::Answer(_) => unreachable!(),
+        Request::Answer(_) | Request::SharePrototype { .. } => unreachable!(),
         Request::Start { source } => {
             shortcut::start(state, install, event_id, &grant, user, source, fields).await
         }

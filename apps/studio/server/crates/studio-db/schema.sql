@@ -3190,7 +3190,8 @@ CREATE TABLE public.organizations (
     slug text NOT NULL,
     auth_revision bigint DEFAULT 1 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    external_prototype_sharing_enabled boolean DEFAULT false NOT NULL
+    external_prototype_sharing_enabled boolean DEFAULT false NOT NULL,
+    external_prototype_sharing_override boolean
 );
 
 --

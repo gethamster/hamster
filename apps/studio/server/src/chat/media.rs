@@ -123,11 +123,21 @@ pub(crate) enum Reach {
     Readers,
 }
 
-/// A post's media: the text to add below it, and the images to show inline.
+/// A Chief HTML prototype eligible for an inline Slack `Share externally` action button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SharePrototypeButton {
+    pub(crate) project_id: Uuid,
+    pub(crate) media_id: Uuid,
+    pub(crate) caption: String,
+}
+
+/// A post's media: the text to add below it, the images to show inline, and any Chief HTML
+/// prototypes eligible for external share buttons.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Section {
     pub(crate) text: String,
     pub(crate) images: Vec<Image>,
+    pub(crate) share_prototypes: Vec<SharePrototypeButton>,
 }
 
 /// One image to show inline: a member-scoped link, and its caption as alt text.
@@ -285,7 +295,11 @@ pub(super) fn render_created(
             });
         }
     }
-    Section { text, images }
+    Section {
+        text,
+        images,
+        share_prototypes: Vec::new(),
+    }
 }
 
 /// One thread's media, as a post shows it.
@@ -372,6 +386,7 @@ pub(crate) async fn section_excluding(
             })
             .take(MAX_INLINE_IMAGES)
             .collect(),
+        share_prototypes: Vec::new(),
     }))
 }
 

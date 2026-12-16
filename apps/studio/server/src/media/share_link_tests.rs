@@ -197,8 +197,58 @@ async fn postgres_external_share_links_enforce_bounds_permissions_kill_switch_re
         .await?;
         let upload_html = finish(&state, upload_html.id, creator, raw_html).await?;
 
-        // 1. Org kill-switch defaults to OFF -> minting is blocked with direct settings URL.
+        // 1. Org kill-switch defaults to ON for new/untouched orgs, while respecting any
+        //    pre-migration explicit disable recorded in audit_events.
+        assert!(share_link::org_sharing_enabled(&pool, org).await?);
+
+        // Simulate a legacy org that explicitly disabled external sharing before the override
+        // column existed: `external_prototype_sharing_enabled = false`, `override = NULL`, and an
+        // `organization.external_prototype_sharing_updated` audit event with `enabled = false`.
+        let legacy_disabled_org = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO organizations(id,name,slug) VALUES($1,'Legacy Disabled','legacy-disabled')",
+        )
+        .bind(legacy_disabled_org)
+        .execute(&pool)
+        .await?;
+        assert!(share_link::org_sharing_enabled(&pool, legacy_disabled_org).await?);
+        sqlx::query(
+            "INSERT INTO audit_events(org_id, actor_id, resource_id, action, data) \
+             VALUES ($1, $2, $1, 'organization.external_prototype_sharing_updated', $3)",
+        )
+        .bind(legacy_disabled_org)
+        .bind(admin)
+        .bind(json!({ "orgId": legacy_disabled_org, "enabled": false, "previousEnabled": true }))
+        .execute(&pool)
+        .await?;
+        assert!(
+            !share_link::org_sharing_enabled(&pool, legacy_disabled_org).await?,
+            "pre-migration explicit disable must remain disabled"
+        );
+
+        // Non-admin cannot toggle kill-switch.
+        let creator_session = session(&pool, &app, creator, &"c".repeat(43)).await;
+        let (st, _) = creator_session
+            .put(
+                &format!("/api/v1/admin/organizations/{org}/media/external-sharing"),
+                json!({ "enabled": false }),
+            )
+            .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Org admin explicitly disables kill-switch -> minting is blocked with 400 Invalid and
+        // includes the direct Settings URL.
+        let admin_session = session(&pool, &app, admin, &"a".repeat(43)).await;
+        let (st, body) = admin_session
+            .put(
+                &format!("/api/v1/admin/organizations/{org}/media/external-sharing"),
+                json!({ "enabled": false }),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "admin disable failed: {body}");
+        assert_eq!(body["enabled"], false);
         assert!(!share_link::org_sharing_enabled(&pool, org).await?);
+
         let expected_settings_url = format!(
             "{}/#settings/organization-agents",
             state.config.origin().trim_end_matches('/')
@@ -212,9 +262,6 @@ async fn postgres_external_share_links_enforce_bounds_permissions_kill_switch_re
             }
             other => panic!("expected Invalid error with settings URL, got {other:?}"),
         }
-
-        // HTTP endpoint also returns 400 with the direct settings URL when disabled.
-        let creator_session = session(&pool, &app, creator, &"c".repeat(43)).await;
         let (st, body) = creator_session
             .post(&format!("/api/v1/media/{media_id}/share-links"), json!({}))
             .await;
@@ -225,17 +272,7 @@ async fn postgres_external_share_links_enforce_bounds_permissions_kill_switch_re
             "expected settings URL {expected_settings_url} in HTTP 400 error: {body}"
         );
 
-        // Non-admin cannot toggle kill-switch.
-        let (st, _) = creator_session
-            .put(
-                &format!("/api/v1/admin/organizations/{org}/media/external-sharing"),
-                json!({ "enabled": true }),
-            )
-            .await;
-        assert_eq!(st, StatusCode::FORBIDDEN);
-
-        // Org admin enables kill-switch via HTTP.
-        let admin_session = session(&pool, &app, admin, &"a".repeat(43)).await;
+        // Org admin re-enables kill-switch via HTTP.
         let (st, body) = admin_session
             .put(
                 &format!("/api/v1/admin/organizations/{org}/media/external-sharing"),
