@@ -413,27 +413,7 @@ pub(super) async fn read(
         .filter(|c| c["state"] == "merged")
         .filter_map(|c| Some((uuid(&c["threadId"])?, word(&c["title"])?.to_owned())))
         .collect();
-    let shipped: Vec<Row> = merged
-        .iter()
-        .map(|m| {
-            let title = titles
-                .get(&m.thread)
-                .cloned()
-                .unwrap_or_else(|| m.title.clone());
-            let mut row = Row::new(
-                format!("s:{}", m.thread),
-                Kind::Shipped,
-                &title,
-                links::thread(origin, &m.thread.to_string()),
-            );
-            row.thread = Some(m.thread);
-            row.person = Some(m.author.clone());
-            row.role = "merged";
-            row.at = Some(m.at);
-            row.primary = Some(Primary::Review);
-            row
-        })
-        .collect();
+    let shipped = shipped(origin, &merged, &titles);
 
     let mut mine: Vec<Row> = personal
         .iter()
@@ -478,6 +458,51 @@ pub(super) async fn read(
         },
         merges: merged,
     })
+}
+
+/// One Shipped card per thread, newest merge first: a thread merged more than once shows
+/// once, with its latest merge and how many of its changes merged. A thread with one merge
+/// keeps that change's title from `titles`; several merges take the thread's own title.
+fn shipped(origin: &str, merged: &[Merge], titles: &HashMap<Uuid, String>) -> Vec<Row> {
+    let mut order: Vec<Uuid> = Vec::new();
+    let mut by_thread: HashMap<Uuid, (&Merge, usize)> = HashMap::new();
+    for m in merged {
+        let entry = by_thread.entry(m.thread).or_insert_with(|| {
+            order.push(m.thread);
+            (m, 0)
+        });
+        if m.at > entry.0.at {
+            entry.0 = m;
+        }
+        entry.1 += 1;
+    }
+    let mut rows: Vec<Row> = order
+        .into_iter()
+        .map(|thread| {
+            let (latest, count) = by_thread[&thread];
+            let title = match (count, titles.get(&thread)) {
+                (1, Some(title)) => title.as_str(),
+                _ => latest.title.as_str(),
+            };
+            let mut row = Row::new(
+                format!("s:{thread}"),
+                Kind::Shipped,
+                title,
+                links::thread(origin, &thread.to_string()),
+            );
+            row.thread = Some(thread);
+            row.person = Some(latest.author.clone());
+            row.role = "merged";
+            row.at = Some(latest.at);
+            if count > 1 {
+                row.facts.push(format!("{count} changes merged"));
+            }
+            row.primary = Some(Primary::Review);
+            row
+        })
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.at));
+    rows
 }
 
 /// Who is on what: owners of the project's threads and authors of its merges.
@@ -541,6 +566,43 @@ mod tests {
             (1, 1, 0)
         );
         assert_eq!((team[1].person.name.as_str(), team[1].shipped), ("Noah", 1));
+    }
+
+    #[test]
+    fn shipped_shows_a_thread_merged_twice_once_with_its_latest_merge() {
+        let twice = Uuid::new_v4();
+        let once = Uuid::new_v4();
+        let now = Utc::now();
+        let merge = |thread, title: &str, name: &str, hours| Merge {
+            thread,
+            title: title.into(),
+            author: Person {
+                id: None,
+                name: name.into(),
+            },
+            at: now - chrono::Duration::hours(hours),
+        };
+        let merged = vec![
+            merge(twice, "Support AWS networking", "Ava", 1),
+            merge(once, "Fix the login page", "Noah", 3),
+            merge(twice, "Support AWS networking", "Noah", 5),
+        ];
+        let titles = HashMap::from([
+            (twice, "Second AWS change".to_owned()),
+            (once, "Login page fix".to_owned()),
+        ]);
+        let rows = shipped("https://hamster.test", &merged, &titles);
+        assert_eq!(rows.len(), 2, "one card per thread");
+        assert_eq!(rows[0].key, format!("s:{twice}"));
+        assert_eq!(rows[0].title, "Support AWS networking");
+        assert_eq!(rows[0].at, Some(now - chrono::Duration::hours(1)));
+        assert_eq!(
+            rows[0].person.as_ref().map(|p| p.name.as_str()),
+            Some("Ava")
+        );
+        assert_eq!(rows[0].facts, vec!["2 changes merged".to_owned()]);
+        assert_eq!(rows[1].title, "Login page fix");
+        assert!(rows[1].facts.is_empty());
     }
 
     #[test]
