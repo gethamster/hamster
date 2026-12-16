@@ -3,6 +3,7 @@
 mod decision;
 mod flexpane;
 mod home;
+mod mention;
 pub(in crate::chat) mod question;
 pub(in crate::chat) mod share;
 mod shortcut;
@@ -26,6 +27,7 @@ use uuid::Uuid;
 pub(crate) const GLOBAL: &str = "hamster_start";
 pub(crate) const MESSAGE: &str = "hamster_message";
 pub(crate) const CARD: &str = "hamster_review_card";
+pub(crate) const MENTION_REPLY: &str = "hamster_mention_reply";
 pub(crate) const INTERACTION: &str = "slack_view";
 pub(crate) const SUBMIT: &str = "slack_view_submit";
 pub(crate) const DECIDE: &str = "slack_view_decide";
@@ -104,6 +106,10 @@ enum Request {
         project: Uuid,
         thread: Uuid,
     },
+    MentionReply {
+        project: Uuid,
+        prompt: Uuid,
+    },
     CloseIncident {
         project: Uuid,
         incident: Uuid,
@@ -129,6 +135,7 @@ pub(super) fn handles(key: &str) -> bool {
             key,
             CARD | REVIEW
                 | GLOBAL
+                | MENTION_REPLY
                 | question::TYPE
                 | super::FLEXPANE_THREAD_COMMENT_ACTION_ID
                 | super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
@@ -264,6 +271,7 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
             | MESSAGE
             | CARD
             | REVIEW
+            | MENTION_REPLY
             | home::REVIEW
             | question::TYPE
             | super::FLEXPANE_THREAD_COMMENT_ACTION_ID
@@ -419,6 +427,8 @@ async fn load(
         question::Target::from_click(raw)?
             .form(state, install, user, person.connection)
             .await
+    } else if action == MENTION_REPLY {
+        mention::form(state, install, user, &person, raw).await
     } else if action == super::FLEXPANE_THREAD_COMMENT_ACTION_ID {
         flexpane::comment_form(state, install, user, &person, raw).await
     } else if action == super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID {
@@ -474,7 +484,9 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
         Request::Start { source } => shortcut::fields(values, source.is_some()),
         Request::Decide { cloud, local, .. } => decision::fields(values, *cloud, *local),
         Request::SharePrototype { .. } => unreachable!(),
-        Request::ThreadComment { .. } => flexpane::comment_fields(values),
+        Request::ThreadComment { .. } | Request::MentionReply { .. } => {
+            flexpane::comment_fields(values)
+        }
         Request::CloseIncident { .. } => flexpane::close_incident_fields(values),
     };
     let fields = match fields {
@@ -535,6 +547,7 @@ pub(crate) async fn submit(
         Request::Start { .. } => id(&fields["project"]).ok_or(AppError::Forbidden)?,
         Request::Decide { project, .. }
         | Request::ThreadComment { project, .. }
+        | Request::MentionReply { project, .. }
         | Request::CloseIncident { project, .. } => *project,
         Request::SharePrototype { .. } => return Ok(false),
     };
@@ -566,6 +579,9 @@ pub(crate) async fn submit(
         }
         Request::ThreadComment { thread, .. } => {
             flexpane::submit_comment(state, install, event_id, &grant, user, thread, fields).await
+        }
+        Request::MentionReply { prompt, .. } => {
+            mention::submit(state, install, event_id, &grant, user, prompt, fields).await
         }
         Request::CloseIncident { incident, .. } => {
             flexpane::submit_close_incident(
@@ -739,5 +755,67 @@ mod tests {
             flexpane::close_incident_fields(&valid_reason).unwrap()["reason"],
             "Rolled back bad deploy."
         );
+    }
+
+    #[test]
+    fn mention_reply_button_and_interaction_fail_closed_and_stay_quote_free() {
+        let parse = |payload: Value| {
+            let body = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("payload", &payload.to_string())
+                .finish();
+            slack::action(body.as_bytes()).map(|(_, v)| v)
+        };
+        let prompt_id = Uuid::new_v4();
+        let url = "https://foundry.example/#thread=123";
+        let card = json!({
+            "kind": "comment_mention",
+            "context": "Ana mentioned you",
+            "quote": "@Edwin can you review?",
+            "open": "Open thread",
+            "thread": {"title": "DM routing fix", "url": url},
+        });
+        let blocks = slack::prompt_card_blocks(&card, prompt_id, &[], url);
+        assert_eq!(
+            slack::markdown::find_quote_indent(&json!({"blocks": blocks})),
+            None
+        );
+        let actions = blocks
+            .iter()
+            .find(|b| b["type"] == "actions")
+            .expect("actions block")["elements"]
+            .as_array()
+            .expect("elements");
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0]["action_id"], MENTION_REPLY);
+        assert_eq!(actions[0]["text"]["text"], "Reply on thread");
+        assert_eq!(actions[0]["value"], prompt_id.to_string());
+        assert_eq!(actions[1]["action_id"], "open_link");
+        assert_eq!(actions[1]["text"]["text"], "Open thread");
+
+        let click = json!({
+            "type": "block_actions",
+            "team": {"id": "T1"},
+            "user": {"id": "U1", "team_id": "T1"},
+            "trigger_id": "TRIG_MENTION",
+            "actions": [{
+                "action_id": MENTION_REPLY,
+                "value": prompt_id.to_string(),
+            }]
+        });
+        let parsed = parse(click).expect("mention reply click parsed");
+        assert_eq!(parsed["action"], MENTION_REPLY);
+        assert_eq!(parsed["team"], "T1");
+
+        let mismatch = json!({
+            "type": "block_actions",
+            "team": {"id": "T1"},
+            "user": {"id": "U1", "team_id": "T2"},
+            "trigger_id": "TRIG_MISMATCH",
+            "actions": [{
+                "action_id": MENTION_REPLY,
+                "value": prompt_id.to_string(),
+            }]
+        });
+        assert!(parse(mismatch).is_none());
     }
 }
