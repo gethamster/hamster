@@ -1983,10 +1983,14 @@ fn find_quoted_title(line: &str, title: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Formats a `thread.activity` payload as raw Slack mrkdwn with its subject title hyperlinked
-/// to `url` (`<url|escaped_title>`) and the surrounding quotation marks omitted, optionally
-/// followed by a blockquoted body.
-fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
+/// Formats the attribution descriptor line of a `thread.activity` payload as raw Slack mrkdwn
+/// with its subject title hyperlinked to `url` (`<url|escaped_title>`) and the surrounding
+/// quotation marks omitted.
+fn format_linked_activity_descriptor(
+    data: &Value,
+    url: &str,
+    extra_overhead: usize,
+) -> Option<String> {
     let line = data["line"]
         .as_str()
         .map(str::trim)
@@ -1999,19 +2003,27 @@ fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
     let (span_start, span_end) = find_quoted_title(line, raw_title)?;
     let before = mrkdwn_escape_text(&line[..span_start]);
     let after = mrkdwn_escape_text(&line[span_end..]);
-    let body = data["body"]
-        .as_str()
-        .map(str::trim)
-        .filter(|text| !text.is_empty());
 
     let overhead = before.chars().count()
         + after.chars().count()
         + url.chars().count()
         + 3 // `<url|...>`
-        + if body.is_some() { 2 } else { 0 }; // `_..._`
+        + extra_overhead;
     let room = SLACK_FIT.saturating_sub(overhead).max(1);
     let label = fit_slack(&mrkdwn_link_label(raw_title), room);
-    let linked = format!("{before}<{url}|{label}>{after}");
+    Some(format!("{before}<{url}|{label}>{after}"))
+}
+
+/// Formats a `thread.activity` payload as raw Slack mrkdwn with its subject title hyperlinked
+/// to `url` (`<url|escaped_title>`) and the surrounding quotation marks omitted, optionally
+/// followed by a plain-text body.
+fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
+    let body = data["body"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let linked =
+        format_linked_activity_descriptor(data, url, if body.is_some() { 2 } else { 0 })?;
 
     match body {
         Some(body) => {
@@ -2028,23 +2040,7 @@ fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
     }
 }
 
-/// Formats a `thread.activity` change event (`change == "change"`) as raw Slack mrkdwn with
-/// the change title hyperlinked to its Hamster Releases URL (`<url|title>`) and the
-/// surrounding quotation marks omitted.
-///
-/// Returns `None` when the event is not a linkable change activity (different activity kind,
-/// missing or invalid `public_origin`, missing `project_id`, missing `about.id` or title, or
-/// the line does not contain the quoted title), so callers fall back to plain unlinked text
-/// with the surrounding quotes intact.
-pub(crate) fn change_activity_mrkdwn(
-    data: &Value,
-    public_origin: &str,
-    project_id: Option<Uuid>,
-) -> Option<String> {
-    let kind = data["change"].as_str().or_else(|| data["kind"].as_str());
-    if kind != Some("change") {
-        return None;
-    }
+fn change_about_url(data: &Value, public_origin: &str, project_id: Option<Uuid>) -> Option<String> {
     if let Some(about_kind) = data["about"]["kind"].as_str()
         && about_kind != "change"
     {
@@ -2064,29 +2060,14 @@ pub(crate) fn change_activity_mrkdwn(
         return None;
     }
     let url = crate::system_mcp::links::change(origin, project_id, change_id);
-    if !is_valid_studio_url(&url) {
-        return None;
-    }
-    format_linked_activity_mrkdwn(data, &url)
+    is_valid_studio_url(&url).then_some(url)
 }
 
-/// Formats a `thread.activity` proposal or decision event (`change` in `"proposal" | "decision"`)
-/// as raw Slack mrkdwn with the document title hyperlinked to its Hamster Knowledge URL
-/// (`<url|title>`) and the surrounding quotation marks omitted.
-///
-/// Returns `None` when the event is not a linkable proposal/decision activity (different activity
-/// kind, non-document `about.kind`, missing/non-UUID `about.id`, missing or invalid
-/// `public_origin`, missing `project_id`, missing title, or the line does not contain the quoted
-/// title), so callers fall back to plain unlinked text with the surrounding quotes intact.
-pub(crate) fn proposal_decision_activity_mrkdwn(
+fn document_about_url(
     data: &Value,
     public_origin: &str,
     project_id: Option<Uuid>,
 ) -> Option<String> {
-    let kind = data["change"].as_str().or_else(|| data["kind"].as_str());
-    if !matches!(kind, Some("proposal" | "decision")) {
-        return None;
-    }
     if let Some(about_kind) = data["about"]["kind"].as_str()
         && about_kind != "document"
     {
@@ -2107,9 +2088,86 @@ pub(crate) fn proposal_decision_activity_mrkdwn(
         return None;
     }
     let url = crate::system_mcp::links::document(origin, project_id, &doc_id);
-    if !is_valid_studio_url(&url) {
+    is_valid_studio_url(&url).then_some(url)
+}
+
+/// Formats an attributed change, proposal, decision, or change/proposal comment activity that
+/// carries a `body` into Slack Block Kit blocks: a muted `context` block with the hyperlinked
+/// descriptor above full-contrast `section` block(s) for the formatted comment body, plus a clean
+/// `fallback_mrkdwn`.
+pub(crate) fn linked_activity_comment_rendered(
+    data: &Value,
+    public_origin: &str,
+    project_id: Option<Uuid>,
+    images: &[super::media::Image],
+    other: &str,
+) -> Option<super::slack::markdown::RenderedComment> {
+    let body = data["body"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())?;
+    let kind = data["change"].as_str().or_else(|| data["kind"].as_str());
+    let url = match kind {
+        Some("change") => change_about_url(data, public_origin, project_id)?,
+        Some("proposal" | "decision") => document_about_url(data, public_origin, project_id)?,
+        Some("comment") => match data["about"]["kind"].as_str() {
+            Some("change") => change_about_url(data, public_origin, project_id)?,
+            Some("document") => document_about_url(data, public_origin, project_id)?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    // Reserve 4 extra characters for `*actor* · ` formatting inside the `context` block.
+    let linked = format_linked_activity_descriptor(data, &url, 4)?;
+    Some(
+        super::slack::markdown::format_comment_for_slack_with_mrkdwn_attribution(
+            Some(&linked),
+            body,
+            images,
+            other,
+        ),
+    )
+}
+
+/// Formats a `thread.activity` change event (`change == "change"`) as raw Slack mrkdwn with
+/// the change title hyperlinked to its Hamster Releases URL (`<url|title>`) and the
+/// surrounding quotation marks omitted.
+///
+/// Returns `None` when the event is not a linkable change activity (different activity kind,
+/// missing or invalid `public_origin`, missing `project_id`, missing `about.id` or title, or
+/// the line does not contain the quoted title), so callers fall back to plain unlinked text
+/// with the surrounding quotes intact.
+pub(crate) fn change_activity_mrkdwn(
+    data: &Value,
+    public_origin: &str,
+    project_id: Option<Uuid>,
+) -> Option<String> {
+    let kind = data["change"].as_str().or_else(|| data["kind"].as_str());
+    if kind != Some("change") {
         return None;
     }
+    let url = change_about_url(data, public_origin, project_id)?;
+    format_linked_activity_mrkdwn(data, &url)
+}
+
+/// Formats a `thread.activity` proposal or decision event (`change` in `"proposal" | "decision"`)
+/// as raw Slack mrkdwn with the document title hyperlinked to its Hamster Knowledge URL
+/// (`<url|title>`) and the surrounding quotation marks omitted.
+///
+/// Returns `None` when the event is not a linkable proposal/decision activity (different activity
+/// kind, non-document `about.kind`, missing/non-UUID `about.id`, missing or invalid
+/// `public_origin`, missing `project_id`, missing title, or the line does not contain the quoted
+/// title), so callers fall back to plain unlinked text with the surrounding quotes intact.
+pub(crate) fn proposal_decision_activity_mrkdwn(
+    data: &Value,
+    public_origin: &str,
+    project_id: Option<Uuid>,
+) -> Option<String> {
+    let kind = data["change"].as_str().or_else(|| data["kind"].as_str());
+    if !matches!(kind, Some("proposal" | "decision")) {
+        return None;
+    }
+    let url = document_about_url(data, public_origin, project_id)?;
     format_linked_activity_mrkdwn(data, &url)
 }
 
@@ -2904,43 +2962,32 @@ fn build_activity_reply_with_videos(
             },
         });
     }
-    if images.is_empty()
-        && videos.is_empty()
-        && other.is_empty()
-        && let Some(formatted) = change_activity_mrkdwn(&event["data"], public, project_id)
-            .or_else(|| proposal_decision_activity_mrkdwn(&event["data"], public, project_id))
-            .or_else(|| overlap_activity_mrkdwn(&event["data"], public))
-    {
-        return Some(Reply {
-            fallback_text: formatted.clone(),
-            text: formatted,
-            images: Vec::new(),
-            videos: Vec::new(),
-            mirrored_media_ids: Vec::new(),
-            actor_name,
-            video_only: false,
-            native_images: false,
-            key: activity_key(event),
-            kind: ReplyKind::RawMrkdwn,
-        });
-    }
     let video_only = is_video_only_upload(&event["data"], &images, &videos, other);
     if let Some(body) = event["data"]["body"]
         .as_str()
         .map(str::trim)
         .filter(|body| !body.is_empty())
     {
-        let attribution = event["data"]["line"]
-            .as_str()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(|line| strip_inline_image_caption(line, &images));
-        let rendered = super::slack::markdown::format_comment_for_slack(
-            attribution.as_deref(),
-            body,
+        let rendered = linked_activity_comment_rendered(
+            &event["data"],
+            public,
+            project_id,
             &images,
             other,
-        );
+        )
+        .unwrap_or_else(|| {
+            let attribution = event["data"]["line"]
+                .as_str()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| strip_inline_image_caption(line, &images));
+            super::slack::markdown::format_comment_for_slack(
+                attribution.as_deref(),
+                body,
+                &images,
+                other,
+            )
+        });
         let fallback_media_links = fallback_reply_text(public, "", &images, "");
         let mut fallback_text = rendered.fallback_mrkdwn.clone();
         if !fallback_media_links.is_empty() {
@@ -2961,6 +3008,26 @@ fn build_activity_reply_with_videos(
             kind: ReplyKind::Formatted {
                 blocks: rendered.blocks.unwrap_or_default(),
             },
+        });
+    }
+    if images.is_empty()
+        && videos.is_empty()
+        && other.is_empty()
+        && let Some(formatted) = change_activity_mrkdwn(&event["data"], public, project_id)
+            .or_else(|| proposal_decision_activity_mrkdwn(&event["data"], public, project_id))
+            .or_else(|| overlap_activity_mrkdwn(&event["data"], public))
+    {
+        return Some(Reply {
+            fallback_text: formatted.clone(),
+            text: formatted,
+            images: Vec::new(),
+            videos: Vec::new(),
+            mirrored_media_ids: Vec::new(),
+            actor_name,
+            video_only: false,
+            native_images: false,
+            key: activity_key(event),
+            kind: ReplyKind::RawMrkdwn,
         });
     }
     let raw_fallback_line = transcript_line(&event["data"])?;
@@ -9910,19 +9977,36 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
         let ReplyKind::Formatted { blocks } = &reply.kind else {
             panic!("expected ReplyKind::Formatted, got {:?}", reply.kind);
         };
-        assert_eq!(blocks.len(), 3, "section + native table + trailing section");
-        assert_eq!(blocks[0]["type"], "section");
-        assert_eq!(blocks[1]["type"], "table");
-        assert_eq!(blocks[2]["type"], "section");
+        assert_eq!(
+            blocks.len(),
+            4,
+            "context + section + native table + trailing section"
+        );
+        assert_eq!(blocks[0]["type"], "context");
+        assert_eq!(
+            blocks[0]["elements"][0]["text"],
+            "*Edwin Chow* · commented on the thread"
+        );
+        assert_eq!(blocks[1]["type"], "section");
+        assert_eq!(blocks[2]["type"], "table");
+        assert_eq!(blocks[3]["type"], "section");
         assert!(
-            blocks[0]["text"]["text"]
+            blocks[1]["text"]["text"]
                 .as_str()
                 .unwrap()
                 .contains("<https://foundry.tryhamster.com/changes/e091ebce|submission:e091ebce>")
         );
         assert!(
-            !blocks[0]["text"]["text"].as_str().unwrap().contains("**"),
+            !blocks[1]["text"]["text"].as_str().unwrap().contains("**"),
             "no stray ** around inline code"
+        );
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"blocks": blocks})),
+            None
+        );
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"text": reply.fallback_text})),
+            None
         );
         assert!(
             !reply.fallback_text.contains("| Metric |"),
@@ -9932,6 +10016,227 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             reply
                 .fallback_text
                 .contains("• *P50 cold start* — Before: `340ms` · After: `48.2` · Delta: `-86%`")
+        );
+    }
+
+    #[test]
+    fn attributed_thread_change_proposal_and_decision_comments_emit_context_and_section_blocks() {
+        let origin = "https://foundry.tryhamster.com";
+        let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
+        let change_id = "submission:61cd791f-8d0e-820d-b576-4fe4bae57f05";
+        let doc_id = "24848b0a-7c3e-4d1a-9f12-111122223333";
+        let expected_change_url = format!("{origin}/projects/{project}/changes/{change_id}");
+        let expected_doc_url = format!("{origin}/projects/{project}/knowledge/{doc_id}");
+
+        // 1. Plain thread comment emits [context, section] with zero quote indents.
+        let thread_comment = json!({
+            "eventId": "evt-ctx-thread-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-ctx-thread-1",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "comment",
+                "by": {"memberId": "u-max", "name": "Max Tuzzolino"},
+                "line": "Max Tuzzolino commented on the thread",
+                "body": "> Keep it clean\nChecked `context` + `section` layout.",
+                "media": []
+            }
+        });
+        let thread_reply = build_activity_reply(&thread_comment, origin, Some(project), Vec::new(), "")
+            .expect("thread comment reply");
+        let ReplyKind::Formatted { blocks } = &thread_reply.kind else {
+            panic!("expected ReplyKind::Formatted, got {:?}", thread_reply.kind);
+        };
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "context");
+        assert_eq!(
+            blocks[0]["elements"][0]["text"],
+            "*Max Tuzzolino* · commented on the thread"
+        );
+        assert_eq!(blocks[1]["type"], "section");
+        assert_eq!(
+            blocks[1]["text"]["text"],
+            "Keep it clean\nChecked `context` + `section` layout."
+        );
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"blocks": blocks})),
+            None
+        );
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"text": thread_reply.fallback_text})),
+            None
+        );
+
+        // 2. Change activity with body emits [context(linked), section(formatted)].
+        let change_with_body = json!({
+            "eventId": "evt-ctx-change-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-ctx-change-1",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "change",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": "Edwin Chow raised the change “Fix Slack hierarchy”",
+                "body": "Ready for review:\n- Emits `context` descriptor\n- Keeps **full-contrast** body",
+                "about": {
+                    "kind": "change",
+                    "id": change_id,
+                    "title": "Fix Slack hierarchy"
+                },
+                "data": {"state": "raised", "title": "Fix Slack hierarchy"},
+                "media": []
+            }
+        });
+        let change_reply =
+            build_activity_reply(&change_with_body, origin, Some(project), Vec::new(), "")
+                .expect("change activity with body");
+        let ReplyKind::Formatted { blocks } = &change_reply.kind else {
+            panic!("expected ReplyKind::Formatted, got {:?}", change_reply.kind);
+        };
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "context");
+        assert_eq!(
+            blocks[0]["elements"][0]["text"],
+            format!("*Edwin Chow* · raised the change <{expected_change_url}|Fix Slack hierarchy>")
+        );
+        assert_eq!(blocks[1]["type"], "section");
+        assert_eq!(
+            blocks[1]["text"]["text"],
+            "Ready for review:\n- Emits `context` descriptor\n- Keeps *full-contrast* body"
+        );
+        assert!(change_reply.fallback_text.starts_with(&format!(
+            "_Edwin Chow raised the change <{expected_change_url}|Fix Slack hierarchy>_\n"
+        )));
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"blocks": blocks})),
+            None
+        );
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"text": change_reply.fallback_text})),
+            None
+        );
+
+        // 3. Comment directly on a change hyperlinks the change title inside context block.
+        let change_comment = json!({
+            "eventId": "evt-ctx-change-comment-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-ctx-change-comment-1",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "comment",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": "Edwin Chow commented on the change “Fix Slack hierarchy”",
+                "body": "Verified `find_quote_indent` returns `None`.",
+                "about": {
+                    "kind": "change",
+                    "id": change_id,
+                    "title": "Fix Slack hierarchy"
+                },
+                "media": []
+            }
+        });
+        let change_comment_reply =
+            build_activity_reply(&change_comment, origin, Some(project), Vec::new(), "")
+                .expect("change comment reply");
+        let ReplyKind::Formatted { blocks } = &change_comment_reply.kind else {
+            panic!(
+                "expected ReplyKind::Formatted, got {:?}",
+                change_comment_reply.kind
+            );
+        };
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "context");
+        assert_eq!(
+            blocks[0]["elements"][0]["text"],
+            format!(
+                "*Edwin Chow* · commented on the change <{expected_change_url}|Fix Slack hierarchy>"
+            )
+        );
+        assert_eq!(blocks[1]["type"], "section");
+        assert_eq!(
+            blocks[1]["text"]["text"],
+            "Verified `find_quote_indent` returns `None`."
+        );
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"blocks": blocks})),
+            None
+        );
+
+        // 4. Decision with rationale body emits [context(linked), section].
+        let decision_with_body = json!({
+            "eventId": "evt-ctx-decision-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-ctx-decision-1",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "decision",
+                "by": {"memberId": "u-max", "name": "Max Tuzzolino"},
+                "line": "Max Tuzzolino rejected the proposal “Group DM cards”",
+                "body": "> Old rationale\nKeep one card per sender only for open prompts.",
+                "about": {
+                    "kind": "document",
+                    "id": doc_id,
+                    "title": "Group DM cards"
+                },
+                "data": {"action": "reject", "title": "Group DM cards"},
+                "media": []
+            }
+        });
+        let decision_reply =
+            build_activity_reply(&decision_with_body, origin, Some(project), Vec::new(), "")
+                .expect("decision with body");
+        let ReplyKind::Formatted { blocks } = &decision_reply.kind else {
+            panic!("expected ReplyKind::Formatted, got {:?}", decision_reply.kind);
+        };
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "context");
+        assert_eq!(
+            blocks[0]["elements"][0]["text"],
+            format!(
+                "*Max Tuzzolino* · rejected the proposal <{expected_doc_url}|Group DM cards>"
+            )
+        );
+        assert_eq!(blocks[1]["type"], "section");
+        assert_eq!(
+            blocks[1]["text"]["text"],
+            "Old rationale\nKeep one card per sender only for open prompts."
+        );
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"blocks": blocks})),
+            None
+        );
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"text": decision_reply.fallback_text})),
+            None
+        );
+
+        // 5. Body-less change status update stays ReplyKind::RawMrkdwn.
+        let merged_status = json!({
+            "eventId": "evt-ctx-change-merged",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-ctx-change-merged",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "change",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": "Edwin Chow merged the change “Fix Slack hierarchy”",
+                "body": null,
+                "about": {
+                    "kind": "change",
+                    "id": change_id,
+                    "title": "Fix Slack hierarchy"
+                },
+                "data": {"state": "merged", "title": "Fix Slack hierarchy"},
+                "media": []
+            }
+        });
+        let merged_reply =
+            build_activity_reply(&merged_status, origin, Some(project), Vec::new(), "")
+                .expect("merged status reply");
+        assert_eq!(merged_reply.kind, ReplyKind::RawMrkdwn);
+        assert_eq!(
+            merged_reply.text,
+            format!("Edwin Chow merged the change <{expected_change_url}|Fix Slack hierarchy>")
         );
     }
 
