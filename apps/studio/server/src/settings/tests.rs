@@ -7,7 +7,7 @@ use axum::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use studio_identity::settings::InputValue;
+use studio_identity::settings::{InputValue, ValueKind};
 use tower::ServiceExt;
 
 fn hash(value: &str) -> String {
