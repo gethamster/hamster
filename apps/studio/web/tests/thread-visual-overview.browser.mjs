@@ -466,21 +466,31 @@ try {
   const rectBefore = await measureChrome();
   assert.ok(rectBefore.tabs && rectBefore.h1 && rectBefore.tabs.top >= rectBefore.h1.bottom - 2, `Tabs sit on Row 2 below H1 (${JSON.stringify(rectBefore)})`);
   const row2Layout = await page.evaluate(() => {
+    const row2 = document.querySelector('[data-thread-header-row2]');
     const tabs = document.querySelector('[data-thread-view]')?.getBoundingClientRect();
-    const chip = document.querySelector('[data-thread-project-chip]')?.getBoundingClientRect();
+    const chipEl = document.querySelector('[data-thread-project-chip]');
+    const chipStyle = chipEl ? getComputedStyle(chipEl) : null;
+    const firstMeta = document.querySelector('[data-thread-header-meta-part]');
+    const firstMetaRect = firstMeta?.getBoundingClientRect();
     const overviewMetaCount = document.querySelectorAll('[data-thread-overview] [data-overview-section="context"] div').length;
-    if (!tabs || !chip) return null;
+    if (!row2 || !tabs || !firstMetaRect) return null;
     return {
+      row2BorderBottom: getComputedStyle(row2).borderBottomWidth,
       tabsRight: Math.round(tabs.right),
-      chipLeft: Math.round(chip.left),
+      metaLeft: Math.round(firstMetaRect.left),
       tabsCenterY: Math.round((tabs.top + tabs.bottom) / 2),
-      chipCenterY: Math.round((chip.top + chip.bottom) / 2),
+      metaCenterY: Math.round((firstMetaRect.top + firstMetaRect.bottom) / 2),
+      chipDisplay: chipStyle?.display ?? null,
+      firstMetaText: firstMeta.textContent?.trim() ?? '',
       overviewMetaCount,
     };
   });
-  assert.ok(row2Layout, 'Row 2 tabs and Project chip both render');
-  assert.ok(row2Layout.tabsRight < row2Layout.chipLeft, `Tabs sit directly left of Project chip (${JSON.stringify(row2Layout)})`);
-  assert.ok(Math.abs(row2Layout.tabsCenterY - row2Layout.chipCenterY) <= 2, `Tabs and Project chip share vertical center (${JSON.stringify(row2Layout)})`);
+  assert.ok(row2Layout, 'Row 2 tabs and metadata both render');
+  assert.equal(row2Layout.chipDisplay, 'none', 'Redundant Project chip is hidden on desktop when matching active project');
+  assert.equal(row2Layout.row2BorderBottom, '0px', 'Row 2 has no bottom border under header');
+  assert.equal(row2Layout.firstMetaText, 'By Max Tuzzolino', 'Row 2 metadata uses concise "By <name>" copy');
+  assert.ok(row2Layout.tabsRight < row2Layout.metaLeft, `Tabs sit directly left of metadata (${JSON.stringify(row2Layout)})`);
+  assert.ok(Math.abs(row2Layout.tabsCenterY - row2Layout.metaCenterY) <= 2, `Tabs and metadata share vertical center (${JSON.stringify(row2Layout)})`);
   assert.equal(row2Layout.overviewMetaCount, 0, 'No duplicate metadata row inside ThreadOverview');
   await page.locator('[data-thread-view-tab="timeline"]').click();
   await page.locator('[data-timeline-bar]').waitFor();
@@ -769,6 +779,8 @@ try {
     return { scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, offenders };
   });
   assert.equal(narrowCheck.scrollWidth <= narrowCheck.innerWidth, true, `Active narrow 390px: no horizontal overflow (${JSON.stringify(narrowCheck)})`);
+  assert.equal(await page.locator('[data-thread-project-chip]').isVisible(), true, 'Project chip is visible on 390px mobile when sidebar is collapsed');
+  assert.equal((await page.locator('[data-thread-project-chip]').textContent())?.trim(), 'System');
   const narrowStack = await asBuiltCard.evaluate(card => {
     const beforePane = card.querySelector('[data-ba-pane="before"]')?.getBoundingClientRect();
     const afterPane = card.querySelector('[data-ba-pane="after"]')?.getBoundingClientRect();
@@ -919,6 +931,17 @@ try {
   assert.equal(await baCard.getAttribute('data-ba-mode'), 'stacked');
 
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
+  // 4. Cross-project deep link on 1440px desktop: Project chip remains visible when thread.projectId !== activeProjectId.
+  currentThread = { ...makeActiveThread(), version: 21, projectId: 'proj-external', project: 'External Project' };
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await setTheme(page, 'light');
+  await page.goto('about:blank');
+  await page.goto(`${base}/#thread=${THREAD_ID}`);
+  await overview.waitFor();
+  await page.locator('[data-thread-project-chip]').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('[data-thread-project-chip]').isVisible(), true, 'Project chip is visible on desktop for cross-project deep links');
+  assert.equal((await page.locator('[data-thread-project-chip]').textContent())?.trim(), 'External Project');
+
   assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
   console.log('PASS thread-visual-overview: Active & Heavy settled, Light & Dark, 1440px & 390px, cohesive visuals, Before/Split/After, Lightbox, expandable milestone artifacts, inline Discussion, and Jump to timeline.');
 } finally {

@@ -84,6 +84,7 @@ import { signalsHash } from "./signals.mjs";
 import { isSessionExpired, keepDraftForSignIn, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { WorkDrawer } from "./components/WorkDrawer";
 import { MilestoneBadge } from "./components/MilestoneBadge";
@@ -127,6 +128,7 @@ export function Detail({
   activity,
   command,
   currentUserId,
+  activeProjectId,
   projects,
   pinned,
   togglePin,
@@ -170,6 +172,7 @@ export function Detail({
   activity: ThreadActivityStatus;
   command: ThreadCommand;
   currentUserId: string;
+  activeProjectId?: string;
   projects: Session["projects"];
   pinned: boolean;
   togglePin: () => void;
@@ -876,14 +879,20 @@ export function Detail({
     () =>
       threadContext
         ? ([
-            threadContext.starter ? `Started by ${threadContext.starter}` : null,
+            threadContext.starter ? `By ${threadContext.starter}` : null,
             threadContext.originLabel,
             threadContext.updatedAt ? `Updated ${shortDate(threadContext.updatedAt)}` : null,
           ].filter(Boolean) as string[])
         : [],
     [threadContext],
   );
+  const matchesActiveProject = Boolean(
+    thread.projectId && activeProjectId && thread.projectId === activeProjectId,
+  );
   const hasHeaderMeta = Boolean(threadContext?.projectName || headerMetaParts.length > 0);
+  const hasDesktopHeaderMeta = Boolean(
+    (threadContext?.projectName && !matchesActiveProject) || headerMetaParts.length > 0,
+  );
 
   const threadViewTabs = canShowOverview ? (
     <div
@@ -929,36 +938,51 @@ export function Detail({
   const headerRow2 = (threadViewTabs || hasHeaderMeta) ? (
     <div
       data-thread-header-row2
-      className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border/60 pb-2.5 text-xs text-muted-foreground"
+      className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 pb-1 text-xs text-muted-foreground"
     >
       {threadViewTabs}
       {threadViewTabs && hasHeaderMeta && (
         <span
           aria-hidden="true"
           data-thread-header-separator
-          className="hidden h-3.5 w-px shrink-0 bg-border sm:inline-block"
+          className={cn(
+            "hidden h-3.5 w-px shrink-0 bg-border sm:inline-block",
+            !hasDesktopHeaderMeta && "lg:hidden",
+          )}
         />
       )}
-      {threadContext?.projectName && (
-        <span
-          data-thread-project-chip
-          className="inline-flex shrink-0 items-center rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground"
+      {hasHeaderMeta && (
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-x-2 gap-y-1",
+            !hasDesktopHeaderMeta && "lg:hidden",
+          )}
         >
-          {threadContext.projectName}
-        </span>
-      )}
-      {headerMetaParts.map((part, index) => (
-        <Fragment key={part}>
-          {index > 0 && (
-            <span aria-hidden="true" className="text-muted-foreground/60">
-              ·
+          {threadContext?.projectName && (
+            <span
+              data-thread-project-chip
+              className={cn(
+                "inline-flex shrink-0 items-center rounded-pill border border-border bg-surface-subtle px-2 py-0.5 text-xs font-medium text-secondary-foreground",
+                matchesActiveProject && "lg:hidden",
+              )}
+            >
+              {threadContext.projectName}
             </span>
           )}
-          <span data-thread-header-meta-part className="whitespace-nowrap">
-            {part}
-          </span>
-        </Fragment>
-      ))}
+          {headerMetaParts.map((part, index) => (
+            <Fragment key={part}>
+              {index > 0 && (
+                <span aria-hidden="true" className="text-muted-foreground/60">
+                  ·
+                </span>
+              )}
+              <span data-thread-header-meta-part className="whitespace-nowrap">
+                {part}
+              </span>
+            </Fragment>
+          ))}
+        </div>
+      )}
     </div>
   ) : null;
 

@@ -1017,6 +1017,7 @@ function WorkspaceApp() {
                 }}
                 onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}
                 currentUserId={session!.user.id}
+                activeProjectId={projectId}
                 projects={session!.projects.filter(project=>project.orgId===orgId)}
                 thread={thread}
                 pinned={pins.some(
