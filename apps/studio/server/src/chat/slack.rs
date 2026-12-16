@@ -1579,6 +1579,8 @@ pub(crate) const CHIEF_CARD_CHANGE_APPROVE_ACTION_ID: &str = "chief_card_change_
 pub(crate) const CHIEF_CARD_CHANGE_REJECT_ACTION_ID: &str = "chief_card_change_reject";
 /// Slack `action_id` for acknowledging (`Got it`) a teammate message directly from a Chief reply card.
 pub(crate) const CHIEF_CARD_MESSAGE_ACK_ACTION_ID: &str = "chief_card_message_ack";
+/// Slack `action_id` for the assistant split-pane status table's `static_select` action menu.
+pub(crate) const ASSISTANT_STATUS_ACTION_SELECT_ACTION_ID: &str = "assistant_status_action_select";
 /// Maximum byte length of a single Slack checkbox option value.
 pub(crate) const SOURCE_VALUE_MAX: usize = VALUE_MAX;
 
@@ -1768,9 +1770,31 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             }),
         ));
     }
-    // `open_decision`, `open_document`, and `open_document:<n>` open any knowledge document
-    // inside Slack from a channel card, DM, Chief answer, unfurl card, split pane, or App Home.
-    if super::decision_view::is_open_document_action_id(action_id) {
+    // `open_decision`, `open_document`, `open_document:<n>`, or a `review:` option chosen in
+    // the assistant split-pane status `static_select` open any knowledge document inside Slack.
+    let status_select_review_value = if action_id == ASSISTANT_STATUS_ACTION_SELECT_ACTION_ID {
+        let raw_selected = action
+            .selected_option_value
+            .as_deref()
+            .or_else(|| {
+                raw_action
+                    .pointer("/selected_option/value")
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .unwrap_or_default();
+        match super::card_render::parse_status_select_value(raw_selected) {
+            Some(super::card_render::ParsedStatusSelectAction::ReviewDecision {
+                value, ..
+            }) => Some(value),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if super::decision_view::is_open_document_action_id(action_id)
+        || status_select_review_value.is_some()
+    {
         let team = click
             .team_id
             .as_deref()
@@ -1791,9 +1815,9 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
-        let raw_value = action
-            .value
+        let raw_value = status_select_review_value
             .as_deref()
+            .or(action.value.as_deref())
             .or_else(|| raw_action.get("url").and_then(Value::as_str))?;
         let target = super::decision_view::parse_open_decision_value(raw_value)?;
         let id = format!("open_decision:{clicked_at}:{}", click.user_id);
@@ -2021,19 +2045,68 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         ));
     }
     let base_action_id = action_id.split(':').next().unwrap_or(action_id);
-    if matches!(
-        base_action_id,
-        CHIEF_CARD_DECISION_ACCEPT_ACTION_ID
-            | CHIEF_CARD_DECISION_REJECT_ACTION_ID
-            | CHIEF_CARD_CHANGE_APPROVE_ACTION_ID
-            | CHIEF_CARD_CHANGE_REJECT_ACTION_ID
-            | CHIEF_CARD_MESSAGE_ACK_ACTION_ID
-    ) {
-        let value = action
-            .value
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty() && v.len() <= VALUE_MAX)?;
+    let resolved_chief_card: Option<(&'static str, String, Option<usize>, Option<String>)> =
+        if action_id == ASSISTANT_STATUS_ACTION_SELECT_ACTION_ID {
+            let raw_selected = action
+                .selected_option_value
+                .as_deref()
+                .or_else(|| {
+                    raw_action
+                        .pointer("/selected_option/value")
+                        .and_then(Value::as_str)
+                })
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && v.len() <= VALUE_MAX)?;
+            match super::card_render::parse_status_select_value(raw_selected)? {
+                super::card_render::ParsedStatusSelectAction::AcceptDecision {
+                    row_number,
+                    value,
+                } => Some((
+                    CHIEF_CARD_DECISION_ACCEPT_ACTION_ID,
+                    value,
+                    Some(row_number),
+                    Some(raw_selected.to_owned()),
+                )),
+                super::card_render::ParsedStatusSelectAction::ApproveChange {
+                    row_number,
+                    value,
+                } => Some((
+                    CHIEF_CARD_CHANGE_APPROVE_ACTION_ID,
+                    value,
+                    Some(row_number),
+                    Some(raw_selected.to_owned()),
+                )),
+                super::card_render::ParsedStatusSelectAction::ReviewDecision { .. } => {
+                    return None;
+                }
+            }
+        } else {
+            let matched = match base_action_id {
+                CHIEF_CARD_DECISION_ACCEPT_ACTION_ID => Some(CHIEF_CARD_DECISION_ACCEPT_ACTION_ID),
+                CHIEF_CARD_DECISION_REJECT_ACTION_ID => Some(CHIEF_CARD_DECISION_REJECT_ACTION_ID),
+                CHIEF_CARD_CHANGE_APPROVE_ACTION_ID => Some(CHIEF_CARD_CHANGE_APPROVE_ACTION_ID),
+                CHIEF_CARD_CHANGE_REJECT_ACTION_ID => Some(CHIEF_CARD_CHANGE_REJECT_ACTION_ID),
+                CHIEF_CARD_MESSAGE_ACK_ACTION_ID => Some(CHIEF_CARD_MESSAGE_ACK_ACTION_ID),
+                _ => None,
+            };
+            if let Some(canonical_id) = matched {
+                let value = action
+                    .value
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && v.len() <= VALUE_MAX)?;
+                let acted_row = raw_action
+                    .pointer("/text/text")
+                    .and_then(Value::as_str)
+                    .and_then(super::card_render::parse_row_number_from_button_label);
+                Some((canonical_id, value.to_owned(), acted_row, None))
+            } else {
+                None
+            }
+        };
+    if let Some((canonical_action_id, value, acted_row, selected_option_value)) =
+        resolved_chief_card
+    {
         let message_blocks = click
             .raw
             .get("message")
@@ -2074,22 +2147,31 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or_default();
-        return Some((
-            id,
-            json!({
-                "kind": super::worker::ChiefCardActionClick::KIND,
-                "user": click.user_id,
-                "conversation": conversation,
-                "messageTs": message_ts,
-                "threadTs": click.thread_ts.as_deref().unwrap_or_default(),
-                "blockId": block_id,
-                "actionId": base_action_id,
-                "value": value,
-                "title": card_title,
-                "linkUrl": link_url,
-                "team": click.team_id,
-            }),
-        ));
+        let mut envelope = json!({
+            "kind": super::worker::ChiefCardActionClick::KIND,
+            "user": click.user_id,
+            "conversation": conversation,
+            "messageTs": message_ts,
+            "threadTs": click.thread_ts.as_deref().unwrap_or_default(),
+            "blockId": block_id,
+            "actionId": canonical_action_id,
+            "value": value,
+            "title": card_title,
+            "linkUrl": link_url,
+            "team": click.team_id,
+        });
+        if block_id == super::card_render::ASSISTANT_STATUS_ACTIONS_BLOCK_ID {
+            if let Some(row) = acted_row {
+                envelope["actedRow"] = json!(row);
+            }
+            if let Some(sel) = selected_option_value {
+                envelope["selectedOptionValue"] = json!(sel);
+            }
+            if let Some(blocks) = message_blocks {
+                envelope["messageBlocks"] = Value::Array(blocks.clone());
+            }
+        }
+        return Some((id, envelope));
     }
     // A button carries its value; a select menu carries the chosen option's.
     let value = action
@@ -5922,5 +6004,121 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(b_still, vec![("CB1".into(), "eng-b".into())]);
+    }
+
+    #[test]
+    fn action_routes_assistant_status_static_select_and_single_button_clicks() {
+        use crate::chat::{card_render, decision_view, worker};
+        let project = Uuid::new_v4();
+        let doc = Uuid::new_v4();
+        let rev = Uuid::new_v4();
+        let form_encode = |payload: &Value| {
+            let encoded = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("payload", &payload.to_string())
+                .finish();
+            encoded.into_bytes()
+        };
+
+        // 1. static_select accept option routes to ChiefCardActionClick with inner payload + messageBlocks.
+        let accept_opt = format!("accept:1:{project}:{doc}:{rev}");
+        let sample_blocks = json!([
+            {"type": "section", "text": {"type": "mrkdwn", "text": "*Waiting on you (2)*"}},
+            {"type": "actions", "block_id": card_render::ASSISTANT_STATUS_ACTIONS_BLOCK_ID, "elements": []}
+        ]);
+        let accept_payload = json!({
+            "type": "block_actions",
+            "team": {"id": "T1"},
+            "user": {"id": "U1"},
+            "channel": {"id": "D1"},
+            "message": {"ts": "1700000001.000100", "thread_ts": "1700000000.000100", "blocks": sample_blocks},
+            "actions": [{
+                "type": "static_select",
+                "block_id": card_render::ASSISTANT_STATUS_ACTIONS_BLOCK_ID,
+                "action_id": ASSISTANT_STATUS_ACTION_SELECT_ACTION_ID,
+                "action_ts": "1700000002.000200",
+                "selected_option": {
+                    "text": {"type": "plain_text", "text": "#1 · Proposal A"},
+                    "value": accept_opt
+                }
+            }]
+        });
+        let (_, env) = action(&form_encode(&accept_payload)).expect("accept select parses");
+        let click = worker::ChiefCardActionClick::of(&env).expect("ChiefCardActionClick");
+        assert_eq!(click.action_id, CHIEF_CARD_DECISION_ACCEPT_ACTION_ID);
+        assert_eq!(click.value, format!("{project}:{doc}:{rev}"));
+        assert_eq!(click.acted_row, Some(1));
+        assert_eq!(click.selected_option_value.as_deref(), Some(accept_opt.as_str()));
+        assert_eq!(click.message_blocks.len(), 2);
+
+        // 2. static_select approve option routes to ChiefCardActionClick for Change Approve.
+        let approve_opt = format!("approve:2:{project}:chg-9:deadbeef");
+        let approve_payload = json!({
+            "type": "block_actions",
+            "team": {"id": "T1"},
+            "user": {"id": "U1"},
+            "channel": {"id": "D1"},
+            "message": {"ts": "1700000001.000100", "blocks": sample_blocks},
+            "actions": [{
+                "type": "static_select",
+                "block_id": card_render::ASSISTANT_STATUS_ACTIONS_BLOCK_ID,
+                "action_id": ASSISTANT_STATUS_ACTION_SELECT_ACTION_ID,
+                "action_ts": "1700000003.000200",
+                "selected_option": {
+                    "text": {"type": "plain_text", "text": "#2 · Fix retry"},
+                    "value": approve_opt
+                }
+            }]
+        });
+        let (_, env_chg) = action(&form_encode(&approve_payload)).expect("approve select parses");
+        let click_chg = worker::ChiefCardActionClick::of(&env_chg).expect("ChiefCardActionClick");
+        assert_eq!(click_chg.action_id, CHIEF_CARD_CHANGE_APPROVE_ACTION_ID);
+        assert_eq!(click_chg.value, format!("{project}:chg-9:deadbeef"));
+        assert_eq!(click_chg.acted_row, Some(2));
+
+        // 3. static_select review option routes to OpenDecisionClick with trigger_id.
+        let review_opt = format!("review:3:{project}:{doc}:{rev}");
+        let review_payload = json!({
+            "type": "block_actions",
+            "team": {"id": "T1"},
+            "user": {"id": "U1"},
+            "trigger_id": "trig-123",
+            "channel": {"id": "D1"},
+            "message": {"ts": "1700000001.000100", "blocks": sample_blocks},
+            "actions": [{
+                "type": "static_select",
+                "block_id": card_render::ASSISTANT_STATUS_ACTIONS_BLOCK_ID,
+                "action_id": ASSISTANT_STATUS_ACTION_SELECT_ACTION_ID,
+                "action_ts": "1700000004.000200",
+                "selected_option": {
+                    "text": {"type": "plain_text", "text": "#3 · Diff proposal"},
+                    "value": review_opt
+                }
+            }]
+        });
+        let (_, env_rev) = action(&form_encode(&review_payload)).expect("review select parses");
+        assert_eq!(env_rev["kind"], decision_view::OpenDecisionClick::KIND);
+        assert_eq!(env_rev["triggerId"], "trig-123");
+
+        // 4. Single-button `[Accept #1]` on assistant_status_actions carries actedRow + messageBlocks.
+        let btn_payload = json!({
+            "type": "block_actions",
+            "team": {"id": "T1"},
+            "user": {"id": "U1"},
+            "channel": {"id": "D1"},
+            "message": {"ts": "1700000001.000100", "blocks": sample_blocks},
+            "actions": [{
+                "type": "button",
+                "block_id": card_render::ASSISTANT_STATUS_ACTIONS_BLOCK_ID,
+                "action_id": CHIEF_CARD_DECISION_ACCEPT_ACTION_ID,
+                "action_ts": "1700000005.000200",
+                "text": {"type": "plain_text", "text": "Accept #1"},
+                "value": format!("{project}:{doc}:{rev}")
+            }]
+        });
+        let (_, env_btn) = action(&form_encode(&btn_payload)).expect("single button parses");
+        let click_btn = worker::ChiefCardActionClick::of(&env_btn).expect("ChiefCardActionClick");
+        assert_eq!(click_btn.action_id, CHIEF_CARD_DECISION_ACCEPT_ACTION_ID);
+        assert_eq!(click_btn.acted_row, Some(1));
+        assert_eq!(click_btn.message_blocks.len(), 2);
     }
 }

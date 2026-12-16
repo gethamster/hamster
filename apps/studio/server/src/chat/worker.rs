@@ -4862,37 +4862,11 @@ async fn source_select_click(
     Ok(true)
 }
 
-fn short_status_button_label(prefix: &str, title: &str) -> String {
-    let clean: String = title
-        .chars()
-        .filter_map(|c| match c {
-            '\n' | '\r' | '\t' => Some(' '),
-            c if c.is_control() => None,
-            c => Some(c),
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if clean.is_empty() {
-        return prefix.to_owned();
-    }
-    let max_title = 28usize;
-    let short = if clean.chars().count() <= max_title {
-        clean
-    } else {
-        let mut cut: String = clean.chars().take(max_title - 1).collect();
-        cut.push('…');
-        cut
-    };
-    format!("{prefix}: {short}")
-}
-
 /// Fast deterministic split-pane status shortcut handler (`Status for #channel` / `What's waiting
 /// on me?`). Resolves target project fail-closed via `grant_for_project`, queries member-scoped
 /// decisions, source changes, and (for mapped channels) threads, checks the `REVISES` graph before
 /// emitting inline `Accept`, sets the split-pane thread title, and posts a native Slack `table`
-/// block with inline action buttons.
+/// block with a single-row adaptive action bar.
 async fn handle_assistant_status_shortcut(
     state: &AppState,
     install: &Install,
@@ -4902,16 +4876,18 @@ async fn handle_assistant_status_shortcut(
     shortcut: super::slack::assistant::StatusShortcut,
 ) -> AppResult<EventOutcome> {
     use super::card_render::{
-        STATUS_TABLE_MAX_ROWS, StatusQuickAction, StatusTableRow, assistant_status_blocks,
+        STATUS_TABLE_MAX_ROWS, StatusQuickAction, StatusTableMode, StatusTableRow,
+        assistant_status_blocks,
     };
     use super::slack::assistant::StatusShortcut;
     use crate::system_mcp::links;
 
-    let (target_project, heading, subtitle, include_threads) = match shortcut {
+    let (target_project, mode, base_heading, subtitle, include_threads) = match shortcut {
         StatusShortcut::ChannelStatus { channel_name } => {
             if let Some(mapped_project) = ctx.and_then(|c| c.project_id) {
                 (
                     mapped_project,
+                    StatusTableMode::ChannelStatus,
                     format!("Status for #{channel_name}"),
                     Some("Waiting on you and active work in this channel's project.".to_owned()),
                     true,
@@ -4919,7 +4895,8 @@ async fn handle_assistant_status_shortcut(
             } else {
                 (
                     active.home_project_id,
-                    "What's waiting on me".to_owned(),
+                    StatusTableMode::WaitingOnMe,
+                    "Waiting on you".to_owned(),
                     Some(format!(
                         "#{channel_name} isn't mapped to a project yet — showing what's waiting on you."
                     )),
@@ -4929,7 +4906,8 @@ async fn handle_assistant_status_shortcut(
         }
         StatusShortcut::WaitingOnMe => (
             active.home_project_id,
-            "What's waiting on me".to_owned(),
+            StatusTableMode::WaitingOnMe,
+            "Waiting on you".to_owned(),
             None,
             false,
         ),
@@ -5015,39 +4993,40 @@ async fn handle_assistant_status_shortcut(
                     .any(|edge| edge.rel == crate::knowledge_files::okf::REVISES)
             });
             let can_decide = item["canDecide"] == true;
-            let owner = item["recordedBy"]["actor"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("—");
             let url = (!origin.is_empty())
                 .then(|| links::document(origin, target_project, &doc_id.to_string()));
+            let row_number = rows.len() + 1;
+            let detail = match mode {
+                StatusTableMode::WaitingOnMe => "Proposal".to_owned(),
+                StatusTableMode::ChannelStatus => {
+                    if has_revises {
+                        "Needs diff review".to_owned()
+                    } else {
+                        "Waiting on you".to_owned()
+                    }
+                }
+            };
             rows.push(StatusTableRow {
                 title: title.to_owned(),
                 url,
-                status: if has_revises {
-                    "Needs diff review".to_owned()
-                } else {
-                    "Waiting on you".to_owned()
-                },
-                owner: owner.to_owned(),
+                detail,
             });
-            if actions.len() < 4 {
-                if can_decide && !has_revises && let Some(rev) = revision {
-                    actions.push(StatusQuickAction::AcceptDecision {
-                        label: short_status_button_label("Accept", title),
-                        project_id: target_project,
-                        doc_id,
-                        revision: rev,
-                    });
-                } else {
-                    actions.push(StatusQuickAction::ReviewDecision {
-                        label: short_status_button_label("Review", title),
-                        project_id: target_project,
-                        doc_id,
-                        revision,
-                    });
-                }
+            if can_decide && !has_revises && let Some(rev) = revision {
+                actions.push(StatusQuickAction::AcceptDecision {
+                    row_number,
+                    title: title.to_owned(),
+                    project_id: target_project,
+                    doc_id,
+                    revision: rev,
+                });
+            } else {
+                actions.push(StatusQuickAction::ReviewDecision {
+                    row_number,
+                    title: title.to_owned(),
+                    project_id: target_project,
+                    doc_id,
+                    revision,
+                });
             }
         } else if item["kind"] == "question" && item["state"] == "pending" {
             let url = item["threadId"]
@@ -5055,17 +5034,14 @@ async fn handle_assistant_status_shortcut(
                 .and_then(|s| Uuid::parse_str(s).ok())
                 .filter(|_| !origin.is_empty())
                 .map(|tid| links::thread(origin, &tid.to_string()));
-            let owner = item["askedBy"]["actor"]
-                .as_str()
-                .or_else(|| item["recordedBy"]["actor"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("—");
+            let detail = match mode {
+                StatusTableMode::WaitingOnMe => "Question".to_owned(),
+                StatusTableMode::ChannelStatus => "Open question".to_owned(),
+            };
             rows.push(StatusTableRow {
                 title: title.to_owned(),
                 url,
-                status: "Open question".to_owned(),
-                owner: owner.to_owned(),
+                detail,
             });
         }
     }
@@ -5103,33 +5079,31 @@ async fn handle_assistant_status_shortcut(
                 .or_else(|| change["head_sha"].as_str())
                 .map(str::trim)
                 .unwrap_or_default();
-            let owner = change["author"]["name"]
-                .as_str()
-                .or_else(|| change["author"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("—");
             let url = (!origin.is_empty()).then(|| links::change(origin, target_project, change_id));
+            let row_number = rows.len() + 1;
+            let detail = match mode {
+                StatusTableMode::WaitingOnMe => "Change".to_owned(),
+                StatusTableMode::ChannelStatus => {
+                    if can_approve {
+                        "Ready to approve".to_owned()
+                    } else {
+                        "Open change".to_owned()
+                    }
+                }
+            };
             rows.push(StatusTableRow {
                 title: title.to_owned(),
                 url,
-                status: if can_approve {
-                    "Ready to approve".to_owned()
-                } else {
-                    "Open change".to_owned()
-                },
-                owner: owner.to_owned(),
+                detail,
             });
-            if actions.len() < 4 && can_approve && !head_sha.is_empty() {
-                let value_len = target_project.to_string().len() + 1 + change_id.len() + 1 + head_sha.len();
-                if value_len <= 256 {
-                    actions.push(StatusQuickAction::ApproveChange {
-                        label: short_status_button_label("Approve", title),
-                        project_id: target_project,
-                        change_id: change_id.to_owned(),
-                        head_sha: head_sha.to_owned(),
-                    });
-                }
+            if can_approve && !head_sha.is_empty() {
+                actions.push(StatusQuickAction::ApproveChange {
+                    row_number,
+                    title: title.to_owned(),
+                    project_id: target_project,
+                    change_id: change_id.to_owned(),
+                    head_sha: head_sha.to_owned(),
+                });
             }
         }
     }
@@ -5165,18 +5139,15 @@ async fn handle_assistant_status_shortcut(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Active");
-            let owner = thread["owner"]["name"]
-                .as_str()
-                .or_else(|| thread["creator"]["name"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("—");
             let url = (!origin.is_empty()).then(|| links::thread(origin, &tid.to_string()));
+            let detail = match mode {
+                StatusTableMode::WaitingOnMe => "Thread".to_owned(),
+                StatusTableMode::ChannelStatus => status.to_owned(),
+            };
             rows.push(StatusTableRow {
                 title: title.to_owned(),
                 url,
-                status: status.to_owned(),
-                owner: owner.to_owned(),
+                detail,
             });
         }
     }
@@ -5189,10 +5160,17 @@ async fn handle_assistant_status_shortcut(
         &message.text,
     );
 
+    let heading = match mode {
+        StatusTableMode::WaitingOnMe if !rows.is_empty() => {
+            format!("{base_heading} ({})", rows.len())
+        }
+        _ => base_heading,
+    };
     let studio_url = (!origin.is_empty()).then(|| links::knowledge_page(origin, target_project));
     let blocks = assistant_status_blocks(
         &heading,
         subtitle.as_deref(),
+        mode,
         &rows,
         &actions,
         studio_url.as_deref(),
@@ -5226,6 +5204,9 @@ pub(crate) struct ChiefCardActionClick {
     pub(crate) value: String,
     pub(crate) title: String,
     pub(crate) link_url: String,
+    pub(crate) acted_row: Option<usize>,
+    pub(crate) selected_option_value: Option<String>,
+    pub(crate) message_blocks: Vec<Value>,
 }
 
 impl ChiefCardActionClick {
@@ -5245,6 +5226,14 @@ impl ChiefCardActionClick {
             value: envelope["value"].as_str()?.to_owned(),
             title: envelope["title"].as_str().unwrap_or_default().to_owned(),
             link_url: envelope["linkUrl"].as_str().unwrap_or_default().to_owned(),
+            acted_row: envelope["actedRow"].as_u64().map(|n| n as usize),
+            selected_option_value: envelope["selectedOptionValue"]
+                .as_str()
+                .map(str::to_owned),
+            message_blocks: envelope["messageBlocks"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
         })
     }
 }
@@ -5412,7 +5401,34 @@ async fn chief_card_action_click(
                 Ok(_) => {
                     if preserve_table {
                         let note = format!("Decision {outcome_label} by <@{}>.", click.user);
-                        tell(install, &reply_message, &note).await?;
+                        if let Some(updated_blocks) =
+                            super::card_render::update_assistant_status_blocks_after_action(
+                                &click.message_blocks,
+                                click.acted_row,
+                                click.selected_option_value.as_deref(),
+                                &click.value,
+                                outcome_label,
+                            )
+                        {
+                            if let Err(error) = super::slack::api::update_blocks(
+                                &install.token,
+                                &click.conversation,
+                                &click.message_ts,
+                                &note,
+                                updated_blocks,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    install = %install.id,
+                                    "assistant status table update failed"
+                                );
+                                tell(install, &reply_message, &note).await?;
+                            }
+                        } else {
+                            tell(install, &reply_message, &note).await?;
+                        }
                     } else {
                         let title = if click.title.is_empty() {
                             "Decision"
@@ -5529,8 +5545,40 @@ async fn chief_card_action_click(
             {
                 Ok(_) => {
                     if preserve_table {
+                        let row_outcome = if is_approve {
+                            "Approved"
+                        } else {
+                            "Changes requested"
+                        };
                         let note = format!("Change {outcome_label} by <@{}>.", click.user);
-                        tell(install, &reply_message, &note).await?;
+                        if let Some(updated_blocks) =
+                            super::card_render::update_assistant_status_blocks_after_action(
+                                &click.message_blocks,
+                                click.acted_row,
+                                click.selected_option_value.as_deref(),
+                                &click.value,
+                                row_outcome,
+                            )
+                        {
+                            if let Err(error) = super::slack::api::update_blocks(
+                                &install.token,
+                                &click.conversation,
+                                &click.message_ts,
+                                &note,
+                                updated_blocks,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    install = %install.id,
+                                    "assistant status table update failed"
+                                );
+                                tell(install, &reply_message, &note).await?;
+                            }
+                        } else {
+                            tell(install, &reply_message, &note).await?;
+                        }
                     } else {
                         let title = if click.title.is_empty() {
                             "Change"
@@ -10106,6 +10154,9 @@ pub(in crate::chat) mod tests {
                                 value: format!("{project}:{doc_id}:{rev_id}"),
                                 title: "Decision".into(),
                                 link_url: "https://example.test/d".into(),
+                                acted_row: None,
+                                selected_option_value: None,
+                                message_blocks: Vec::new(),
                             },
                             "ev-dec-unproven",
                         )
@@ -10127,6 +10178,9 @@ pub(in crate::chat) mod tests {
                                 value: format!("{project}:chg-1:deadbeef"),
                                 title: "Change".into(),
                                 link_url: "https://example.test/c".into(),
+                                acted_row: None,
+                                selected_option_value: None,
+                                message_blocks: Vec::new(),
                             },
                             "ev-chg-unproven",
                         )
@@ -10148,6 +10202,9 @@ pub(in crate::chat) mod tests {
                                 value: Uuid::new_v4().to_string(),
                                 title: "Teammate message".into(),
                                 link_url: "https://example.test/m".into(),
+                                acted_row: None,
+                                selected_option_value: None,
+                                message_blocks: Vec::new(),
                             },
                             "ev-msg-unproven",
                         )
@@ -10189,6 +10246,9 @@ pub(in crate::chat) mod tests {
                                 value: format!("{foreign_project}:{doc_id}:{rev_id}"),
                                 title: "Foreign Decision".into(),
                                 link_url: "https://example.test/d".into(),
+                                acted_row: None,
+                                selected_option_value: None,
+                                message_blocks: Vec::new(),
                             },
                             "ev-dec-foreign",
                         )
@@ -10208,6 +10268,9 @@ pub(in crate::chat) mod tests {
                                 value: format!("{foreign_project}:chg-1:deadbeef"),
                                 title: "Foreign Change".into(),
                                 link_url: "https://example.test/c".into(),
+                                acted_row: None,
+                                selected_option_value: None,
+                                message_blocks: Vec::new(),
                             },
                             "ev-chg-foreign",
                         )
