@@ -56,7 +56,7 @@ pub(super) async fn platform_policy(
         "deadlineUnixMs":deadline.timestamp_millis()}))
 }
 
-/// Only the installation's brokered Vertex and Bedrock paths admit hosted coding.
+/// Only the installation's brokered model paths admit hosted coding.
 pub(super) async fn reserve_platform_scoped(
     state: &AppState,
     cfg: &config::Config,
@@ -185,7 +185,7 @@ async fn reserve_steps(
         return Err(AppError::Forbidden);
     }
     let provider = text(args, "provider", 128)?;
-    if selection.is_none() {
+    if selection.is_none() && provider != platform::ROUTER {
         route(provider)?;
     }
     let model = text(args, "modelId", 256)?;
@@ -258,6 +258,19 @@ async fn reserve_steps(
             .await?;
         }
         let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or_else(|| no_hosted_connection(provider))?;
+        if provider == platform::ROUTER
+            && (connection.get::<String, _>("ownership") != "platform"
+                || connection.get::<Uuid, _>("id")
+                    != connections::platform_connection_id(
+                        &cfg.tenant,
+                        context.organization_id,
+                        provider,
+                    )
+                || connection.get::<Option<Value>, _>("provider_binding")
+                    != Some(json!({"kind":"openrouter","model_id":model})))
+        {
+            return Err(AppError::Forbidden);
+        }
         connections::authorized(scoped, &mut tx, &connection).await?;
         (
             Some(connection.get::<Uuid, _>("id")),
@@ -404,8 +417,7 @@ async fn reserve_steps(
         max_tokens
     };
     let max_tokens = max_tokens.min(64_000);
-    // Only `reserve_selected` passes an `openrouter.chat` provider here: the other callers
-    // pass no selection, and `route` refuses that provider for them.
+    // Both personal and installation OpenRouter calls use this framing.
     let output = if provider == "openrouter.chat" {
         // OpenRouter can include reasoning metadata in each SSE event, and the broker
         // meters that framing too, so this call may reserve 1024 bytes per token up to a

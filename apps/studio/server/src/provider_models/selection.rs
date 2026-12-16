@@ -98,10 +98,10 @@ pub(crate) fn hosted_transport() -> AppResult<bool> {
 /// owner's whole desired-state read.
 /// Off while the operator's off-switch (`model_access::coding::SWITCH`) is off.
 pub(crate) fn hosted_coding() -> bool {
-    match crate::model_access::bedrock::from_env() {
+    match crate::model_access::platform::from_env() {
         Ok(Some(_)) => return crate::model_access::coding::switched_on(),
         Err(error) => {
-            tracing::error!(%error, "hosted coding is off: invalid Bedrock configuration");
+            tracing::error!(%error, "hosted coding is off: invalid installation model configuration");
             return false;
         }
         Ok(None) => {}
@@ -193,9 +193,9 @@ pub(super) fn hosted_provider_unusable_reason(
 
 /// The public installation fallback, from the same validated native configuration.
 pub(super) fn installation_default() -> AppResult<Option<Value>> {
-    if let Some(config) = crate::model_access::bedrock::from_env()? {
+    if let Some(config) = crate::model_access::platform::from_env()? {
         return Ok(Some(
-            json!({"provider":"bedrock","modelId":config.binding.model_id,"source":"installation"}),
+            json!({"provider":config.name(),"modelId":config.binding.model_id,"source":"installation"}),
         ));
     }
     Ok(crate::model_access::vertex::from_env()?.map(|config| {

@@ -85,6 +85,20 @@ fn own_key(
     }
 }
 
+pub(crate) fn platform_key() -> anyhow::Result<crate::contract::ProviderCredential> {
+    let key = std::env::var(OPENROUTER_KEY_ENV)?;
+    anyhow::ensure!(
+        std::env::var_os(INSTALL_KEY_ENV).is_none() && usable(&key),
+        "invalid platform OpenRouter configuration"
+    );
+    Ok(crate::contract::ProviderCredential(key))
+}
+fn usable(key: &str) -> bool {
+    (16..=512).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
+}
+pub(crate) fn platform_headers(tenant: &str) -> reqwest::header::HeaderMap {
+    attribution_headers(std::env::var(SALT_ENV).ok().as_deref(), tenant)
+}
 pub(crate) async fn decide(
     State(broker): State<Broker>,
     headers: HeaderMap,
@@ -117,8 +131,6 @@ pub(crate) async fn relay(
     let Ok(tenant) = crate::sessions::tenant(broker, headers) else {
         return refuse(StatusCode::UNAUTHORIZED, "unauthorized");
     };
-    let usable =
-        |key: &str| (16..=512).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic());
     let team = match headers.get(TEAM_KEY_HEADER).map(|v| v.to_str()) {
         None => None,
         Some(Ok(key)) if usable(key) => Some(key),

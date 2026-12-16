@@ -7,6 +7,7 @@ pub(super) fn projection(row: &PgRow) -> Value {
 /// The label a platform connection shows for its provider.
 fn platform_label(provider: &str) -> &'static str {
     match provider {
+        platform::ROUTER => "Platform OpenRouter",
         "openai.responses" => "Platform OpenAI",
         "google.vertex.chat" => "Google Agent Platform",
         _ => "Platform Claude",

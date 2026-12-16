@@ -2920,7 +2920,7 @@ fn hosted_route(read: impl Fn(&str) -> Option<String>) -> bool {
         crate::native_coding::Route::Relay => {
             matches!(
                 read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref(),
-                Some("vertex" | "bedrock")
+                Some("vertex" | "bedrock" | "openrouter")
             )
         }
         crate::native_coding::Route::Gateway | crate::native_coding::Route::Delivery => true,

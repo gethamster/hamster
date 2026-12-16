@@ -83,8 +83,8 @@ async fn list(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let providers = if bedrock::from_env()?.is_some() {
-        vec![bedrock::PROVIDER]
+    let providers = if let Some(model) = platform::from_env()? {
+        vec![model.provider()]
     } else {
         available_providers(
             config.is_some() && !native.as_ref().is_some_and(|cfg| cfg.brokered),
@@ -122,7 +122,7 @@ async fn create(
             "The operation ID must be a random (version 4) UUID. Generate a new one and send the request again.".into(),
         ));
     }
-    if bedrock::from_env()?.is_some() {
+    if platform::from_env()?.is_some() {
         return Err(vertex::platform_provided("added"));
     }
     if native.as_ref().is_some_and(|cfg| cfg.brokered) && provider != vertex::PROVIDER {
@@ -196,14 +196,16 @@ async fn change(
             "Manage this connection in Providers.".into(),
         ));
     }
-    let platform_bedrock = provider == bedrock::PROVIDER
+    let platform_bedrock = provider == platform::PROVIDER
         && row.get::<String, _>("ownership") == "platform"
         && row
             .get::<Option<Value>, _>("provider_binding")
             .is_some_and(|binding| binding["kind"] == "bedrock");
     match text(&args, "action", 16)? {
         "select" if row.get::<String, _>("state") == "active" => {
-            if provider == bedrock::PROVIDER && !platform_bedrock && bedrock::from_env()?.is_some()
+            if provider == platform::PROVIDER
+                && !platform_bedrock
+                && platform::from_env()?.is_some()
             {
                 return Err(AppError::Forbidden);
             }
@@ -384,7 +386,7 @@ async fn enroll(
     )?;
     // In the brokered Vertex mode this route answers with the Vertex broker authority. Where
     // the broker lists only the derived connection, an enrolled Vertex row is never served.
-    if bedrock::from_env()?.is_some()
+    if platform::from_env()?.is_some()
         || (native.is_some_and(|native| native.derived_connection_only)
             && text(&args, "provider", 128)? == vertex::PROVIDER)
     {
