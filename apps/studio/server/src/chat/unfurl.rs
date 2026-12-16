@@ -3585,7 +3585,7 @@ mod tests {
     fn parse_unfurl_url_accepts_all_entity_shapes() {
         let id = Uuid::parse_str("63e03a8d-3ed2-4079-8e34-f91df3b53f2b").unwrap();
         let proj = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
-        let host = "foundry.tryhamster.dev";
+        let host = "foundry.tryhamster.com";
 
         // Threads
         assert_eq!(
@@ -3692,7 +3692,7 @@ mod tests {
     fn parse_unfurl_url_rejects_other_hosts_schemes_and_invalid_ids() {
         let id = Uuid::parse_str("63e03a8d-3ed2-4079-8e34-f91df3b53f2b").unwrap();
         let proj = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
-        let host = "foundry.tryhamster.dev";
+        let host = "foundry.tryhamster.com";
 
         assert_eq!(
             parse_unfurl_url(&format!("https://other.tryhamster.dev/threads/{id}"), host),
@@ -3707,7 +3707,7 @@ mod tests {
             None
         );
         assert_eq!(
-            parse_unfurl_url("https://foundry.tryhamster.dev/threads/not-a-uuid", host),
+            parse_unfurl_url("https://foundry.tryhamster.com/threads/not-a-uuid", host),
             None
         );
         assert_eq!(
@@ -3722,8 +3722,8 @@ mod tests {
 
     #[test]
     fn emitted_canonical_urls_round_trip_through_parse_unfurl_url() {
-        let origin = "https://foundry.tryhamster.dev/";
-        let host = "foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com/";
+        let host = "foundry.tryhamster.com";
         let id = Uuid::parse_str("63e03a8d-3ed2-4079-8e34-f91df3b53f2b").unwrap();
         let proj = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
 
@@ -3773,7 +3773,7 @@ mod tests {
             })
         );
 
-        let mcp_origin = "https://foundry.tryhamster.dev";
+        let mcp_origin = "https://foundry.tryhamster.com";
         assert_eq!(
             parse_unfurl_url(
                 &crate::system_mcp::links::thread_document(
@@ -3789,21 +3789,21 @@ mod tests {
 
     #[test]
     fn suspected_stripped_fragment_url_detection() {
-        let host = "foundry.tryhamster.dev";
+        let host = "foundry.tryhamster.com";
         assert!(is_suspected_stripped_fragment_url(
-            "https://foundry.tryhamster.dev",
+            "https://foundry.tryhamster.com",
             host
         ));
         assert!(is_suspected_stripped_fragment_url(
-            "https://foundry.tryhamster.dev/",
+            "https://foundry.tryhamster.com/",
             host
         ));
         assert!(!is_suspected_stripped_fragment_url(
-            "https://foundry.tryhamster.dev/#thread=123",
+            "https://foundry.tryhamster.com/#thread=123",
             host
         ));
         assert!(!is_suspected_stripped_fragment_url(
-            "https://foundry.tryhamster.dev/threads/123",
+            "https://foundry.tryhamster.com/threads/123",
             host
         ));
         assert!(!is_suspected_stripped_fragment_url(
@@ -3843,7 +3843,7 @@ mod tests {
         let huge = "x".repeat(5000);
         let card = render_entity_unfurl(
             &huge,
-            "https://foundry.tryhamster.dev/threads/1",
+            "https://foundry.tryhamster.com/threads/1",
             ThreadCardState::InReview,
             &huge,
             StateEmphasis::Active,
@@ -3925,7 +3925,7 @@ mod tests {
         ];
 
         for (entity_type, ref_type, ref_id, summary, title) in cases {
-            let url = format!("https://foundry.tryhamster.dev/{ref_type}/{ref_id}");
+            let url = format!("https://foundry.tryhamster.com/{ref_type}/{ref_id}");
             let entity = build_work_object_entity(
                 &url,
                 &url,
@@ -3958,7 +3958,7 @@ mod tests {
             entity_type: "slack#/entities/task",
             external_ref_type: "change",
             external_ref_id: "proj:sub".into(),
-            canonical_url: "https://foundry.tryhamster.dev/projects/p/changes/submission:s",
+            canonical_url: "https://foundry.tryhamster.com/projects/p/changes/submission:s",
             display_type: "Change",
             title: "Title",
             status_label: "Merged",
@@ -3966,7 +3966,7 @@ mod tests {
             date_updated: None,
             custom_fields: vec![],
             actions: default_flexpane_actions(
-                "https://foundry.tryhamster.dev/projects/p/changes/submission:s",
+                "https://foundry.tryhamster.com/projects/p/changes/submission:s",
             ),
         });
         assert_eq!(
@@ -3978,7 +3978,7 @@ mod tests {
             entity_type: "slack#/entities/content_item",
             external_ref_type: "knowledge",
             external_ref_id: "proj:doc".into(),
-            canonical_url: "https://foundry.tryhamster.dev/projects/p/knowledge/d",
+            canonical_url: "https://foundry.tryhamster.com/projects/p/knowledge/d",
             display_type: "Decision",
             title: "Title",
             status_label: "Decision (Accepted)",
@@ -3986,7 +3986,7 @@ mod tests {
             date_updated: None,
             custom_fields: vec![],
             actions: default_flexpane_actions(
-                "https://foundry.tryhamster.dev/projects/p/knowledge/d",
+                "https://foundry.tryhamster.com/projects/p/knowledge/d",
             ),
         });
         assert_eq!(
@@ -4004,7 +4004,7 @@ mod tests {
         let project = Uuid::new_v4();
         let doc = Uuid::new_v4();
         let rev = Uuid::new_v4();
-        let url = format!("https://foundry.tryhamster.dev/projects/{project}/knowledge/{doc}");
+        let url = format!("https://foundry.tryhamster.com/projects/{project}/knowledge/{doc}");
 
         let actions = proposal_flexpane_actions(&url, project, doc, rev);
         let primary = actions["primary_actions"].as_array().unwrap();
@@ -4285,7 +4285,7 @@ mod tests {
             entity_type: "slack#/entities/task",
             external_ref_type: "thread",
             external_ref_id: "t1".into(),
-            canonical_url: "https://foundry.tryhamster.dev/threads/t1",
+            canonical_url: "https://foundry.tryhamster.com/threads/t1",
             display_type: "Thread",
             title: "My Thread",
             status_label: "In review",
@@ -4295,7 +4295,7 @@ mod tests {
                 json!({"key": "waiting_on", "label": "Waiting on", "value": "Alice", "type": "string"}),
                 json!({"key": "changes", "label": "Changes", "value": "1 in review", "type": "string"}),
             ],
-            actions: default_flexpane_actions("https://foundry.tryhamster.dev/threads/t1"),
+            actions: default_flexpane_actions("https://foundry.tryhamster.com/threads/t1"),
         });
         let payload = &meta["entity_payload"];
         assert!(payload["fields"].get("description").is_none());
@@ -4310,7 +4310,7 @@ mod tests {
             entity_type: "slack#/entities/content_item",
             external_ref_type: "knowledge",
             external_ref_id: "p:d".into(),
-            canonical_url: "https://foundry.tryhamster.dev/projects/p/knowledge/d",
+            canonical_url: "https://foundry.tryhamster.com/projects/p/knowledge/d",
             display_type: "Decision",
             title: "Doc",
             status_label: "Decision (Accepted)",
@@ -4320,7 +4320,7 @@ mod tests {
                 json!({"key": "project", "label": "Project", "value": "System", "type": "string"}),
             ],
             actions: default_flexpane_actions(
-                "https://foundry.tryhamster.dev/projects/p/knowledge/d",
+                "https://foundry.tryhamster.com/projects/p/knowledge/d",
             ),
         });
         assert!(
@@ -4546,7 +4546,7 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn slack_unfurl_postgres_integration_suite() -> anyhow::Result<()> {
         let (slack_url, calls) = stub_slack_unfurl().await;
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         // SAFETY: ignored test runs serialized with --test-threads=1.
         unsafe {
             std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
@@ -5297,7 +5297,7 @@ mod tests {
             let links: Vec<TrackedLink> = ["first", "second"]
                 .map(|name| {
                     TrackedLink::from_target(
-                        format!("https://foundry.tryhamster.dev/threads/{name}"),
+                        format!("https://foundry.tryhamster.com/threads/{name}"),
                         &UnfurlTarget::Thread(Uuid::new_v4()),
                     )
                 })
@@ -5505,7 +5505,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
         let prev_origin = std::env::var("STUDIO_CHAT_PUBLIC_ORIGIN").ok();
         let prev_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
@@ -6267,7 +6267,7 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn slack_thread_flexpane_enrichment_postgres_suite() -> anyhow::Result<()> {
         let (slack_url, calls) = stub_slack_unfurl().await;
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
         let prev_origin = std::env::var("STUDIO_CHAT_PUBLIC_ORIGIN").ok();
         // SAFETY: ignored test runs serialized with --test-threads=1.

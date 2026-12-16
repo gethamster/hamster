@@ -50,7 +50,7 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
               status: { label: "Active", tone: "info" },
               draw: row.draw,
               summary: `Summary for ${kind}`,
-              link: { url: `https://foundry.tryhamster.dev/${kind}/1`, label: "Open in Hamster" },
+              link: { url: `https://foundry.tryhamster.com/${kind}/1`, label: "Open in Hamster" },
               data: { id: "item-1" },
               actions: [
                 {
@@ -72,7 +72,7 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
           status: { label: "Active", tone: "info" },
           draw: row.draw,
           summary: `Summary for ${kind}`,
-          link: { url: `https://foundry.tryhamster.dev/${kind}/1`, label: "Open in Hamster" },
+          link: { url: `https://foundry.tryhamster.com/${kind}/1`, label: "Open in Hamster" },
           data: { id: "item-1" },
           actions: [
             {
@@ -96,7 +96,7 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
             kind,
             title: `Title for ${kind}`,
             summary: `Summary for ${kind}`,
-            link: { url: `https://foundry.tryhamster.dev/${kind}/1`, label: "Open in Hamster" },
+            link: { url: `https://foundry.tryhamster.com/${kind}/1`, label: "Open in Hamster" },
           },
         },
       });
@@ -104,7 +104,7 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
         kind,
         title: `Title for ${kind}`,
         summary: `Summary for ${kind}`,
-        link: { url: `https://foundry.tryhamster.dev/${kind}/1`, label: "Open in Hamster" },
+        link: { url: `https://foundry.tryhamster.com/${kind}/1`, label: "Open in Hamster" },
       });
     }
   }
@@ -165,7 +165,7 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
       kind: "decision",
       title: "Card parity",
       summary: "Proposal waiting for a decision.",
-      link: { url: "https://foundry.tryhamster.dev/knowledge/doc-1", label: "Review in Hamster" },
+      link: { url: "https://foundry.tryhamster.com/knowledge/doc-1", label: "Review in Hamster" },
       precedingId: null,
       revision: 1,
     },
@@ -174,7 +174,7 @@ test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.j
   assert.equal(view?.card.title, "Card parity");
   assert.equal(view?.card.summary, "Proposal waiting for a decision.");
   assert.deepEqual(view?.card.link, {
-    url: "https://foundry.tryhamster.dev/knowledge/doc-1",
+    url: "https://foundry.tryhamster.com/knowledge/doc-1",
     label: "Review in Hamster",
   });
 });

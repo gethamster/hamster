@@ -7658,9 +7658,9 @@ pub(in crate::chat) mod tests {
         use super::PRODUCT_NAME;
         let default_project = Uuid::new_v4();
         let card_project = Uuid::new_v4();
-        let origin = "https://foundry.tryhamster.dev/";
+        let origin = "https://foundry.tryhamster.com/";
         let expected_url =
-            format!("https://foundry.tryhamster.dev/#settings/projects/{card_project}/source");
+            format!("https://foundry.tryhamster.com/#settings/projects/{card_project}/source");
 
         // Needs GitHub connect -> "Connect GitHub in Hamster"
         let connect = super::github_source_action(
@@ -7744,7 +7744,7 @@ pub(in crate::chat) mod tests {
         );
         assert_eq!(
             choose.url,
-            format!("https://foundry.tryhamster.dev/#settings/projects/{default_project}/source")
+            format!("https://foundry.tryhamster.com/#settings/projects/{default_project}/source")
         );
 
         // Built-in Git, missing card, non-github card, or non-HTTP origin -> None
@@ -7801,7 +7801,7 @@ pub(in crate::chat) mod tests {
                     "kind": "decision",
                     "title": "Unified card descriptor",
                     "summary": "Proposal waiting for a decision.",
-                    "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Review in Hamster"}
+                    "link": {"url": "https://foundry.tryhamster.com/knowledge/doc-1", "label": "Review in Hamster"}
                 }
             }),
             default_project,
@@ -7812,7 +7812,7 @@ pub(in crate::chat) mod tests {
         assert_eq!(generic_decision.label, "Review in Hamster");
         assert_eq!(
             generic_decision.url,
-            "https://foundry.tryhamster.dev/knowledge/doc-1"
+            "https://foundry.tryhamster.com/knowledge/doc-1"
         );
 
         // Generic fallback still rejects unsafe URLs.
@@ -7846,7 +7846,7 @@ pub(in crate::chat) mod tests {
         let injected_label = crate::chat::slack::AskActionButton {
             action_id: "open_link",
             label: "Open [now] <!channel> | A & B\nNext".into(),
-            url: "https://foundry.tryhamster.dev/knowledge/doc-1".into(),
+            url: "https://foundry.tryhamster.com/knowledge/doc-1".into(),
         };
         let sanitized = super::ask_reply_fallback("Summary.", Some(&injected_label), None);
         assert!(!sanitized.contains("<!channel>"), "{sanitized}");
@@ -7866,7 +7866,7 @@ pub(in crate::chat) mod tests {
         let unsafe_url = crate::chat::slack::AskActionButton {
             action_id: "open_link",
             label: "Open".into(),
-            url: "https://foundry.tryhamster.dev/doc(evil)".into(),
+            url: "https://foundry.tryhamster.com/doc(evil)".into(),
         };
         assert_eq!(
             super::ask_reply_fallback("Summary.", Some(&unsafe_url), None),
@@ -8379,7 +8379,7 @@ pub(in crate::chat) mod tests {
                 "title": "Threads",
                 "status": {"label": "3 threads", "tone": "neutral"},
                 "summary": "3 thread(s) in this project.",
-                "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/#threads", "label": "Open in Hamster"},
                 "data": {
                     "items": [{"id": tid.to_string(), "title": "Unrelated thread A", "state": "open"}],
                     "total": 3,
@@ -8394,7 +8394,7 @@ pub(in crate::chat) mod tests {
             super::github_source_action_for_card(
                 filtered_multi,
                 Uuid::new_v4(),
-                "https://foundry.tryhamster.dev"
+                "https://foundry.tryhamster.com"
             )
             .is_none(),
             "suppressed Threads card must not leak an Open in Hamster fallback button"
@@ -8416,7 +8416,7 @@ pub(in crate::chat) mod tests {
             "card": {
                 "kind": "decision",
                 "title": "Use unified descriptor",
-                "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Open in Hamster"}
+                "link": {"url": "https://foundry.tryhamster.com/knowledge/doc-1", "label": "Open in Hamster"}
             }
         });
         assert!(super::reply_card(&decision_result, true).is_some());
@@ -8430,7 +8430,7 @@ pub(in crate::chat) mod tests {
             json!({
                 "kind": "thread",
                 "title": "Fix Soundfont loading errors",
-                "link": {"url": format!("https://foundry.tryhamster.dev/threads/{id}"), "label": "Open in Hamster"},
+                "link": {"url": format!("https://foundry.tryhamster.com/threads/{id}"), "label": "Open in Hamster"},
                 "data": {"id": id.to_string()}
             })
         };
@@ -8443,7 +8443,7 @@ pub(in crate::chat) mod tests {
                 "threadId": delivery_id.to_string(),
                 "state": "queued",
                 "title": "Fix Soundfont loading errors",
-                "studioUrl": format!("https://foundry.tryhamster.dev/threads/{delivery_id}")
+                "studioUrl": format!("https://foundry.tryhamster.com/threads/{delivery_id}")
             }],
             "card": thread_card(delivery_id)
         });
@@ -8453,7 +8453,7 @@ pub(in crate::chat) mod tests {
             super::github_source_action_for_card(
                 filtered,
                 Uuid::new_v4(),
-                "https://foundry.tryhamster.dev"
+                "https://foundry.tryhamster.com"
             )
             .is_none(),
             "started delivery reply must not emit a duplicate Open in Hamster button"
@@ -8475,7 +8475,7 @@ pub(in crate::chat) mod tests {
                 "state": "record",
                 "startDelivery": false,
                 "title": "Fix Soundfont loading errors",
-                "studioUrl": format!("https://foundry.tryhamster.dev/threads/{record_id}")
+                "studioUrl": format!("https://foundry.tryhamster.com/threads/{record_id}")
             }],
             "card": thread_card(record_id)
         });
@@ -8484,7 +8484,7 @@ pub(in crate::chat) mod tests {
 
     #[test]
     fn slack_dm_compact_multi_project_reply_payload_stays_clean() {
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let (sys_id, plat_id) = (Uuid::new_v4(), Uuid::new_v4());
         let (t_plat, t_sys, t_unrelated) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let table_md = format!(
@@ -8547,12 +8547,12 @@ pub(in crate::chat) mod tests {
     #[test]
     fn bounded_answer_does_not_slice_mid_markdown_link_before_read_full_answer() {
         let prefix = "a".repeat(5_910);
-        let tail = "Evidence: the cached lesson index stays out of git in a fresh checkout · [your link](https://foundry.tryhamster.dev/threads/3b48d328-c317-4647-8d10-0bb227283b91) trailing words";
+        let tail = "Evidence: the cached lesson index stays out of git in a fresh checkout · [your link](https://foundry.tryhamster.com/threads/3b48d328-c317-4647-8d10-0bb227283b91) trailing words";
         let full = format!("{prefix}{tail}");
         let invocation = Uuid::nil();
-        let out = super::bounded_answer(&full, "https://foundry.tryhamster.dev", invocation);
+        let out = super::bounded_answer(&full, "https://foundry.tryhamster.com", invocation);
         assert!(
-            out.contains("[Read the full answer in Hamster](https://foundry.tryhamster.dev/#system&conversation=00000000-0000-0000-0000-000000000000)"),
+            out.contains("[Read the full answer in Hamster](https://foundry.tryhamster.com/#system&conversation=00000000-0000-0000-0000-000000000000)"),
             "{out}"
         );
         let (preview, _) = out
@@ -8569,12 +8569,12 @@ pub(in crate::chat) mod tests {
 
     #[test]
     fn chief_slack_reply_linkifies_bare_settings_paths_in_blocks_and_mrkdwn() {
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let raw = "In Settings → Instance Inference → Models a local endpoint is configured.";
         let bounded = super::bounded_answer(raw, origin, Uuid::nil());
         assert_eq!(
             bounded,
-            "In [Settings → Instance Inference → Models](https://foundry.tryhamster.dev/#settings/instance-inference?tab=models) a local endpoint is configured."
+            "In [Settings → Instance Inference → Models](https://foundry.tryhamster.com/#settings/instance-inference?tab=models) a local endpoint is configured."
         );
 
         // Block Kit markdown block carries the real clickable markdown hyperlink.
@@ -8589,7 +8589,7 @@ pub(in crate::chat) mod tests {
         let mrkdwn = super::super::slack::markdown::gfm_to_slack_mrkdwn(&fallback);
         assert_eq!(
             mrkdwn,
-            "In <https://foundry.tryhamster.dev/#settings/instance-inference?tab=models|Settings → Instance Inference → Models> a local endpoint is configured."
+            "In <https://foundry.tryhamster.com/#settings/instance-inference?tab=models|Settings → Instance Inference → Models> a local endpoint is configured."
         );
     }
 
@@ -8601,7 +8601,7 @@ pub(in crate::chat) mod tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, stub).await;
         });
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
         unsafe {
             std::env::set_var("STUDIO_SLACK_API_URL", &url);

@@ -990,7 +990,7 @@ mod tests {
     use super::*;
     use crate::system_mcp::mcp_apps;
 
-    const ORIGIN: &str = "https://foundry.tryhamster.dev";
+    const ORIGIN: &str = "https://foundry.tryhamster.com";
 
     #[test]
     fn builds_descriptors_for_all_seven_core_chief_card_kinds() {
@@ -1151,7 +1151,7 @@ mod tests {
             "title": "Secret test",
             "summary": "Waiting for decision.",
             "status": {"label": "Proposed", "tone": "attention"},
-            "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Open in Hamster"},
+            "link": {"url": "https://foundry.tryhamster.com/knowledge/doc-1", "label": "Open in Hamster"},
             "data": {
                 "id": "doc-1",
                 mcp_apps::approvals::APPROVAL_META: "secret-approval",

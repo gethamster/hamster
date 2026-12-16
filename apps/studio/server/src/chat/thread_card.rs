@@ -552,7 +552,7 @@ mod tests {
 
             let card = ThreadCard {
                 title: "Example".into(),
-                url: Some("https://foundry.tryhamster.dev/threads/1".into()),
+                url: Some("https://foundry.tryhamster.com/threads/1".into()),
                 state,
                 project: Some("System".into()),
                 waiting_on: None,
@@ -643,9 +643,9 @@ mod tests {
 
     #[test]
     fn public_asset_origin_accepts_https_hosts_and_rejects_local_or_http() {
-        assert!(is_public_asset_origin("https://foundry.tryhamster.dev"));
-        assert!(is_public_asset_origin("https://foundry.tryhamster.dev/"));
-        assert!(!is_public_asset_origin("http://foundry.tryhamster.dev"));
+        assert!(is_public_asset_origin("https://foundry.tryhamster.com"));
+        assert!(is_public_asset_origin("https://foundry.tryhamster.com/"));
+        assert!(!is_public_asset_origin("http://foundry.tryhamster.com"));
         assert!(!is_public_asset_origin("http://localhost:8080"));
         assert!(!is_public_asset_origin("https://localhost:8443"));
         assert!(!is_public_asset_origin("https://app.localhost"));
@@ -657,7 +657,7 @@ mod tests {
 
     #[test]
     fn slack_blocks_render_inline_emoji_and_active_vs_muted_emphasis() {
-        let url = "https://foundry.tryhamster.dev/#thread=1";
+        let url = "https://foundry.tryhamster.com/#thread=1";
 
         // Active state: Working -> white dot emoji + bold state label
         let working_meta = thread_list::ParentMeta {
@@ -778,7 +778,7 @@ mod tests {
 
     #[test]
     fn render_hash_changes_across_states_and_differs_from_legacy_mrkdwn_hash() {
-        let url = "https://foundry.tryhamster.dev/#thread=1";
+        let url = "https://foundry.tryhamster.com/#thread=1";
         let meta = thread_list::ParentMeta {
             starter: Some("Max Tuzzolino".into()),
             ..Default::default()
@@ -887,13 +887,13 @@ mod tests {
         let single = ThreadCard::from_thread(
             "Roll out ingress defaults",
             "discovery",
-            "https://foundry.tryhamster.dev/#thread=1",
+            "https://foundry.tryhamster.com/#thread=1",
             &single_meta,
         );
         let multi = ThreadCard::from_thread(
             "Roll out ingress defaults",
             "discovery",
-            "https://foundry.tryhamster.dev/#thread=1",
+            "https://foundry.tryhamster.com/#thread=1",
             &multi_meta,
         );
         assert_eq!(

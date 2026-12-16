@@ -481,7 +481,7 @@ async fn exercise_live_dlp(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let aws_secret = concat!("wJalrXUtnFEMI/", "K7MDENG/bPxRfiCYEXAMPLEKEY");
     let git_sha = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff";
     let thread_uuid = "de486aa3-64a9-4015-a79f-2d18839b1993";
-    let query_url = "https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=20&cursor=2026-12-04T00:00:00Z";
+    let query_url = "https://foundry.tryhamster.com/api/v1/threads?q=secret&limit=20&cursor=2026-12-04T00:00:00Z";
     let b64_code =
         r#"const PAYLOAD_B64 = "SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5nIGluIGNvZGU=";"#;
     let jwt_fixture = concat!(

@@ -1919,7 +1919,7 @@ mod tests {
                 system,
                 followup_start,
                 &table_reply,
-                "https://foundry.tryhamster.dev",
+                "https://foundry.tryhamster.com",
             )
             .await?;
             assert_eq!(
@@ -1935,7 +1935,7 @@ mod tests {
             let linked_reply = json!({
                 "result": {
                     "text": format!(
-                        "Top 2: https://foundry.tryhamster.dev/threads/{plat_res} and https://foundry.tryhamster.dev/threads/{sys_res}"
+                        "Top 2: https://foundry.tryhamster.com/threads/{plat_res} and https://foundry.tryhamster.com/threads/{sys_res}"
                     )
                 }
             });
@@ -1947,7 +1947,7 @@ mod tests {
                 system,
                 followup_start,
                 &linked_reply,
-                "https://foundry.tryhamster.dev",
+                "https://foundry.tryhamster.com",
             )
             .await?;
             assert_eq!(
@@ -1962,7 +1962,7 @@ mod tests {
             let secret_linked = json!({
                 "result": {
                     "text": format!(
-                        "See https://foundry.tryhamster.dev/threads/{old_res} and https://foundry.tryhamster.dev/threads/{plat_res}"
+                        "See https://foundry.tryhamster.com/threads/{old_res} and https://foundry.tryhamster.com/threads/{plat_res}"
                     )
                 }
             });
@@ -1974,7 +1974,7 @@ mod tests {
                 system,
                 followup_start,
                 &secret_linked,
-                "https://foundry.tryhamster.dev",
+                "https://foundry.tryhamster.com",
             )
             .await?;
             assert_eq!(

@@ -2785,7 +2785,7 @@ Lower p99 latency with bounded staleness.
         let diff = build_revision_diff(old, new, Some((1, 2)));
         let detail = json!({
             "updatedByName": "Edwin",
-            "link": "https://foundry.tryhamster.dev/projects/p1/knowledge/d1",
+            "link": "https://foundry.tryhamster.com/projects/p1/knowledge/d1",
             "revisionDiff": diff,
         });
 
@@ -2797,7 +2797,7 @@ Lower p99 latency with bounded staleness.
                 "Reason: Clarified fallback behavior and reduced TTL to 60s.\n",
                 "Title: Adopt Shared Cache → Adopt Shared Redis Cache\n",
                 "Changed: Decision (+4 / −3), Consequences (+1 / −1)\n",
-                "<https://foundry.tryhamster.dev/projects/p1/knowledge/d1|Open in Hamster>",
+                "<https://foundry.tryhamster.com/projects/p1/knowledge/d1|Open in Hamster>",
             )
         );
         assert_eq!(
@@ -2832,7 +2832,7 @@ Line three added.
         let diff = build_revision_diff(old, new, Some((2, 3)));
         let detail = json!({
             "updatedByName": "Alex",
-            "link": "https://foundry.tryhamster.dev/projects/p1/knowledge/d2",
+            "link": "https://foundry.tryhamster.com/projects/p1/knowledge/d2",
             "revisionDiff": diff,
         });
 
@@ -2842,7 +2842,7 @@ Line three added.
             concat!(
                 "*Proposal updated by Alex* (v2 → v3)\n",
                 "Changed: (+2 / −1 lines)\n",
-                "<https://foundry.tryhamster.dev/projects/p1/knowledge/d2|Open in Hamster>",
+                "<https://foundry.tryhamster.com/projects/p1/knowledge/d2|Open in Hamster>",
             )
         );
         assert_eq!(
@@ -2855,7 +2855,7 @@ Line three added.
     fn revision_reply_gracefully_falls_back_without_prior_diff() {
         let with_name = format_revision_reply(&json!({
             "updatedByName": "Sam",
-            "link": "https://foundry.tryhamster.dev/projects/p1/knowledge/d3",
+            "link": "https://foundry.tryhamster.com/projects/p1/knowledge/d3",
         }));
         assert_eq!(with_name, "*Proposal updated by Sam.*");
         assert_eq!(
@@ -3143,7 +3143,7 @@ g2
             std::env::set_var("STUDIO_SLACK_API_URL", &base_url);
             std::env::set_var(
                 "STUDIO_CHAT_PUBLIC_ORIGIN",
-                "https://foundry.tryhamster.dev",
+                "https://foundry.tryhamster.com",
             );
             std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", &base_url);
             std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
