@@ -40,6 +40,29 @@ function Prices({ prices, label }: { prices: NonNullable<Settings['prices']>; la
   </SettingsSection>;
 }
 
+/** Previews section in Settings > Delivery: shown only when the installation offers a preview service. */
+export function PreviewLinksSection({
+  projectId,
+  previews,
+  busy,
+  onToggle,
+}: {
+  projectId: string;
+  previews?: Settings['previewLinks'] | null;
+  busy: boolean;
+  onToggle: (enabled: boolean) => void;
+}) {
+  if (!previews?.offered) return null;
+  return <SettingsSection label="Previews">
+    <DividedList as="div" card>
+      <SettingsRow label="Send a preview link" controlLayout="inline" htmlFor={`preview-links-control-${projectId}`}
+        description="The delivery agent starts the app it changed and sends a link to try it."
+        control={<Switch id={`preview-links-control-${projectId}`} checked={previews.enabled} disabled={busy}
+          onCheckedChange={onToggle} />} />
+    </DividedList>
+  </SettingsSection>;
+}
+
 /** Settings > Delivery: the project's Docker setting, sandbox sizes and preview links. */
 export function DeliverySettings({ tabs, ...props }: ProjectSettingsProps & { tabs?: ReactNode }) {
   return <ProjectSettings {...props} title="Delivery" empty="No project available" showHeader={false}>
@@ -117,17 +140,11 @@ function Delivery({ orgId, projectId, tabs }: { orgId: string; projectId: string
       {!settings.billed && <SettingsNote>Sandbox time is not billed on this installation.</SettingsNote>}
     </SettingsSection>
     {settings.prices && <Prices prices={settings.prices} label={value => sizeName(value)?.label ?? value} />}
-    <SettingsSection label="Previews">
-      <DividedList as="div" card>
-        <SettingsRow label="Send a preview link" controlLayout="inline" htmlFor={`preview-links-control-${projectId}`}
-          description={previews.offered ? 'The delivery agent starts the app it changed and sends a link to try it.'
-            : <span id={`preview-links-${projectId}`}>{previews.sizePage
-              ? <>Not available on this instance size. <a className="underline underline-offset-2" href={previews.sizePage} target="_blank" rel="noreferrer">Change it to Small or larger</a>.</>
-              : 'This installation runs no preview service.'}</span>}
-          control={<Switch id={`preview-links-control-${projectId}`} checked={previews.enabled} disabled={busy || !previews.offered}
-            aria-describedby={!previews.offered ? `preview-links-${projectId}` : undefined}
-            onCheckedChange={enabled => { void save({ previewLinks: enabled }, 'Preview link setting saved.'); }} />} />
-      </DividedList>
-    </SettingsSection>
+    <PreviewLinksSection
+      projectId={projectId}
+      previews={previews}
+      busy={busy}
+      onToggle={enabled => { void save({ previewLinks: enabled }, 'Preview link setting saved.'); }}
+    />
   </div>;
 }
