@@ -2001,6 +2001,7 @@ class FakeStudio(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         studio = self.server.studio
+        studio["probeAgent"] = self.headers.get("User-Agent")
         token = self.headers.get("Authorization", "")
         live = any(git_credential._basic(t) == token for t in studio["live"])
         if self.path.startswith("/git/"):
@@ -2012,6 +2013,7 @@ class FakeStudio(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         studio = self.server.studio
+        studio["formAgent"] = self.headers.get("User-Agent")
         form = dict(urllib.parse.parse_qsl(self.rfile.read(
             int(self.headers["Content-Length"])).decode()))
         if self.path == "/oauth/device_authorization":
@@ -2104,6 +2106,8 @@ class GitCredentialTest(Base):
         self.assertEqual((exchange["redirect_uri"], exchange["resource"]),
                          (approval["redirect_uri"], self.origin + "/git"))
         self.assertEqual(self.get()["password"], "hog_t1")  # no second approval
+        self.assertEqual(self.studio["formAgent"], "hamster-git/1.0")
+        self.assertEqual(self.studio["probeAgent"], "hamster-git/1.0")
         self.assertEqual(len(self.studio["approvals"]), 1)
         self.assertEqual(oct(self.store.path.stat().st_mode & 0o777), "0o600")
         self.assertEqual(self.get(host="elsewhere.example"), {})  # another host: nothing

@@ -47,6 +47,7 @@ import webbrowser
 from pathlib import Path
 
 CLIENT_ID = "hamster-git"
+USER_AGENT = f"{CLIENT_ID}/1.0"
 SERVICE = "hamster-oss-git"
 USERNAME = "hamster-oss"
 SCOPE = "git:write"
@@ -239,7 +240,7 @@ def probe(base, token, path="/api/v1/me", opener=urllib.request.urlopen):
     cannot be reached. 401 means the token is revoked or expired; anything else means Studio
     still knows it."""
     request = urllib.request.Request(base.rstrip("/") + path,
-                                     headers={"Authorization": _basic(token)})
+                                     headers={"Authorization": _basic(token), "User-Agent": USER_AGENT})
     try:
         with opener(request, timeout=PROBE_SECONDS) as response:
             return response.status
@@ -252,7 +253,7 @@ def probe(base, token, path="/api/v1/me", opener=urllib.request.urlopen):
 def _post_form(url, fields, opener=urllib.request.urlopen):
     body = urllib.parse.urlencode(fields).encode()
     request = urllib.request.Request(url, data=body, headers={
-        "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+        "User-Agent": USER_AGENT, "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
     try:
         with opener(request, timeout=30) as response:
             return response.status, json.loads(response.read() or b"{}")
