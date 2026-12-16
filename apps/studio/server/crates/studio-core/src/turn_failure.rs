@@ -37,6 +37,11 @@ pub const READER_SENTENCES: &[(&str, &str, &str)] = &[
         "Ask the people who run this Hamster installation to check Hamster, then send your message again.",
     ),
     (
+        "model_call_rejected",
+        "The model call was rejected before the model answered.",
+        "Ask the people who run this Hamster installation to check the model connection, then send your message again.",
+    ),
+    (
         "model_call_unavailable",
         "The model did not answer.",
         "The work before it stands. Send a message to continue.",
@@ -351,6 +356,31 @@ mod tests {
         assert_eq!(failure.error_id.as_deref(), Some("01JDXV7Q2R9K"));
         assert!(failure.sentence_with_id().ends_with("(Error 01JDXV7Q2R9K)"));
         assert!(!failure.sentence().contains("broker"));
+    }
+
+    /// Foundry, 16 December 2026: something on the route answered a model call with a bare 403.
+    /// The reader learns the call was rejected, never the status the harness names.
+    #[test]
+    fn a_rejected_call_reads_in_plain_words_not_its_status() {
+        let event = turn_failed(json!({
+            "code":"MODEL_CALL_FAILED",
+            "message":"HTTP 403",
+            "details":{"errorId":"c6fe0ae5-c801-4344-85b3-b0918191996c"},
+            "failure":{"success":false,"code":"model_call_rejected",
+                "reason":"Model call failed: HTTP 403 Forbidden from the model route.",
+                "effect":"none","retryable":false,"upstreamStatus":403,
+                "next":"Send a message to try again. If it fails again, ask an administrator."}
+        }));
+        let failure = TurnFailure::from_event(&event).unwrap();
+        assert_eq!(failure.code, "model_call_rejected");
+        assert_eq!(
+            failure.sentence_with_id(),
+            "The model call was rejected before the model answered. Ask the people who run this Hamster installation to check the model connection, then send your message again. (Error c6fe0ae5-c801-4344-85b3-b0918191996c)"
+        );
+        assert!(!failure.retryable);
+        for internal in ["403", "HTTP", "route"] {
+            assert!(!failure.sentence().contains(internal), "{internal}");
+        }
     }
 
     /// A code a later harness adds reads with the envelope's own sentences, no change here.
