@@ -22,6 +22,7 @@ import { ReleaseBuilds } from './ReleaseBuilds';
 import { ReleaseDiff } from './ReleaseDiff';
 import { EvidenceSection } from './EvidenceSection';
 import { EvidenceCheckNotice } from './EvidenceCheckNotice';
+import { latencyComparison } from './verdict-measurement.mjs';
 import { changeTarget } from './evidence.mjs';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
 import { PRODUCT_NAME } from './product-name.mjs';
@@ -349,7 +350,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           {check.evidence?.map((item) => <div key={item.id} id={`verdict-evidence-${check.verdictId}-${item.id}`} className="grid gap-2">
             <p className="text-muted-foreground"><a href={`#verdict-evidence-${check.verdictId}-${item.id}`} onClick={event => { event.preventDefault(); document.getElementById(`verdict-evidence-${check.verdictId}-${item.id}`)?.scrollIntoView(); }}>Evidence #{item.id}</a>{item.procedure_id && ` · ${item.procedure_id}`}{item.observation.result && ` · ${item.observation.result}`}{item.observation.exit_code != null && ` · exit ${item.observation.exit_code}`}{item.collection_status && ` · ${item.collection_status}`}</p>
             {item.observation.result === 'skip' && item.observation.note && <p>{item.observation.note}</p>}
-            {item.observation.measurement && <p>Latency: {item.observation.measurement.baseline_ms} ms baseline → {item.observation.measurement.candidate_ms} ms candidate · {Math.abs(Math.round((1 - item.observation.measurement.candidate_ms / item.observation.measurement.baseline_ms) * 1000) / 10)}% {item.observation.measurement.candidate_ms <= item.observation.measurement.baseline_ms ? 'lower' : 'higher'} · threshold ≤ {item.observation.measurement.threshold_ratio} · {item.observation.measurement.samples} samples · {item.observation.measurement.provenance}</p>}
+            {item.observation.measurement && <p>{latencyComparison(item.observation.measurement) ?? 'Measurement unavailable.'}</p>}
             {item.observation.output_tail && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{item.observation.output_tail}</pre>}
             {item.limitations?.map((limitation, index) => <p key={index} className="text-muted-foreground">{limitation}</p>)}
           </div>)}
