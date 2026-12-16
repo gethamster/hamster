@@ -49,6 +49,19 @@ impl Config {
     }
 }
 impl Billing {
+    pub fn shared(
+        directory: &std::path::Path,
+        tenant: &str,
+        outboxes: &Outboxes,
+    ) -> anyhow::Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            authority: crate::sessions::shared_billing()
+                .map_err(|_| anyhow::anyhow!("platform billing is required"))?
+                .clone(),
+            outbox: outboxes.get(directory, tenant, Settled::Archive)?,
+            tenant: tenant.to_owned(),
+        }))
+    }
     pub fn start(
         binding: &Binding,
         tenant: &str,

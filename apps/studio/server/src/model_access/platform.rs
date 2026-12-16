@@ -1,13 +1,16 @@
-//! The installation's Bedrock model uses broker-owned IAM credentials and Studio budgets.
+//! Installation defaults with broker-owned credentials and Studio budgets.
 use super::*;
 use crate::intelligence::budgets;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
 pub const PROVIDER: &str = "anthropic.messages";
+pub const ROUTER: &str = "openrouter.chat";
+const PARTICLE: &str = "particle-ai/particle-1";
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
+    #[serde(default)]
     pub region: String,
     pub model_id: String,
 }
@@ -54,37 +57,61 @@ pub struct Config {
     pub admission: config::Config,
 }
 impl Config {
+    pub fn name(&self) -> &'static str {
+        if self.binding.region.is_empty() {
+            "openrouter"
+        } else {
+            "bedrock"
+        }
+    }
+    pub fn provider(&self) -> &'static str {
+        if self.binding.region.is_empty() {
+            ROUTER
+        } else {
+            PROVIDER
+        }
+    }
     pub fn value(&self) -> Value {
+        if self.provider() == ROUTER {
+            return json!({"kind":"openrouter","model_id":self.binding.model_id});
+        }
         json!({"kind":"bedrock", "region":self.binding.region,"model_id":self.binding.model_id})
     }
 }
 pub fn from_env() -> AppResult<Option<Config>> {
-    let raw = match studio_core::env::var("STUDIO_BEDROCK_BINDING_JSON") {
-        Ok(raw) => raw,
-        Err(std::env::VarError::NotPresent) => return Ok(None),
-        Err(_) => {
-            return Err(AppError::Invalid(
-                "Invalid Bedrock installation configuration.".into(),
-            ));
-        }
+    let invalid = || AppError::Invalid("Invalid hosted model configuration.".into());
+    let (raw, router) = match (
+        studio_core::env::var_os("STUDIO_BEDROCK_BINDING_JSON"),
+        studio_core::env::var_os("STUDIO_OPENROUTER_BINDING_JSON"),
+    ) {
+        (None, None) => return Ok(None),
+        (Some(raw), None) => (raw, false),
+        (None, Some(raw)) => (raw, true),
+        _ => return Err(invalid()),
     };
-    let installation: Installation = serde_json::from_str(&raw)
-        .map_err(|_| AppError::Invalid("Invalid Bedrock installation configuration.".into()))?;
+    let installation: Installation =
+        serde_json::from_str(raw.to_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
     let binding = installation.binding;
-    binding.validate()?;
+    if router {
+        if !binding.region.is_empty() || binding.model_id != PARTICLE {
+            return Err(invalid());
+        }
+    } else {
+        binding.validate()?;
+    }
     if installation.platform_connection != "derived"
         || studio_core::env::var_os("STUDIO_VERTEX_BINDING_JSON").is_some()
     {
-        return Err(AppError::Invalid(
-            "Invalid Bedrock installation configuration.".into(),
-        ));
+        return Err(invalid());
     }
     let admission = config::from_env()?.ok_or_else(|| {
-        AppError::Invalid("Bedrock requires the hosted model authority and finite policy.".into())
+        AppError::Invalid(
+            "The installation model requires the hosted model authority and finite policy.".into(),
+        )
     })?;
     if admission.tenant != installation.tenant_id {
         return Err(AppError::Invalid(
-            "Bedrock tenant differs from hosted model tenant.".into(),
+            "Installation tenant differs from hosted model tenant.".into(),
         ));
     }
     Ok(Some(Config { binding, admission }))
@@ -98,7 +125,7 @@ pub(crate) async fn execute_scoped(
     pre_scoped: Option<(&AppState, &crate::intelligence::ExecutionContext)>,
 ) -> AppResult<Value> {
     if !matches!(capability, "budget.policy" | "budget.reserve")
-        || args["provider"] != PROVIDER
+        || args["provider"] != cfg.provider()
         || args["modelId"] != cfg.binding.model_id
         || (capability == "budget.reserve" && args["hostedBroker"] != true)
     {
@@ -138,18 +165,18 @@ async fn policy(
     connections::ensure_platform(
         &mut tx,
         &cfg.admission.tenant,
-        PROVIDER,
+        cfg.provider(),
         Some(cfg.value()),
         context.organization_id,
     )
     .await?;
     let row = sqlx::query("SELECT id,revision,provider_binding FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND ownership='platform' AND state='active' AND is_default FOR UPDATE")
-        .bind(context.organization_id).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *tx).await?.ok_or_else(|| no_hosted_connection(PROVIDER))?;
+        .bind(context.organization_id).bind(&cfg.admission.tenant).bind(cfg.provider()).fetch_optional(&mut *tx).await?.ok_or_else(|| no_hosted_connection(cfg.provider()))?;
     if row.get::<Uuid, _>("id")
         != connections::platform_connection_id(
             &cfg.admission.tenant,
             context.organization_id,
-            PROVIDER,
+            cfg.provider(),
         )
     {
         return Err(connections::operator_refusal());
@@ -260,6 +287,16 @@ async fn postgres_bedrock_first_call_uses_derived_connection_and_bounded_admissi
         coding["class"] = json!("coding");
         coding["callId"] = json!(Uuid::new_v4());
         assert!(execute_scoped(&state, &config, "budget.reserve", &coding, None).await.is_err(), "a Chief conversation cannot claim a delivery coding budget");
+        config.binding = Binding { region: String::new(), model_id: PARTICLE.into() };
+        coding.as_object_mut().unwrap().remove("class");
+        // The Bedrock call holds the entire first conversation's output allowance.
+        coding["scope"] = super::smoke::conversation(&state, actor, org).await?;
+        coding["provider"] = json!(ROUTER);
+        assert!(execute_scoped(&state, &config, "budget.reserve", &coding, None).await.is_err());
+        coding["modelId"] = json!(PARTICLE);
+        let permit = execute_scoped(&state, &config, "budget.reserve", &coding, None).await?;
+        assert_eq!(permit["connectionId"], json!(connections::platform_connection_id(&config.admission.tenant, org, ROUTER)));
+        assert!(permit["callPermit"].is_string());
         Ok(())
     }.await;
     scratch.drop().await?;

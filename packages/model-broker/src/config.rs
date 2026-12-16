@@ -64,6 +64,8 @@ pub(crate) struct ConnectionConfig {
     pub federation: Option<FederationConfig>,
     pub google: Option<crate::google::Config>,
     pub bedrock: Option<crate::bedrock::Config>,
+    #[serde(default)]
+    pub openrouter: bool,
     pub endpoint: Option<crate::endpoints::Config>,
     pub models: Vec<String>,
 }
@@ -97,6 +99,8 @@ struct BillingKeys {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ConnectionKeys {
+    #[serde(deserialize_with = "lenient")]
+    openrouter: Option<bool>,
     #[serde(deserialize_with = "lenient")]
     verified: Option<bool>,
     #[serde(deserialize_with = "lenient")]
@@ -134,6 +138,10 @@ fn lenient_list<'de, D: Deserializer<'de>, T: DeserializeOwned>(
         _ => Vec::new(),
     })
 }
+fn inference_directory(tenant: &str, root: &Path) -> PathBuf {
+    root.join("inference")
+        .join(format!("{:x}", Sha256::digest(tenant.as_bytes())))
+}
 impl EntryKeys {
     fn of(entry: &Value) -> Self {
         Self::deserialize(entry).unwrap_or_default()
@@ -167,7 +175,16 @@ impl EntryKeys {
             .tenant_id
             .as_deref()
             .and_then(|id| crate::decisions::directory(id, billing, root));
+        let shared = self
+            .tenant_id
+            .as_deref()
+            .zip(root)
+            .filter(|_| {
+                billing.is_none() && self.connections.iter().any(|c| c.openrouter == Some(true))
+            })
+            .map(|(id, root)| inference_directory(id, root));
         billing
+            .or(shared.as_deref())
             .map(|dir| (normal_form(dir), Settled::Archive))
             .into_iter()
             .chain(completions.map(|dir| (normal_form(&dir), Settled::Remove)))
@@ -247,6 +264,7 @@ pub(crate) struct Binding {
     pub connections: Vec<ConnectionBinding>,
     pub allow_loopback_endpoints: bool,
     pub billing: Option<crate::billing::Binding>,
+    pub shared_billing_dir: Option<PathBuf>,
     pub completions: Option<PathBuf>,
     /// Where decision-call billing receipts wait (`decisions::directory`).
     pub decisions: Option<PathBuf>,
@@ -263,6 +281,7 @@ pub(crate) struct ConnectionBinding {
 }
 #[derive(PartialEq)]
 pub(crate) enum SourceBinding {
+    OpenRouter,
     Endpoint {
         key: Zeroizing<String>,
         allow_loopback: bool,
@@ -420,18 +439,34 @@ impl Config {
                         .all(|m| !m.is_empty() && m.len() <= 256),
                 "invalid model allowlist"
             );
-            let platform_funded = connection.google.is_some()
+            let platform_funded = connection.openrouter
+                || connection.google.is_some()
                 || connection.bedrock.is_some()
                 || connection
                     .federation
                     .as_ref()
                     .is_some_and(|f| matches!(f.owner, Owner::Platform));
+            if connection.openrouter {
+                ensure!(
+                    connection.federation.is_none()
+                        && connection.google.is_none()
+                        && connection.bedrock.is_none()
+                        && connection.endpoint.is_none()
+                        && connection.models == ["particle-ai/particle-1"],
+                    "invalid platform OpenRouter binding"
+                );
+            }
             let (route, endpoint, source) = match (
                 connection.federation,
                 connection.google,
                 connection.bedrock,
                 connection.endpoint,
             ) {
+                (None, None, None, None) if connection.openrouter => (
+                    "openrouter.chat",
+                    crate::proxy::OPENROUTER.to_owned(),
+                    SourceBinding::OpenRouter,
+                ),
                 (None, None, Some(bedrock), None) => {
                     let endpoint = bedrock.endpoint()?;
                     (
@@ -535,6 +570,23 @@ impl Config {
             .billing
             .map(|billing| billing.validate(authorities))
             .transpose()?;
+        let shared_billing_dir = if billing.is_none()
+            && connections
+                .iter()
+                .any(|c| matches!(c.source, SourceBinding::OpenRouter))
+        {
+            let directory = inference_directory(
+                &tenant.tenant_id,
+                root.ok_or_else(|| anyhow::anyhow!("inference receipts need a durable outbox"))?,
+            );
+            ensure!(
+                is_normal_directory(&directory),
+                "invalid inference directory"
+            );
+            Some(directory)
+        } else {
+            None
+        };
         let completions = crate::completions::directory(
             &tenant.tenant_id,
             billing.as_ref().map(|billing| &*billing.outbox_dir),
@@ -557,6 +609,7 @@ impl Config {
             connections,
             allow_loopback_endpoints: self.allow_loopback_endpoints,
             billing,
+            shared_billing_dir,
             completions,
             decisions,
         })
@@ -697,17 +750,29 @@ pub(crate) struct Tenant {
     pub limits: Arc<Limits>,
 }
 impl Tenant {
+    /// Sharing the session authority for OpenRouter must not change legacy Bedrock billing.
+    pub fn billing_enabled(&self, route: &str) -> bool {
+        self.binding.shared_billing_dir.is_none() || route == "openrouter.chat"
+    }
     /// Runs `binding`: new clients and credential sources, with the limits and outboxes
     /// the broker holds for its id and directories.
     pub(crate) fn start(binding: Binding, runtime: &Runtime) -> anyhow::Result<Self> {
         Ok(Self {
-            billing: binding
-                .billing
-                .as_ref()
-                .map(|billing| {
-                    crate::billing::Billing::start(billing, &binding.id, &runtime.outboxes)
-                })
-                .transpose()?,
+            billing: if let Some(dir) = &binding.shared_billing_dir {
+                Some(crate::billing::Billing::shared(
+                    dir,
+                    &binding.id,
+                    &runtime.outboxes,
+                )?)
+            } else {
+                binding
+                    .billing
+                    .as_ref()
+                    .map(|billing| {
+                        crate::billing::Billing::start(billing, &binding.id, &runtime.outboxes)
+                    })
+                    .transpose()?
+            },
             completions: binding
                 .completions
                 .as_deref()
@@ -771,6 +836,7 @@ impl Tenant {
                 connections: Vec::new(),
                 allow_loopback_endpoints: false,
                 billing: None,
+                shared_billing_dir: None,
                 completions: None,
                 decisions: None,
             },
@@ -790,6 +856,7 @@ impl Tenant {
 impl SourceBinding {
     fn start(&self, tenant_id: &str) -> anyhow::Result<CredentialSource> {
         Ok(match self {
+            Self::OpenRouter => CredentialSource::OpenRouter(crate::decisions::platform_key()?),
             Self::Endpoint {
                 key,
                 allow_loopback,
@@ -873,6 +940,7 @@ pub(crate) enum CredentialSource {
     Federated(Arc<Federation>),
     Google(Arc<crate::google::Source>),
     Bedrock(Arc<crate::bedrock::Source>),
+    OpenRouter(crate::contract::ProviderCredential),
     Selected(crate::contract::ProviderCredential),
     #[cfg(test)]
     Fixed,
@@ -884,7 +952,7 @@ impl CredentialSource {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> anyhow::Result<Zeroizing<String>> {
         match self {
-            Self::Selected(value) | Self::Endpoint { key: value, .. } => {
+            Self::OpenRouter(value) | Self::Selected(value) | Self::Endpoint { key: value, .. } => {
                 ensure!(rejected.is_none(), "selected provider rejected credential");
                 Ok(Zeroizing::new(value.0.clone()))
             }

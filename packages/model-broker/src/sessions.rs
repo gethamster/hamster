@@ -13,6 +13,10 @@ pub(crate) fn billing(tenant: &Tenant) -> Result<&crate::authority::Authority, S
     if let Some(billing) = &tenant.billing {
         return Ok(&billing.authority);
     }
+    shared_billing()
+}
+
+pub(crate) fn shared_billing() -> Result<&'static crate::authority::Authority, StatusCode> {
     static SHARED: OnceLock<Option<crate::authority::Authority>> = OnceLock::new();
     SHARED
         .get_or_init(|| {
