@@ -77,6 +77,8 @@ impl Slot {
             preparation: shift(base.preparation),
             our_git: shift(base.our_git),
             model_broker: shift(base.model_broker),
+            model_broker_tls: shift(base.model_broker_tls),
+            studio_tls: shift(base.studio_tls),
         }
     }
 
@@ -135,8 +137,12 @@ pub struct Ports {
     pub preparation: u16,
     /// The bundled Our Git edge, published on the private LAN address.
     pub our_git: u16,
-    /// Listens only when `.env` names an install OpenRouter key (`model_broker.rs`).
+    /// Listens when `.env` names an install OpenRouter key or Bedrock dev mode (`model_broker.rs`).
     pub model_broker: u16,
+    /// Loopback TLS proxy -> `model_broker` (for Chief & minion-owner in Bedrock mode).
+    pub model_broker_tls: u16,
+    /// Loopback TLS proxy -> `studio` (for model-broker -> Studio `/internal/models/*`).
+    pub studio_tls: u16,
 }
 
 impl Ports {
@@ -156,10 +162,12 @@ impl Ports {
         preparation: 28698,
         our_git: 28691,
         model_broker: 28794,
+        model_broker_tls: 28795,
+        studio_tls: 28799,
     };
 
     /// The services a running stack listens on.
-    pub fn all(&self) -> [(&'static str, u16); 11] {
+    pub fn all(&self) -> [(&'static str, u16); 13] {
         [
             ("Postgres", self.postgres),
             ("RustFS", self.rustfs),
@@ -172,6 +180,8 @@ impl Ports {
             ("Identity (Zitadel)", self.identity),
             ("dependency preparation", self.preparation),
             ("model broker", self.model_broker),
+            ("model broker TLS", self.model_broker_tls),
+            ("Studio TLS", self.studio_tls),
         ]
     }
 }
@@ -376,6 +386,8 @@ mod tests {
                 ("Identity (Zitadel)", 28783),
                 ("dependency preparation", 28698),
                 ("model broker", 28794),
+                ("model broker TLS", 28795),
+                ("Studio TLS", 28799),
             ]
         );
         assert_eq!(

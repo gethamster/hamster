@@ -273,7 +273,12 @@ fn hash_tree(hasher: &mut Sha256, root: &Path, path: &Path) -> Result<()> {
 /// A hash of everything a recipe's build can read: the Dockerfile and its allowlist of
 /// System paths (`!path` lines in Dockerfile.dockerignore), and for the agent the model,
 /// the Adam override and the Adam source. Both image targets share one; see `fingerprint`.
-fn sources(layout: &Layout, recipe: &str, adam: Option<&Path>) -> Result<Sha256> {
+fn sources(
+    layout: &Layout,
+    recipe: &str,
+    adam: Option<&Path>,
+    model: Option<(&str, &str)>,
+) -> Result<Sha256> {
     let recipe = layout.system.join(recipe);
     let ignore = fs::read_to_string(recipe.join("Dockerfile.dockerignore"))?;
     let mut hasher = Sha256::new();
@@ -292,7 +297,12 @@ fn sources(layout: &Layout, recipe: &str, adam: Option<&Path>) -> Result<Sha256>
         )?;
     }
     if let Some(adam) = adam {
-        hasher.update(super::stack::MODEL.as_bytes());
+        if let Some((provider, model_id)) = model {
+            hasher.update(provider.as_bytes());
+            hasher.update([0]);
+            hasher.update(model_id.as_bytes());
+            hasher.update([0]);
+        }
         hasher.update(fs::read(layout.path("build/image/adam-override.toml"))?);
         hasher.update(b"adam\0");
         hash_tree(&mut hasher, adam, adam)?;
@@ -532,7 +542,7 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> 
 /// base image and the policies.
 fn images(layout: &Layout, adam: &Adam) -> Result<(String, String, PathBuf)> {
     let tag = |folder: &str| format!("{}/{folder}:latest", slot().gateway());
-    let sources = sources(layout, RECIPE, None)?;
+    let sources = sources(layout, RECIPE, None, None)?;
     // The workspace image reuses the minion image's shared layers, so these run in order.
     let minion_image = image(
         layout,
@@ -558,7 +568,16 @@ fn images(layout: &Layout, adam: &Adam) -> Result<(String, String, PathBuf)> {
 /// exports its bundle to the slot's state, reusing it while its sources are unchanged.
 fn sandbox_agent(layout: &Layout, adam: &Path) -> Result<PathBuf> {
     const WHAT: &str = "Build sandbox agent";
-    let digest = fingerprint(&sources(layout, AGENT_RECIPE, Some(adam))?, "bundle");
+    let (provider, model_id) = super::model_broker::active_model()?;
+    let digest = fingerprint(
+        &sources(
+            layout,
+            AGENT_RECIPE,
+            Some(adam),
+            Some((provider, &model_id)),
+        )?,
+        "bundle",
+    );
     let output = layout.path("build/sandbox-agent");
     let record = layout.path("build/sandbox-agent.source");
     if fs::read_to_string(&record).ok().as_deref().map(str::trim) == Some(digest.as_str())
@@ -573,8 +592,8 @@ fn sandbox_agent(layout: &Layout, adam: &Path) -> Result<PathBuf> {
         .args(["build", "--progress=plain", "-f"])
         .arg(layout.system.join(AGENT_RECIPE).join("Dockerfile"))
         .args(["--target", "bundle"])
-        .args(["--build-arg", "MODEL_PROVIDER=vertex"])
-        .args(["--build-arg", &format!("MODEL_ID={}", super::stack::MODEL)])
+        .args(["--build-arg", &format!("MODEL_PROVIDER={provider}")])
+        .args(["--build-arg", &format!("MODEL_ID={model_id}")])
         .args(["--build-arg", "CARGO_INCREMENTAL=1"])
         .arg("--build-context")
         .arg(format!("override={}", layout.path("build/image").display()))
@@ -627,7 +646,8 @@ mod tests {
             openshell: PathBuf::new(),
             openshell_gateway: PathBuf::new(),
         };
-        let digest = |target: &str| fingerprint(&sources(&layout, RECIPE, None).unwrap(), target);
+        let digest =
+            |target: &str| fingerprint(&sources(&layout, RECIPE, None, None).unwrap(), target);
         let first = digest("thread-minion");
         assert_eq!(first, digest("thread-minion"));
         assert_ne!(first, digest("team-workspace"));
@@ -636,6 +656,36 @@ mod tests {
         fs::write(dir.join("input.txt"), "one").unwrap();
         fs::write(recipe.join("Dockerfile"), "FROM debian:bookworm\n").unwrap();
         assert_ne!(first, digest("thread-minion"));
+
+        // Model provider and ID are part of the sandbox agent fingerprint.
+        let adam = dir.join("adam");
+        fs::create_dir_all(&adam).unwrap();
+        fs::write(adam.join("Cargo.toml"), "[workspace]\n").unwrap();
+        let override_dir = layout.path("build/image");
+        fs::create_dir_all(&override_dir).unwrap();
+        fs::write(override_dir.join("adam-override.toml"), "").unwrap();
+        let vertex_fp = fingerprint(
+            &sources(
+                &layout,
+                RECIPE,
+                Some(&adam),
+                Some(("vertex", "gemini-4-hydrogen")),
+            )
+            .unwrap(),
+            "bundle",
+        );
+        let bedrock_fp = fingerprint(
+            &sources(
+                &layout,
+                RECIPE,
+                Some(&adam),
+                Some(("bedrock", "us.anthropic.claude-sonnet-4-6")),
+            )
+            .unwrap(),
+            "bundle",
+        );
+        assert_ne!(vertex_fp, bedrock_fp);
+
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -5,10 +5,13 @@ use super::{
     build::{self, Artifacts},
     gateway, identity,
     layout::{Layout, Slot, ports, slot},
-    leftovers, login, secrets,
+    leftovers, login,
+    model_broker::{self, BedrockConfig, Prepared as PreparedBroker},
+    secrets,
     secrets::Secrets,
     services::{self, listening},
     supervise::{self, Supervisor, stopping},
+    tls_proxy,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -142,7 +145,13 @@ fn openshell_env(command: &mut Command, layout: &Layout) {
     command.env("OPENSHELL_WORKSPACE", slot().gateway());
 }
 
-fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Command> {
+fn chief(
+    layout: &Layout,
+    secrets: &Secrets,
+    artifacts: &Artifacts,
+    bedrock: Option<&BedrockConfig>,
+    broker: Option<&PreparedBroker>,
+) -> Result<Command> {
     let mut chief = command(&artifacts.agent);
     for name in ["SYSTEM_SESSION_PRINCIPAL", "SYSTEM_STUDIO_IDENTITY_FILE"] {
         if let Some(value) = env::var_os(name) {
@@ -183,10 +192,6 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
         ),
         ("SYSTEM_AGENT_PROFILE", "local".into()),
         ("SYSTEM_AGENT_NATIVE_BUDGETS", "1".into()),
-        ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex".into()),
-        ("SYSTEM_AGENT_MODEL_ID", MODEL.into()),
-        // The local profile names the Vertex endpoint at startup, so it needs the project.
-        ("GOOGLE_CLOUD_PROJECT", gateway::vertex_project()?),
         // The host bridge holds no model credential; Chief reasons in its workspace sandbox.
         (
             "SYSTEM_OBSERVATION_SPOOL",
@@ -197,13 +202,41 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
             secrets.service_secret.clone(),
         ),
     ]);
+    if let Some(cfg) = bedrock {
+        let broker = broker.context("Bedrock mode requires the local model broker")?;
+        chief
+            .env("SYSTEM_AGENT_MODEL_PROVIDER", "bedrock")
+            .env("SYSTEM_AGENT_MODEL_ID", &cfg.model_id)
+            .env(
+                "SYSTEM_AGENT_MODEL_BROKER_URL",
+                format!("https://127.0.0.1:{}/", ports().model_broker_tls),
+            )
+            .env(
+                "SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE",
+                &broker.ingress_token_file,
+            )
+            .env("SYSTEM_AGENT_MODEL_BROKER_CA_FILE", &broker.ca_file);
+    } else {
+        chief.envs([
+            ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex".into()),
+            ("SYSTEM_AGENT_MODEL_ID", MODEL.into()),
+            // The local profile names the Vertex endpoint at startup, so it needs the project.
+            ("GOOGLE_CLOUD_PROJECT", gateway::vertex_project()?),
+        ]);
+    }
     Ok(chief)
 }
 
-fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<()> {
+fn compile_chief(
+    layout: &Layout,
+    secrets: &Secrets,
+    artifacts: &Artifacts,
+    bedrock: Option<&BedrockConfig>,
+    broker: Option<&PreparedBroker>,
+) -> Result<()> {
     let source = layout.system.join("apps/agent");
     eprintln!("==> Compile Chief's definitions");
-    let status = chief(layout, secrets, artifacts)?
+    let status = chief(layout, secrets, artifacts, bedrock, broker)?
         .arg("adam-compile")
         .arg(&source)
         .status()?;
@@ -263,7 +296,12 @@ fn vertex_binding() -> Result<Value> {
     }}))
 }
 
-fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Command> {
+fn studio(
+    layout: &Layout,
+    secrets: &Secrets,
+    artifacts: &Artifacts,
+    bedrock_mode: bool,
+) -> Result<Command> {
     let mut studio = command(&artifacts.studio);
     studio.env("STUDIO_DEV_WEBHOOKS", "loopback");
     // App secrets are encrypted in Studio's database with the stack's own key, made once
@@ -286,10 +324,12 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<C
         "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
         "STUDIO_VERTEX_BINDING_JSON",
         "STUDIO_VERTEX_POLICY_JSON",
+        "STUDIO_BEDROCK_BINDING_JSON",
     ];
-    if !model_settings
-        .iter()
-        .any(|name| env::var_os(name).is_some())
+    if !bedrock_mode
+        && !model_settings
+            .iter()
+            .any(|name| env::var_os(name).is_some())
     {
         // A Chief conversation with no provider default set in Settings > Providers still
         // calls `vertex-local`, and the agent rejects an unmetered policy for Vertex. Native
@@ -456,7 +496,13 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<C
 /// The lifecycle owner (`system-agent minion-owner`): the only component that
 /// places sandboxes. It reaches OpenShell through sandbox access with the
 /// sandbox-owner principal and serves Studio through its private ingress.
-fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command {
+fn owner(
+    layout: &Layout,
+    _secrets: &Secrets,
+    artifacts: &Artifacts,
+    bedrock: Option<&BedrockConfig>,
+    broker: Option<&PreparedBroker>,
+) -> Result<Command> {
     let mut owner = command(&artifacts.agent);
     if let Some(deployments) = env::var_os("ADAM_COMPATIBLE_DEPLOYMENTS_JSON") {
         owner.env("ADAM_COMPATIBLE_DEPLOYMENTS_JSON", deployments);
@@ -479,8 +525,25 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--policy")
         .arg(layout.path("policies/thread-minion.yaml"))
         .arg("--workspace-policy")
-        .arg(layout.path("policies/team-workspace.yaml"))
-        .args(["--model-provider", "vertex-local"])
+        .arg(layout.path("policies/team-workspace.yaml"));
+    if let Some(cfg) = bedrock {
+        let broker = broker.context("Bedrock mode requires the local model broker")?;
+        owner
+            .env("SYSTEM_AGENT_MODEL_PROVIDER", "bedrock")
+            .env("SYSTEM_AGENT_MODEL_ID", &cfg.model_id)
+            .env(
+                "SYSTEM_AGENT_MODEL_BROKER_URL",
+                format!("https://127.0.0.1:{}/", ports().model_broker_tls),
+            )
+            .env(
+                "SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE",
+                &broker.ingress_token_file,
+            )
+            .env("SYSTEM_AGENT_MODEL_BROKER_CA_FILE", &broker.ca_file);
+    } else {
+        owner.args(["--model-provider", "vertex-local"]);
+    }
+    owner
         .arg("--sandbox-agent")
         .arg(&artifacts.sandbox_agent)
         .args(["--retain-replaced-workspaces", "true"])
@@ -497,7 +560,7 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
             "--relay-first-port",
             &ports().relays.to_string(),
         ]);
-    owner
+    Ok(owner)
 }
 
 fn web(layout: &Layout) -> Result<Command> {
@@ -546,9 +609,9 @@ pub fn fixture(layout: &Layout) -> Result<Value> {
     .context("read fixture clients")
 }
 
-fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
+fn banner(layout: &Layout, secrets: &Secrets, model: bool, bedrock_mode: bool) -> Result<String> {
     let (founder, page) = login::sign_in(layout, secrets, login::FOUNDER);
-    if !model {
+    if !bedrock_mode && !model {
         eprintln!(
             "\n\x1b[33mModel access is not configured: Chief and minions cannot reason.\x1b[0m \
              Run `gcloud auth application-default login` and restart. Settings file: {}.",
@@ -595,8 +658,12 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     super::preparation::retire_legacy(layout)?;
     check_ports()?;
     layout.load_dotenv()?;
+    let bedrock = model_broker::bedrock()?;
+    let bedrock_mode = bedrock.is_some();
     // Settings of the developer's own cloud: stop before any build when one is missing.
-    gateway::vertex_project()?;
+    if !bedrock_mode {
+        gateway::vertex_project()?;
+    }
     if sandboxes {
         access::provisioner()?;
     }
@@ -663,20 +730,50 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
             .unwrap_or_else(|_| Err(anyhow::anyhow!("minting the provisioner token panicked")))?;
         timed("enrollment", || access::enroll(&token))?;
         gateway::ensure_profiles(layout)?;
-        model = timed("model access", || gateway::ensure_vertex(layout))?;
+        if !bedrock_mode {
+            model = timed("model access", || gateway::ensure_vertex(layout))?;
+        }
     }
-    timed("Chief's definitions", || {
-        compile_chief(layout, &secrets, &artifacts)
-    })?;
-    let mut studio = studio(layout, &secrets, &artifacts)?;
-    studio.envs(integrations);
-    if let Some(binary) = &artifacts.model_broker {
-        let (mut broker, authority) = super::model_broker::prepare(layout, binary)?;
+    if bedrock_mode {
+        let (cert, key) = tls_proxy::ensure_cert(layout)?;
+        let forwards = [
+            (ports().model_broker_tls, ports().model_broker),
+            (ports().studio_tls, ports().studio),
+        ];
+        let mut proxy = tls_proxy::command(&cert, &key, &forwards)?;
+        supervisor.spawn("tls-proxy", &mut proxy)?;
+        wait_for(&mut supervisor, "tls-proxy", || {
+            listening(ports().model_broker_tls) && listening(ports().studio_tls)
+        })?;
+    }
+    let prepared_broker = if let Some(binary) = &artifacts.model_broker {
+        let (mut broker, prepared) =
+            model_broker::prepare(layout, binary, &secrets.organization, bedrock.as_ref())?;
         supervisor.spawn("model-broker", &mut broker)?;
         wait_for(&mut supervisor, "model-broker", || {
             listening(ports().model_broker)
         })?;
-        studio.envs(super::model_broker::studio_environment(authority));
+        Some(prepared)
+    } else {
+        None
+    };
+    timed("Chief's definitions", || {
+        compile_chief(
+            layout,
+            &secrets,
+            &artifacts,
+            bedrock.as_ref(),
+            prepared_broker.as_ref(),
+        )
+    })?;
+    let mut studio = studio(layout, &secrets, &artifacts, bedrock_mode)?;
+    studio.envs(integrations);
+    if let Some(prepared) = &prepared_broker {
+        studio.envs(model_broker::studio_environment(
+            &prepared.authority,
+            bedrock.as_ref(),
+            &local_model_policy(),
+        ));
     }
     let mut preparation_ready = false;
     if let Some(preparation) = &preparation {
@@ -707,7 +804,13 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
             &mut preparation.controller(layout, &secrets),
         )?;
     }
-    let mut chief_process = chief(layout, &secrets, &artifacts)?;
+    let mut chief_process = chief(
+        layout,
+        &secrets,
+        &artifacts,
+        bedrock.as_ref(),
+        prepared_broker.as_ref(),
+    )?;
     chief_process
         .env("ADAM_FROZEN_ARTIFACTS", "1")
         .arg("serve")
@@ -721,12 +824,21 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     supervisor.spawn("chief", &mut chief_process)?;
     wait_for(&mut supervisor, "chief", || listening(ports().chief))?;
     if sandboxes {
-        supervisor.spawn("owner", &mut owner(layout, &secrets, &artifacts))?;
+        supervisor.spawn(
+            "owner",
+            &mut owner(
+                layout,
+                &secrets,
+                &artifacts,
+                bedrock.as_ref(),
+                prepared_broker.as_ref(),
+            )?,
+        )?;
     }
     supervisor.spawn("web", &mut vite)?;
     wait_for(&mut supervisor, "web", || listening(ports().web))?;
     // Studio requests the fixture project's team workspace itself; the owner places it.
-    let link = banner(layout, &secrets, model)?;
+    let link = banner(layout, &secrets, model, bedrock_mode)?;
     eprintln!(
         "Ready in {:.0}s: builds {:.0}s, then startup {:.0}s.\n",
         started.elapsed().as_secs_f64(),
