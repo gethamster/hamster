@@ -3,7 +3,7 @@ import json
 from typing import Annotated
 import dagger
 from dagger import DefaultPath, dag, function, object_type
-from . import services, agent, environments
+from . import services, agent, environments, hosted_agent
 from .services import guarded
 
 RUST = "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959"
@@ -157,11 +157,16 @@ class SystemBuild:
     async def test_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
                          source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}',
                          artifact_inputs: dagger.Directory | None = None) -> str:
-        entries = await agent.output(source, source_inputs, source_identity, platform, variables,
-                                     artifact_inputs).directory('/output').entries()
-        if not any(name.endswith('.tar.gz') for name in entries):
-            raise ValueError('Agent package is missing')
-        return json.dumps({'native_package_verified': True})
+        variants = [variables]
+        aws = hosted_agent.companion(platform, variables)
+        if aws:
+            variants.append(aws)
+        for variant in variants:
+            entries = await agent.output(source, source_inputs, source_identity, platform, variant,
+                                         artifact_inputs).directory('/output').entries()
+            if not any(name.endswith('.tar.gz') for name in entries):
+                raise ValueError('Agent package is missing')
+        return json.dumps({'native_package_verified': True, 'variants': len(variants)})
 
     @function
     def build_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,

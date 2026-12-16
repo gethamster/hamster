@@ -25,8 +25,8 @@ import design  # noqa: E402
 import hooks  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)
-URL = "https://foundry.tryhamster.dev/mcp"
-OUR_GIT = "https://foundry.tryhamster.dev/git/gethamster/oss-system.git"
+URL = "https://foundry.tryhamster.com/mcp"
+OUR_GIT = "https://foundry.tryhamster.com/git/gethamster/oss-system.git"
 SOURCE = {"provider": "our_git", "repositories": [
     {"fullName": "gethamster/oss-system", "repositoryId": "r1", "baseBranch": "main",
      "cloneUrl": OUR_GIT}]}
@@ -154,9 +154,16 @@ class SwitchOnTest(Base):
         sh(self.repo, "git", "remote", "add", "r", "https://gitlab.com/acme/web.git")
         self.assertFalse(hooks.switched_on(self.repo, self.home)[0])
 
+    def test_recognizes_foundry_without_trusting_other_com_hosts(self):
+        matches = hooks.instance_matcher([])
+        self.assertTrue(matches("https://foundry.tryhamster.com/mcp"))
+        self.assertTrue(matches("https://example.tryhamster.dev/mcp"))
+        self.assertFalse(matches("https://other.tryhamster.com/mcp"))
+        self.assertFalse(matches("https://foundry.tryhamster.com.example.org/mcp"))
+
     def test_remote_key(self):
         self.assertEqual(hooks.remote_key(OUR_GIT),
-                         ("foundry.tryhamster.dev", "git/gethamster/oss-system"))
+                         ("foundry.tryhamster.com", "git/gethamster/oss-system"))
         self.assertEqual(hooks.remote_key("git@github.com:a/b.git"), ("github.com", "a/b"))
         self.assertEqual(hooks.remote_key("ssh://git@host:2222/a/b"), ("host", "a/b"))
         self.assertIsNone(hooks.remote_key("/local/path/repo.git"))
@@ -164,7 +171,7 @@ class SwitchOnTest(Base):
         self.assertEqual(hooks.remote_key("http://localhost:36765/git/a/b.git"), ("localhost:36765", "git/a/b"))
         self.assertEqual(hooks.remote_key("https://host:443/a/b"), ("host", "a/b"))
         self.assertEqual(hooks.instance_host("http://localhost:36765/mcp"), "localhost:36765")
-        self.assertEqual(hooks.instance_host("https://foundry.tryhamster.dev:443/mcp"), "foundry.tryhamster.dev")
+        self.assertEqual(hooks.instance_host("https://foundry.tryhamster.com:443/mcp"), "foundry.tryhamster.com")
 
     def test_our_git_on_an_instance_port_switches_on(self):
         """A local or self-hosted instance on its own port: its Our Git remotes match."""
@@ -432,7 +439,7 @@ class UpdateTest(Base):
             return {"version": "r2+bbbb"}
 
         self.assertIn("newer agent kit (r2+bbbb", self.context(fetch=fetch))
-        self.assertEqual(calls, ["https://foundry.tryhamster.dev"])
+        self.assertEqual(calls, ["https://foundry.tryhamster.com"])
         # Said once per version, and checked at most once a day.
         self.assertNotIn("newer agent kit", self.context(fetch=fetch))
         self.assertEqual(len(calls), 1)
@@ -593,7 +600,7 @@ class WorkFileTest(Base):
 
     def test_a_session_on_a_thread_publishes_onto_it(self):
         thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
-        self.work_file(f"thread: https://foundry.tryhamster.dev/#thread={thread}")
+        self.work_file(f"thread: https://foundry.tryhamster.com/#thread={thread}")
         text = self.context()
         self.assertIn(f"create knowledge/<path>?key=<key>&thread={thread}", text)
         self.assertIn("Name the thread in every Discovery ask", text)
@@ -607,8 +614,8 @@ class WorkFileTest(Base):
         thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
         return self.write(
             ".hamster-oss/work.md",
-            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={thread}\n"
-            f"joined: yes\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n{media}\n"
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.com/#thread={thread}\n"
+            f"joined: yes\nchange: https://foundry.tryhamster.com/#releases?change=submission%3Ac1\n{media}\n"
             "## Close-out\n- [x] Branch pushed and raised as a change on the thread\n"
             f"{evidence}- [ ] Lessons saved\n",
         )
@@ -787,7 +794,7 @@ class WorkFileTest(Base):
         # Said at the raise, so the end of the session does not say it again.
         self.write(
             ".hamster-oss/work.md",
-            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=c1\n")
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.com/#releases?change=c1\n")
         self.assertIsNone(self.run_hook("stop"))
         self.assertIsNotNone(self.raise_call(session="s2"))
 
@@ -878,7 +885,7 @@ class WorkFileTest(Base):
     def test_a_small_raised_web_change_still_requires_the_build(self):
         self.write(
             ".hamster-oss/work.md",
-            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n"
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.com/#releases?change=submission%3Ac1\n"
             "## Close-out\n- [ ] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n",
         )
         self.write("apps/studio/web/src/agent-connection-list.test.mjs")
@@ -886,7 +893,7 @@ class WorkFileTest(Base):
         self.assertIn("`npm run build` in apps/studio/web did not pass", reason)
         self.write(
             ".hamster-oss/work.md",
-            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n"
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.com/#releases?change=submission%3Ac1\n"
             "## Close-out\n- [x] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n",
         )
         self.assertIsNone(self.run_hook("stop", session="s2"))
@@ -908,9 +915,9 @@ class WorkFileTest(Base):
         self.assertNotIn("screenshot", self.context())
 
     def test_start_resumes_a_fallback_claim(self):
-        self.work_file("claim: https://foundry.tryhamster.dev/#knowledge&doc=c1")
+        self.work_file("claim: https://foundry.tryhamster.com/#knowledge&doc=c1")
         text = self.context()
-        self.assertIn("claim: https://foundry.tryhamster.dev/#knowledge&doc=c1; 1 unsaved", text)
+        self.assertIn("claim: https://foundry.tryhamster.com/#knowledge&doc=c1; 1 unsaved", text)
         self.assertIn("refresh it", text)
 
     def test_opt_out_new_and_old_names(self):
@@ -964,7 +971,7 @@ class ProgressTest(Base):
     def work(self, joined="joined: yes\n", extra=""):
         return self.write(
             ".hamster-oss/work.md",
-            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={THREAD}\n"
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.com/#thread={THREAD}\n"
             f"{joined}change: none\n{extra}started: 2026-11-20\n\n## Lessons\n\n"
             "## Close-out\n- [ ] Branch pushed and raised as a change on the thread\n",
         )
@@ -1389,7 +1396,7 @@ class DesignNudgeTest(Base):
         self.connect_claude()
         self.link_project()
         self.write(".hamster-oss/work.md",
-                   f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={THREAD}\n"
+                   f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.com/#thread={THREAD}\n"
                    "joined: yes\nchange: none\n\n## Lessons\n")
 
     def post(self, at=NOW, **payload):
@@ -1752,14 +1759,14 @@ class KitTest(Base):
         self.assertEqual(report["installed"], version)
         git = report["git"][0]
         self.assertEqual((git["origin"], git["helper"], git["state"]),
-                         ("https://foundry.tryhamster.dev", True, "not_signed_in"))
-        helpers = git_credential.configured("https://foundry.tryhamster.dev")
+                         ("https://foundry.tryhamster.com", True, "not_signed_in"))
+        helpers = git_credential.configured("https://foundry.tryhamster.com")
         self.assertEqual(len(helpers), 2)  # the reset, then the kit's helper; no duplicates
         self.assertIn(f'"{current / "scripts" / "hooks.py"}" git-credential', helpers[1])
         self.kit_command(kit_dir, "uninstall", "--client", "codex")
         config = json.loads((self.home / ".codex" / "hooks.json").read_text())
         self.assertEqual(config, mine)
-        self.assertEqual(git_credential.configured("https://foundry.tryhamster.dev"), [])
+        self.assertEqual(git_credential.configured("https://foundry.tryhamster.com"), [])
         self.assertFalse((self.home / ".agents" / "skills" / "hamster-oss").exists())
 
     def test_cursor_and_antigravity_install_their_hooks_and_keep_the_persons(self):
@@ -1896,7 +1903,7 @@ class KitTest(Base):
         removed = self.kit_command(kit_dir, "uninstall", "--client", "capy")
         self.assertTrue(removed["uninstalled"], removed)
         self.assertFalse(plugin.exists())
-        self.assertEqual(git_credential.configured("https://foundry.tryhamster.dev"), [])
+        self.assertEqual(git_credential.configured("https://foundry.tryhamster.com"), [])
         self.assertIsNone(hooks.find_instance("capy", self.repo, self.home, URL))
 
     def test_capy_uninstall_removes_symlinked_plugin_dir(self):
@@ -2001,6 +2008,7 @@ class FakeStudio(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         studio = self.server.studio
+        studio["probeAgent"] = self.headers.get("User-Agent")
         token = self.headers.get("Authorization", "")
         live = any(git_credential._basic(t) == token for t in studio["live"])
         if self.path.startswith("/git/"):
@@ -2012,6 +2020,7 @@ class FakeStudio(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         studio = self.server.studio
+        studio["formAgent"] = self.headers.get("User-Agent")
         form = dict(urllib.parse.parse_qsl(self.rfile.read(
             int(self.headers["Content-Length"])).decode()))
         if self.path == "/oauth/device_authorization":
@@ -2104,6 +2113,8 @@ class GitCredentialTest(Base):
         self.assertEqual((exchange["redirect_uri"], exchange["resource"]),
                          (approval["redirect_uri"], self.origin + "/git"))
         self.assertEqual(self.get()["password"], "hog_t1")  # no second approval
+        self.assertEqual(self.studio["formAgent"], "hamster-git/1.0")
+        self.assertEqual(self.studio["probeAgent"], "hamster-git/1.0")
         self.assertEqual(len(self.studio["approvals"]), 1)
         self.assertEqual(oct(self.store.path.stat().st_mode & 0o777), "0o600")
         self.assertEqual(self.get(host="elsewhere.example"), {})  # another host: nothing
@@ -2279,7 +2290,7 @@ class AntigravityTest(Base):
             self.assertIsNone(ok, tool)
         # Once joined, edits pass
         self.write(".hamster-oss/work.md",
-                   f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={self.THREAD}\njoined: yes\n")
+                   f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.com/#thread={self.THREAD}\njoined: yes\n")
         self.assertIsNone(self.agy("pre", {"toolCall": {
             "name": "edit_file", "args": {"Path": str(self.repo / "src/main.rs")}}}))
 
@@ -2287,7 +2298,7 @@ class AntigravityTest(Base):
         self.connect()
         work_path = self.write(
             ".hamster-oss/work.md",
-            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={self.THREAD}\n",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.com/#thread={self.THREAD}\n",
         )
         # Failed call_mcp_tool (error set) does not mark joined
         self.agy("post", {
@@ -2352,7 +2363,7 @@ class AntigravityTest(Base):
         self.connect()
         self.write(
             ".hamster-oss/work.md",
-            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={self.THREAD}\njoined: yes\n",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.com/#thread={self.THREAD}\njoined: yes\n",
         )
         self.write("src/app.py", "print(1)\n")
         sh(self.repo, "git", "add", "src/app.py")
@@ -2373,7 +2384,7 @@ class AntigravityTest(Base):
         self.connect()
         self.write(
             ".hamster-oss/work.md",
-            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={self.THREAD}\njoined: yes\n",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.com/#thread={self.THREAD}\njoined: yes\n",
         )
         self.write("src/app.py", "print(1)\n")
         sh(self.repo, "git", "add", "src/app.py")
@@ -2486,7 +2497,7 @@ class CapyHooksTest(unittest.TestCase):
         self.repo.mkdir()
         sh(self.repo, "git", "init", "-q", "-b", "main")
         sh(self.repo, "git", "remote", "add", "origin",
-           "https://foundry.tryhamster.dev/git/acme/app.git")
+           "https://foundry.tryhamster.com/git/acme/app.git")
         sh(self.repo, "git", "config", "user.email", "test@example.com")
         sh(self.repo, "git", "config", "user.name", "Test")
         (self.repo / "a.txt").write_text("base\n")
@@ -2497,7 +2508,7 @@ class CapyHooksTest(unittest.TestCase):
         hooks.save_repositories(
             URL,
             {"provider": "our_git", "repositories": [
-                {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app.git"}
+                {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.com/git/acme/app.git"}
             ]},
             self.home,
             self.now,
@@ -2541,7 +2552,7 @@ class CapyHooksTest(unittest.TestCase):
         work = self.repo / ".hamster-oss" / "work.md"
         work.parent.mkdir(exist_ok=True)
         work.write_text(
-            "# Capy test\nscale: feature\nthread: https://foundry.tryhamster.dev/threads/"
+            "# Capy test\nscale: feature\nthread: https://foundry.tryhamster.com/threads/"
             "11111111-1111-1111-1111-111111111111\njoined: yes\nchange: none\ndecision: none\n"
         )
         self.assertIsNone(self.run_capy(
@@ -2587,21 +2598,21 @@ class CapyWorkspaceTest(Base):
         base = Path(self.tmp.name).resolve()
         self.ws = base / "ws"
         self.ws.mkdir()
-        self.app = self.checkout("app", "https://foundry.tryhamster.dev/git/acme/app.git")
-        self.app2 = self.checkout("app2", "https://foundry.tryhamster.dev/git/acme/app2.git")
+        self.app = self.checkout("app", "https://foundry.tryhamster.com/git/acme/app.git")
+        self.app2 = self.checkout("app2", "https://foundry.tryhamster.com/git/acme/app2.git")
         self.other = self.checkout("other", "https://github.com/acme/other.git")
         (self.ws / "plain").mkdir()
         (self.ws / "link").symlink_to(self.app)
-        self.outside = self.checkout("outside", "https://foundry.tryhamster.dev/git/acme/app.git",
+        self.outside = self.checkout("outside", "https://foundry.tryhamster.com/git/acme/app.git",
                                      folder=base)
         (self.ws / "out").symlink_to(self.outside)
         sh(self.app, "git", "checkout", "-q", "-b", "feature/capy")
         self.now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
         hooks.save_repositories(URL, {"provider": "our_git",
             "studioUrl": URL.removesuffix("/mcp") + "/#settings/projects/demo/source", "repositories": [
-            {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app.git"},
+            {"fullName": "acme/app", "cloneUrl": "https://foundry.tryhamster.com/git/acme/app.git"},
             {"fullName": "acme/app2", "repositoryId": "r2",
-             "cloneUrl": "https://foundry.tryhamster.dev/git/acme/app2.git"},
+             "cloneUrl": "https://foundry.tryhamster.com/git/acme/app2.git"},
         ]}, self.home, self.now)
         plugin = self.home / ".capy" / "plugins" / "hamster-oss"
         hooks._write_json(plugin / "mcp.json", {"mcpServers": {"hamster-foundry": {"url": URL}}})
@@ -2633,7 +2644,7 @@ class CapyWorkspaceTest(Base):
     def join(self, repo, thread=THREAD, joined="no"):
         work = repo / ".hamster-oss" / "work.md"
         work.parent.mkdir(exist_ok=True)
-        work.write_text(f"# Work\nscale: feature\nthread: https://foundry.tryhamster.dev/threads/"
+        work.write_text(f"# Work\nscale: feature\nthread: https://foundry.tryhamster.com/threads/"
                         f"{thread}\njoined: {joined}\nchange: none\ndecision: none\n")
         return work
 
@@ -2760,7 +2771,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         self.repo.mkdir()
         sh(self.repo, "git", "init", "-q", "-b", "feature/test")
         sh(self.repo, "git", "remote", "add", "origin", "https://github.com/acme/app.git")
-        self.url = "https://foundry.tryhamster.dev/mcp"
+        self.url = "https://foundry.tryhamster.com/mcp"
         self.other_url = "https://beta.tryhamster.dev/mcp"
         self.now = dt.datetime(2026, 12, 6, 12, 0, tzinfo=dt.timezone.utc)
 
@@ -3028,7 +3039,7 @@ class LessonIndexRefreshTest(Base):
         self.answer = INDEX
 
     def sign_in_git(self, expires=None):
-        git_credential.FileStore().put("https://foundry.tryhamster.dev", {
+        git_credential.FileStore().put("https://foundry.tryhamster.com", {
             "token": self.TOKEN, "scope": "git:write",
             "expiresAt": int((expires or NOW + dt.timedelta(days=30)).timestamp())})
 
@@ -3057,7 +3068,7 @@ class LessonIndexRefreshTest(Base):
         self.assertIn("Hamster instance 'foundry'", self.start())
         self.assertEqual(len(self.requests), 1)
         url, auth, timeout = self.requests[0]
-        self.assertTrue(url.startswith("https://foundry.tryhamster.dev/agent-kit/lesson-index?"))
+        self.assertTrue(url.startswith("https://foundry.tryhamster.com/agent-kit/lesson-index?"))
         self.assertIn("repository=gethamster%2Foss-system", url)
         self.assertNotIn("revision=", url)
         self.assertEqual(auth, git_credential._basic(self.TOKEN))

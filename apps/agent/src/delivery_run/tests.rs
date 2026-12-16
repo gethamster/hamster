@@ -920,7 +920,7 @@ async fn a_session_that_needs_another_project_repository_gets_its_checkout() {
     // the repository's Git login, so Git stopped with "could not read Username" and the
     // session reported a missing Docker credential. The same build fetched that repository
     // through its checkout six minutes later on another thread.
-    const KATA: &str = "https://foundry.tryhamster.dev/git/tessera/oss-openshell-kata.git";
+    const KATA: &str = "https://foundry.tryhamster.com/git/tessera/oss-openshell-kata.git";
     let fake = five_repositories(["web", "api", "openshell", "oss-openshell-kata", "kata"])
         .with_sessions(&["idle", "idle"])
         .with_reports(vec![blocked_without_checkout(KATA), delivered()])

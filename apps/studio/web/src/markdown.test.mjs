@@ -189,7 +189,7 @@ test("sameOriginSettingsHash detects same-origin Studio Settings links and exclu
   assert.equal(sameOriginSettingsHash("https://noodler.tryhamster.dev/other#settings/agents", rootLoc), null);
 
   // Cross-origin `#settings/...` links return null.
-  assert.equal(sameOriginSettingsHash("https://foundry.tryhamster.dev/#settings/agents", rootLoc), null);
+  assert.equal(sameOriginSettingsHash("https://foundry.tryhamster.com/#settings/agents", rootLoc), null);
   assert.equal(sameOriginSettingsHash("http://noodler.tryhamster.dev/#settings/agents", rootLoc), null);
 
   // Bare `#fragment` footnote/anchor links return null so MarkdownView scrolls them in place.

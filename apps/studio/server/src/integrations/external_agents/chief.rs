@@ -2056,7 +2056,7 @@ mod tests {
                             "kind": "decision",
                             "title": "Card parity",
                             "summary": "Proposal waiting for a decision.",
-                            "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Review in Hamster"},
+                            "link": {"url": "https://foundry.tryhamster.com/knowledge/doc-1", "label": "Review in Hamster"},
                             "supabuild/approval": {"token": "secret"}
                         }
                     }
@@ -2067,7 +2067,7 @@ mod tests {
         assert_eq!(projected["kind"], "decision");
         assert_eq!(
             projected["link"]["url"],
-            "https://foundry.tryhamster.dev/knowledge/doc-1"
+            "https://foundry.tryhamster.com/knowledge/doc-1"
         );
         assert!(projected.get("supabuild/approval").is_none());
     }
@@ -2084,7 +2084,7 @@ mod tests {
                             "kind": "decision",
                             "title": "[System] Use unified descriptor",
                             "summary": "Proposal waiting for a decision.",
-                            "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Open in Hamster"}
+                            "link": {"url": "https://foundry.tryhamster.com/knowledge/doc-1", "label": "Open in Hamster"}
                         }
                     }
                 }
@@ -2113,7 +2113,7 @@ mod tests {
                             "title": "Threads",
                             "status": {"label": "0 threads", "tone": "neutral"},
                             "summary": "No threads found.",
-                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "link": {"url": "https://foundry.tryhamster.com/#threads", "label": "Open in Hamster"},
                             "data": {"items": [], "total": 0, "truncated": false}
                         }
                     }
@@ -2130,7 +2130,7 @@ mod tests {
                             "kind": "guidance",
                             "title": "Project guidance",
                             "status": {"label": "No binding rules", "tone": "info"},
-                            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+                            "link": {"url": "https://foundry.tryhamster.com/#knowledge", "label": "Open in Hamster"},
                             "data": {"decisions": [], "methods": [], "decisionsCount": 0, "methodsCount": 0}
                         }
                     }
@@ -2147,7 +2147,7 @@ mod tests {
                             "kind": "decisions",
                             "title": "Decisions",
                             "status": {"label": "All caught up", "tone": "success"},
-                            "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+                            "link": {"url": "https://foundry.tryhamster.com/#knowledge", "label": "Open in Hamster"},
                             "data": {"items": [], "total": 0, "mineCount": 0, "waitingCount": 0, "recentCount": 0}
                         }
                     }
@@ -2186,7 +2186,7 @@ mod tests {
                             "title": "Threads",
                             "status": {"label": "3 threads", "tone": "neutral"},
                             "summary": "3 thread(s) in this project.",
-                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "link": {"url": "https://foundry.tryhamster.com/#threads", "label": "Open in Hamster"},
                             "data": {"items": [{"id": "t1", "title": "Unrelated thread"}], "total": 3, "truncated": false}
                         }
                     }
@@ -2236,7 +2236,7 @@ mod tests {
                             "title": "Threads",
                             "status": {"label": "0 threads", "tone": "neutral"},
                             "summary": "No threads found.",
-                            "link": {"url": "https://foundry.tryhamster.dev/#threads", "label": "Open in Hamster"},
+                            "link": {"url": "https://foundry.tryhamster.com/#threads", "label": "Open in Hamster"},
                             "data": {"items": [], "total": 0, "truncated": false}
                         }
                     }

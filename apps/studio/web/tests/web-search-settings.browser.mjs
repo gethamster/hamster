@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { liveToastWith } from './toasts.mjs';
 
 // Real Settings composition; deterministic API replies keep this a small UI check.
 const fixture = {
@@ -17,10 +18,13 @@ const fixture = {
           import { AuthBoundary } from '/src/auth/AuthBoundary.tsx';
           import { WebSearchSettings } from '/src/WebSearchSettings.tsx';
           import { SettingsLayout } from '/src/components/SettingsLayout.tsx';
+          import { Toaster } from '/src/components/ui/sonner.tsx';
           import '/src/index.css';
           createRoot(document.getElementById('root')).render(React.createElement(AuthBoundary, null,
-            React.createElement('main', { className: 'mx-auto max-w-4xl p-4' }, React.createElement(SettingsLayout, null,
-              React.createElement(WebSearchSettings)))));
+            React.createElement(React.Fragment, null,
+              React.createElement('main', { className: 'mx-auto max-w-4xl p-4' }, React.createElement(SettingsLayout, null,
+                React.createElement(WebSearchSettings))),
+              React.createElement(Toaster))));
         </script></body></html>`);
         response.setHeader('Content-Type', 'text/html'); response.end(html);
       } catch (error) { next(error); }
@@ -54,11 +58,12 @@ try {
   assert.deepEqual(await page.getByRole('option').allTextContents(), ['Choose provider', 'Automatic', 'Off', 'Brave', 'Tavily', 'Exa', 'SearXNG']);
   await page.getByRole('option', { name: 'Off', exact: true }).click();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await page.getByRole('status').filter({ hasText: 'Saved' }).waitFor();
+  await liveToastWith(page, 'Web search settings saved.');
+  assert.equal(await page.getByRole('status').filter({ hasText: /^Saved$/ }).count(), 0, 'no inline Saved indicator');
   await provider.click();
   await page.getByRole('option', { name: 'Automatic', exact: true }).click();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await page.getByRole('status').filter({ hasText: 'Saved' }).waitFor();
+  await liveToastWith(page, 'Web search settings saved.');
   assert.deepEqual(writes.map(input => input.provider), ['off', 'auto']);
   await page.reload();
   await provider.filter({ hasText: 'Automatic' }).waitFor();

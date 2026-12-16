@@ -18,7 +18,7 @@ use std::{
     collections::HashMap,
     future::Future,
     hash::Hash,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use studio_core::PRODUCT_NAME;
@@ -26,6 +26,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const PRIVATE_CHANNELS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+const PRIVATE_CHANNELS_CACHE_STALE_TTL: Duration = Duration::from_secs(30 * 60);
 const PRIVATE_CHANNELS_CACHE_MAX_ENTRIES: usize = 512;
 const BOT_LOOKUP_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const BOT_LOOKUP_CACHE_MAX_ENTRIES: usize = 10_000;
@@ -54,26 +55,26 @@ struct CacheState<K, V> {
     in_flight: HashMap<K, InFlight<V>>,
 }
 
-struct TtlSingleFlightCache<K, V> {
+pub(super) struct TtlSingleFlightCache<K, V> {
     ttl: Duration,
+    stale_ttl: Duration,
     max_entries: usize,
-    state: Mutex<CacheState<K, V>>,
+    state: Arc<Mutex<CacheState<K, V>>>,
 }
 
-struct InFlightGuard<'a, K: Eq + Hash + Clone, V> {
-    cache: &'a TtlSingleFlightCache<K, V>,
+struct InFlightGuard<K: Eq + Hash + Clone, V> {
+    state: Arc<Mutex<CacheState<K, V>>>,
     key: K,
     generation: u64,
     armed: bool,
 }
 
-impl<K: Eq + Hash + Clone, V> Drop for InFlightGuard<'_, K, V> {
+impl<K: Eq + Hash + Clone, V> Drop for InFlightGuard<K, V> {
     fn drop(&mut self) {
         if !self.armed {
             return;
         }
         let mut state = self
-            .cache
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -89,8 +90,69 @@ impl<K: Eq + Hash + Clone, V> Drop for InFlightGuard<'_, K, V> {
 
 enum LookupOutcome<V> {
     Hit(V),
+    StaleAndRefresh(V, u64, watch::Sender<Option<Result<V, String>>>),
     Wait(watch::Receiver<Option<Result<V, String>>>),
     Lead(u64, watch::Sender<Option<Result<V, String>>>),
+}
+
+fn finish_in_flight<K: Eq + Hash + Clone, V: Clone>(
+    state_lock: &Arc<Mutex<CacheState<K, V>>>,
+    key: K,
+    generation: u64,
+    stale_ttl: Duration,
+    max_entries: usize,
+    tx: &watch::Sender<Option<Result<V, String>>>,
+    mut guard: InFlightGuard<K, V>,
+    result: AppResult<V>,
+) -> AppResult<V> {
+    guard.armed = false;
+    {
+        let mut state = state_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state
+            .in_flight
+            .get(&key)
+            .is_some_and(|flight| flight.generation == generation)
+        {
+            state.in_flight.remove(&key);
+        }
+        if let Ok(value) = &result
+            && state.generation == generation
+        {
+            if state.entries.len() >= max_entries && !state.entries.contains_key(&key) {
+                state
+                    .entries
+                    .retain(|_, entry| entry.fetched_at.elapsed() < stale_ttl);
+                if state.entries.len() >= max_entries
+                    && let Some(oldest_key) = state
+                        .entries
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.fetched_at)
+                        .map(|(k, _)| k.clone())
+                {
+                    state.entries.remove(&oldest_key);
+                }
+            }
+            state.entries.insert(
+                key,
+                CacheEntry {
+                    fetched_at: Instant::now(),
+                    value: value.clone(),
+                },
+            );
+        }
+    }
+    match result {
+        Ok(value) => {
+            let _ = tx.send(Some(Ok(value.clone())));
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = tx.send(Some(Err(error.to_string())));
+            Err(error)
+        }
+    }
 }
 
 impl<K, V> TtlSingleFlightCache<K, V>
@@ -98,15 +160,20 @@ where
     K: Eq + Hash + Clone,
     V: Clone,
 {
-    fn new(ttl: Duration, max_entries: usize) -> Self {
+    pub(super) fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self::with_stale_ttl(ttl, ttl, max_entries)
+    }
+
+    pub(super) fn with_stale_ttl(ttl: Duration, stale_ttl: Duration, max_entries: usize) -> Self {
         Self {
             ttl,
+            stale_ttl: stale_ttl.max(ttl),
             max_entries: max_entries.max(1),
-            state: Mutex::new(CacheState {
+            state: Arc::new(Mutex::new(CacheState {
                 generation: 0,
                 entries: HashMap::new(),
                 in_flight: HashMap::new(),
-            }),
+            })),
         }
     }
 
@@ -135,6 +202,7 @@ where
 
             match outcome {
                 LookupOutcome::Hit(value) => return Ok(value),
+                LookupOutcome::StaleAndRefresh(value, _, _) => return Ok(value),
                 LookupOutcome::Wait(mut rx) => match rx.wait_for(|item| item.is_some()).await {
                     Ok(guard) => match guard.as_ref().expect("wait_for matched Some") {
                         Ok(value) => return Ok(value.clone()),
@@ -146,65 +214,121 @@ where
                     }
                 },
                 LookupOutcome::Lead(generation, tx) => {
-                    let mut guard = InFlightGuard {
-                        cache: self,
+                    let guard = InFlightGuard {
+                        state: Arc::clone(&self.state),
                         key: key.clone(),
                         generation,
                         armed: true,
                     };
                     let result = fetch().await;
-                    guard.armed = false;
-                    {
-                        let mut state = self
-                            .state
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        if state
-                            .in_flight
-                            .get(&key)
-                            .is_some_and(|flight| flight.generation == generation)
-                        {
-                            state.in_flight.remove(&key);
+                    return finish_in_flight(
+                        &self.state,
+                        key,
+                        generation,
+                        self.stale_ttl,
+                        self.max_entries,
+                        &tx,
+                        guard,
+                        result,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) async fn get_or_try_insert_swr<F, Fut>(&self, key: K, mut fetch: F) -> AppResult<V>
+    where
+        K: Send + Sync + 'static,
+        V: Send + Sync + 'static,
+        F: FnMut() -> Fut,
+        Fut: Future<Output = AppResult<V>> + Send + 'static,
+    {
+        loop {
+            let outcome = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(entry) = state.entries.get(&key) {
+                    let age = entry.fetched_at.elapsed();
+                    if age < self.ttl {
+                        LookupOutcome::Hit(entry.value.clone())
+                    } else if age < self.stale_ttl {
+                        let stale = entry.value.clone();
+                        if state.in_flight.contains_key(&key) {
+                            LookupOutcome::Hit(stale)
+                        } else {
+                            let (tx, rx) = watch::channel(None);
+                            let generation = state.generation;
+                            state
+                                .in_flight
+                                .insert(key.clone(), InFlight { generation, rx });
+                            LookupOutcome::StaleAndRefresh(stale, generation, tx)
                         }
-                        if let Ok(value) = &result
-                            && state.generation == generation
-                        {
-                            if state.entries.len() >= self.max_entries
-                                && !state.entries.contains_key(&key)
-                            {
-                                let ttl = self.ttl;
-                                state
-                                    .entries
-                                    .retain(|_, entry| entry.fetched_at.elapsed() < ttl);
-                                if state.entries.len() >= self.max_entries
-                                    && let Some(oldest_key) = state
-                                        .entries
-                                        .iter()
-                                        .min_by_key(|(_, entry)| entry.fetched_at)
-                                        .map(|(k, _)| k.clone())
-                                {
-                                    state.entries.remove(&oldest_key);
-                                }
-                            }
-                            state.entries.insert(
-                                key,
-                                CacheEntry {
-                                    fetched_at: Instant::now(),
-                                    value: value.clone(),
-                                },
-                            );
-                        }
+                    } else {
+                        state.entries.remove(&key);
+                        Self::join_or_lead(&mut state, &key)
                     }
-                    match result {
-                        Ok(value) => {
-                            let _ = tx.send(Some(Ok(value.clone())));
-                            return Ok(value);
-                        }
-                        Err(error) => {
-                            let _ = tx.send(Some(Err(error.to_string())));
-                            return Err(error);
-                        }
+                } else {
+                    Self::join_or_lead(&mut state, &key)
+                }
+            };
+
+            match outcome {
+                LookupOutcome::Hit(value) => return Ok(value),
+                LookupOutcome::StaleAndRefresh(stale, generation, tx) => {
+                    let state_lock = Arc::clone(&self.state);
+                    let stale_ttl = self.stale_ttl;
+                    let max_entries = self.max_entries;
+                    let fut = fetch();
+                    tokio::spawn(async move {
+                        let guard = InFlightGuard {
+                            state: Arc::clone(&state_lock),
+                            key: key.clone(),
+                            generation,
+                            armed: true,
+                        };
+                        let result = fut.await;
+                        let _ = finish_in_flight(
+                            &state_lock,
+                            key,
+                            generation,
+                            stale_ttl,
+                            max_entries,
+                            &tx,
+                            guard,
+                            result,
+                        );
+                    });
+                    return Ok(stale);
+                }
+                LookupOutcome::Wait(mut rx) => match rx.wait_for(|item| item.is_some()).await {
+                    Ok(guard) => match guard.as_ref().expect("wait_for matched Some") {
+                        Ok(value) => return Ok(value.clone()),
+                        Err(message) => return Err(AppError::Unavailable(message.clone())),
+                    },
+                    Err(_) => {
+                        continue;
                     }
+                },
+                LookupOutcome::Lead(generation, tx) => {
+                    let guard = InFlightGuard {
+                        state: Arc::clone(&self.state),
+                        key: key.clone(),
+                        generation,
+                        armed: true,
+                    };
+                    let result = fetch().await;
+                    return finish_in_flight(
+                        &self.state,
+                        key,
+                        generation,
+                        self.stale_ttl,
+                        self.max_entries,
+                        &tx,
+                        guard,
+                        result,
+                    );
                 }
             }
         }
@@ -223,7 +347,7 @@ where
         }
     }
 
-    fn invalidate(&self, key: &K) {
+    pub(super) fn invalidate(&self, key: &K) {
         let mut state = self
             .state
             .lock()
@@ -233,7 +357,7 @@ where
         state.in_flight.remove(key);
     }
 
-    fn invalidate_where<P: Fn(&K) -> bool>(&self, predicate: P) {
+    pub(super) fn invalidate_where<P: Fn(&K) -> bool>(&self, predicate: P) {
         let mut state = self
             .state
             .lock()
@@ -246,8 +370,9 @@ where
 
 static PRIVATE_CHANNELS_CACHE: LazyLock<TtlSingleFlightCache<Uuid, Vec<(String, String)>>> =
     LazyLock::new(|| {
-        TtlSingleFlightCache::new(
+        TtlSingleFlightCache::with_stale_ttl(
             PRIVATE_CHANNELS_CACHE_TTL,
+            PRIVATE_CHANNELS_CACHE_STALE_TTL,
             PRIVATE_CHANNELS_CACHE_MAX_ENTRIES,
         )
     });
@@ -293,6 +418,7 @@ fn token_cache_key(token: &str) -> TokenKey {
 pub(crate) fn invalidate_channel_caches(conversation: &str) {
     CHANNEL_INFO_CACHE.invalidate_where(|(_, ch)| ch == conversation);
     CONVERSATION_MEMBERS_CACHE.invalidate_where(|(_, ch, _)| ch == conversation);
+    super::thread_list::invalidate_channel_notice_for_channel(conversation);
 }
 
 /// Invalidates cached user profile and workspace membership status for `user` (e.g. on
@@ -311,6 +437,7 @@ pub(crate) fn invalidate_private_channels(install_id: Uuid) {
 /// Invalidates all process-local Slack API caches associated with `install_id`.
 pub(crate) fn invalidate_install_caches(install_id: Uuid) {
     PRIVATE_CHANNELS_CACHE.invalidate(&install_id);
+    super::thread_list::invalidate_channel_notices(install_id);
     BOT_LOOKUP_CACHE.invalidate_where(|(id, _)| *id == install_id);
     CHANNEL_INFO_CACHE.invalidate_where(|_| true);
     CONVERSATION_MEMBERS_CACHE.invalidate_where(|_| true);
@@ -776,14 +903,18 @@ pub(crate) async fn private_members(
     conversation_members_only(token, conversation, max).await
 }
 
-/// Private channels the app is already in, served from a 5-minute TTL single-flight cache keyed
-/// by `install_id`. Errors are never cached.
+/// Private channels the app is already in, served from a 5-minute TTL / 30-minute SWR
+/// single-flight cache keyed by `install_id`. Errors are never cached.
 pub(crate) async fn private_channels_cached(
     install_id: Uuid,
     token: &str,
 ) -> AppResult<Vec<(String, String)>> {
+    let token = token.to_owned();
     PRIVATE_CHANNELS_CACHE
-        .get_or_try_insert(install_id, || private_channels(token))
+        .get_or_try_insert_swr(install_id, move || {
+            let token = token.clone();
+            async move { private_channels(&token).await }
+        })
         .await
 }
 
@@ -1422,6 +1553,18 @@ pub(crate) const OPEN_DECISION_ACTION_ID: &str = "open_decision";
 pub(crate) const FLEXPANE_DECISION_ACCEPT_ACTION_ID: &str = "flexpane_decision_accept";
 /// Slack `action_id` for rejecting a proposed knowledge document from the Work Object Flexpane.
 pub(crate) const FLEXPANE_DECISION_REJECT_ACTION_ID: &str = "flexpane_decision_reject";
+/// Slack `action_id` for approving and merging a pending change from the Work Object Flexpane.
+pub(crate) const FLEXPANE_CHANGE_APPROVE_ACTION_ID: &str = "flexpane_change_approve";
+/// Slack `action_id` for rejecting a pending or held change from the Work Object Flexpane.
+pub(crate) const FLEXPANE_CHANGE_REJECT_ACTION_ID: &str = "flexpane_change_reject";
+/// Slack `action_id` for closing a thread from the Work Object Flexpane.
+pub(crate) const FLEXPANE_THREAD_CLOSE_ACTION_ID: &str = "flexpane_thread_close";
+/// Slack `action_id` for reopening a closed thread from the Work Object Flexpane.
+pub(crate) const FLEXPANE_THREAD_REOPEN_ACTION_ID: &str = "flexpane_thread_reopen";
+/// Slack `action_id` for opening the Comment modal on a thread from the Work Object Flexpane.
+pub(crate) const FLEXPANE_THREAD_COMMENT_ACTION_ID: &str = "flexpane_thread_comment";
+/// Slack `action_id` for opening the Close Incident modal from the Work Object Flexpane.
+pub(crate) const FLEXPANE_INCIDENT_CLOSE_ACTION_ID: &str = "flexpane_incident_close";
 /// Slack `action_id` for accepting a team-wide proposal on an Alignment Channel decision card.
 pub(crate) const ALIGNMENT_DECISION_ACCEPT_ACTION_ID: &str = "alignment_decision_accept";
 /// Slack `action_id` for rejecting a team-wide proposal on an Alignment Channel decision card.
@@ -1496,24 +1639,34 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
     // Work Object Flexpane actions arrive as `block_actions` without `channel` or `message`.
-    if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID
-        || action_id == FLEXPANE_DECISION_REJECT_ACTION_ID
-    {
+    if matches!(
+        action_id,
+        FLEXPANE_DECISION_ACCEPT_ACTION_ID
+            | FLEXPANE_DECISION_REJECT_ACTION_ID
+            | FLEXPANE_CHANGE_APPROVE_ACTION_ID
+            | FLEXPANE_CHANGE_REJECT_ACTION_ID
+            | FLEXPANE_THREAD_CLOSE_ACTION_ID
+            | FLEXPANE_THREAD_REOPEN_ACTION_ID
+    ) {
         // Fail closed on workspace identity: `ingress::click` checks `envelope["team"]`.
-        let team = click
+        let top_team = click
             .team_id
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                click
-                    .raw
-                    .get("user")
-                    .and_then(|u| u.get("team_id"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })?;
+            .filter(|s| !s.is_empty());
+        let user_team = click
+            .raw
+            .get("user")
+            .and_then(|u| u.get("team_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let (Some(a), Some(b)) = (top_team, user_team)
+            && a != b
+        {
+            return None;
+        }
+        let team = top_team.or(user_team)?;
         let trigger_id = click
             .raw
             .get("trigger_id")
@@ -1521,32 +1674,96 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
         let value = action.value.as_deref()?.trim();
-        let mut parts = value.split(':');
-        let project_id = Uuid::parse_str(parts.next()?).ok()?;
-        let doc_id = Uuid::parse_str(parts.next()?).ok()?;
-        let revision = Uuid::parse_str(parts.next()?).ok()?;
-        if parts.next().is_some() {
-            return None;
+
+        if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID
+            || action_id == FLEXPANE_DECISION_REJECT_ACTION_ID
+        {
+            let mut parts = value.split(':');
+            let project_id = Uuid::parse_str(parts.next()?).ok()?;
+            let doc_id = Uuid::parse_str(parts.next()?).ok()?;
+            let revision = Uuid::parse_str(parts.next()?).ok()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            let id = format!("wo_decision:{doc_id}:{clicked_at}:{}", click.user_id);
+            if id.len() > 128 {
+                return None;
+            }
+            let decision_action = if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID {
+                "accept"
+            } else {
+                "reject"
+            };
+            return Some((
+                id,
+                json!({
+                    "kind": super::unfurl::FlexpaneDecisionClick::KIND,
+                    "action": decision_action,
+                    "user": click.user_id,
+                    "triggerId": trigger_id,
+                    "projectId": project_id,
+                    "docId": doc_id,
+                    "revision": revision,
+                    "team": team,
+                }),
+            ));
         }
-        let id = format!("wo_decision:{doc_id}:{clicked_at}:{}", click.user_id);
+
+        if action_id == FLEXPANE_CHANGE_APPROVE_ACTION_ID
+            || action_id == FLEXPANE_CHANGE_REJECT_ACTION_ID
+        {
+            let mut parts = value.splitn(3, ':');
+            let project_id = Uuid::parse_str(parts.next()?).ok()?;
+            let submission_id = Uuid::parse_str(parts.next()?).ok()?;
+            let head_sha = parts.next()?.trim();
+            if head_sha.is_empty()
+                || head_sha.len() > 64
+                || !head_sha.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let id = format!("wo_change:{submission_id}:{clicked_at}:{}", click.user_id);
+            if id.len() > 128 {
+                return None;
+            }
+            let change_action = if action_id == FLEXPANE_CHANGE_APPROVE_ACTION_ID {
+                "approve"
+            } else {
+                "reject"
+            };
+            return Some((
+                id,
+                json!({
+                    "kind": super::unfurl::FlexpaneChangeClick::KIND,
+                    "action": change_action,
+                    "user": click.user_id,
+                    "triggerId": trigger_id,
+                    "projectId": project_id,
+                    "submissionId": submission_id,
+                    "headSha": head_sha,
+                    "team": team,
+                }),
+            ));
+        }
+
+        let thread_id = Uuid::parse_str(value).ok()?;
+        let id = format!("wo_thread:{thread_id}:{clicked_at}:{}", click.user_id);
         if id.len() > 128 {
             return None;
         }
-        let decision_action = if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID {
-            "accept"
+        let lifecycle_action = if action_id == FLEXPANE_THREAD_CLOSE_ACTION_ID {
+            "close"
         } else {
-            "reject"
+            "reopen"
         };
         return Some((
             id,
             json!({
-                "kind": super::unfurl::FlexpaneDecisionClick::KIND,
-                "action": decision_action,
+                "kind": super::unfurl::FlexpaneThreadLifecycleClick::KIND,
+                "action": lifecycle_action,
                 "user": click.user_id,
                 "triggerId": trigger_id,
-                "projectId": project_id,
-                "docId": doc_id,
-                "revision": revision,
+                "threadId": thread_id,
                 "team": team,
             }),
         ));
@@ -4107,7 +4324,7 @@ mod tests {
                     "type": "thread",
                     "id": "11111111-2222-4333-8444-555555555551"
                 },
-                "entity_url": "https://foundry.tryhamster.dev/threads/11111111-2222-4333-8444-555555555551"
+                "entity_url": "https://foundry.tryhamster.com/threads/11111111-2222-4333-8444-555555555551"
             }
         });
         assert_eq!(
@@ -4140,8 +4357,8 @@ mod tests {
                 "channel": "C456",
                 "message_ts": "1700000000.000100",
                 "links": [
-                    {"domain": "foundry.tryhamster.dev", "url": "https://foundry.tryhamster.dev/threads/1"},
-                    {"domain": "foundry.tryhamster.dev", "url": ""}
+                    {"domain": "foundry.tryhamster.com", "url": "https://foundry.tryhamster.com/threads/1"},
+                    {"domain": "foundry.tryhamster.com", "url": ""}
                 ]
             }
         });
@@ -4151,7 +4368,7 @@ mod tests {
                 user: "U123".into(),
                 channel: "C456".into(),
                 message_ts: "1700000000.000100".into(),
-                links: vec!["https://foundry.tryhamster.dev/threads/1".into()],
+                links: vec!["https://foundry.tryhamster.com/threads/1".into()],
             })
         );
         let no_user = json!({
@@ -4160,7 +4377,7 @@ mod tests {
                 "type": "link_shared",
                 "channel": "C456",
                 "message_ts": "1700000000.000100",
-                "links": [{"domain": "foundry.tryhamster.dev", "url": "https://foundry.tryhamster.dev/threads/1"}]
+                "links": [{"domain": "foundry.tryhamster.com", "url": "https://foundry.tryhamster.com/threads/1"}]
             }
         });
         assert!(super::link_shared(&no_user).is_none());
@@ -4183,7 +4400,7 @@ mod tests {
                 "user": "U123",
                 "channel": "COMPOSER",
                 "message_ts": "1700000000.000100",
-                "links": [{"domain": "foundry.tryhamster.dev", "url": "https://foundry.tryhamster.dev/threads/1"}]
+                "links": [{"domain": "foundry.tryhamster.com", "url": "https://foundry.tryhamster.com/threads/1"}]
             }
         });
         assert!(super::link_shared(&composer).is_none());
@@ -4202,7 +4419,7 @@ mod tests {
     fn grouped_image_blocks_set_title_and_alt_text_and_enforce_limit() {
         let single = vec![super::super::media::Image {
             media_id: None,
-            url: "https://foundry.tryhamster.dev/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
+            url: "https://foundry.tryhamster.com/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
             caption: "Before: two separate Slack replies".into(),
         }];
         let blocks = grouped_image_blocks("Edwin Chow shared an image", &single).unwrap();
@@ -4222,12 +4439,12 @@ mod tests {
             single[0].clone(),
             super::super::media::Image {
                 media_id: None,
-                url: "https://foundry.tryhamster.dev/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
+                url: "https://foundry.tryhamster.com/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
                 caption: "   ".into(),
             },
             super::super::media::Image {
                 media_id: None,
-                url: "https://foundry.tryhamster.dev/m/33333333-3333-3333-3333-333333333333/preview/999/sig".into(),
+                url: "https://foundry.tryhamster.com/m/33333333-3333-3333-3333-333333333333/preview/999/sig".into(),
                 caption: "z".repeat(2500),
             },
         ];
@@ -4257,7 +4474,7 @@ mod tests {
         let max_images: Vec<super::super::media::Image> = (0..MAX_GROUPED_IMAGES)
             .map(|i| super::super::media::Image {
                 media_id: None,
-                url: format!("https://foundry.tryhamster.dev/m/{i}/preview"),
+                url: format!("https://foundry.tryhamster.com/m/{i}/preview"),
                 caption: format!("Shot {i}"),
             })
             .collect();
@@ -4275,7 +4492,7 @@ mod tests {
         let mut too_many = max_images;
         too_many.push(super::super::media::Image {
             media_id: None,
-            url: "https://foundry.tryhamster.dev/m/50/preview".into(),
+            url: "https://foundry.tryhamster.com/m/50/preview".into(),
             caption: "Shot 50".into(),
         });
         assert!(grouped_image_blocks("Edwin Chow shared 50 images", &too_many).is_none());
@@ -4336,12 +4553,12 @@ mod tests {
         // Started state: shows Open in Hamster link and looped-in names, no offer buttons.
         let started = offer_card_started_blocks(
             "Webhook dead-letter replay queue",
-            "https://foundry.tryhamster.dev/#thread=123",
+            "https://foundry.tryhamster.com/#thread=123",
             &["Max Tuzzolino".into(), "Andrew Somervell".into()],
         );
         let started_json = json!(started).to_string();
         assert!(started_json.contains("Open in Hamster"));
-        assert!(started_json.contains("https://foundry.tryhamster.dev/#thread=123"));
+        assert!(started_json.contains("https://foundry.tryhamster.com/#thread=123"));
         assert!(started_json.contains("Looped in: Max Tuzzolino, Andrew Somervell"));
         assert!(!started_json.contains("offer_start_"));
 
@@ -4383,7 +4600,7 @@ mod tests {
         assert_eq!(plain_blocks[0]["type"], "markdown");
         assert_eq!(plain_blocks[0]["text"], "No card here.");
 
-        let url = "https://foundry.tryhamster.dev/#settings/projects/11111111-1111-1111-1111-111111111111/source";
+        let url = "https://foundry.tryhamster.com/#settings/projects/11111111-1111-1111-1111-111111111111/source";
         let action = AskActionButton {
             action_id: "open_link",
             label: format!("Connect GitHub in {PRODUCT_NAME}"),
@@ -4689,6 +4906,116 @@ mod tests {
                 action(&form(bad)).is_none(),
                 "value {bad_val} must be rejected"
             );
+        }
+
+        // Both team.id and user.team_id present and differing must fail closed.
+        let mismatched_team = json!({
+            "type": "block_actions",
+            "user": {"id": "U1", "team_id": "T2"},
+            "team": {"id": "T1"},
+            "trigger_id": "TRIG_MISMATCH",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_DECISION_ACCEPT_ACTION_ID,
+                "value": value,
+                "action_ts": "1700.15"
+            }]
+        });
+        assert!(action(&form(mismatched_team)).is_none());
+    }
+
+    #[test]
+    fn action_parses_flexpane_change_and_thread_lifecycle_clicks() {
+        let project_id = uuid::Uuid::new_v4();
+        let submission_id = uuid::Uuid::new_v4();
+        let thread_id = uuid::Uuid::new_v4();
+        let head_sha = "0123456789abcdef0123456789abcdef01234567";
+        let form = |payload: Value| {
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("payload", &payload.to_string())
+                .finish()
+                .into_bytes()
+        };
+
+        // Change approve with only user.team_id (no top-level team.id) succeeds.
+        let approve = json!({
+            "type": "block_actions",
+            "user": {"id": "U1", "team_id": "T1"},
+            "trigger_id": "TRIG_CH_APP",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_CHANGE_APPROVE_ACTION_ID,
+                "value": format!("{project_id}:{submission_id}:{head_sha}"),
+                "action_ts": "1700.20"
+            }]
+        });
+        let (id, env) = action(&form(approve)).expect("change approve parsed");
+        assert_eq!(id, format!("wo_change:{submission_id}:1700.20:U1"));
+        assert_eq!(env["team"], "T1");
+        let parsed = crate::chat::unfurl::FlexpaneChangeClick::of(&env).expect("FlexpaneChangeClick");
+        assert_eq!(parsed.action, "approve");
+        assert_eq!(parsed.project_id, project_id);
+        assert_eq!(parsed.submission_id, submission_id);
+        assert_eq!(parsed.head_sha, head_sha);
+
+        // Change reject with both team.id and user.team_id matching succeeds.
+        let reject = json!({
+            "type": "block_actions",
+            "user": {"id": "U2", "team_id": "T1"},
+            "team": {"id": "T1"},
+            "trigger_id": "TRIG_CH_REJ",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_CHANGE_REJECT_ACTION_ID,
+                "value": format!("{project_id}:{submission_id}:{head_sha}"),
+                "action_ts": "1700.21"
+            }]
+        });
+        let (_, env) = action(&form(reject)).expect("change reject parsed");
+        let parsed = crate::chat::unfurl::FlexpaneChangeClick::of(&env).expect("FlexpaneChangeClick");
+        assert_eq!(parsed.action, "reject");
+
+        // Non-hex or >64-char head_sha fails closed.
+        for bad_sha in ["not-hex!", "", &"a".repeat(65)] {
+            let bad = json!({
+                "type": "block_actions",
+                "user": {"id": "U1", "team_id": "T1"},
+                "trigger_id": "TRIG_BAD",
+                "actions": [{
+                    "type": "button",
+                    "action_id": FLEXPANE_CHANGE_APPROVE_ACTION_ID,
+                    "value": format!("{project_id}:{submission_id}:{bad_sha}"),
+                    "action_ts": "1700.22"
+                }]
+            });
+            assert!(
+                action(&form(bad)).is_none(),
+                "bad sha '{bad_sha}' must fail closed"
+            );
+        }
+
+        // Thread close and reopen clicks.
+        for (aid, expected) in [
+            (FLEXPANE_THREAD_CLOSE_ACTION_ID, "close"),
+            (FLEXPANE_THREAD_REOPEN_ACTION_ID, "reopen"),
+        ] {
+            let click = json!({
+                "type": "block_actions",
+                "user": {"id": "U1", "team_id": "T1"},
+                "trigger_id": "TRIG_TH",
+                "actions": [{
+                    "type": "button",
+                    "action_id": aid,
+                    "value": thread_id.to_string(),
+                    "action_ts": "1700.30"
+                }]
+            });
+            let (id, env) = action(&form(click)).expect("thread lifecycle click parsed");
+            assert_eq!(id, format!("wo_thread:{thread_id}:1700.30:U1"));
+            let parsed = crate::chat::unfurl::FlexpaneThreadLifecycleClick::of(&env)
+                .expect("FlexpaneThreadLifecycleClick");
+            assert_eq!(parsed.action, expected);
+            assert_eq!(parsed.thread_id, thread_id);
         }
     }
 
@@ -5167,7 +5494,7 @@ mod tests {
             "actions": [{
                 "type": "button",
                 "action_id": OPEN_DECISION_ACTION_ID,
-                "url": format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{doc_id}"),
+                "url": format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
                 "action_ts": "1700000001.000150",
             }],
         });
@@ -5241,9 +5568,9 @@ mod tests {
 
         // 1. Chief native markdown/table reply containing a quoted requirement and two knowledge doc links.
         let doc_url_1 =
-            format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{decision_id}");
+            format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{decision_id}");
         let doc_url_2 =
-            format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{thread_id}");
+            format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{thread_id}");
         let chief_blocks = ask_reply_blocks(
             &format!("Demo teammate wrote:\n> Please add a delay.\n\nSee [Latency guide]({doc_url_1}) and [Rollout notes]({doc_url_2}).\n\n| Step | Status |\n| --- | --- |\n| Build | Ready |"),
             &[],
@@ -5345,7 +5672,7 @@ mod tests {
             "Add delay?\n\n> Context line",
             &["Yes".into(), "No".into()],
             Some("Max"),
-            "https://foundry.tryhamster.dev/threads/1",
+            "https://foundry.tryhamster.com/threads/1",
             thread_id,
         )
         .expect("question reply");
@@ -5374,7 +5701,7 @@ mod tests {
                 receipts: vec!["Accepted by Max — > ok".into()],
                 can_approve: true,
                 build_thread: None,
-                canonical_url: "https://foundry.tryhamster.dev/projects/p/knowledge/d".into(),
+                canonical_url: "https://foundry.tryhamster.com/projects/p/knowledge/d".into(),
                 status_note: Some("> Settled".into()),
             },
         );
@@ -5391,7 +5718,7 @@ mod tests {
                 "title": "> Quoted decision title",
                 "status": {"label": "Proposed", "tone": "attention"},
                 "summary": "> Quoted rationale line\n> Second line",
-                "link": {"url": "https://foundry.tryhamster.dev/projects/p/knowledge/d", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/projects/p/knowledge/d", "label": "Open in Hamster"},
                 "data": {
                     "id": doc_uuid.to_string(),
                     "revision": rev_uuid.to_string(),
@@ -5411,7 +5738,7 @@ mod tests {
                 "title": "> Quoted thread",
                 "status": {"label": "Running", "tone": "info"},
                 "summary": "> Working on delivery",
-                "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/threads/t-1", "label": "Open in Hamster"},
                 "data": {"id": Uuid::new_v4().to_string(), "state": "running", "phase": "delivery", "progress": "> Step 1"}
             }),
             json!({
@@ -5419,7 +5746,7 @@ mod tests {
                 "title": "> Quoted change",
                 "status": {"label": "Awaiting review", "tone": "attention"},
                 "summary": "> Diff summary",
-                "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/threads/t-1", "label": "Open in Hamster"},
                 "data": {
                     "changeId": "chg-1",
                     "headSha": "ade6b6b1234",
@@ -5438,7 +5765,7 @@ mod tests {
                 "title": "Teammate message",
                 "status": {"label": "Message", "tone": "info"},
                 "summary": "> Please take #2 and #3",
-                "link": {"url": "https://foundry.tryhamster.dev/#messages", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/#messages", "label": "Open in Hamster"},
                 "data": {"messageId": msg_uuid.to_string(), "recipient": "Max", "body": "> Please take #2 and #3"},
                 "actions": [{"id": "ack", "label": "Got it", "allowed": true}]
             }),
@@ -5447,7 +5774,7 @@ mod tests {
                 "title": "Project guidance",
                 "status": {"label": "1 decision · 1 method", "tone": "info"},
                 "summary": "> Applies before building",
-                "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/#knowledge", "label": "Open in Hamster"},
                 "data": {
                     "decisions": [{"title": "> Rule 1", "why": "> Reason 1"}],
                     "methods": [{"title": "> Method 1", "why": "> Reason 2"}],
@@ -5467,5 +5794,121 @@ mod tests {
                 card["kind"]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn swr_channel_cache_returns_stale_immediately_and_isolates_installs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache: TtlSingleFlightCache<Uuid, Vec<(String, String)>> =
+            TtlSingleFlightCache::with_stale_ttl(
+                Duration::from_millis(20),
+                Duration::from_secs(60),
+                64,
+            );
+        let install_a = Uuid::new_v4();
+        let install_b = Uuid::new_v4();
+        let calls_a = Arc::new(AtomicUsize::new(0));
+        let calls_b = Arc::new(AtomicUsize::new(0));
+
+        // 1. Seed two separate installs (tenant isolation).
+        let a1 = cache
+            .get_or_try_insert_swr(install_a, {
+                let calls_a = Arc::clone(&calls_a);
+                move || {
+                    let calls_a = Arc::clone(&calls_a);
+                    async move {
+                        calls_a.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![("CA1".into(), "eng-a".into())])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        let b1 = cache
+            .get_or_try_insert_swr(install_b, {
+                let calls_b = Arc::clone(&calls_b);
+                move || {
+                    let calls_b = Arc::clone(&calls_b);
+                    async move {
+                        calls_b.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![("CB1".into(), "eng-b".into())])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(a1, vec![("CA1".into(), "eng-a".into())]);
+        assert_eq!(b1, vec![("CB1".into(), "eng-b".into())]);
+
+        // 2. Let fresh TTL expire while staying within stale window.
+        tokio::time::sleep(Duration::from_millis(35)).await;
+
+        // 3. Multiple stale reads for install_a return stale immediately (<20ms) and trigger
+        //    only one singleflight 80ms background refresh.
+        let started = Instant::now();
+        for _ in 0..4 {
+            let calls_a = Arc::clone(&calls_a);
+            let stale = cache
+                .get_or_try_insert_swr(install_a, move || {
+                    let calls_a = Arc::clone(&calls_a);
+                    async move {
+                        calls_a.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        Ok(vec![("CA2".into(), "eng-a-v2".into())])
+                    }
+                })
+                .await
+                .unwrap();
+            assert_eq!(stale, vec![("CA1".into(), "eng-a".into())]);
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(25),
+            "stale Slack channel hit must return immediately"
+        );
+
+        // 4. Wait for background refresh; install_a now serves v2 while install_b is untouched.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(calls_a.load(Ordering::SeqCst), 2, "singleflight deduplicates refresh");
+        let a2 = cache
+            .get_or_try_insert_swr(install_a, || async {
+                Ok(vec![("CA99".into(), "unused".into())])
+            })
+            .await
+            .unwrap();
+        assert_eq!(a2, vec![("CA2".into(), "eng-a-v2".into())]);
+
+        // 5. Invalidating install_a clears only install_a and forces a fresh blocking read.
+        cache.invalidate(&install_a);
+        let a3 = cache
+            .get_or_try_insert_swr(install_a, {
+                let calls_a = Arc::clone(&calls_a);
+                move || {
+                    let calls_a = Arc::clone(&calls_a);
+                    async move {
+                        calls_a.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![("CA3".into(), "eng-a-v3".into())])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(a3, vec![("CA3".into(), "eng-a-v3".into())]);
+        assert_eq!(calls_a.load(Ordering::SeqCst), 3);
+
+        // install_b still serves its own isolated entry.
+        let b_still = cache
+            .get_or_try_insert_swr(install_b, {
+                let calls_b = Arc::clone(&calls_b);
+                move || {
+                    let calls_b = Arc::clone(&calls_b);
+                    async move {
+                        calls_b.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![("CB2".into(), "eng-b-v2".into())])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(b_still, vec![("CB1".into(), "eng-b".into())]);
     }
 }

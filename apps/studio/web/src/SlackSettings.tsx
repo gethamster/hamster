@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import { SlackGlyph } from './components/brand-glyphs';
 import { Button, buttonVariants } from './components/ui/button';
 import { Input } from './components/ui/input';
+import { NativeSelect } from './components/ui/native-select';
 import { toast } from './components/ui/sonner';
 import { Field, formClass } from './admin/AdminControls';
 import { SettingsRow, SettingsSection, SettingsActions } from './components/SettingsSection';
@@ -67,21 +68,12 @@ function slackAlignmentChannelQueryKey(orgId: string) {
   return settingsQueryKey(orgId, '', apiSession()?.user.id ?? '', 'slack-alignment-channel');
 }
 
-function SaveStatus({ fieldKey, savingField, savedField }: {
+function SaveStatus({ fieldKey, savingField }: {
   fieldKey: string;
   savingField: string | null;
-  savedField: string | null;
 }) {
   if (savingField === fieldKey) {
     return <span role="status" className="text-xs text-muted-foreground">Applying…</span>;
-  }
-  if (savedField === fieldKey) {
-    return (
-      <span role="status" className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-        <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
-        Saved
-      </span>
-    );
   }
   return null;
 }
@@ -123,7 +115,6 @@ function ChannelRoutingSection({
     () => Object.keys(projectOverridesFromResponse(data?.projectChannels)).length > 0,
   );
   const [savingField, setSavingField] = useState<string | null>(null);
-  const [savedField, setSavedField] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<{ field: string; message: string } | null>(null);
 
   const alive = useRef(true);
@@ -187,7 +178,6 @@ function ChannelRoutingSection({
     savingRef.current = true;
     onSavingChange(true);
     setSavingField(fieldKey);
-    setSavedField(null);
     setSaveError(null);
     setChannel(nextChannel);
     setProjectDrafts(nextProjects);
@@ -202,7 +192,10 @@ function ChannelRoutingSection({
         setProjectDrafts(persistedProjects);
         setSavedProjects(persistedProjects);
       }
-      setSavedField(fieldKey);
+      toast.success(
+        isAlignment ? 'Alignment channel saved.' : 'Two-way sync channel saved.',
+        { id: `slack:${kind}` },
+      );
       await queryClient.invalidateQueries({ queryKey, exact: true });
     } catch (err) {
       if (!alive.current) return;
@@ -274,8 +267,8 @@ function ChannelRoutingSection({
         Invite the app to a private channel with {invite}, then Refresh channels.
       </span>}
     </>} control={<div className="flex flex-wrap items-center gap-2">
-      <SaveStatus fieldKey="default" savingField={savingField} savedField={savedField} />
-      <select
+      <SaveStatus fieldKey="default" savingField={savingField} />
+      <NativeSelect
         id={selectId}
         value={channel}
         disabled={busy || isSaving || refreshing || (projects.length === 0 && !saved)}
@@ -284,11 +277,11 @@ function ChannelRoutingSection({
           if (nextChannel === savedRef.current) return;
           void persist('default', nextChannel, savedProjectsRef.current);
         }}
-        className="h-9 max-w-64 rounded-lg border bg-surface-control px-2 text-sm"
+        className="max-w-64"
       >
         <option value="">Off</option>
         {allChannels.map(option => <option key={option.id} value={option.id}>{formatChannelLabel(option)}</option>)}
-      </select>
+      </NativeSelect>
     </div>} />
     {showProjectOverrides && (projects.length > 0 || Object.keys(savedProjects).length > 0) && <div className="px-(--card-inset) pb-3.5">
       <button type="button" aria-expanded={overridesOpen} onClick={() => setOverridesOpen(open => !open)}
@@ -315,8 +308,9 @@ function ChannelRoutingSection({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor={`${projectSelectIdPrefix}-${project.id}`} className="text-sm font-medium">{project.name}</label>
                 <div className="flex flex-wrap items-center gap-2">
-                  <SaveStatus fieldKey={fieldKey} savingField={savingField} savedField={savedField} />
-                  <select
+                  <SaveStatus fieldKey={fieldKey} savingField={savingField} />
+                  <NativeSelect
+                    size="sm"
                     id={`${projectSelectIdPrefix}-${project.id}`}
                     aria-label={isAlignment ? `${project.name} alignment channel` : `${project.name} channel`}
                     value={encodeEffectiveProjectChoice(draft, channel)}
@@ -330,11 +324,11 @@ function ChannelRoutingSection({
                       ) as Record<string, ProjectChannelDraft>;
                       void persist(fieldKey, savedRef.current, nextProjects);
                     }}
-                    className="h-8 max-w-56 rounded-lg border bg-surface-control px-2 text-sm"
+                    className="max-w-56"
                   >
                     <option value="off">Off</option>
                     {allChannels.map(option => <option key={option.id} value={`channel:${option.id}`}>{formatChannelLabel(option)}</option>)}
-                  </select>
+                  </NativeSelect>
                 </div>
               </div>
               {saveError?.field === fieldKey && <span role="alert" className="text-xs text-destructive">{saveError.message}</span>}

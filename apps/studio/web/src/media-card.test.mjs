@@ -132,7 +132,7 @@ test('videoPreviewSrc appends #t=0.001 only when no poster or fragment is presen
   assert.equal(videoPreviewSrc('/api/v1/media/v1', undefined), '/api/v1/media/v1#t=0.001');
   assert.equal(videoPreviewSrc('/api/v1/media/v1', null), '/api/v1/media/v1#t=0.001');
   assert.equal(videoPreviewSrc('/api/v1/media/v1', ''), '/api/v1/media/v1#t=0.001');
-  assert.equal(videoPreviewSrc('https://foundry.tryhamster.dev/m/v1/original/1/sig', ''), 'https://foundry.tryhamster.dev/m/v1/original/1/sig#t=0.001');
+  assert.equal(videoPreviewSrc('https://foundry.tryhamster.com/m/v1/original/1/sig', ''), 'https://foundry.tryhamster.com/m/v1/original/1/sig#t=0.001');
   assert.equal(videoPreviewSrc('/api/v1/media/v1', '/api/v1/media/v1/preview'), '/api/v1/media/v1');
   assert.equal(videoPreviewSrc('/api/v1/media/v1#t=5', undefined), '/api/v1/media/v1#t=5');
   assert.equal(videoPreviewSrc('data:video/mp4;base64,AAAA', undefined), 'data:video/mp4;base64,AAAA');

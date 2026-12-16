@@ -28,8 +28,13 @@ use uuid::Uuid;
 /// again on each focus. Whatever the person did on GitHub (installing, sharing more, a new
 /// repository) comes back with a forced refresh, and a save still checks write access live.
 pub(crate) const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+/// How long an expired GitHub overview entry may still be served immediately while a singleflight
+/// background refresh updates it (`stale-while-revalidate`). Explicit `force_refresh` bypasses this.
+pub(crate) const CACHE_STALE_TTL: Duration = Duration::from_secs(60 * 60);
 /// How long successful repository branch listings are reused before re-querying GitHub.
 pub(crate) const BRANCHES_CACHE_TTL: Duration = Duration::from_secs(60);
+/// Stale-while-revalidate window for repository branch listings.
+pub(crate) const BRANCHES_STALE_TTL: Duration = Duration::from_secs(10 * 60);
 /// Hard cap on entries per cache map so memory stays bounded.
 const MAX_ENTRIES: usize = 512;
 
@@ -90,17 +95,130 @@ impl<K, V> Default for Inner<K, V> {
 
 pub(crate) struct SingleFlightCache<K, V> {
     ttl: Duration,
+    stale_ttl: Duration,
     max_entries: usize,
     inner: Arc<Mutex<Inner<K, V>>>,
 }
 
+struct FlightGuard<K: Eq + Hash + Clone, V> {
+    inner: Arc<Mutex<Inner<K, V>>>,
+    key: K,
+    flight_id: u64,
+    tx: Arc<watch::Sender<FlightState<V>>>,
+    armed: bool,
+}
+
+impl<K: Eq + Hash + Clone, V> Drop for FlightGuard<K, V> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state
+            .in_flight
+            .get(&self.key)
+            .is_some_and(|flight| flight.id == self.flight_id)
+        {
+            state.in_flight.remove(&self.key);
+        }
+        let _ = self.tx.send(Some(None));
+    }
+}
+
+fn finish_flight<K: Eq + Hash + Clone, V>(
+    inner: &Arc<Mutex<Inner<K, V>>>,
+    key: K,
+    flight_id: u64,
+    started_gen: u64,
+    stale_ttl: Duration,
+    max_entries: usize,
+    tx: &Arc<watch::Sender<FlightState<V>>>,
+    mut guard: FlightGuard<K, V>,
+    result: AppResult<V>,
+) -> AppResult<Arc<V>> {
+    match result {
+        Ok(value) => {
+            let value = Arc::new(value);
+            guard.armed = false;
+            {
+                let mut state = inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let still_active = state
+                    .in_flight
+                    .get(&key)
+                    .is_some_and(|flight| flight.id == flight_id);
+                if still_active {
+                    state.in_flight.remove(&key);
+                }
+                if still_active && state.generation == started_gen {
+                    let now = Instant::now();
+                    if state.entries.len() >= max_entries {
+                        state.entries.retain(|_, entry| {
+                            now.saturating_duration_since(entry.stored_at) < stale_ttl
+                        });
+                        if state.entries.len() >= max_entries
+                            && let Some(oldest) = state
+                                .entries
+                                .iter()
+                                .min_by_key(|(_, entry)| entry.stored_at)
+                                .map(|(k, _)| k.clone())
+                        {
+                            state.entries.remove(&oldest);
+                        }
+                    }
+                    state.entries.insert(
+                        key,
+                        Cached {
+                            value: Arc::clone(&value),
+                            stored_at: now,
+                        },
+                    );
+                }
+            }
+            let _ = tx.send(Some(Some(Arc::clone(&value))));
+            Ok(value)
+        }
+        Err(error) => {
+            // Drop guard removes in_flight and wakes waiters with None.
+            drop(guard);
+            Err(error)
+        }
+    }
+}
+
+enum FlightAction<V> {
+    StaleAndRefresh {
+        stale: Arc<V>,
+        flight_id: u64,
+        tx: Arc<watch::Sender<FlightState<V>>>,
+        started_gen: u64,
+    },
+    Wait(watch::Receiver<FlightState<V>>),
+    Lead {
+        flight_id: u64,
+        tx: Arc<watch::Sender<FlightState<V>>>,
+        started_gen: u64,
+    },
+}
+
 impl<K, V> SingleFlightCache<K, V>
 where
-    K: Eq + Hash + Clone,
+    K: Eq + Hash + Clone + Send + Sync + 'static,
+    V: Send + Sync + 'static,
 {
+    #[cfg(test)]
     pub(crate) fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self::with_stale_ttl(ttl, ttl, max_entries)
+    }
+
+    pub(crate) fn with_stale_ttl(ttl: Duration, stale_ttl: Duration, max_entries: usize) -> Self {
         Self {
             ttl,
+            stale_ttl: stale_ttl.max(ttl),
             max_entries,
             inner: Arc::new(Mutex::new(Inner::default())),
         }
@@ -114,9 +232,9 @@ where
     ) -> AppResult<Arc<V>>
     where
         F: Fn() -> Fut,
-        Fut: Future<Output = AppResult<V>>,
+        Fut: Future<Output = AppResult<V>> + Send + 'static,
     {
-        let (rx_or_lead, started_gen) = {
+        let action = {
             let mut state = self
                 .inner
                 .lock()
@@ -127,32 +245,79 @@ where
                 if let Some(flight) = state.in_flight.remove(&key) {
                     let _ = flight.tx.send(Some(None));
                 }
+                Self::join_or_lead(&mut state, &key)
             } else if let Some(cached) = state.entries.get(&key) {
-                if cached.stored_at.elapsed() < self.ttl {
+                let age = cached.stored_at.elapsed();
+                if age < self.ttl {
                     return Ok(Arc::clone(&cached.value));
                 }
-                state.entries.remove(&key);
-            }
-            if let Some(flight) = state.in_flight.get(&key) {
-                (Err(flight.tx.subscribe()), state.generation)
+                if age < self.stale_ttl {
+                    let stale = Arc::clone(&cached.value);
+                    if state.in_flight.contains_key(&key) {
+                        return Ok(stale);
+                    }
+                    let flight_id = state.next_flight_id;
+                    state.next_flight_id = state.next_flight_id.wrapping_add(1);
+                    let (tx, _rx) = watch::channel(None);
+                    let tx = Arc::new(tx);
+                    state.in_flight.insert(
+                        key.clone(),
+                        InFlight {
+                            id: flight_id,
+                            tx: Arc::clone(&tx),
+                        },
+                    );
+                    let started_gen = state.generation;
+                    FlightAction::StaleAndRefresh {
+                        stale,
+                        flight_id,
+                        tx,
+                        started_gen,
+                    }
+                } else {
+                    state.entries.remove(&key);
+                    Self::join_or_lead(&mut state, &key)
+                }
             } else {
-                let id = state.next_flight_id;
-                state.next_flight_id = state.next_flight_id.wrapping_add(1);
-                let (tx, _rx) = watch::channel(None);
-                let tx = Arc::new(tx);
-                state.in_flight.insert(
-                    key.clone(),
-                    InFlight {
-                        id,
-                        tx: Arc::clone(&tx),
-                    },
-                );
-                (Ok((id, tx)), state.generation)
+                Self::join_or_lead(&mut state, &key)
             }
         };
 
-        match rx_or_lead {
-            Err(mut rx) => loop {
+        match action {
+            FlightAction::StaleAndRefresh {
+                stale,
+                flight_id,
+                tx,
+                started_gen,
+            } => {
+                let inner = Arc::clone(&self.inner);
+                let stale_ttl = self.stale_ttl;
+                let max_entries = self.max_entries;
+                let fut = fetch();
+                tokio::spawn(async move {
+                    let guard = FlightGuard {
+                        inner: Arc::clone(&inner),
+                        key: key.clone(),
+                        flight_id,
+                        tx: Arc::clone(&tx),
+                        armed: true,
+                    };
+                    let result = fut.await;
+                    let _ = finish_flight(
+                        &inner,
+                        key,
+                        flight_id,
+                        started_gen,
+                        stale_ttl,
+                        max_entries,
+                        &tx,
+                        guard,
+                        result,
+                    );
+                });
+                Ok(stale)
+            }
+            FlightAction::Wait(mut rx) => loop {
                 let outcome = rx.borrow().clone();
                 if let Some(outcome) = outcome {
                     return match outcome {
@@ -165,93 +330,53 @@ where
                     return fetch().await.map(Arc::new);
                 }
             },
-            Ok((flight_id, tx)) => {
-                struct FlightGuard<K: Eq + Hash + Clone, V> {
-                    inner: Arc<Mutex<Inner<K, V>>>,
-                    key: K,
-                    flight_id: u64,
-                    tx: Arc<watch::Sender<FlightState<V>>>,
-                    armed: bool,
-                }
-                impl<K: Eq + Hash + Clone, V> Drop for FlightGuard<K, V> {
-                    fn drop(&mut self) {
-                        if !self.armed {
-                            return;
-                        }
-                        let mut state = self
-                            .inner
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if state
-                            .in_flight
-                            .get(&self.key)
-                            .is_some_and(|flight| flight.id == self.flight_id)
-                        {
-                            state.in_flight.remove(&self.key);
-                        }
-                        let _ = self.tx.send(Some(None));
-                    }
-                }
-
-                let mut guard = FlightGuard {
+            FlightAction::Lead {
+                flight_id,
+                tx,
+                started_gen,
+            } => {
+                let guard = FlightGuard {
                     inner: Arc::clone(&self.inner),
                     key: key.clone(),
                     flight_id,
                     tx: Arc::clone(&tx),
                     armed: true,
                 };
+                let result = fetch().await;
+                finish_flight(
+                    &self.inner,
+                    key,
+                    flight_id,
+                    started_gen,
+                    self.stale_ttl,
+                    self.max_entries,
+                    &tx,
+                    guard,
+                    result,
+                )
+            }
+        }
+    }
 
-                match fetch().await {
-                    Ok(value) => {
-                        let value = Arc::new(value);
-                        guard.armed = false;
-                        {
-                            let mut state = self
-                                .inner
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let still_active = state
-                                .in_flight
-                                .get(&key)
-                                .is_some_and(|flight| flight.id == flight_id);
-                            if still_active {
-                                state.in_flight.remove(&key);
-                            }
-                            if still_active && state.generation == started_gen {
-                                let now = Instant::now();
-                                if state.entries.len() >= self.max_entries {
-                                    let ttl = self.ttl;
-                                    state.entries.retain(|_, entry| {
-                                        now.saturating_duration_since(entry.stored_at) < ttl
-                                    });
-                                    if state.entries.len() >= self.max_entries
-                                        && let Some(oldest) = state
-                                            .entries
-                                            .iter()
-                                            .min_by_key(|(_, entry)| entry.stored_at)
-                                            .map(|(k, _)| k.clone())
-                                    {
-                                        state.entries.remove(&oldest);
-                                    }
-                                }
-                                state.entries.insert(
-                                    key,
-                                    Cached {
-                                        value: Arc::clone(&value),
-                                        stored_at: now,
-                                    },
-                                );
-                            }
-                        }
-                        let _ = tx.send(Some(Some(Arc::clone(&value))));
-                        Ok(value)
-                    }
-                    Err(error) => {
-                        // Drop guard removes in_flight and wakes waiters with None.
-                        drop(guard);
-                        Err(error)
-                    }
-                }
+    fn join_or_lead(state: &mut Inner<K, V>, key: &K) -> FlightAction<V> {
+        if let Some(flight) = state.in_flight.get(key) {
+            FlightAction::Wait(flight.tx.subscribe())
+        } else {
+            let flight_id = state.next_flight_id;
+            state.next_flight_id = state.next_flight_id.wrapping_add(1);
+            let (tx, _rx) = watch::channel(None);
+            let tx = Arc::new(tx);
+            state.in_flight.insert(
+                key.clone(),
+                InFlight {
+                    id: flight_id,
+                    tx: Arc::clone(&tx),
+                },
+            );
+            FlightAction::Lead {
+                flight_id,
+                tx,
+                started_gen: state.generation,
             }
         }
     }
@@ -290,13 +415,15 @@ where
 }
 
 static REPOSITORIES: LazyLock<SingleFlightCache<RepoCacheKey, Vec<Repository>>> =
-    LazyLock::new(|| SingleFlightCache::new(CACHE_TTL, MAX_ENTRIES));
+    LazyLock::new(|| SingleFlightCache::with_stale_ttl(CACHE_TTL, CACHE_STALE_TTL, MAX_ENTRIES));
 
 static INSTALLATIONS: LazyLock<SingleFlightCache<InstallationCacheKey, ()>> =
-    LazyLock::new(|| SingleFlightCache::new(CACHE_TTL, MAX_ENTRIES));
+    LazyLock::new(|| SingleFlightCache::with_stale_ttl(CACHE_TTL, CACHE_STALE_TTL, MAX_ENTRIES));
 
 static BRANCHES: LazyLock<SingleFlightCache<BranchCacheKey, RepositoryBranches>> =
-    LazyLock::new(|| SingleFlightCache::new(BRANCHES_CACHE_TTL, MAX_ENTRIES));
+    LazyLock::new(|| {
+        SingleFlightCache::with_stale_ttl(BRANCHES_CACHE_TTL, BRANCHES_STALE_TTL, MAX_ENTRIES)
+    });
 
 pub(crate) async fn branches<F, Fut>(
     key: BranchCacheKey,
@@ -305,7 +432,7 @@ pub(crate) async fn branches<F, Fut>(
 ) -> AppResult<Arc<RepositoryBranches>>
 where
     F: Fn() -> Fut,
-    Fut: Future<Output = AppResult<RepositoryBranches>>,
+    Fut: Future<Output = AppResult<RepositoryBranches>> + Send + 'static,
 {
     BRANCHES.get_or_fetch(key, force_refresh, fetch).await
 }
@@ -317,7 +444,7 @@ pub(crate) async fn repositories<F, Fut>(
 ) -> AppResult<Arc<Vec<Repository>>>
 where
     F: Fn() -> Fut,
-    Fut: Future<Output = AppResult<Vec<Repository>>>,
+    Fut: Future<Output = AppResult<Vec<Repository>>> + Send + 'static,
 {
     REPOSITORIES.get_or_fetch(key, force_refresh, fetch).await
 }
@@ -329,7 +456,7 @@ pub(crate) async fn installation_exists<F, Fut>(
 ) -> AppResult<()>
 where
     F: Fn() -> Fut,
-    Fut: Future<Output = AppResult<()>>,
+    Fut: Future<Output = AppResult<()>> + Send + 'static,
 {
     INSTALLATIONS
         .get_or_fetch(key, force_refresh, fetch)
@@ -453,9 +580,15 @@ mod tests {
 
         // Subsequent read hits TTL cache.
         let r3 = cache
-            .get_or_fetch(k.clone(), false, || async {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(vec![repo(3, "acme/three")])
+            .get_or_fetch(k.clone(), false, {
+                let calls = Arc::clone(&calls);
+                move || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![repo(3, "acme/three")])
+                    }
+                }
             })
             .await
             .unwrap();
@@ -464,9 +597,15 @@ mod tests {
 
         // force_refresh bypasses cache and updates it.
         let r4 = cache
-            .get_or_fetch(k, true, || async {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(vec![repo(4, "acme/four")])
+            .get_or_fetch(k, true, {
+                let calls = Arc::clone(&calls);
+                move || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![repo(4, "acme/four")])
+                    }
+                }
             })
             .await
             .unwrap();
@@ -512,20 +651,32 @@ mod tests {
         let cache: SingleFlightCache<RepoCacheKey, Vec<Repository>> =
             SingleFlightCache::new(Duration::from_secs(30), 64);
         let k = key(Uuid::new_v4(), 7, Uuid::new_v4());
-        let calls = AtomicUsize::new(0);
+        let calls = Arc::new(AtomicUsize::new(0));
 
         let err = cache
-            .get_or_fetch(k.clone(), false, || async {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Err(AppError::Unavailable("github down".into()))
+            .get_or_fetch(k.clone(), false, {
+                let calls = Arc::clone(&calls);
+                move || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Err(AppError::Unavailable("github down".into()))
+                    }
+                }
             })
             .await;
         assert!(err.is_err());
 
         let ok = cache
-            .get_or_fetch(k, false, || async {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(vec![repo(1, "acme/recovered")])
+            .get_or_fetch(k, false, {
+                let calls = Arc::clone(&calls);
+                move || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![repo(1, "acme/recovered")])
+                    }
+                }
             })
             .await
             .unwrap();
@@ -639,5 +790,107 @@ mod tests {
         let refreshed = branches(key, false, fetch("develop")).await.unwrap();
         assert_eq!(refreshed.branches, vec!["develop"]);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn swr_returns_stale_immediately_deduplicates_and_respects_force_refresh_and_invalidation() {
+        let cache: SingleFlightCache<RepoCacheKey, Vec<Repository>> =
+            SingleFlightCache::with_stale_ttl(
+                Duration::from_millis(20),
+                Duration::from_secs(60),
+                64,
+            );
+        let org = Uuid::new_v4();
+        let member = Uuid::new_v4();
+        let k = key(org, 42, member);
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        // 1. Cold miss loads v1.
+        let v1 = cache
+            .get_or_fetch(k.clone(), false, {
+                let calls = Arc::clone(&calls);
+                move || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![repo(1, "acme/v1")])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(v1[0].full_name, "acme/v1");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 2. Wait for fresh TTL to expire (within stale window).
+        tokio::time::sleep(Duration::from_millis(35)).await;
+
+        // 3. Multiple stale reads return v1 immediately (<20ms) while one singleflight
+        //    80ms background refresh runs.
+        let started = Instant::now();
+        for _ in 0..4 {
+            let calls = Arc::clone(&calls);
+            let res = cache
+                .get_or_fetch(k.clone(), false, move || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        Ok(vec![repo(2, "acme/v2")])
+                    }
+                })
+                .await
+                .unwrap();
+            assert_eq!(res[0].full_name, "acme/v1");
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(25),
+            "stale hits must return immediately without blocking on 80ms refresh"
+        );
+
+        // 4. After background refresh finishes, cache serves v2 and ran only 1 refresh.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "singleflight deduplicates stale refreshes");
+        let v2 = cache
+            .get_or_fetch(k.clone(), false, || async { Ok(vec![repo(99, "acme/unused")]) })
+            .await
+            .unwrap();
+        assert_eq!(v2[0].full_name, "acme/v2");
+
+        // 5. Explicit force_refresh bypasses stale/fresh cache and blocks for v3.
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        let v3 = cache
+            .get_or_fetch(k.clone(), true, {
+                let calls = Arc::clone(&calls);
+                move || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![repo(3, "acme/v3")])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(v3[0].full_name, "acme/v3");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        // 6. Invalidation clears the entry so next read is a blocking miss.
+        cache.invalidate_where(|entry| entry.org == org);
+        let v4 = cache
+            .get_or_fetch(k, false, {
+                let calls = Arc::clone(&calls);
+                move || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![repo(4, "acme/v4")])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(v4[0].full_name, "acme/v4");
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
     }
 }

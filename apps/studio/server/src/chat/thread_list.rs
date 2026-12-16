@@ -5673,6 +5673,7 @@ async fn show(
     let install_id = active_install(&state.pool, org, provider).await?;
     if query.refresh {
         super::slack::invalidate_private_channels(install_id);
+        invalidate_channel_notices(install_id);
     }
     let stored = channel(&state.pool, install_id).await?;
     let overrides = project_channel_overrides(&state.pool, install_id).await?;
@@ -5699,7 +5700,8 @@ async fn show(
                         let state = &state;
                         let install = &install;
                         async move {
-                            let notice = channel_notice(state, install, Some(&channel_id)).await?;
+                            let notice =
+                                channel_notice_cached(state, install, Some(&channel_id)).await?;
                             AppResult::Ok((channel_id, notice))
                         }
                     })
@@ -5770,6 +5772,56 @@ async fn show(
         body["problem"] = json!(problem);
     }
     Ok(Json(body))
+}
+
+const CHANNEL_NOTICE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const CHANNEL_NOTICE_CACHE_STALE_TTL: std::time::Duration =
+    std::time::Duration::from_secs(30 * 60);
+const CHANNEL_NOTICE_CACHE_MAX_ENTRIES: usize = 1024;
+
+type ChannelNoticeKey = (Uuid, String);
+type ChannelNoticeValue = (Option<String>, i64);
+type ChannelNoticeCache = super::slack::TtlSingleFlightCache<ChannelNoticeKey, ChannelNoticeValue>;
+
+static CHANNEL_NOTICE_CACHE: std::sync::LazyLock<ChannelNoticeCache> =
+    std::sync::LazyLock::new(|| {
+        super::slack::TtlSingleFlightCache::with_stale_ttl(
+            CHANNEL_NOTICE_CACHE_TTL,
+            CHANNEL_NOTICE_CACHE_STALE_TTL,
+            CHANNEL_NOTICE_CACHE_MAX_ENTRIES,
+        )
+    });
+
+pub(super) fn invalidate_channel_notices(install_id: Uuid) {
+    CHANNEL_NOTICE_CACHE.invalidate_where(|(id, _)| *id == install_id);
+}
+
+pub(super) fn invalidate_channel_notice_for_channel(conversation: &str) {
+    CHANNEL_NOTICE_CACHE.invalidate_where(|(_, ch)| ch == conversation);
+}
+
+/// Stale-while-revalidate cached wrapper around [`channel_notice`] for Settings views,
+/// strictly scoped by `(install.id, channel_id)`.
+pub(super) async fn channel_notice_cached(
+    state: &AppState,
+    install: &super::Install,
+    channel_id: Option<&str>,
+) -> AppResult<(Option<String>, i64)> {
+    let Some(channel_id) = channel_id else {
+        return Ok((None, 0));
+    };
+    let key = (install.id, channel_id.to_owned());
+    let state = state.clone();
+    let install = install.clone();
+    let channel = channel_id.to_owned();
+    CHANNEL_NOTICE_CACHE
+        .get_or_try_insert_swr(key, move || {
+            let state = state.clone();
+            let install = install.clone();
+            let channel = channel.clone();
+            async move { channel_notice(&state, &install, Some(&channel)).await }
+        })
+        .await
 }
 
 /// The settings sentence for the selected channel, and how many people there are not linked.
@@ -6201,46 +6253,46 @@ pub(crate) mod tests {
         assert!(opens_parent("released", true));
         assert_eq!(parent_title(""), "Thread");
         assert_eq!(parent_title("  Checkout  "), "Checkout");
-        let notice = "“Qualify Docker” started work. Open in Hamster: https://foundry.tryhamster.dev/#thread=1";
+        let notice = "“Qualify Docker” started work. Open in Hamster: https://foundry.tryhamster.com/#thread=1";
         let max_meta = ParentMeta {
             starter: Some("Max Tuzzolino".into()),
             ..Default::default()
         };
         assert_eq!(
             channel_parent("Qualify Docker", "building", notice, &max_meta),
-            "*<https://foundry.tryhamster.dev/#thread=1|Qualify Docker>*\nWorking · Started by Max Tuzzolino",
+            "*<https://foundry.tryhamster.com/#thread=1|Qualify Docker>*\nWorking · Started by Max Tuzzolino",
             "root card puts the clickable Hamster link on the title and live status on line 2"
         );
         assert_eq!(
             channel_parent(
                 "Qualify Docker",
                 "building",
-                "https://foundry.tryhamster.dev/#thread=1",
+                "https://foundry.tryhamster.com/#thread=1",
                 &ParentMeta::default(),
             ),
-            "*<https://foundry.tryhamster.dev/#thread=1|Qualify Docker>*\nWorking"
+            "*<https://foundry.tryhamster.com/#thread=1|Qualify Docker>*\nWorking"
         );
         assert_eq!(
             channel_parent(
                 "Emit change events",
                 "released",
-                "“Emit change events” finished, including “Delivery result”. Open in Hamster: https://foundry.tryhamster.dev/#thread=2",
+                "“Emit change events” finished, including “Delivery result”. Open in Hamster: https://foundry.tryhamster.com/#thread=2",
                 &max_meta,
             ),
-            "*<https://foundry.tryhamster.dev/#thread=2|Emit change events>*\nDone · Started by Max Tuzzolino"
+            "*<https://foundry.tryhamster.com/#thread=2|Emit change events>*\nDone · Started by Max Tuzzolino"
         );
         assert_eq!(
             channel_parent(
                 "Emit change events",
                 "closed",
-                "https://foundry.tryhamster.dev/#thread=2",
+                "https://foundry.tryhamster.com/#thread=2",
                 &ParentMeta {
                     starter: Some("Max Tuzzolino".into()),
                     closed: true,
                     ..Default::default()
                 },
             ),
-            "*<https://foundry.tryhamster.dev/#thread=2|Emit change events>*\nClosed · Started by Max Tuzzolino"
+            "*<https://foundry.tryhamster.com/#thread=2|Emit change events>*\nClosed · Started by Max Tuzzolino"
         );
         let paused_same = ParentMeta {
             starter: Some("Max Tuzzolino".into()),
@@ -6252,10 +6304,10 @@ pub(crate) mod tests {
             channel_parent(
                 "Measure a delivery sandbox wake on Foundry (after fixes)",
                 "building",
-                "https://foundry.tryhamster.dev/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b",
+                "https://foundry.tryhamster.com/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b",
                 &paused_same,
             ),
-            "*<https://foundry.tryhamster.dev/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b|Measure a delivery sandbox wake on Foundry (after fixes)>*\nPaused · Waiting on Max Tuzzolino · Started by Max"
+            "*<https://foundry.tryhamster.com/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b|Measure a delivery sandbox wake on Foundry (after fixes)>*\nPaused · Waiting on Max Tuzzolino · Started by Max"
         );
         let paused_other = ParentMeta {
             starter: Some("Max Tuzzolino".into()),
@@ -6267,10 +6319,10 @@ pub(crate) mod tests {
             channel_parent(
                 "Measure a delivery sandbox wake on Foundry (after fixes)",
                 "building",
-                "https://foundry.tryhamster.dev/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b",
+                "https://foundry.tryhamster.com/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b",
                 &paused_other,
             ),
-            "*<https://foundry.tryhamster.dev/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b|Measure a delivery sandbox wake on Foundry (after fixes)>*\nPaused · Waiting on Edwin Chow · Started by Max Tuzzolino"
+            "*<https://foundry.tryhamster.com/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b|Measure a delivery sandbox wake on Foundry (after fixes)>*\nPaused · Waiting on Edwin Chow · Started by Max Tuzzolino"
         );
         let shown = channel_parent("Qualify Docker", "building", notice, &max_meta);
         assert!(!shown.contains("Open in Hamster"));
@@ -6299,7 +6351,7 @@ pub(crate) mod tests {
                     "Qualify Docker",
                     &json!({
                         "change": noisy,
-                        "summary": "“Qualify Docker” started work. Open in Hamster: https://foundry.tryhamster.dev/#thread=1"
+                        "summary": "“Qualify Docker” started work. Open in Hamster: https://foundry.tryhamster.com/#thread=1"
                     })
                 ),
                 None,
@@ -6311,7 +6363,7 @@ pub(crate) mod tests {
                 "Slack 2-way sync",
                 &json!({
                     "change": "held",
-                    "summary": "On “Slack 2-way sync”, “Fix merge” needs attention before it can merge. Open in Hamster: https://foundry.tryhamster.dev/#thread=1"
+                    "summary": "On “Slack 2-way sync”, “Fix merge” needs attention before it can merge. Open in Hamster: https://foundry.tryhamster.com/#thread=1"
                 })
             )
             .as_deref(),
@@ -6373,22 +6425,22 @@ pub(crate) mod tests {
         let before = channel_parent(
             "Quiet time should say it is minutes",
             "discovery",
-            "https://foundry.tryhamster.dev/#thread=3",
+            "https://foundry.tryhamster.com/#thread=3",
             &ParentMeta::default(),
         );
         let after = channel_parent(
             "Quiet time should say minutes, and confirm on save",
             "discovery",
-            "https://foundry.tryhamster.dev/#thread=3",
+            "https://foundry.tryhamster.com/#thread=3",
             &ParentMeta::default(),
         );
         assert_eq!(
             before,
-            "*<https://foundry.tryhamster.dev/#thread=3|Quiet time should say it is minutes>*\nWorking"
+            "*<https://foundry.tryhamster.com/#thread=3|Quiet time should say it is minutes>*\nWorking"
         );
         assert_eq!(
             after,
-            "*<https://foundry.tryhamster.dev/#thread=3|Quiet time should say minutes, and confirm on save>*\nWorking"
+            "*<https://foundry.tryhamster.com/#thread=3|Quiet time should say minutes, and confirm on save>*\nWorking"
         );
         assert_eq!(
             parent_write(
@@ -6789,7 +6841,7 @@ pub(crate) mod tests {
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
                 managed: true,
             };
-            let thread_link = "https://foundry.tryhamster.dev/#thread=1";
+            let thread_link = "https://foundry.tryhamster.com/#thread=1";
             let starter_meta = ParentMeta {
                 starter: Some("Max Tuzzolino".into()),
                 ..Default::default()
@@ -6852,7 +6904,7 @@ pub(crate) mod tests {
                 assert_eq!(blocks.len(), 2);
                 assert_eq!(
                     blocks[0]["text"]["text"],
-                    "*<https://foundry.tryhamster.dev/#thread=1|Checkout>*"
+                    "*<https://foundry.tryhamster.com/#thread=1|Checkout>*"
                 );
                 assert_eq!(blocks[1]["type"], "context");
                 let elems = blocks[1]["elements"].as_array().unwrap();
@@ -7106,10 +7158,10 @@ pub(crate) mod tests {
     #[test]
     fn thread_url_builder_and_root_card_live_status_transitions() {
         let tid = Uuid::parse_str("63e03a8d-3ed2-4079-8e34-f91df3b53f2b").unwrap();
-        let url = thread_url_for_origin("https://foundry.tryhamster.dev/", tid);
+        let url = thread_url_for_origin("https://foundry.tryhamster.com/", tid);
         assert_eq!(
             url,
-            "https://foundry.tryhamster.dev/threads/63e03a8d-3ed2-4079-8e34-f91df3b53f2b"
+            "https://foundry.tryhamster.com/threads/63e03a8d-3ed2-4079-8e34-f91df3b53f2b"
         );
         let title = "Measure a delivery sandbox wake on Foundry (after fixes)";
 
@@ -7192,14 +7244,14 @@ pub(crate) mod tests {
     #[test]
     fn question_reply_formats_recipient_options_blockquote_and_strips_self_url() {
         let tid = Uuid::parse_str("63e03a8d-3ed2-4079-8e34-f91df3b53f2b").unwrap();
-        let self_url = thread_url_for_origin("https://foundry.tryhamster.dev", tid);
+        let self_url = thread_url_for_origin("https://foundry.tryhamster.com", tid);
         let raw_question = concat!(
             "Should the measurement note say 'wake' or 'resume'?\n\n",
             "Answers: wake · resume\n\n",
             "Asked before any coding: this delivery measures how long a stopped delivery sandbox takes to wake, ",
             "and the only intended change is one line at the end of docs/authorization.md. ",
             "Only your own answer counts; it is written into that line as your word, exactly as answered.\n",
-            "- This thread: https://foundry.tryhamster.dev/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b"
+            "- This thread: https://foundry.tryhamster.com/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b"
         );
 
         let formatted =
@@ -7217,7 +7269,7 @@ pub(crate) mod tests {
                 "Only your own answer counts; it is written into that line as your word, exactly as answered."
             )
         );
-        assert!(!formatted.contains("foundry.tryhamster.dev/#thread="));
+        assert!(!formatted.contains("foundry.tryhamster.com/#thread="));
         assert!(!formatted.contains("Needs your answer"));
         assert!(!formatted.contains("Asked a teammate"));
 
@@ -7226,7 +7278,7 @@ pub(crate) mod tests {
             "Which Slack endpoint should we use?\n\n",
             "See https://docs.slack.dev/reference/methods/chat.update for details.\n\n",
             "Second paragraph.\n",
-            "- This thread: https://foundry.tryhamster.dev/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b"
+            "- This thread: https://foundry.tryhamster.com/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b"
         );
         let fallback = format_question_reply(
             with_external,
@@ -7261,7 +7313,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn inline_image_replies_put_caption_in_image_title_not_message_body() {
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let image_id = "11111111-1111-1111-1111-111111111111";
         let image2_id = "33333333-3333-3333-3333-333333333333";
         let video_id = "22222222-2222-2222-2222-222222222222";
@@ -7657,9 +7709,9 @@ pub(crate) mod tests {
     #[test]
     fn change_activity_mrkdwn_hyperlinks_all_change_states() {
         let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
-        let origin = "https://foundry.tryhamster.dev/";
+        let origin = "https://foundry.tryhamster.com/";
         let change_id = "submission:61cd791f-8d0e-820d-b576-4fe4bae57f05";
-        let expected_url = "https://foundry.tryhamster.dev/projects/6347876f-a50f-4660-8610-786d3694b582/changes/submission:61cd791f-8d0e-820d-b576-4fe4bae57f05";
+        let expected_url = "https://foundry.tryhamster.com/projects/6347876f-a50f-4660-8610-786d3694b582/changes/submission:61cd791f-8d0e-820d-b576-4fe4bae57f05";
         let title = "Remove duplicate caption text and hyperlink on Slack inline images";
 
         let cases = [
@@ -7781,10 +7833,10 @@ pub(crate) mod tests {
             }
         });
         assert_eq!(
-            change_activity_mrkdwn(&from_payload, "https://foundry.tryhamster.dev", None)
+            change_activity_mrkdwn(&from_payload, "https://foundry.tryhamster.com", None)
                 .as_deref(),
             Some(
-                "Edwin Chow merged the change <https://foundry.tryhamster.dev/projects/6347876f-a50f-4660-8610-786d3694b582/changes/thread:34f92582-253a-4bb7-a2f0-236a3564451f:b7aee483-5fff-4c8d-a441-552a65b39a80|Fix retries>"
+                "Edwin Chow merged the change <https://foundry.tryhamster.com/projects/6347876f-a50f-4660-8610-786d3694b582/changes/thread:34f92582-253a-4bb7-a2f0-236a3564451f:b7aee483-5fff-4c8d-a441-552a65b39a80|Fix retries>"
             )
         );
     }
@@ -7792,9 +7844,9 @@ pub(crate) mod tests {
     #[test]
     fn change_activity_mrkdwn_escapes_special_characters_and_fits_slack() {
         let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let change_id = "submission:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        let expected_url = "https://foundry.tryhamster.dev/projects/6347876f-a50f-4660-8610-786d3694b582/changes/submission:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let expected_url = "https://foundry.tryhamster.com/projects/6347876f-a50f-4660-8610-786d3694b582/changes/submission:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         let tricky_title = "Fix <script> & \"quotes\" | pipe @channel";
         let data = json!({
             "change": "change",
@@ -7841,7 +7893,7 @@ pub(crate) mod tests {
     #[test]
     fn change_activity_mrkdwn_falls_back_when_required_fields_missing() {
         let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let base = json!({
             "change": "change",
             "line": "Edwin Chow merged the change “Fix retries”",
@@ -7912,8 +7964,8 @@ pub(crate) mod tests {
     fn proposal_decision_activity_mrkdwn_hyperlinks_knowledge_urls() {
         let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
         let doc_id = "24848b0a-7c3e-4d1a-9f12-111122223333";
-        let origin = "https://foundry.tryhamster.dev/";
-        let expected_url = "https://foundry.tryhamster.dev/projects/6347876f-a50f-4660-8610-786d3694b582/knowledge/24848b0a-7c3e-4d1a-9f12-111122223333";
+        let origin = "https://foundry.tryhamster.com/";
+        let expected_url = "https://foundry.tryhamster.com/projects/6347876f-a50f-4660-8610-786d3694b582/knowledge/24848b0a-7c3e-4d1a-9f12-111122223333";
         let title = "In a Slack DM, a teammate's messages are grouped per sender";
 
         let cases = [
@@ -7998,7 +8050,7 @@ pub(crate) mod tests {
         assert_eq!(
             proposal_decision_activity_mrkdwn(
                 &from_payload,
-                "https://foundry.tryhamster.dev",
+                "https://foundry.tryhamster.com",
                 None
             )
             .as_deref(),
@@ -8015,8 +8067,8 @@ pub(crate) mod tests {
     fn proposal_decision_activity_mrkdwn_escapes_special_characters_and_fits_slack() {
         let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
         let doc_id = "24848b0a-7c3e-4d1a-9f12-111122223333";
-        let origin = "https://foundry.tryhamster.dev";
-        let expected_url = "https://foundry.tryhamster.dev/projects/6347876f-a50f-4660-8610-786d3694b582/knowledge/24848b0a-7c3e-4d1a-9f12-111122223333";
+        let origin = "https://foundry.tryhamster.com";
+        let expected_url = "https://foundry.tryhamster.com/projects/6347876f-a50f-4660-8610-786d3694b582/knowledge/24848b0a-7c3e-4d1a-9f12-111122223333";
         let tricky_title = "Use <foo> & bar | baz @channel";
         let data = json!({
             "change": "decision",
@@ -8064,7 +8116,7 @@ pub(crate) mod tests {
     #[test]
     fn proposal_decision_activity_mrkdwn_falls_back_when_required_fields_missing() {
         let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let base = json!({
             "change": "proposal",
             "line": "Edwin Chow brought the proposal “Retry twice” to the thread",
@@ -8146,9 +8198,9 @@ pub(crate) mod tests {
     #[test]
     fn overlap_activity_mrkdwn_hyperlinks_thread_urls() {
         let other_thread_id = "1c175b41-badc-46c9-be7a-b6b81432a911";
-        let origin = "https://foundry.tryhamster.dev/";
+        let origin = "https://foundry.tryhamster.com/";
         let expected_url =
-            "https://foundry.tryhamster.dev/threads/1c175b41-badc-46c9-be7a-b6b81432a911";
+            "https://foundry.tryhamster.com/threads/1c175b41-badc-46c9-be7a-b6b81432a911";
         let title = "Slack 2-way sync: change activity replies hyperlink the change title";
 
         // Curly quotes (standard thread_conversation.rs output).
@@ -8188,7 +8240,7 @@ pub(crate) mod tests {
             }
         });
         assert_eq!(
-            overlap_activity_mrkdwn(&straight, "https://foundry.tryhamster.dev").as_deref(),
+            overlap_activity_mrkdwn(&straight, "https://foundry.tryhamster.com").as_deref(),
             Some(
                 format!(
                     "This thread overlaps <{expected_url}|{title}>: the people on both threads were told, so they can work together or drop one"
@@ -8225,9 +8277,9 @@ pub(crate) mod tests {
     #[test]
     fn overlap_activity_mrkdwn_escapes_special_characters_and_fits_slack() {
         let other_thread_id = "1c175b41-badc-46c9-be7a-b6b81432a911";
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let expected_url =
-            "https://foundry.tryhamster.dev/threads/1c175b41-badc-46c9-be7a-b6b81432a911";
+            "https://foundry.tryhamster.com/threads/1c175b41-badc-46c9-be7a-b6b81432a911";
         let tricky_title = "Sync <foo> & bar | baz @channel";
         let data = json!({
             "change": "overlap",
@@ -8275,7 +8327,7 @@ pub(crate) mod tests {
 
     #[test]
     fn overlap_activity_mrkdwn_falls_back_for_private_and_missing_fields() {
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let base = json!({
             "change": "overlap",
             "line": "This thread overlaps “Retry twice”: the people on both threads were told, so they can work together or drop one",
@@ -8353,7 +8405,7 @@ pub(crate) mod tests {
 
     #[test]
     fn overlap_activity_reply_renders_as_raw_mrkdwn_and_falls_back_to_standard() {
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let thread_id = Uuid::new_v4();
         let other_thread_id = Uuid::parse_str("1c175b41-badc-46c9-be7a-b6b81432a911").unwrap();
         let title = "Fix retry backoff";
@@ -8432,7 +8484,7 @@ pub(crate) mod tests {
     fn consecutive_image_grouping_rules_and_limits() {
         let img = |id: &str, caption: &str| super::super::media::Image {
             media_id: Uuid::parse_str(id).ok(),
-            url: format!("https://foundry.tryhamster.dev/m/{id}/preview/999/sig"),
+            url: format!("https://foundry.tryhamster.com/m/{id}/preview/999/sig"),
             caption: caption.to_owned(),
         };
         let i1 = img("11111111-1111-1111-1111-111111111111", "First screenshot");
@@ -8688,7 +8740,7 @@ pub(crate) mod tests {
                 managed: true,
             };
             let thread_id = Uuid::new_v4();
-            let thread_link = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
+            let thread_link = format!("https://foundry.tryhamster.com/#thread={thread_id}");
             let parent_text = channel_parent_card(
                 "Group images",
                 "building",
@@ -8957,7 +9009,7 @@ pub(crate) mod tests {
 
     #[test]
     fn stop_admin_dm_text_covers_all_reasons_and_fallbacks() {
-        let origin = Some("https://foundry.tryhamster.dev/");
+        let origin = Some("https://foundry.tryhamster.com/");
         let cases = [
             (
                 StopReason::OutsideWorkspace,
@@ -8998,7 +9050,7 @@ pub(crate) mod tests {
             assert!(dm.contains(expected_reason), "{reason:?}: {dm}");
             assert!(dm.contains(expected_resume), "{reason:?}: {dm}");
             assert!(
-                dm.contains("<https://foundry.tryhamster.dev/#settings/organization-agents|Settings → Organization → Agents>"),
+                dm.contains("<https://foundry.tryhamster.com/#settings/organization-agents|Settings → Organization → Agents>"),
                 "{reason:?}: {dm}"
             );
             assert!(dm.contains("Hamster"), "{reason:?}: {dm}");
@@ -9170,7 +9222,7 @@ pub(crate) mod tests {
 
             set_channel(&pool, install_id, Some("CSYNC")).await?;
 
-            let origin = "https://foundry.tryhamster.dev";
+            let origin = "https://foundry.tryhamster.com";
             let thread_id = Uuid::new_v4();
             let thread_link = thread_url_for_origin(origin, thread_id);
             let card = channel_parent_card(
@@ -9552,7 +9604,7 @@ pub(crate) mod tests {
 
     #[test]
     fn html_page_verification_evidence_renders_slack_mrkdwn_link_with_punctuation_and_separator() {
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let page_id = "9c15c433-22f4-8e5e-8d56-26dcd47d24f5";
         let caption = "Verification evidence at 1ebba05f: Studio provider_models (14/14), Agent model_selection (8/8), contracts/check_interfaces.py, clippy, and independent review (PASS).";
         let event = json!({
@@ -9625,7 +9677,7 @@ pub(crate) mod tests {
     #[test]
     fn slack_media_link_escapes_special_chars_preserves_brackets_and_rejects_unsafe_urls() {
         let url =
-            "https://foundry.tryhamster.dev/api/v1/media/11111111-1111-1111-1111-111111111111";
+            "https://foundry.tryhamster.com/api/v1/media/11111111-1111-1111-1111-111111111111";
         let caption = "[PASS] Suite (14/14) | A & B <tag> > 0";
         let link = slack_media_link(url, caption, "File");
         assert_eq!(
@@ -9693,10 +9745,10 @@ pub(crate) mod tests {
         });
         let (images, other) = timeline_media(&no_id_payload);
         assert!(images.is_empty());
-        let rewritten = slack_member_urls("https://foundry.tryhamster.dev", &other);
+        let rewritten = slack_member_urls("https://foundry.tryhamster.com", &other);
         assert_eq!(
             rewritten,
-            "\n<https://foundry.tryhamster.dev/m/abc/original/1/sig|Clip [v2] (720p)>"
+            "\n<https://foundry.tryhamster.com/m/abc/original/1/sig|Clip [v2] (720p)>"
         );
     }
 
@@ -9716,7 +9768,7 @@ pub(crate) mod tests {
         assert_eq!(video_title(""), "Video");
 
         let comment = video_initial_comment(
-            "https://foundry.tryhamster.dev/",
+            "https://foundry.tryhamster.com/",
             "Edwin Chow",
             id,
             "Demo <@channel>",
@@ -9734,7 +9786,7 @@ pub(crate) mod tests {
 
     #[test]
     fn video_mirroring_gates_on_manifest_v9_and_preserves_v8_link_fallback() {
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let video_id = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
         let event = json!({
             "eventId": "evt-vid-1",
@@ -9798,7 +9850,7 @@ pub(crate) mod tests {
 
     #[test]
     fn mixed_comment_with_body_and_video_is_not_video_only() {
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let video_id = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
         let event = json!({
             "eventId": "evt-vid-2",
@@ -9830,16 +9882,16 @@ pub(crate) mod tests {
 
     #[test]
     fn thread_comment_with_gfm_table_backtick_links_and_bold_code_builds_native_table_reply() {
-        let origin = "https://foundry.tryhamster.dev";
+        let origin = "https://foundry.tryhamster.com";
         let comment_body = "\
-Phase 4 Wave 2 landed in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) — cold-start latency dropped **`48.2`** / `37.5` ms (**`-86%` / `-89%`**).
+Phase 4 Wave 2 landed in [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) — cold-start latency dropped **`48.2`** / `37.5` ms (**`-86%` / `-89%`**).
 
 | Metric | Before | After | Delta | Target | Status |
 | :--- | ---: | ---: | ---: | ---: | :--- |
 | P50 cold start | `340ms` | **`48.2`** | **`-86%`** | `<100ms` | Pass |
 | P99 cold start | `350ms` | `37.5` | **`-89%`** | `<100ms` | Pass |
 
-See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for details.";
+See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for details.";
         let event = json!({
             "eventId": "evt-md-table-1",
             "name": "thread.activity",
@@ -9866,7 +9918,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
             blocks[0]["text"]["text"]
                 .as_str()
                 .unwrap()
-                .contains("<https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>")
+                .contains("<https://foundry.tryhamster.com/changes/e091ebce|submission:e091ebce>")
         );
         assert!(
             !blocks[0]["text"]["text"].as_str().unwrap().contains("**"),
@@ -13842,7 +13894,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
                     managed: true,
                 };
-                let thread_link = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
+                let thread_link = format!("https://foundry.tryhamster.com/#thread={thread_id}");
                 let parent_card = channel_parent_card(
                     "Native images",
                     "building",

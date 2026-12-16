@@ -403,7 +403,7 @@ mod tests {
                  ANTHROPIC={anthropic}\nWEBHOOK={whsec}\nJWT={jwt}\nAuthorization: Bearer {bearer}\n{pem}\n\
                  commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff\n\
                  thread de486aa3-64a9-4015-a79f-2d18839b1993\n\
-                 https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993\n\
+                 https://foundry.tryhamster.com/#thread=de486aa3-64a9-4015-a79f-2d18839b1993\n\
                  fn post(token: &str, session_id: Uuid, authorization: Option<String>) {{}}"
             ),
             "stderr": "",
@@ -430,7 +430,7 @@ mod tests {
         assert!(stdout.contains("commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff"));
         assert!(stdout.contains("thread de486aa3-64a9-4015-a79f-2d18839b1993"));
         assert!(stdout.contains(
-            "https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993"
+            "https://foundry.tryhamster.com/#thread=de486aa3-64a9-4015-a79f-2d18839b1993"
         ));
         assert!(
             stdout.contains(

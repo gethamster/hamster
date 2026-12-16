@@ -230,8 +230,8 @@ mod tests {
     #[test]
     fn settings_url_guards_non_http_and_empty_origins() {
         assert_eq!(
-            settings_url("https://foundry.tryhamster.dev/"),
-            Some("https://foundry.tryhamster.dev/#settings/organization-agents".to_owned())
+            settings_url("https://foundry.tryhamster.com/"),
+            Some("https://foundry.tryhamster.com/#settings/organization-agents".to_owned())
         );
         assert_eq!(
             settings_url("http://127.0.0.1:4173"),
