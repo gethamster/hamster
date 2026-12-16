@@ -119,6 +119,12 @@ async fn execute_inner(
     {
         return Ok(result);
     }
+    if let Some(config) = crate::model_access::bedrock::from_env()? {
+        return crate::model_access::bedrock::execute_scoped(
+            state, &config, capability, &args, pre_scoped,
+        )
+        .await;
+    }
     if let Some(config) = crate::model_access::vertex::from_env()? {
         return crate::model_access::vertex::execute_scoped(
             state, &config, capability, &args, pre_scoped,

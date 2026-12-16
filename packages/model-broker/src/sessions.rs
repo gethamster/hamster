@@ -30,6 +30,11 @@ pub(crate) fn billing(tenant: &Tenant) -> Result<&crate::authority::Authority, S
             if !(32..=256).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
                 return None;
             }
+            if let Some(path) = std::env::var_os("MODEL_SESSION_BILLING_CA_FILE") {
+                let ca = billing_ca(std::path::Path::new(&path)).ok()?;
+                let binding = crate::authority::Binding::new(url.as_str(), &ca, &token).ok()?;
+                return crate::authority::Authority::new(&binding).ok();
+            }
             Some(crate::authority::Authority {
                 client: reqwest::Client::builder()
                     .no_proxy()
@@ -43,6 +48,29 @@ pub(crate) fn billing(tenant: &Tenant) -> Result<&crate::authority::Authority, S
         })
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+}
+
+/// An explicitly configured private trust bundle; invalid input never falls back to public roots.
+fn billing_ca(path: &std::path::Path) -> anyhow::Result<String> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    anyhow::ensure!(path.is_absolute(), "billing CA path must be absolute");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    anyhow::ensure!(
+        metadata.is_file() && metadata.len() <= 256 * 1024,
+        "invalid billing CA file"
+    );
+    let mut pem = String::new();
+    file.take(256 * 1024 + 1).read_to_string(&mut pem)?;
+    anyhow::ensure!(
+        pem.len() <= 256 * 1024
+            && !reqwest::Certificate::from_pem_bundle(pem.as_bytes())?.is_empty(),
+        "invalid billing CA bundle"
+    );
+    Ok(pem)
 }
 
 use subtle::ConstantTimeEq;
@@ -125,5 +153,25 @@ pub(crate) async fn usage(
     {
         Ok(_) => StatusCode::NO_CONTENT,
         Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+#[cfg(test)]
+mod billing_tests {
+    use super::*;
+    #[test]
+    fn private_billing_requires_a_bounded_real_ca_bundle() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), crate::tests::TEST_CA).unwrap();
+        let ca = billing_ca(file.path()).unwrap();
+        let binding =
+            crate::authority::Binding::new("https://billing.internal/", &ca, &"b".repeat(64))
+                .unwrap();
+        assert!(crate::authority::Authority::new(&binding).is_ok());
+        for invalid in ["", "not a certificate"] {
+            std::fs::write(file.path(), invalid).unwrap();
+            assert!(billing_ca(file.path()).is_err());
+        }
+        assert!(billing_ca(std::path::Path::new("relative.pem")).is_err());
     }
 }

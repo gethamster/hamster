@@ -2238,7 +2238,10 @@ mod tests {
         // A later cancel of a follow-up in the same conversation is news again.
         let later = InvocationKey::of(&json!({"status":"cancelled","cancellation":{
             "cancelledAt":"2026-12-07T22:10:00.000Z","byAsker":true,"stopped":false}}));
-        assert_eq!(InvocationKey::changes(Some(&stopped), &later), vec!["cancelled"]);
+        assert_eq!(
+            InvocationKey::changes(Some(&stopped), &later),
+            vec!["cancelled"]
+        );
     }
 
     #[test]
@@ -3451,7 +3454,10 @@ mod tests {
 
         let mut k3 = ThreadKey::of(&head3);
         k3.carry_forward(Some(&k_held));
-        assert!(!ThreadKey::is_first_submitted(Some(&k_held), "submission:1"));
+        assert!(!ThreadKey::is_first_submitted(
+            Some(&k_held),
+            "submission:1"
+        ));
 
         // A brand-new change on the same thread is first_submitted again.
         assert!(ThreadKey::is_first_submitted(Some(&k3), "submission:2"));

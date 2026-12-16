@@ -338,7 +338,8 @@ async fn deliver(
                 {
                     Ok(ok) => ok,
                     Err(error) if slack::refused_blocks(&error) => {
-                        slack::api::update_mrkdwn(&install.token, &origin.channel, ts, &text).await?
+                        slack::api::update_mrkdwn(&install.token, &origin.channel, ts, &text)
+                            .await?
                     }
                     Err(error) => return Err(error),
                 }

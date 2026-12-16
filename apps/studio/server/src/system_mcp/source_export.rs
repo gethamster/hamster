@@ -96,20 +96,15 @@ pub(super) async fn execute(
             result["message"] = json!(if result["removed"] == true {
                 "The export is removed and its access token is revoked. The repository on the other host is not changed."
             } else {
-                "This project has no export to remove."
+                "The selected repository has no export to remove."
             });
             Ok(result)
         }
         EXPORT_MODE => {
             let mode = args["mode"].as_str().unwrap_or_default();
-            let mut result = agent::export_mode(
-                state,
-                grant.actor_id,
-                grant.org_id,
-                grant.project_id,
-                mode,
-            )
-            .await?;
+            let mut result =
+                agent::export_mode(state, grant.actor_id, grant.org_id, grant.project_id, mode)
+                    .await?;
             result["guidance"] = json!(mode_guidance(&result));
             result["readAfter"] = json!({
                 "tool": "read",
@@ -169,7 +164,8 @@ fn import_guidance(result: &Value) -> String {
             )
         }
         "up_to_date" => "Our Git and the other Git host are already at the same commit.".into(),
-        _ => "Imported commits from the other Git host into Our Git. The export is up to date.".into(),
+        _ => "Imported commits from the other Git host into Our Git. The export is up to date."
+            .into(),
     }
 }
 
@@ -464,6 +460,74 @@ mod tests {
             sqlx::query("INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by) VALUES($1,$2,'github','https://github.com/acme/copy','secret-ref',$3)")
                 .bind(repository).bind(admin.project_id).bind(admin.actor_id).execute(&pool).await?;
             assert!(!offered(&admin, "our_git").await, "a repository with an export gets no offer");
+            Ok(())
+        })
+        .await
+    }
+
+    /// The removal takes away the selected repository's export and its token, as the Source
+    /// settings page does for that repository. Another repository's export and token stay.
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn the_removal_takes_only_the_selected_repository_export() -> anyhow::Result<()> {
+        use super::super::events::tests::{member, state_for};
+        use crate::variables::secret_store;
+        use uuid::Uuid;
+        // Each database test runs alone in its process, so setting the environment is safe.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_SECRETS_KEYS",
+                "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            )
+        };
+        studio_db::test_util::isolated("mcp_export_remove_one", |pool| async move {
+            crate::variables::sealed::register(&pool);
+            let state = state_for(pool.clone()).await?;
+            let admin = member(&state, "Admin").await?;
+            let project = admin.project_id;
+            let mut exports = Vec::new();
+            for name in ["acme/first", "acme/second"] {
+                let repository = Uuid::new_v4();
+                sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token',$3,'organization',$2,$3,$3,$3,'active')")
+                    .bind(repository).bind(admin.org_id).bind(name).execute(&pool).await?;
+                sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,$3,'main',true)")
+                    .bind(repository).bind(project).bind(name).execute(&pool).await?;
+                let token = secret_store::store(project, Uuid::new_v4(), &format!("token for {name}")).await?;
+                sqlx::query("INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by) VALUES($1,$2,'github',$3,$4,$5)")
+                    .bind(repository).bind(project).bind(format!("https://github.com/{name}")).bind(&token).bind(admin.actor_id).execute(&pool).await?;
+                exports.push((repository, token));
+            }
+            let [(first, first_token), (second, second_token)] = &exports[..] else {
+                unreachable!()
+            };
+            let exported = |repository: Uuid| {
+                let pool = pool.clone();
+                async move {
+                    sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM source_export_targets WHERE repository_id=$1)")
+                        .bind(repository).fetch_one(&pool).await
+                }
+            };
+            let no_args = json!({});
+            let remove = || execute(&state, &admin, EXPORT_REMOVE, &no_args);
+
+            let removed = remove().await?;
+            assert_eq!(removed["removed"], true, "{removed}");
+            assert!(!exported(*first).await?, "the selected repository's export is removed");
+            assert!(secret_store::read(project, first_token).await.is_err(), "its token is revoked");
+            assert!(exported(*second).await?, "another repository's export stays");
+            assert_eq!(secret_store::read(project, second_token).await?, "token for acme/second");
+
+            let again = remove().await?;
+            assert_eq!(again["removed"], false, "{again}");
+            assert!(exported(*second).await?, "a call with nothing to remove leaves the other export");
+            assert_eq!(secret_store::read(project, second_token).await?, "token for acme/second");
+
+            sqlx::query("UPDATE our_git_repositories SET selected=false WHERE id=$1")
+                .bind(first).execute(&pool).await?;
+            let only = remove().await?;
+            assert_eq!(only["removed"], true, "{only}");
+            assert!(!exported(*second).await?, "a project's one export is removed");
+            assert!(secret_store::read(project, second_token).await.is_err());
             Ok(())
         })
         .await

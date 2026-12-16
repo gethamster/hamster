@@ -867,9 +867,7 @@ async fn open_pull_request_maps_level_3_outcomes_and_legacy_404() {
                     })
                     .into_response(),
                     "legacy_empty_404" => StatusCode::NOT_FOUND.into_response(),
-                    "nonempty_404_no_code" => {
-                        (StatusCode::NOT_FOUND, "not found").into_response()
-                    }
+                    "nonempty_404_no_code" => (StatusCode::NOT_FOUND, "not found").into_response(),
                     "member_not_linked_404" => refused(Refusal::MemberNotLinked),
                     "github_not_found_404" => refused(Refusal::GitHubNotFound),
                     "exists_409" => refused(Refusal::PullRequestExists),

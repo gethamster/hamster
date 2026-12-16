@@ -231,6 +231,7 @@ class VertexExecutionIdentityTests(unittest.TestCase):
         self.assertEqual(args.model_id, "gemini-4-hydrogen")
         self.assertEqual(args.execution_profile, "studio")
 
+
     def test_launch_uses_packaged_model_and_rejects_other_execution_mismatches(self):
         import argparse
         with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as stack:
@@ -286,6 +287,29 @@ class VertexExecutionIdentityTests(unittest.TestCase):
             for key in ("SYSTEM_AGENT_CHATGPT_ACCESS_FILE", "GOOGLE_APPLICATION_CREDENTIALS",
                         "GOOGLE_VERTEX_ACCESS_TOKEN", "STUDIO_TUARA_API_KEY", "OPENROUTER_API_KEY", "TUARA_API_KEY"):
                 self.assertNotIn(key, env)
+
+
+class BedrockExecutionIdentityTests(unittest.TestCase):
+    def test_bedrock_package_keeps_the_exact_profile_and_needs_no_build_credential(self):
+        model = "us.anthropic.claude-sonnet-4-6"
+        execution = {"sandboxBackend": "openshell", "profile": "studio",
+                     "modelProvider": "bedrock", "modelId": model,
+                     "contextWindowTokens": 32000}
+        self.assertTrue(package.valid_execution(execution))
+        env = package.execution_environment(execution)
+        self.assertEqual(env["SYSTEM_AGENT_MODEL_PROVIDER"], "bedrock")
+        self.assertEqual(env["SYSTEM_AGENT_MODEL_ID"], model)
+        self.assertEqual(set(env), {"SYSTEM_AGENT_SANDBOX_BACKEND", "SYSTEM_AGENT_PROFILE",
+                                   "SYSTEM_AGENT_MODEL_PROVIDER", "SYSTEM_AGENT_MODEL_ID",
+                                   "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS"})
+        with patch.object(sys, "argv", ["native_package.py", "build", "--sandbox-backend", "openshell",
+                "--model-provider", "bedrock", "--model-id", model]), patch.object(package, "build") as build:
+            package.main()
+        self.assertEqual(build.call_args.args[0].model_id, model)
+        for invalid in ("../model", "other/model", "https://example.com/model", "model\nother"):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(package.valid_execution({**execution, "modelId": invalid}))
+
 
 
 class AuthoredSourceInventoryTests(unittest.TestCase):

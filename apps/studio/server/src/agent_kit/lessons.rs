@@ -37,7 +37,7 @@ pub(super) async fn lesson_index(
 ) -> Response {
     let (user, projects) = match reader(&state, &ask, request).await {
         Ok(found) => found,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let mut revisions = Vec::new();
     let mut seen = BTreeSet::new();
@@ -102,7 +102,7 @@ pub(super) async fn open_changes(
 ) -> Response {
     let (user, projects) = match reader(&state, &ask, request).await {
         Ok(found) => found,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let mut changes = Vec::new();
     for (org, project) in projects {
@@ -133,16 +133,16 @@ async fn reader(
     state: &AppState,
     ask: &Ask,
     request: Request,
-) -> Result<(uuid::Uuid, Vec<(uuid::Uuid, uuid::Uuid)>), Response> {
+) -> Result<(uuid::Uuid, Vec<(uuid::Uuid, uuid::Uuid)>), Box<Response>> {
     let repository = ask.repository.trim();
     if repository.is_empty() || repository.len() > MAX_REPOSITORY || !repository.contains('/') {
-        return Err(refusal(
+        return Err(Box::new(refusal(
             StatusCode::BAD_REQUEST,
             "Give the repository as owner/name.",
-        ));
+        )));
     }
     let address = studio_core::http::client_address(&request).map(|ip| ip.to_string());
     crate::auth::our_git_token_reader(state, request.headers(), address.as_deref(), repository)
         .await
-        .map_err(|status| refusal(status, message(status)))
+        .map_err(|status| Box::new(refusal(status, message(status))))
 }

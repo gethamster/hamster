@@ -135,9 +135,7 @@ impl Checkout {
             depth => Some(format!("--depth={depth}")),
         };
         let mut options: Vec<&str> = vec!["--prune"];
-        if !warm
-            && let Some(depth) = depth_arg.as_deref()
-        {
+        if !warm && let Some(depth) = depth_arg.as_deref() {
             options.push(depth);
         }
 
@@ -178,7 +176,9 @@ impl Checkout {
     }
 
     async fn prune_local_ref(&self, reference: &str) {
-        let _ = self.exit(&["update-ref", "-d", reference], None, None).await;
+        let _ = self
+            .exit(&["update-ref", "-d", reference], None, None)
+            .await;
     }
 
     async fn finish_mirror_fetch(&mut self, cold: bool) {
@@ -1447,7 +1447,10 @@ pub(super) mod tests {
         run_local_git(&work, &["reset", "--hard", "HEAD~1"]);
         std::fs::write(work.join("feature.txt"), "rewritten force-push content\n").unwrap();
         run_local_git(&work, &["add", "feature.txt"]);
-        run_local_git(&work, &["commit", "--quiet", "-m", "rewritten feature commit"]);
+        run_local_git(
+            &work,
+            &["commit", "--quiet", "-m", "rewritten feature commit"],
+        );
         let rewritten_sha = run_local_git(&work, &["rev-parse", "HEAD"]);
         assert_ne!(rewritten_sha, old_branch_sha);
         run_local_git(
@@ -1487,10 +1490,13 @@ pub(super) mod tests {
             .unwrap();
         assert!(gone.is_none());
 
-        let mirror_path = git_mirror::mirror_dir(mirror_root.path(), &git_mirror::mirror_key(&remote));
+        let mirror_path =
+            git_mirror::mirror_dir(mirror_root.path(), &git_mirror::mirror_key(&remote));
         let refs_output = run_local_git(&mirror_path, &["for-each-ref", "--format=%(refname)"]);
         assert!(
-            !refs_output.lines().any(|line| line == "refs/heads/submission"),
+            !refs_output
+                .lines()
+                .any(|line| line == "refs/heads/submission"),
             "deleted branch ref should be pruned from mirror; refs={refs_output}"
         );
 

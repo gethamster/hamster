@@ -992,7 +992,14 @@ impl Kind {
                     "studioUrl": string(),
                     "untrusted": strings(),
                 }),
-                &["threadId", "questionId", "question", "options", "openCount", "studioUrl"],
+                &[
+                    "threadId",
+                    "questionId",
+                    "question",
+                    "options",
+                    "openCount",
+                    "studioUrl",
+                ],
             ),
             Kind::Incident => object(
                 json!({

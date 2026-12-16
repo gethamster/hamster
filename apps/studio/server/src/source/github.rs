@@ -837,7 +837,10 @@ mod branch_tests {
             if !branches.iter().any(|b| b == "main") {
                 branches.push("main".into());
             }
-            (StatusCode::CREATED, Json(json!({ "content": { "name": "README.md" } })))
+            (
+                StatusCode::CREATED,
+                Json(json!({ "content": { "name": "README.md" } })),
+            )
                 .into_response()
         }
 
@@ -1037,7 +1040,10 @@ mod branch_tests {
                 get(collaborator_permission),
             )
             .route("/repos/{owner}/{name}/branches", get(list_branches_handler))
-            .route("/repos/{owner}/{name}/branches/{branch}", get(get_branch_502))
+            .route(
+                "/repos/{owner}/{name}/branches/{branch}",
+                get(get_branch_502),
+            )
             .with_state(fake.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
@@ -1099,7 +1105,10 @@ mod branch_tests {
             .list_branches(&grant, &repository)
             .await
             .expect_err("502 should fail cleanly");
-        assert!(matches!(err, AppError::Unavailable(_)), "unexpected: {err:?}");
+        assert!(
+            matches!(err, AppError::Unavailable(_)),
+            "unexpected: {err:?}"
+        );
 
         let check_err = ensure_selected_branch(&app, &grant, &repository, Some("develop"))
             .await

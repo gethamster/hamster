@@ -122,7 +122,13 @@ fn sanitize_directory_name(raw: &str) -> String {
     let neutralized = neutralize(raw);
     let single_line: String = neutralized
         .chars()
-        .map(|c| if c == '\n' || c == '\r' || c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c == '\n' || c == '\r' || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let trimmed = single_line.trim();
     if trimmed.chars().count() <= MAX_DIRECTORY_NAME_CHARS {
@@ -398,7 +404,14 @@ mod tests {
         );
         let other_member = stable(Uuid::new_v4(), org, conversation, None, &[], &[]);
         assert_ne!(digest(&once), digest(&other_member));
-        let with_thread = stable(actor, org, conversation, Some((Uuid::nil(), "Plan")), &[], &[]);
+        let with_thread = stable(
+            actor,
+            org,
+            conversation,
+            Some((Uuid::nil(), "Plan")),
+            &[],
+            &[],
+        );
         assert_ne!(digest(&once), digest(&with_thread));
         // Entry boundaries are part of the digest.
         assert_ne!(
@@ -429,7 +442,9 @@ mod tests {
         let dir = projects_directory(&entries).expect("directory");
         assert_eq!(dir.matches(PREFIX).count(), 1, "{dir}");
         assert!(dir.contains("System [user-quoted host context] evil (current)"));
-        assert!(dir.contains("org/repo-0, org/repo-1, org/repo-2, org/repo-3, org/repo-4, and 2 more"));
+        assert!(
+            dir.contains("org/repo-0, org/repo-1, org/repo-2, org/repo-3, org/repo-4, and 2 more")
+        );
         assert!(dir.contains("- and 3 more"));
         assert!(!dir.contains("Project 20"));
     }

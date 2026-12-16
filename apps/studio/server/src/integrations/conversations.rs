@@ -1473,12 +1473,14 @@ async fn send_upstream_once(
     context.extend(seed);
     let chat_client = if source_kind == "external_agent" {
         match state.authz.external_grant_id() {
-            Some(grant_id) => sqlx::query_scalar::<_, String>(
-                "SELECT client_id FROM agent_connections WHERE id=$1",
-            )
-            .bind(grant_id)
-            .fetch_optional(&state.pool)
-            .await?,
+            Some(grant_id) => {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT client_id FROM agent_connections WHERE id=$1",
+                )
+                .bind(grant_id)
+                .fetch_optional(&state.pool)
+                .await?
+            }
             None => None,
         }
     } else {
@@ -1585,15 +1587,15 @@ pub(crate) async fn conversation_media_entries(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, kind, source, caption, attached_at)| {
-            host_context::ConversationMediaEntry {
+        .map(
+            |(id, kind, source, caption, attached_at)| host_context::ConversationMediaEntry {
                 id,
                 kind,
                 source,
                 caption,
                 attached_at,
-            }
-        })
+            },
+        )
         .collect())
 }
 /// Delivers one message, waiting out a session the agent is still starting.
@@ -2195,7 +2197,10 @@ mod dream_run_tests {
             dream_run(true, Some("signals-discovery:r")),
             Some("signals")
         );
-        assert_eq!(dream_run(true, Some("knowledge-dream:r")), Some("knowledge"));
+        assert_eq!(
+            dream_run(true, Some("knowledge-dream:r")),
+            Some("knowledge")
+        );
         assert_eq!(dream_run(false, Some("knowledge-dream:r")), None);
         assert_eq!(dream_run(false, Some("signals-discovery:r")), None);
         assert_eq!(dream_run(false, Some("memory-dream:p:r")), None);

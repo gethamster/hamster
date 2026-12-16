@@ -89,6 +89,11 @@ pub(crate) const EARLIER_STUDIO_SENTENCES: &[&str] = &[
     "This organization has no hosted model turned on. Ask your Hamster administrator to turn one on.",
     "This installation used its model budget. Ask an administrator to raise the budget.",
     "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
+    "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.",
+    "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.",
+    "This organization has no AI model selected. Ask the people who run this Studio installation.",
+    "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
+    "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
 ];
 
 /// This listener's immutable package affinity, never an organization-default or model choice.

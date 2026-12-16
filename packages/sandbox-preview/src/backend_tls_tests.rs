@@ -32,11 +32,12 @@ async fn peer(
     name: &str,
     weak_cipher: bool,
 ) -> Peer {
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
+        .expect("generate test signing key");
     let cert = rcgen::CertificateParams::new(vec![name.into()])
-        .unwrap()
+        .expect("configure test certificate")
         .self_signed(&key)
-        .unwrap();
+        .expect("sign test certificate");
     let pem = cert.pem();
     let mut provider = rustls::crypto::ring::default_provider();
     provider.kx_groups = vec![group];
@@ -47,29 +48,34 @@ async fn peer(
     }];
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
+        .expect("enable TLS 1.3 for the peer")
         .with_no_client_auth()
         .with_single_cert(
             vec![cert.der().clone()],
             PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
         )
-        .unwrap();
+        .expect("set peer certificate and key");
     config.alpn_protocols = vec![b"h2".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback peer");
     let origin = format!(
         "https://localhost:{}",
-        listener.local_addr().unwrap().port()
+        listener.local_addr().expect("get test peer address").port()
     );
     let seen = Arc::new(Mutex::new(vec![]));
     let observed = seen.clone();
     let task = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
+        let (socket, _) = listener.accept().await.expect("accept test connection");
         let mut byte = [0];
-        socket.peek(&mut byte).await.unwrap();
+        socket
+            .peek(&mut byte)
+            .await
+            .expect("inspect the first protocol byte");
         observed
             .lock()
-            .unwrap()
+            .expect("lock observed peer data")
             .push(format!("first-byte:{}", byte[0]));
         let Ok(stream) = acceptor.accept(socket).await else {
             return;
@@ -79,7 +85,7 @@ async fn peer(
                 .get_ref()
                 .1
                 .negotiated_key_exchange_group()
-                .unwrap()
+                .expect("negotiate key exchange")
                 .name(),
             NamedGroup::secp384r1
         );
@@ -88,19 +94,22 @@ async fn peer(
                 .get_ref()
                 .1
                 .negotiated_cipher_suite()
-                .unwrap()
+                .expect("negotiate cipher suite")
                 .suite(),
             CipherSuite::TLS13_AES_256_GCM_SHA384
         );
         let service = hyper::service::service_fn(move |request: Request<hyper::body::Incoming>| {
-            observed.lock().unwrap().push(format!(
+            observed.lock().expect("record test request").push(format!(
                 "{:?}:{}",
                 request.version(),
                 request.uri().scheme_str().unwrap_or("missing")
             ));
             async {
                 let mut trailers = http::HeaderMap::new();
-                trailers.insert("grpc-status", "0".parse().unwrap());
+                trailers.insert(
+                    "grpc-status",
+                    "0".parse().expect("encode successful gRPC status"),
+                );
                 let frames = futures::stream::iter([
                     Ok::<_, Infallible>(hyper::body::Frame::data(Bytes::from_static(&[
                         0, 0, 0, 0, 0,
@@ -111,7 +120,7 @@ async fn peer(
                     Response::builder()
                         .header("content-type", "application/grpc")
                         .body(Body::new(StreamBody::new(frames)))
-                        .unwrap(),
+                        .expect("build test gRPC response"),
                 )
             }
         });
@@ -134,13 +143,13 @@ async fn p384_channel_preserves_https_origin_and_one_tls_layer() {
         access: peer.origin.clone(),
         ca: peer.pem.clone(),
     };
-    let channel = backend.channel().await.unwrap();
+    let channel = backend.channel().await.expect("open test backend channel");
     OpenShellClient::new(channel)
         .list_sandboxes(ListSandboxesRequest::default())
         .await
-        .unwrap();
+        .expect("complete test RPC");
     assert_eq!(
-        *peer.seen.lock().unwrap(),
+        *peer.seen.lock().expect("read observed peer data"),
         ["first-byte:22", "HTTP/2.0:https"]
     );
 }
@@ -174,7 +183,8 @@ async fn channel_requires_enrolled_ca_and_hostname() {
             false,
         )
         .await;
-        let other = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let other = rcgen::generate_simple_self_signed(vec!["localhost".into()])
+            .expect("generate unrelated test certificate");
         let backend = LiveBackend {
             access: peer.origin.clone(),
             ca: if wrong_ca {

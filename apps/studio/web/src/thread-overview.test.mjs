@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  canSplitBeforeAfterPair,
+  defaultBeforeAfterMode,
   deriveHumanComments,
   deriveMilestoneArtifacts,
   deriveThreadContext,
   deriveVisualAids,
   deriveWhereWereAt,
   isExcludedVisualArtifact,
+  resolveBeforeAfterMode,
 } from './thread-overview.mjs';
 import { threadMilestones } from './thread-milestones.mjs';
 
@@ -456,4 +459,74 @@ test('deriveMilestoneArtifacts groups standalone media bursts consistently when 
   assert.equal(milestones.length, 2);
   assert.deepEqual(artifacts[milestones[0].key]?.map(tile => tile.key), [s1, s2]);
   assert.deepEqual(artifacts[milestones[1].key]?.map(tile => tile.key), [s3]);
+});
+
+test('canSplitBeforeAfterPair gates split mode on matching positive aspect ratios (<= 1.25x delta)', () => {
+  // Exact match (landscape and portrait)
+  assert.equal(canSplitBeforeAfterPair({ width: 1440, height: 900 }, { width: 1440, height: 900 }), true);
+  assert.equal(canSplitBeforeAfterPair({ width: 390, height: 844 }, { width: 390, height: 844 }), true);
+
+  // Within 1.25x tolerance (1.6 vs 2.0 -> ratio 1.25 exact)
+  assert.equal(canSplitBeforeAfterPair({ width: 1600, height: 1000 }, { width: 2000, height: 1000 }), true);
+  assert.equal(canSplitBeforeAfterPair({ width: 2000, height: 1000 }, { width: 1600, height: 1000 }), true);
+
+  // Exceeds 1.25x tolerance (portrait vs wide landscape, or 1.6 vs 2.1 -> 1.3125x)
+  assert.equal(canSplitBeforeAfterPair({ width: 390, height: 844 }, { width: 1440, height: 500 }), false);
+  assert.equal(canSplitBeforeAfterPair({ width: 1600, height: 1000 }, { width: 2100, height: 1000 }), false);
+
+  // Missing or invalid dimensions cannot split until loaded dimensions are known
+  assert.equal(canSplitBeforeAfterPair(null, { width: 1440, height: 900 }), false);
+  assert.equal(canSplitBeforeAfterPair({ width: 1440, height: 900 }, undefined), false);
+  assert.equal(canSplitBeforeAfterPair({ width: 0, height: 900 }, { width: 1440, height: 900 }), false);
+  assert.equal(canSplitBeforeAfterPair({ width: 1440, height: -10 }, { width: 1440, height: 900 }), false);
+});
+
+test('defaultBeforeAfterMode picks stacked for wide horizontal pairs and side-by-side otherwise', () => {
+  // Both wide (>= 1.8) -> stacked
+  assert.equal(defaultBeforeAfterMode({ width: 1800, height: 1000 }, { width: 1800, height: 1000 }), 'stacked');
+  assert.equal(defaultBeforeAfterMode({ width: 1400, height: 500 }, { width: 1400, height: 520 }), 'stacked');
+
+  // One very wide (>= 2.0) and both landscape -> stacked
+  assert.equal(defaultBeforeAfterMode({ width: 1600, height: 1000 }, { width: 2200, height: 1000 }), 'stacked');
+
+  // Standard 16:10 and 16:9 -> side-by-side
+  assert.equal(defaultBeforeAfterMode({ width: 1440, height: 900 }, { width: 1440, height: 900 }), 'side-by-side');
+  assert.equal(defaultBeforeAfterMode({ width: 1600, height: 900 }, { width: 1600, height: 900 }), 'side-by-side');
+
+  // Portrait pair and mismatched portrait + wide landscape -> side-by-side
+  assert.equal(defaultBeforeAfterMode({ width: 390, height: 844 }, { width: 390, height: 844 }), 'side-by-side');
+  assert.equal(defaultBeforeAfterMode({ width: 390, height: 844 }, { width: 1400, height: 420 }), 'side-by-side');
+
+  // Missing dimensions -> side-by-side
+  assert.equal(defaultBeforeAfterMode(undefined, undefined), 'side-by-side');
+});
+
+test('resolveBeforeAfterMode falls back from split when the active pair is not split-compatible', () => {
+  // Switching from split to a mismatched portrait + landscape pair falls back to side-by-side
+  assert.equal(
+    resolveBeforeAfterMode('split', { width: 390, height: 844 }, { width: 1400, height: 420 }),
+    'side-by-side',
+  );
+
+  // Switching from split to a wide landscape pair with >1.25x ratio delta falls back to stacked
+  assert.equal(
+    resolveBeforeAfterMode('split', { width: 1500, height: 1000 }, { width: 2400, height: 800 }),
+    'stacked',
+  );
+
+  // Compatible pair preserves split
+  assert.equal(
+    resolveBeforeAfterMode('split', { width: 1440, height: 900 }, { width: 1440, height: 900 }),
+    'split',
+  );
+
+  // Non-split modes are always allowed
+  assert.equal(
+    resolveBeforeAfterMode('stacked', { width: 390, height: 844 }, { width: 1400, height: 420 }),
+    'stacked',
+  );
+  assert.equal(
+    resolveBeforeAfterMode('side-by-side', { width: 1400, height: 420 }, { width: 1400, height: 420 }),
+    'side-by-side',
+  );
 });

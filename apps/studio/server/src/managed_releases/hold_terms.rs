@@ -117,7 +117,7 @@ pub fn target_words(target: &Value) -> String {
     let text = |key: &str| target[key].as_str().unwrap_or_default().to_owned();
     match target["kind"].as_str() {
         Some("track") => text("track"),
-        Some("release") => format!("build {}", &text("build_id").get(..8).unwrap_or_default()),
+        Some("release") => format!("build {}", text("build_id").get(..8).unwrap_or_default()),
         Some("rollout") => {
             let to = match target["install"].as_str() {
                 Some(install) => format!("{} ({install})", text("deployment_target")),

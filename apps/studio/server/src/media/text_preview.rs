@@ -752,7 +752,8 @@ impl LineCollector {
                 continue;
             }
             let budget = Self::MAX_ACCUM_BYTES.saturating_sub(self.current.len());
-            let (head, overflow) = split_utf8_prefix(part, budget.saturating_mul(3).max(MAX_COLS * 12));
+            let (head, overflow) =
+                split_utf8_prefix(part, budget.saturating_mul(3).max(MAX_COLS * 12));
             let decoded = decode_entities(head);
             let cleaned = expand_tabs_and_clean(&decoded);
             if !cleaned.is_empty() {
@@ -1285,9 +1286,18 @@ mod tests {
         );
         assert!(!joined.contains("font-family"), "CSS leaked: {joined}");
         assert!(!joined.contains("SECRET_SCRIPT"), "script leaked: {joined}");
-        assert!(!joined.contains("NOSCRIPT_SHOULD"), "noscript leaked: {joined}");
-        assert!(!joined.contains("TEMPLATE_SHOULD"), "template leaked: {joined}");
-        assert!(!joined.contains("internal comment"), "comment leaked: {joined}");
+        assert!(
+            !joined.contains("NOSCRIPT_SHOULD"),
+            "noscript leaked: {joined}"
+        );
+        assert!(
+            !joined.contains("TEMPLATE_SHOULD"),
+            "template leaked: {joined}"
+        );
+        assert!(
+            !joined.contains("internal comment"),
+            "comment leaked: {joined}"
+        );
 
         let jpeg = render(report, "fallback caption").expect("should render jpeg");
         assert!(jpeg.starts_with(&[0xFF, 0xD8]), "valid JPEG magic");
@@ -1487,7 +1497,10 @@ mod tests {
         assert!(joined.contains("Truncated🎉"), "{joined}");
         assert!(!joined.contains("隐藏注释"), "comment leaked: {joined}");
         assert!(!joined.contains("秘密"), "script leaked: {joined}");
-        assert!(!joined.contains("unclosed_secret"), "unclosed script leaked: {joined}");
+        assert!(
+            !joined.contains("unclosed_secret"),
+            "unclosed script leaked: {joined}"
+        );
 
         let jpeg = render(html.as_bytes(), "UTF-8 report").expect("should render UTF-8 JPEG");
         assert!(jpeg.starts_with(&[0xFF, 0xD8]));

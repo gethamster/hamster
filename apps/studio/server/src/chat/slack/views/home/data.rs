@@ -1,0 +1,674 @@
+//! Reads what Home shows, as the member: their decisions and questions, the project's
+//! changes, the threads they can read, and what merged. Every list keeps the member's own
+//! read rights; nothing here is shared between people.
+use super::charts::Kind;
+use super::model::{Person, Primary, Row, Snapshot, Teammate, stage_of};
+use crate::{AppState, agent_access::Grant, chat::worker, error::AppResult, system_mcp::links};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use uuid::Uuid;
+
+/// How far back Building, Shipped and the team strip look.
+pub(super) const DAYS: i64 = 14;
+
+fn word(value: &Value) -> Option<&str> {
+    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn uuid(value: &Value) -> Option<Uuid> {
+    word(value)?.parse().ok()
+}
+
+fn time(value: &Value) -> Option<DateTime<Utc>> {
+    word(value)?.parse::<DateTime<Utc>>().ok()
+}
+
+/// A merged change, for Shipped and the charts.
+#[derive(Clone, Debug)]
+pub(super) struct Merge {
+    pub(super) thread: Uuid,
+    pub(super) title: String,
+    pub(super) author: Person,
+    pub(super) at: DateTime<Utc>,
+}
+
+pub(super) struct Read {
+    pub(super) snapshot: Snapshot,
+    pub(super) merges: Vec<Merge>,
+}
+
+/// Readable threads of the project touched in the last [`DAYS`], newest first, with the
+/// same summary and team-work projection Studio's thread list uses.
+async fn project_threads(state: &AppState, grant: &Grant) -> AppResult<Vec<Value>> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "WITH recent AS MATERIALIZED (
+            SELECT r.id,r.updated_at FROM resources r JOIN workspace_threads t ON t.id=r.id
+            WHERE r.org_id=$1 AND r.project_id=$3 AND r.updated_at>now()-make_interval(days=>$4)
+        ) SELECT id FROM recent WHERE id IN (
+            SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT id FROM recent),'read') allowed(id)
+        ) ORDER BY updated_at DESC,id LIMIT 80",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .bind(grant.project_id)
+    .bind(DAYS as i32)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut summaries =
+        crate::workspace::summaries_in_tx(state, &mut tx, grant.actor_id, &ids).await?;
+    tx.commit().await?;
+    crate::team_work::status::add_to_summaries(state, grant.actor_id, &mut summaries).await;
+    Ok(summaries)
+}
+
+/// Changes merged in the last [`DAYS`] on threads the member can read.
+async fn merges(state: &AppState, grant: &Grant) -> AppResult<Vec<Merge>> {
+    let rows: Vec<(Uuid, String, Uuid, String, DateTime<Utc>)> = sqlx::query_as(
+        "WITH merged AS MATERIALIZED (
+            SELECT s.thread_id,s.requested_by,s.updated_at FROM source_submissions s
+            WHERE s.project_id=$3 AND s.state='merged' AND s.updated_at>now()-make_interval(days=>$4)
+        ) SELECT m.thread_id,t.title,u.id,u.name,m.updated_at FROM merged m
+          JOIN workspace_threads t ON t.id=m.thread_id JOIN users u ON u.id=m.requested_by
+          WHERE m.thread_id IN (
+            SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT thread_id FROM merged),'read') allowed(id))
+          ORDER BY m.updated_at DESC",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .bind(grant.project_id)
+    .bind(DAYS as i32)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(thread, title, author, name, at)| Merge {
+            thread,
+            title,
+            author: Person {
+                id: Some(author),
+                name,
+            },
+            at,
+        })
+        .collect())
+}
+
+/// The latest validation run of each thread: did its checks pass?
+async fn checks(state: &AppState, threads: &[Uuid]) -> AppResult<HashMap<Uuid, (usize, usize)>> {
+    let rows: Vec<(Uuid, i64, i64)> = sqlx::query_as(
+        "SELECT thread_id, count(*) FILTER (WHERE exit_code=0), count(*) FROM (
+            SELECT DISTINCT ON (thread_id, command) thread_id, exit_code FROM team_validation_runs
+            WHERE thread_id=ANY($1) ORDER BY thread_id, command, recorded_at DESC) latest
+         GROUP BY thread_id",
+    )
+    .bind(threads)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(t, passed, all)| (t, (passed as usize, all as usize)))
+        .collect())
+}
+
+/// How many media items are attached to each thread or its changes (evidence): media on the
+/// thread itself, on its Our Git submissions, and on the other changes Home lists for it
+/// (`changes`, thread and change id, such as a GitHub pull request). An item on both the
+/// thread and a change counts once.
+async fn evidence(
+    pool: &sqlx::PgPool,
+    threads: &[Uuid],
+    changes: &[(Uuid, String)],
+) -> AppResult<HashMap<Uuid, usize>> {
+    let (change_threads, change_ids): (Vec<Uuid>, Vec<String>) = changes.iter().cloned().unzip();
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+        "WITH targets(thread, kind, target) AS (
+             SELECT t, 'thread', t::text FROM unnest($1::uuid[]) t
+             UNION ALL
+             SELECT s.thread_id, 'change', 'submission:' || s.id FROM source_submissions s
+              WHERE s.thread_id = ANY($1)
+             UNION ALL
+             SELECT c.thread, 'change', c.change FROM unnest($2::uuid[], $3::text[]) AS c(thread, change)
+         )
+         SELECT t.thread, count(DISTINCT a.media_id) FROM targets t
+           JOIN media_attachments a ON a.target_kind = t.kind AND a.target_id = t.target
+          WHERE a.removed_at IS NULL
+          GROUP BY t.thread",
+    )
+    .bind(threads)
+    .bind(&change_threads)
+    .bind(&change_ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::info!(%error, "Slack Home shows no evidence counts");
+        Vec::new()
+    });
+    Ok(rows.into_iter().map(|(t, n)| (t, n as usize)).collect())
+}
+
+fn owner(thread: &Value) -> Option<Person> {
+    Some(Person {
+        id: uuid(&thread["creatorId"]),
+        name: word(&thread["creator"])?.to_owned(),
+    })
+}
+
+/// The latest moment a thread visibly moved.
+fn moved(thread: &Value) -> Option<DateTime<Utc>> {
+    [
+        time(&thread["updatedAt"]),
+        time(&thread["lastMessage"]["at"]),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+}
+
+fn closed(thread: &Value) -> bool {
+    thread["teamWork"]["attention"]["status"]["key"] == "closed"
+}
+
+/// Work under way: a running or queued delivery, or a thread in its build or review steps.
+fn in_flight(thread: &Value) -> bool {
+    if closed(thread) || thread["state"] == "Done" {
+        return false;
+    }
+    let activity = word(&thread["teamWork"]["activity"]["kind"]);
+    if matches!(activity, Some("active" | "starting" | "queued")) || thread["state"] == "Working" {
+        return true;
+    }
+    let (stage, _) = stage_of(
+        word(&thread["stage"]).unwrap_or(""),
+        word(&thread["state"]).unwrap_or(""),
+    );
+    (1..=2).contains(&stage) && thread["state"] == "Needs you"
+}
+
+fn thread_row(origin: &str, thread: &Value, kind: Kind) -> Option<Row> {
+    let id = uuid(&thread["id"])?;
+    let title = word(&thread["title"])?;
+    let mut row = Row::new(
+        format!("t:{id}"),
+        kind,
+        title,
+        links::thread(origin, &id.to_string()),
+    );
+    let stage_words = word(&thread["stage"]).unwrap_or("Open");
+    let (stage, stalled) = stage_of(stage_words, word(&thread["state"]).unwrap_or(""));
+    row.stage = Some(stage);
+    row.stalled = stalled;
+    row.thread = Some(id);
+    row.person = owner(thread);
+    row.at = moved(thread);
+    row.primary = Some(Primary::Review);
+    if !matches!(stage_words, "Open" | "Merged" | "In progress") {
+        row.facts.push(stage_words.to_owned());
+    }
+    Some(row)
+}
+
+/// "checks ✓ 3/3", "checks ✗ 1 failing", and "evidence 📎 2".
+fn change_facts(passed_all: Option<&(usize, usize)>, media: Option<&usize>) -> Vec<String> {
+    let mut facts = Vec::new();
+    match passed_all {
+        Some((passed, all)) if passed == all => facts.push(format!("checks ✅ {passed}/{all}")),
+        Some((passed, all)) => facts.push(format!("checks ❌ {} failing", all - passed)),
+        None => facts.push("checks ⏳ none yet".to_owned()),
+    }
+    match media {
+        Some(n) if *n > 0 => facts.push(format!("evidence 📎 {n}")),
+        _ => facts.push("no evidence yet".to_owned()),
+    }
+    facts
+}
+
+pub(super) async fn read(
+    state: &AppState,
+    grant: &Grant,
+    personal: &[Value],
+    snoozed: &HashSet<String>,
+) -> AppResult<Read> {
+    let origin = state.config.origin();
+    let project = grant.project_id;
+    let (decisions, threads, changes, merged) = tokio::try_join!(
+        worker::run(
+            state,
+            grant,
+            "collaboration.decisions",
+            json!({"group":"mine","limit":30})
+        ),
+        project_threads(state, grant),
+        async {
+            Ok(
+                crate::source::changes_as_member(state, grant, &[], Some(40), None)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::info!(%error, "Slack Home shows no changes");
+                        json!({"changes":[]})
+                    }),
+            )
+        },
+        merges(state, grant),
+    )?;
+    let all_threads: Vec<Uuid> = threads
+        .iter()
+        .chain(personal)
+        .filter_map(|t| uuid(&t["id"]))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let listed: Vec<(Uuid, String)> = changes["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some((uuid(&c["threadId"])?, word(&c["id"])?.to_owned())))
+        .collect();
+    let (checks, evidence) = tokio::try_join!(
+        checks(state, &all_threads),
+        evidence(&state.pool, &all_threads, &listed)
+    )?;
+    let by_id: HashMap<Uuid, &Value> = threads
+        .iter()
+        .chain(personal)
+        .filter_map(|t| Some((uuid(&t["id"])?, t)))
+        .collect();
+
+    let mut needs = Vec::new();
+    let mut covered = HashSet::new();
+    for item in decisions["mine"]["items"].as_array().into_iter().flatten() {
+        let Some(title) = word(&item["title"]) else {
+            continue;
+        };
+        if item["kind"] == "decision" && item["standing"] == "proposed" {
+            let (Some(doc), Some(revision)) = (uuid(&item["id"]), uuid(&item["revision"])) else {
+                continue;
+            };
+            let mut row = Row::new(
+                format!("d:{doc}:{revision}"),
+                Kind::Decision,
+                title,
+                links::document(origin, project, &doc.to_string()),
+            );
+            row.document = Some((doc, revision));
+            row.person = word(&item["recordedBy"]["actor"]).map(|name| Person {
+                id: uuid(&item["recordedBy"]["actorId"]),
+                name: name.to_owned(),
+            });
+            row.role = "proposed";
+            row.at = time(&item["recordedBy"]["at"]).or_else(|| time(&item["at"]));
+            if item["canDecide"] != true {
+                row.facts.push("you can't decide this one".to_owned());
+            }
+            row.primary = Some(Primary::Review);
+            needs.push(row);
+        } else if item["kind"] == "question" && item["state"] == "pending" {
+            let prompt = title.lines().next().unwrap_or(title);
+            let thread = uuid(&item["threadId"]);
+            let url = thread
+                .map(|t| links::thread(origin, &t.to_string()))
+                .or_else(|| word(&item["studioUrl"]).map(str::to_owned))
+                .unwrap_or_else(|| origin.to_owned());
+            let key = word(&item["id"]).unwrap_or(prompt);
+            let mut row = Row::new(
+                format!("q:{}", super::super::cut(key, 120)),
+                Kind::Question,
+                prompt,
+                url,
+            );
+            row.thread = thread;
+            if let Some(t) = thread.and_then(|t| by_id.get(&t)) {
+                row.person = owner(t);
+                row.role = "asked";
+                row.at = moved(t);
+                row.facts.push(format!(
+                    "on {}",
+                    super::super::cut(word(&t["title"]).unwrap_or("a thread"), 60)
+                ));
+            } else {
+                row.facts.push("from Chief".to_owned());
+            }
+            row.primary = Some(Primary::Link("Answer"));
+            needs.push(row);
+        }
+    }
+    for change in changes["changes"].as_array().into_iter().flatten() {
+        let state_word = word(&change["state"]).unwrap_or("");
+        if change["canApprove"] != true || matches!(state_word, "merged" | "rejected" | "closed") {
+            continue;
+        }
+        let (Some(id), Some(title)) = (word(&change["id"]), word(&change["title"])) else {
+            continue;
+        };
+        let thread = uuid(&change["threadId"]);
+        let mut row = Row::new(
+            format!("c:{}", super::super::cut(id, 140)),
+            Kind::Change,
+            title,
+            links::change(origin, project, id),
+        );
+        row.change = Some(id.to_owned());
+        row.thread = thread;
+        let t = thread.and_then(|t| by_id.get(&t));
+        row.person = t.and_then(|t| owner(t)).or_else(|| {
+            word(&change["author"]).map(|name| Person {
+                id: None,
+                name: name.to_owned(),
+            })
+        });
+        row.at = t.and_then(|t| moved(t));
+        row.stage = Some(2);
+        row.facts = change_facts(
+            thread.and_then(|t| checks.get(&t)),
+            thread.and_then(|t| evidence.get(&t)),
+        );
+        if let (Some(branch), Some(base)) = (word(&change["branch"]), word(&change["baseBranch"])) {
+            row.facts
+                .push(format!("{} → {base}", super::super::cut(branch, 40)));
+        }
+        row.primary = Some(Primary::Review);
+        covered.extend(thread);
+        needs.push(row);
+    }
+    for thread in personal {
+        let Some(id) = uuid(&thread["id"]) else {
+            continue;
+        };
+        if thread["state"] != "Needs you" || closed(thread) || covered.contains(&id) {
+            continue;
+        }
+        if let Some(mut row) = thread_row(origin, thread, Kind::Thread) {
+            row.role = "waiting";
+            needs.push(row);
+        }
+    }
+    // The longest wait first: that is the one to clear.
+    needs.sort_by_key(|r| r.at.map_or(i64::MAX, |at| at.timestamp()));
+
+    let mut building: Vec<Row> = threads
+        .iter()
+        .filter(|t| in_flight(t))
+        .filter_map(|t| thread_row(origin, t, Kind::Build))
+        .collect();
+    building.sort_by_key(|r| std::cmp::Reverse(r.at));
+    for row in &mut building {
+        if let Some(t) = row.thread {
+            row.facts.extend(
+                checks
+                    .get(&t)
+                    .map(|c| change_facts(Some(c), None).remove(0)),
+            );
+        }
+    }
+
+    let titles: HashMap<Uuid, String> = changes["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["state"] == "merged")
+        .filter_map(|c| Some((uuid(&c["threadId"])?, word(&c["title"])?.to_owned())))
+        .collect();
+    let shipped = shipped(origin, &merged, &titles);
+
+    let mut mine: Vec<Row> = personal
+        .iter()
+        .filter_map(|t| {
+            let kind = if in_flight(t) {
+                Kind::Build
+            } else {
+                Kind::Thread
+            };
+            let mut row = thread_row(origin, t, kind)?;
+            if closed(t) {
+                row.facts.insert(0, "Closed".to_owned());
+            }
+            row.closable = (t["closure"]["canClose"] == true).then(|| closed(t));
+            Some(row)
+        })
+        .collect();
+    // Open threads first, newest first; closed ones after.
+    mine.sort_by_key(|r| (r.closable == Some(true), std::cmp::Reverse(r.at)));
+
+    let team = team(&threads, &merged);
+    let keep = |rows: Vec<Row>| {
+        rows.into_iter()
+            .filter(|r| !snoozed.contains(&r.key))
+            .map(|mut r| {
+                r.evidence = r
+                    .thread
+                    .and_then(|t| evidence.get(&t).copied())
+                    .unwrap_or(0);
+                r
+            })
+            .collect::<Vec<_>>()
+    };
+    Ok(Read {
+        snapshot: Snapshot {
+            needs: keep(needs),
+            building: keep(building),
+            shipped: keep(shipped),
+            mine: keep(mine),
+            team,
+            complete: decisions["mine"]["complete"] == true,
+        },
+        merges: merged,
+    })
+}
+
+/// One Shipped card per thread, newest merge first: a thread merged more than once shows
+/// once, with its latest merge and how many of its changes merged. A thread with one merge
+/// keeps that change's title from `titles`; several merges take the thread's own title.
+fn shipped(origin: &str, merged: &[Merge], titles: &HashMap<Uuid, String>) -> Vec<Row> {
+    let mut order: Vec<Uuid> = Vec::new();
+    let mut by_thread: HashMap<Uuid, (&Merge, usize)> = HashMap::new();
+    for m in merged {
+        let entry = by_thread.entry(m.thread).or_insert_with(|| {
+            order.push(m.thread);
+            (m, 0)
+        });
+        if m.at > entry.0.at {
+            entry.0 = m;
+        }
+        entry.1 += 1;
+    }
+    let mut rows: Vec<Row> = order
+        .into_iter()
+        .map(|thread| {
+            let (latest, count) = by_thread[&thread];
+            let title = match (count, titles.get(&thread)) {
+                (1, Some(title)) => title.as_str(),
+                _ => latest.title.as_str(),
+            };
+            let mut row = Row::new(
+                format!("s:{thread}"),
+                Kind::Shipped,
+                title,
+                links::thread(origin, &thread.to_string()),
+            );
+            row.thread = Some(thread);
+            row.person = Some(latest.author.clone());
+            row.role = "merged";
+            row.at = Some(latest.at);
+            if count > 1 {
+                row.facts.push(format!("{count} changes merged"));
+            }
+            row.primary = Some(Primary::Review);
+            row
+        })
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.at));
+    rows
+}
+
+/// Who is on what: owners of the project's threads and authors of its merges.
+fn team(threads: &[Value], merged: &[Merge]) -> Vec<Teammate> {
+    fn entry(people: &mut BTreeMap<String, Teammate>, person: Person) -> &mut Teammate {
+        people.entry(person.name.clone()).or_insert(Teammate {
+            person,
+            building: 0,
+            reviewing: 0,
+            shipped: 0,
+        })
+    }
+    let mut people = BTreeMap::new();
+    for thread in threads.iter().filter(|t| in_flight(t)) {
+        let Some(person) = owner(thread) else {
+            continue;
+        };
+        let (stage, _) = stage_of(
+            word(&thread["stage"]).unwrap_or(""),
+            word(&thread["state"]).unwrap_or(""),
+        );
+        let mate = entry(&mut people, person);
+        if stage == 2 {
+            mate.reviewing += 1;
+        } else {
+            mate.building += 1;
+        }
+    }
+    for merge in merged {
+        entry(&mut people, merge.author.clone()).shipped += 1;
+    }
+    let mut team: Vec<Teammate> = people.into_values().collect();
+    team.sort_by_key(|m| std::cmp::Reverse((m.building + m.reviewing) * 10 + m.shipped));
+    team
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_team_counts_builds_reviews_and_merges_per_person() {
+        let threads = vec![
+            json!({"id":Uuid::new_v4(),"title":"A","creator":"Ava","stage":"In progress","state":"Working"}),
+            json!({"id":Uuid::new_v4(),"title":"B","creator":"Ava","stage":"Review the change","state":"Needs you"}),
+            json!({"id":Uuid::new_v4(),"title":"C","creator":"Noah","stage":"Merged","state":"Done"}),
+        ];
+        let merged = vec![Merge {
+            thread: Uuid::new_v4(),
+            title: "C".into(),
+            author: Person {
+                id: None,
+                name: "Noah".into(),
+            },
+            at: Utc::now(),
+        }];
+        let team = team(&threads, &merged);
+        assert_eq!(team[0].person.name, "Ava");
+        assert_eq!(
+            (team[0].building, team[0].reviewing, team[0].shipped),
+            (1, 1, 0)
+        );
+        assert_eq!((team[1].person.name.as_str(), team[1].shipped), ("Noah", 1));
+    }
+
+    #[test]
+    fn shipped_shows_a_thread_merged_twice_once_with_its_latest_merge() {
+        let twice = Uuid::new_v4();
+        let once = Uuid::new_v4();
+        let now = Utc::now();
+        let merge = |thread, title: &str, name: &str, hours| Merge {
+            thread,
+            title: title.into(),
+            author: Person {
+                id: None,
+                name: name.into(),
+            },
+            at: now - chrono::Duration::hours(hours),
+        };
+        let merged = vec![
+            merge(twice, "Support AWS networking", "Ava", 1),
+            merge(once, "Fix the login page", "Noah", 3),
+            merge(twice, "Support AWS networking", "Noah", 5),
+        ];
+        let titles = HashMap::from([
+            (twice, "Second AWS change".to_owned()),
+            (once, "Login page fix".to_owned()),
+        ]);
+        let rows = shipped("https://hamster.test", &merged, &titles);
+        assert_eq!(rows.len(), 2, "one card per thread");
+        assert_eq!(rows[0].key, format!("s:{twice}"));
+        assert_eq!(rows[0].title, "Support AWS networking");
+        assert_eq!(rows[0].at, Some(now - chrono::Duration::hours(1)));
+        assert_eq!(
+            rows[0].person.as_ref().map(|p| p.name.as_str()),
+            Some("Ava")
+        );
+        assert_eq!(rows[0].facts, vec!["2 changes merged".to_owned()]);
+        assert_eq!(rows[1].title, "Login page fix");
+        assert!(rows[1].facts.is_empty());
+    }
+
+    #[test]
+    fn in_flight_covers_running_and_review_but_not_done_or_shaping() {
+        assert!(in_flight(&json!({"stage":"In progress","state":"Working"})));
+        assert!(in_flight(
+            &json!({"stage":"Review the change","state":"Needs you"})
+        ));
+        assert!(in_flight(
+            &json!({"stage":"Shape the idea","state":"Open","teamWork":{"activity":{"kind":"queued"}}})
+        ));
+        assert!(!in_flight(
+            &json!({"stage":"Shape the idea","state":"Open"})
+        ));
+        assert!(!in_flight(&json!({"stage":"Merged","state":"Done"})));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_evidence_counts_media_on_a_threads_changes() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("home_evidence", |pool| async move {
+            let owner = Uuid::new_v4();
+            let authz = crate::authz::Authorization::new(pool.clone()).await?;
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')").bind(owner).execute(&mut *tx).await?;
+            let org = authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+            tx.commit().await?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Home','home')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+                .bind(project).bind(org).bind(owner).execute(&pool).await?;
+            let thread = crate::media::tests::thread(&pool, org, project, owner).await;
+            let quiet = crate::media::tests::thread(&pool, org, project, owner).await;
+            let repo = Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+                .bind(repo).bind(format!("source-{repo}")).bind(org).bind(owner)
+                .bind(json!({"remote":"https://forge.example/org/repo.git"})).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'org/repo','main',true)")
+                .bind(repo).bind(project).execute(&pool).await?;
+            let submission = Uuid::new_v4();
+            sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,'a','b','c',$5)")
+                .bind(submission).bind(project).bind(thread).bind(repo).bind(owner).execute(&pool).await?;
+            let object = json!({"store":"s3","key":"k","version":"v","sha256":"a".repeat(64)});
+            let attach = |kind: &'static str, target: String| {
+                let (pool, object) = (pool.clone(), object.clone());
+                async move {
+                    let media = Uuid::new_v4();
+                    sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) VALUES($1,$2,$3,$4,'image','image/png',1024,$5,'shot',$6,'ready',now())")
+                        .bind(media).bind(org).bind(project).bind(owner).bind("a".repeat(64)).bind(&object).execute(&pool).await?;
+                    sqlx::query("INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) VALUES($1,$2,$3,$4,'upload',$5)")
+                        .bind(Uuid::new_v4()).bind(media).bind(kind).bind(target).bind(owner).execute(&pool).await?;
+                    anyhow::Ok(())
+                }
+            };
+            // Media only on the change, none on the thread itself.
+            attach("change", format!("submission:{submission}")).await?;
+            attach("change", "github:7:12".to_owned()).await?;
+            let counts = evidence(&pool, &[thread, quiet], &[(thread, "github:7:12".to_owned())]).await?;
+            assert_eq!(counts.get(&thread), Some(&2));
+            assert_eq!(counts.get(&quiet), None);
+            attach("thread", thread.to_string()).await?;
+            let counts = evidence(&pool, &[thread], &[]).await?;
+            assert_eq!(counts.get(&thread), Some(&2), "the thread and its submission, not the unlisted pull request");
+            Ok(())
+        })
+        .await
+    }
+}

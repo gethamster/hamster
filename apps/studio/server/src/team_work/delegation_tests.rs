@@ -439,7 +439,14 @@ async fn browser_chief(
     org: Uuid,
     project: Uuid,
 ) -> anyhow::Result<ExecutionContext> {
-    browser_chief_key(state, actor, org, project, &format!("browser-chief:{actor}")).await
+    browser_chief_key(
+        state,
+        actor,
+        org,
+        project,
+        &format!("browser-chief:{actor}"),
+    )
+    .await
 }
 
 async fn browser_chief_key(
@@ -449,15 +456,8 @@ async fn browser_chief_key(
     project: Uuid,
     key: &str,
 ) -> anyhow::Result<ExecutionContext> {
-    let conversation = conversations::ensure_isolated(
-        state,
-        actor,
-        org,
-        None,
-        Some(project),
-        key,
-    )
-    .await?;
+    let conversation =
+        conversations::ensure_isolated(state, actor, org, None, Some(project), key).await?;
     let mut context =
         crate::intelligence::browser_context(state, actor, org, Some(project)).await?;
     context.conversation_id = Some(conversation);
@@ -794,6 +794,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         vec![json!({
             "threadId": thread,
             "state": work_state,
+            "title": request["title"],
             "studioUrl": format!("{}/threads/{thread}", state.config.origin()),
         })]
     );
@@ -1420,6 +1421,7 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
         vec![json!({
             "threadId": thread,
             "state": "record",
+            "title": "Nudge idle threads",
             "studioUrl": format!("{}/threads/{thread}", state.config.origin()),
         })]
     );
@@ -1510,8 +1512,8 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
 /// single Studio-held `studio-web` grant, reusing it across repeated and concurrent delegations.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_web_chief_delegation_with_multiple_grants_reuses_studio_web()
--> anyhow::Result<()> {
+async fn postgres_web_chief_delegation_with_multiple_grants_reuses_studio_web() -> anyhow::Result<()>
+{
     let url = std::env::var("TEST_DATABASE_URL")?;
     studio_db::test_util::isolated("web_chief_multi_grant", move |pool| async move {
         let identity = crate::identity_fixture::Fixture::start().await?;

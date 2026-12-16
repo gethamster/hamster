@@ -97,9 +97,19 @@ The normal Mac update target is the newest published, non-prerelease release car
 uses the existing authenticated `gh` client. Mac installations do not need a
 GCP account, service-account key, tenant project, or dashboard status record.
 
-Guests read artifacts only from `gs://<artifact-bucket>/`. The stable envelope is `channels/stable.json`; pinned releases resolve to `releases/<release-id>/manifest.json`. Current installations select application releases through the signed System release tracks; the legacy fixed-canary channel is retired. Every image includes its own signed `manifest.json` and catalog in the distribution directory so initial receipts and rollback retain verified provenance.
+Private Linux installations read artifacts from either `gs://<artifact-bucket>/`
+or `s3://<artifact-bucket>/`, selected by the configured update manifest URI. The stable envelope is `channels/stable.json`; pinned releases resolve to `releases/<release-id>/manifest.json`. Current installations select application releases through the signed System release tracks; the legacy fixed-canary channel is retired. Every image includes its own signed `manifest.json` and catalog in the distribution directory so initial receipts and rollback retain verified provenance.
 
-The guest uses its attached service account's metadata credentials. It does not require a downloaded service-account key. HTTP requests have deadlines, reject redirects, encode GCS object names, and enforce response-size limits. Archives stream to disk instead of being buffered in memory. Image baking, new-artifact staging, and portable native installations verify archive checksums, contents, executable architecture, and per-file receipts. Host startup and reuse of prepared artifacts validate the protected root-owned receipt, artifact identity, exact file inventory, executable header, and nonwritable ownership chain without decompressing or rehashing each payload. Existing writable or untrusted prepared directories are rejected before any permission repair. The native preparer caps each actual decompressed stream and declared payload at 4 GiB, counts at most 100,000 filesystem entries and 100,000 metadata headers, with a combined raw-header cap of 100,000 on Linux and 200,000 on macOS, bounds extension metadata to 64 KiB per entry and 16 MiB in aggregate, and allows at most 16 MiB of trailing zero padding for legacy producers. A bounded raw-header preflight runs before extraction or automatic tar metadata allocation. The 512 MiB disk reserve is checked before copying, before extraction, and before each payload write. Signed cached release metadata and archives permit rollback while release storage is unavailable.
+Google-hosted installations use their attached service account's metadata
+credentials. AWS installations use `AWS_REGION` (or `AWS_DEFAULT_REGION`) and
+short-lived credentials from the standard AWS environment, web identity, EKS
+Pod Identity, or EC2 instance role. Private S3 downloads retain bounded streaming;
+temporary signed URLs stay inside the process and are never included in errors.
+S3 status writes use entity-tag conditions, and native EC2 status records obtain
+the instance and AMI identity through IMDSv2. Installation roles need read access
+to the selected artifact bucket and their own control records, plus read/write
+access to their own status prefix. They need no stored access key. HTTP requests
+have deadlines, reject redirects, encode object names, and enforce response-size limits. Archives stream to disk instead of being buffered in memory. Image baking, new-artifact staging, and portable native installations verify archive checksums, contents, executable architecture, and per-file receipts. Host startup and reuse of prepared artifacts validate the protected root-owned receipt, artifact identity, exact file inventory, executable header, and nonwritable ownership chain without decompressing or rehashing each payload. Existing writable or untrusted prepared directories are rejected before any permission repair. The native preparer caps each actual decompressed stream and declared payload at 4 GiB, counts at most 100,000 filesystem entries and 100,000 metadata headers, with a combined raw-header cap of 100,000 on Linux and 200,000 on macOS, bounds extension metadata to 64 KiB per entry and 16 MiB in aggregate, and allows at most 16 MiB of trailing zero padding for legacy producers. A bounded raw-header preflight runs before extraction or automatic tar metadata allocation. The 512 MiB disk reserve is checked before copying, before extraction, and before each payload write. Signed cached release metadata and archives permit rollback while release storage is unavailable.
 
 The updater admits new cache bytes within a 3 GiB logical-size budget. A missing
 archive or catalog also requires 512 MiB of free disk beyond its size. A verified
@@ -186,7 +196,7 @@ The guest conditionally writes only its own report:
 gs://<status-bucket>/runtime-status/<tenant>/current.json
 ```
 
-Reports include the persistent installation UUID, actual GCE instance ID and boot image, acknowledged desired generation, System version, catalog digest, per-artifact versions, per-service health, status, maintenance operation, and quiescence. They do not contain internal credentials or rendered catalogs. IAM must grant read access to release objects and the tenant's own desired object, plus status-object read/write access only under its own report prefix. No queue or Firestore dependency is introduced.
+Reports include the persistent installation UUID, actual cloud instance ID and boot image, acknowledged desired generation, System version, catalog digest, per-artifact versions, per-service health, status, maintenance operation, and quiescence. They do not contain internal credentials or rendered catalogs. IAM must grant read access to release objects and the tenant's own desired object, plus status-object read/write access only under its own report prefix. No queue or Firestore dependency is introduced.
 
 ## Validation boundary
 

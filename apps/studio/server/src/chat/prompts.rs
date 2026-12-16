@@ -223,9 +223,9 @@ pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
 /// Matches server `intelligence::presentation::inputs::freeform_allowed`: unset `allowFreeform`
 /// permits free text only for option-less `question` requests, never when options are offered.
 pub(crate) fn discovery_freeform_allowed(request: &Value, has_options: bool) -> bool {
-    request["allowFreeform"].as_bool().unwrap_or_else(|| {
-        request["kind"].as_str().is_none_or(|k| k == "question") && !has_options
-    })
+    request["allowFreeform"]
+        .as_bool()
+        .unwrap_or_else(|| request["kind"].as_str().is_none_or(|k| k == "question") && !has_options)
 }
 
 /// Generic fallback conversation title written by the backfill when no better title exists.
@@ -433,6 +433,7 @@ fn proposal_item(data: &Value, document: Uuid) -> Item {
 /// `decideWith` (together with `awaited` so only explicitly named deciders receive a DM card),
 /// or, for a change waiting for approval, `sourceChange.forReviewer` (this member was named to
 /// review it). Who can merge or approve without being named does not send a card.
+#[cfg(test)]
 pub(crate) fn items(event: &Value) -> Vec<Item> {
     items_for(event, None)
 }
@@ -1219,26 +1220,25 @@ pub(crate) async fn record(
         let needs_loop_in_title = item.kind == "notice"
             && item.detail["card"]["kind"] == "loop_in"
             && item.detail["card"].get("title").is_none();
-        if needs_mention_title || needs_loop_in_title {
-            if let Ok(Some(title)) =
+        if (needs_mention_title || needs_loop_in_title)
+            && let Ok(Some(title)) =
                 sqlx::query_scalar::<_, String>("SELECT title FROM workspace_threads WHERE id=$1")
                     .bind(item.target)
                     .fetch_optional(&state.pool)
                     .await
-            {
-                let title = flat(&title);
-                if !title.is_empty() {
-                    if needs_mention_title {
-                        let link = item.detail["link"].as_str().unwrap_or_default();
-                        item.detail["card"]["thread"] = if link.is_empty() {
-                            json!({"title": title})
-                        } else {
-                            json!({"title": title, "url": link})
-                        };
-                    }
-                    if needs_loop_in_title {
-                        item.detail["card"]["title"] = json!(title);
-                    }
+        {
+            let title = flat(&title);
+            if !title.is_empty() {
+                if needs_mention_title {
+                    let link = item.detail["link"].as_str().unwrap_or_default();
+                    item.detail["card"]["thread"] = if link.is_empty() {
+                        json!({"title": title})
+                    } else {
+                        json!({"title": title, "url": link})
+                    };
+                }
+                if needs_loop_in_title {
+                    item.detail["card"]["title"] = json!(title);
                 }
             }
         }
@@ -1249,12 +1249,8 @@ pub(crate) async fn record(
                 .is_some_and(|c| c.contains(" · "));
             let needs_thread = item.detail["card"].get("thread").is_none();
             if needs_project || (needs_thread && !teammate_ask) {
-                type DiscoveryMetaRow = (
-                    Option<String>,
-                    Option<Uuid>,
-                    Option<String>,
-                    Option<String>,
-                );
+                type DiscoveryMetaRow =
+                    (Option<String>, Option<Uuid>, Option<String>, Option<String>);
                 let row: Option<DiscoveryMetaRow> = sqlx::query_as(
                     "SELECT p.name, \
                             CASE WHEN c.creator_id = n.actor_id AND r.id IS NOT NULL THEN t.id ELSE NULL END, \
@@ -1686,17 +1682,18 @@ async fn insert_or_update_approval(
     let (existing, upgrading_legacy) = match exact {
         Some(row) => (Some(row), false),
         None => {
-            let legacy: Option<(Uuid, String, String, Value, Option<String>, i32)> = sqlx::query_as(
-                "SELECT id,state,request_id,detail,message_ts,attempts FROM chat_prompts \
+            let legacy: Option<(Uuid, String, String, Value, Option<String>, i32)> =
+                sqlx::query_as(
+                    "SELECT id,state,request_id,detail,message_ts,attempts FROM chat_prompts \
                  WHERE install_id=$1 AND external_user_id=$2 AND kind='approval' AND target_id=$3 \
                    AND state='open' AND NOT detail ? 'changeId' \
                  ORDER BY created_at DESC LIMIT 1",
-            )
-            .bind(install)
-            .bind(user)
-            .bind(item.target)
-            .fetch_optional(pool)
-            .await?;
+                )
+                .bind(install)
+                .bind(user)
+                .bind(item.target)
+                .fetch_optional(pool)
+                .await?;
             (legacy, true)
         }
     };
@@ -1710,9 +1707,7 @@ async fn insert_or_update_approval(
             // If the card is already posted OR `post_next` has already claimed it (`attempts > 0`),
             // mark `dirty: true` so `refresh_next` updates the posted Slack card in place.
             let needs_refresh = changed && (message_ts.is_some() || attempts > 0);
-            if needs_refresh {
-                merged["dirty"] = json!(true);
-            } else if existing_detail["dirty"] == true {
+            if needs_refresh || existing_detail["dirty"] == true {
                 merged["dirty"] = json!(true);
             }
             let new_request = if upgrading_legacy {
@@ -1991,7 +1986,11 @@ fn should_run_cleanup() -> bool {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     // 0 means cleanup has never run yet; stored values are `elapsed_secs + 1`.
     static LAST_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1;
+    let now = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
+        + 1;
     let last = LAST_RUN.load(std::sync::atomic::Ordering::Relaxed);
     if last != 0 && now.saturating_sub(last) < CLEANUP_CADENCE_SECS {
         return false;
@@ -2026,7 +2025,12 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
         .await?;
     }
     let Some(row) = sqlx::query(&format!(
-        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT}",
+        "UPDATE chat_prompts SET attempts=attempts+CASE WHEN due.covered THEN 0 ELSE 1 END, \
+         state=CASE WHEN due.covered THEN 'closed' ELSE state END,updated_at=now() \
+         FROM (SELECT p.id AS candidate, p.kind IN ('proposal','review') AND EXISTS( \
+             SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id \
+               AND a.state='open' AND a.message_ts IS NOT NULL) AS covered \
+         FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) due WHERE id=due.candidate RETURNING {PROMPT}",
         *MESSAGE_DUE
     ))
     .fetch_optional(&state.pool)
@@ -2035,6 +2039,11 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
         return Ok(false);
     };
     let prompt = prompt(&row);
+    // An alignment card can go live between periodic cleanup passes.
+    // Close the queued DM without sending or charging an attempt.
+    if prompt.state == "closed" {
+        return Ok(false);
+    }
     if let Err(error) = post(state, &prompt).await {
         tracing::warn!(prompt = %prompt.id, %error, "chat prompt not posted; tried again later");
     }
@@ -2737,12 +2746,7 @@ async fn post_discovery_set(
         .collect();
     let option_vecs: Vec<Vec<Value>> = rows
         .iter()
-        .map(|r| {
-            r.detail["options"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
+        .map(|r| r.detail["options"].as_array().cloned().unwrap_or_default())
         .collect();
     let set_questions: Vec<super::slack::SetQuestion<'_>> = rows
         .iter()
@@ -2857,12 +2861,8 @@ async fn render_set_outcome(
             .await?;
             return Ok(true);
         }
-        let by_user = rows
-            .iter()
-            .find_map(|r| r.detail["outcome"]["by"].as_str());
-        let at = rows
-            .iter()
-            .find_map(|r| r.detail["outcome"]["at"].as_i64());
+        let by_user = rows.iter().find_map(|r| r.detail["outcome"]["by"].as_str());
+        let at = rows.iter().find_map(|r| r.detail["outcome"]["at"].as_i64());
         let q_texts: Vec<String> = rows
             .iter()
             .map(|r| prompt_question_text(&r.detail))
@@ -2885,10 +2885,12 @@ async fn render_set_outcome(
             tracing::warn!(prompt = %prompt_row.id, %error, "chat prompt set outcome not shown");
             return Ok(false);
         }
-        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=ANY($1)")
-            .bind(&all_ids)
-            .execute(&state.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=ANY($1)",
+        )
+        .bind(&all_ids)
+        .execute(&state.pool)
+        .await?;
         Ok(true)
     } else {
         // Partially settled (e.g. one question answered in Studio): re-render the card with only
@@ -2902,10 +2904,12 @@ async fn render_set_outcome(
             .map(|r| r.id)
             .collect();
         if !settled_ids.is_empty() {
-            sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=ANY($1)")
-                .bind(&settled_ids)
-                .execute(&state.pool)
-                .await?;
+            sqlx::query(
+                "UPDATE chat_prompts SET detail=detail||'{\"shown\":true}'::jsonb WHERE id=ANY($1)",
+            )
+            .bind(&settled_ids)
+            .execute(&state.pool)
+            .await?;
         }
         Ok(true)
     }
@@ -2935,12 +2939,7 @@ async fn restore_set_card(
         .collect();
     let option_vecs: Vec<Vec<Value>> = open_rows
         .iter()
-        .map(|r| {
-            r.detail["options"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
+        .map(|r| r.detail["options"].as_array().cloned().unwrap_or_default())
         .collect();
     let set_questions: Vec<super::slack::SetQuestion<'_>> = open_rows
         .iter()
@@ -3344,7 +3343,8 @@ pub(crate) fn inbox_context(mut reads: Vec<Value>, budget: usize) -> Option<Stri
             return Some(format!("{INBOX_CONTEXT_LEAD}{fenced}{INBOX_CONTEXT_TAIL}"));
         }
         if kept.len() == 1 {
-            let over = (INBOX_CONTEXT_LEAD.len() + fenced.len() + INBOX_CONTEXT_TAIL.len()) - budget;
+            let over =
+                (INBOX_CONTEXT_LEAD.len() + fenced.len() + INBOX_CONTEXT_TAIL.len()) - budget;
             let one = kept.pop().unwrap();
             let shortened_one = shortened(one, over);
             let lines = quoted_message_lines(std::slice::from_ref(&shortened_one));
@@ -3883,9 +3883,20 @@ async fn answer_inner(
         }
         // A teammate message: "seen" or clicking `Got it` marks it acknowledged; any other direct
         // reply sends the exact words to the teammate via `messages.respond`.
-        "message" => {
-            match given {
-                Given::Option(ref id) if id == "ack" => {
+        "message" => match given {
+            Given::Option(ref id) if id == "ack" => {
+                shown = "Seen".into();
+                worker::run(
+                    state,
+                    grant,
+                    "messages.respond",
+                    json!({"operationId": operation, "messageId": prompt.target}),
+                )
+                .await
+            }
+            Given::Text(text) => {
+                let trimmed = text.trim();
+                if is_seen(trimmed) {
                     shown = "Seen".into();
                     worker::run(
                         state,
@@ -3894,38 +3905,25 @@ async fn answer_inner(
                         json!({"operationId": operation, "messageId": prompt.target}),
                     )
                     .await
-                }
-                Given::Text(text) => {
-                    let trimmed = text.trim();
-                    if is_seen(trimmed) {
-                        shown = "Seen".into();
-                        worker::run(
-                            state,
-                            grant,
-                            "messages.respond",
-                            json!({"operationId": operation, "messageId": prompt.target}),
-                        )
-                        .await
-                    } else {
-                        shown = "Replied".into();
-                        worker::run(
-                            state,
-                            grant,
-                            "messages.respond",
-                            json!({
-                                "operationId": operation,
-                                "messageId": prompt.target,
-                                "body": trimmed,
-                            }),
-                        )
-                        .await
-                    }
-                }
-                Given::Option(_) => {
-                    return Ok("Reply in this thread to answer.".into());
+                } else {
+                    shown = "Replied".into();
+                    worker::run(
+                        state,
+                        grant,
+                        "messages.respond",
+                        json!({
+                            "operationId": operation,
+                            "messageId": prompt.target,
+                            "body": trimmed,
+                        }),
+                    )
+                    .await
                 }
             }
-        }
+            Given::Option(_) => {
+                return Ok("Reply in this thread to answer.".into());
+            }
+        },
         "proposal" => {
             let picked = match &given {
                 Given::Option(id)
@@ -4317,32 +4315,32 @@ async fn reconcile_approval_conflict(
     fallback_message: String,
     link: &str,
 ) -> AppResult<String> {
-    let latest = match worker::run(state, grant, "changes.get", json!({"changeId": change_id})).await
-    {
-        Ok(change) => change,
-        Err(AppError::NotFound) => {
-            let note = "This change is no longer available.";
-            settle(
-                &state.pool,
-                prompt.id,
-                "closed",
-                json!({
-                    "note": note,
-                    "at": chrono::Utc::now().timestamp(),
-                }),
-            )
-            .await?;
-            touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
-            return Ok(format!("{note} {}", in_supabuild("Open it", link)));
-        }
-        Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) => {
-            return Ok(format!(
-                "You do not have permission to act on this change. {}",
-                in_supabuild("Review it", link)
-            ));
-        }
-        Err(error) => return Err(error),
-    };
+    let latest =
+        match worker::run(state, grant, "changes.get", json!({"changeId": change_id})).await {
+            Ok(change) => change,
+            Err(AppError::NotFound) => {
+                let note = "This change is no longer available.";
+                settle(
+                    &state.pool,
+                    prompt.id,
+                    "closed",
+                    json!({
+                        "note": note,
+                        "at": chrono::Utc::now().timestamp(),
+                    }),
+                )
+                .await?;
+                touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+                return Ok(format!("{note} {}", in_supabuild("Open it", link)));
+            }
+            Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) => {
+                return Ok(format!(
+                    "You do not have permission to act on this change. {}",
+                    in_supabuild("Review it", link)
+                ));
+            }
+            Err(error) => return Err(error),
+        };
 
     let state_str = latest["state"].as_str().unwrap_or_default();
     if matches!(state_str, "pending" | "awaiting_approval")
@@ -5591,8 +5589,14 @@ pub(crate) async fn click(
                     refresh_changed(state, &grant, &prompt, true).await?;
                     worker::wake_prompts();
                 } else {
-                    restore_prompt_card(state, install, &prompt, &click.conversation, &click.message_ts)
-                        .await;
+                    restore_prompt_card(
+                        state,
+                        install,
+                        &prompt,
+                        &click.conversation,
+                        &click.message_ts,
+                    )
+                    .await;
                 }
             }
             worker::tell(install, &message, CHANGED).await?;
@@ -5831,7 +5835,9 @@ pub(crate) async fn fail_click_set(
         thread: reply_thread.to_owned(),
         in_thread: true,
         text: String::new(),
-        direct: install.provider.private_conversation(&set_click.conversation),
+        direct: install
+            .provider
+            .private_conversation(&set_click.conversation),
         mention: false,
         mentions_other: false,
         files: Vec::new(),
@@ -5910,8 +5916,7 @@ async fn handle_set_conflict(
         return Ok(());
     };
     let request_ids: Vec<String> = open_rows.iter().map(|r| r.request.clone()).collect();
-    let still_pending =
-        still_pending_requests(&state.pool, target, actor_id, &request_ids).await?;
+    let still_pending = still_pending_requests(&state.pool, target, actor_id, &request_ids).await?;
     let (closed_rows, remaining_open) = partition_conflict_rows(open_rows, &still_pending);
 
     if !closed_rows.is_empty() {
@@ -5992,7 +5997,9 @@ pub(crate) async fn click_set(
         thread: reply_thread,
         in_thread: true,
         text: String::new(),
-        direct: install.provider.private_conversation(&set_click.conversation),
+        direct: install
+            .provider
+            .private_conversation(&set_click.conversation),
         mention: false,
         mentions_other: false,
         files: Vec::new(),
@@ -6362,7 +6369,11 @@ pub(crate) async fn click_set(
                         &set_click.message_ts,
                         &q_refs,
                         link,
-                        concat!("Waking ", studio_core::product_name!(), " to deliver your answers…"),
+                        concat!(
+                            "Waking ",
+                            studio_core::product_name!(),
+                            " to deliver your answers…"
+                        ),
                     )
                     .await
             {

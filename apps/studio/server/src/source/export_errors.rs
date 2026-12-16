@@ -111,7 +111,11 @@ pub(super) fn classify_git_force_push(stderr: &str, porcelain: &str) -> String {
     {
         return "The remote branch is protected and rejected the force-sync. Allow this access token to force-push to the branch on the remote host, then try again.".into();
     }
-    if combined.contains("stale info") || combined.contains("failed to push some refs") && combined.contains("[rejected]") && combined.contains("stale") {
+    if combined.contains("stale info")
+        || combined.contains("failed to push some refs")
+            && combined.contains("[rejected]")
+            && combined.contains("stale")
+    {
         return "The remote branch changed during force-sync. Try force-sync again.".into();
     }
     classify_git_common(stderr).unwrap_or_else(push_failed)
@@ -259,10 +263,13 @@ mod tests {
     #[test]
     fn git_stderr_is_classified_and_never_echoed() {
         let secret = "ghp_super_secret_token_12345";
-        let internal_url = "https://x-access-token:ghp_super_secret_token_12345@internal.local/team/app.git";
+        let internal_url =
+            "https://x-access-token:ghp_super_secret_token_12345@internal.local/team/app.git";
 
         let auth = classify_git_push(
-            &format!("remote: Invalid username or token. Authentication failed for '{internal_url}'"),
+            &format!(
+                "remote: Invalid username or token. Authentication failed for '{internal_url}'"
+            ),
             "",
         );
         assert!(auth.contains("rejected the access token"), "{auth}");
@@ -272,7 +279,9 @@ mod tests {
         assert!(!auth.contains("Supabuild"));
 
         let perm = classify_git_push(
-            &format!("remote: Permission to team/app.git denied to {secret}.\nfatal: unable to access '{internal_url}': The requested URL returned error: 403"),
+            &format!(
+                "remote: Permission to team/app.git denied to {secret}.\nfatal: unable to access '{internal_url}': The requested URL returned error: 403"
+            ),
             "",
         );
         assert!(perm.contains("cannot write to this repository"), "{perm}");
@@ -284,11 +293,16 @@ mod tests {
         );
         assert!(protected.contains("protected"), "{protected}");
 
-        let not_found = classify_git_read("remote: Repository not found.\nfatal: repository 'https://github.com/acme/missing.git/' not found");
+        let not_found = classify_git_read(
+            "remote: Repository not found.\nfatal: repository 'https://github.com/acme/missing.git/' not found",
+        );
         assert!(not_found.contains("was not found"), "{not_found}");
         assert!(!not_found.contains("acme/missing"));
 
-        let rate = classify_git_push("fatal: unable to access '...': The requested URL returned error: 429", "");
+        let rate = classify_git_push(
+            "fatal: unable to access '...': The requested URL returned error: 429",
+            "",
+        );
         assert!(rate.contains("rate-limited"), "{rate}");
 
         // A port number or path containing "429" must not mask a 401/403 error.
@@ -296,13 +310,22 @@ mod tests {
             "fatal: Authentication failed for 'https://git.example.com:4290/team/app.git/'",
             "",
         );
-        assert!(port_429_auth.contains("rejected the access token"), "{port_429_auth}");
+        assert!(
+            port_429_auth.contains("rejected the access token"),
+            "{port_429_auth}"
+        );
 
-        let timeout = classify_git_push("fatal: unable to access '...': Operation timed out after 30000 milliseconds", "");
+        let timeout = classify_git_push(
+            "fatal: unable to access '...': Operation timed out after 30000 milliseconds",
+            "",
+        );
         assert!(timeout.contains("timed out"), "{timeout}");
         assert!(timeout.contains(PRODUCT_NAME), "{timeout}");
 
-        let net = classify_git_push("fatal: unable to access '...': Could not resolve host: git.example.com", "");
+        let net = classify_git_push(
+            "fatal: unable to access '...': Could not resolve host: git.example.com",
+            "",
+        );
         assert!(net.contains("could not reach"), "{net}");
         assert!(!net.contains("git.example.com"));
     }
@@ -311,14 +334,21 @@ mod tests {
     fn api_responses_are_classified_and_never_echoed() {
         let secret_body = r#"{"message":"Resource not accessible by personal access token","token":"glpat-secret-999"}"#;
         let forbidden = classify_api_response(StatusCode::FORBIDDEN, secret_body);
-        assert!(forbidden.contains("cannot manage pull requests"), "{forbidden}");
+        assert!(
+            forbidden.contains("cannot manage pull requests"),
+            "{forbidden}"
+        );
         assert!(!forbidden.contains("glpat-secret-999"));
         assert!(!forbidden.contains("Studio"));
 
-        let unauth = classify_api_response(StatusCode::UNAUTHORIZED, r#"{"message":"Bad credentials"}"#);
+        let unauth =
+            classify_api_response(StatusCode::UNAUTHORIZED, r#"{"message":"Bad credentials"}"#);
         assert!(unauth.contains("rejected the access token"), "{unauth}");
 
-        let rate_403 = classify_api_response(StatusCode::FORBIDDEN, r#"{"message":"API rate limit exceeded"}"#);
+        let rate_403 = classify_api_response(
+            StatusCode::FORBIDDEN,
+            r#"{"message":"API rate limit exceeded"}"#,
+        );
         assert!(rate_403.contains("rate-limited"), "{rate_403}");
 
         let rate_429 = classify_api_response(StatusCode::TOO_MANY_REQUESTS, "");
@@ -363,7 +393,8 @@ mod tests {
     #[test]
     fn linear_history_is_named_before_protected_branch() {
         let stderr = "remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: - Changes must not contain merge commits (secret-token-xyz).\n";
-        let porcelain = "!\trefs/heads/export:refs/heads/main\t[remote rejected] (pre-receive hook declined)\n";
+        let porcelain =
+            "!\trefs/heads/export:refs/heads/main\t[remote rejected] (pre-receive hook declined)\n";
         let classified = classify_git_push(stderr, porcelain);
         assert_eq!(classified, LINEAR_HISTORY);
         assert!(!classified.contains("secret-token-xyz"));

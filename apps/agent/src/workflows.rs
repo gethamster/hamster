@@ -867,8 +867,7 @@ mod context_query_tests {
         ));
 
         // Unknown fields must NOT be stripped even when null (deny_unknown_fields preserved).
-        let forged =
-            sanitize_context_input(json!({"kind": "threads", "actorId": null})).unwrap();
+        let forged = sanitize_context_input(json!({"kind": "threads", "actorId": null})).unwrap();
         assert!(serde_json::from_value::<ContextQuery>(forged).is_err());
     }
 }

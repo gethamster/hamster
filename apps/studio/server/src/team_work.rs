@@ -220,16 +220,13 @@ async fn recheck_owner(state: &AppState, thread: Uuid) -> OwnerRecheck {
         .await;
     match grant {
         Ok(Some(grant)) => {
-            let rechecked = match agent_access::renew_internal(
-                &state.pool,
-                &[grant],
-                agent_access::WEB_CLIENT,
-            )
-            .await
-            {
-                Ok(_) => agent_access::recheck_member(state, grant).await,
-                Err(error) => Err(error),
-            };
+            let rechecked =
+                match agent_access::renew_internal(&state.pool, &[grant], agent_access::WEB_CLIENT)
+                    .await
+                {
+                    Ok(_) => agent_access::recheck_member(state, grant).await,
+                    Err(error) => Err(error),
+                };
             OwnerRecheck {
                 grant: Some(grant),
                 rechecked,
@@ -603,7 +600,13 @@ pub(crate) async fn status_with(
         let start_images = start_image::list(state, org, thread).await?;
         let previews = preview::list(state, actor, org, thread).await?;
         let screenshots = screenshot::list(state, org, thread).await?;
-        Ok::<_, AppError>((validation_runs, recovery, start_images, previews, screenshots))
+        Ok::<_, AppError>((
+            validation_runs,
+            recovery,
+            start_images,
+            previews,
+            screenshots,
+        ))
     });
 
     let (
@@ -892,9 +895,7 @@ fn mark_named_reviewer(
             return;
         };
         let own = change["requestedById"].as_str() == Some(actor_id.as_str());
-        let asked = named
-            .get(id)
-            .is_some_and(|ids| ids.iter().any(|member| *member == actor));
+        let asked = named.get(id).is_some_and(|ids| ids.contains(&actor));
         if asked && !own {
             change["forReviewer"] = json!(true);
         }
@@ -2897,7 +2898,9 @@ pub(crate) async fn answer_native(
     context: &ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
-    admit_native_answer(state, context, args).await.map_err(busy)
+    admit_native_answer(state, context, args)
+        .await
+        .map_err(busy)
 }
 
 async fn admit_native_answer(
@@ -3216,8 +3219,7 @@ async fn delegate_thread(
         // Thread work (a minion's conversation) cannot fan out new threads.
         return Err(AppError::Forbidden);
     }
-    let user_prompt =
-        latest_conversation_prompt(&state.pool, grant.org_id, conversation).await?;
+    let user_prompt = latest_conversation_prompt(&state.pool, grant.org_id, conversation).await?;
     let title = decode_accidental_html_entities(title, user_prompt.as_deref());
     let title = title.as_str();
     // Validate mediaIds before drafting scopes or creating a thread (fail fast, no orphans).

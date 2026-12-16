@@ -126,13 +126,8 @@ pub(super) fn handles(key: &str) -> bool {
                 | question::TYPE
                 | super::FLEXPANE_THREAD_COMMENT_ACTION_ID
                 | super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
-                | home::SWITCH
-                | home::SET_DEFAULT_PROJECT
-                | home::THREAD_ACTION
-                | home::TASKS
-                | home::OVERVIEW
-                | home::PROFILE
         )
+        || home::handles(key)
 }
 
 fn team_id(raw: &Value) -> Option<&str> {
@@ -210,6 +205,12 @@ pub(crate) async fn receive(
     Ok(StatusCode::OK.into_response())
 }
 
+/// Something the member behind `connection` follows changed: redraw the Slack Home they
+/// last opened, if any.
+pub(crate) async fn home_changed(state: &AppState, connection: Uuid) {
+    home::refresh::changed(state, connection).await;
+}
+
 pub(crate) fn opened(state: &AppState, install: Uuid, event: &Value) {
     if event["event"]["tab"] == "home"
         && let (Some(team), Some(user)) = (word(&event["team_id"]), word(&event["event"]["user"]))
@@ -247,6 +248,7 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
             | MESSAGE
             | CARD
             | REVIEW
+            | home::REVIEW
             | question::TYPE
             | super::FLEXPANE_THREAD_COMMENT_ACTION_ID
             | super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
@@ -300,7 +302,11 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
         let view = render(pending.await);
         if let Some(view_id) = opened["view"]["id"].as_str().filter(|s| !s.is_empty()) {
             let hash = opened["view"]["hash"].as_str().filter(|s| !s.is_empty());
-            api::views_update_with_hash(&install.token, view_id, hash, view).await?;
+            if !api::views_update_with_hash(&install.token, view_id, hash, view.clone()).await?
+                && action == home::REVIEW
+            {
+                home_review_retry(&install.token, view_id, hash, view).await?;
+            }
         }
     }
     tracing::info!(
@@ -349,6 +355,25 @@ async fn grant(
     }
 }
 
+/// Slack refuses a just-uploaded evidence image until it has processed the file, so the
+/// Review form waits briefly and tries again, then shows the form without its images.
+async fn home_review_retry(
+    token: &str,
+    view_id: &str,
+    hash: Option<&str>,
+    view: Value,
+) -> AppResult<()> {
+    for _ in 0..3 {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        if api::views_update_with_hash(token, view_id, hash, view.clone()).await? {
+            return Ok(());
+        }
+    }
+    tracing::info!("Slack Review form shown without images");
+    api::views_update_with_hash(token, view_id, hash, home::without_images(view)).await?;
+    Ok(())
+}
+
 async fn load(
     state: &AppState,
     install: &Install,
@@ -381,6 +406,8 @@ async fn load(
         flexpane::close_incident_form(state, install, user, &person, raw).await
     } else if matches!(action, GLOBAL | MESSAGE) {
         shortcut::form(state, install, user, &person, raw).await
+    } else if action == home::REVIEW {
+        home::review::form(state, install, user, &person, raw).await
     } else {
         decision::form(state, install, user, &person, action, raw).await
     }

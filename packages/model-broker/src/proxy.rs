@@ -428,28 +428,44 @@ async fn admit(
         let mut rejected: Option<Zeroizing<String>> = None;
         for _ in 0..2 {
             let credential_started = std::time::Instant::now();
-            let credential = source
-                .resolve(rejected.as_deref().map(|s| s.as_str()), &cancel)
-                .await?;
+            let credential = if matches!(&*source, config::CredentialSource::Bedrock(_)) {
+                None
+            } else {
+                Some(
+                    source
+                        .resolve(rejected.as_deref().map(|s| s.as_str()), &cancel)
+                        .await?,
+                )
+            };
             timing.stage("model.credentials", credential_started);
             let upstream_started = std::time::Instant::now();
-            in_flight.store(true, std::sync::atomic::Ordering::SeqCst);
             let request = client.post(&endpoint);
             let request = if route == "anthropic.messages"
                 && matches!(&*source, config::CredentialSource::Selected(_))
             {
-                request.header("x-api-key", credential.as_str())
-            } else {
+                request.header(
+                    "x-api-key",
+                    credential.as_ref().expect("selected credential").as_str(),
+                )
+            } else if let Some(credential) = &credential {
                 request.bearer_auth(credential.as_str())
+            } else {
+                request
             };
-            let response = request
+            let request = request
                 .header("content-type", "application/json")
                 .header("accept", "text/event-stream")
                 .header("traceparent", &traceparent)
                 .header("anthropic-version", "2023-06-01")
-                .body(bytes.clone())
-                .send()
-                .await;
+                .body(bytes.clone());
+            let request = match &*source {
+                config::CredentialSource::Bedrock(source) => {
+                    source.request(request, &cancel).await?
+                }
+                _ => request.build()?,
+            };
+            in_flight.store(true, std::sync::atomic::Ordering::SeqCst);
+            let response = client.execute(request).await;
             if response
                 .as_ref()
                 .map_or_else(|error| error.is_builder() || error.is_connect(), |_| true)
@@ -463,6 +479,9 @@ async fn admit(
             if response.status() != StatusCode::UNAUTHORIZED || rejected.is_some() {
                 return Ok::<_, anyhow::Error>(response);
             }
+            let Some(credential) = credential else {
+                return Ok(response);
+            };
             rejected = Some(Zeroizing::new(credential.as_str().to_owned()));
         }
         anyhow::bail!("provider authorization unavailable")
@@ -500,6 +519,11 @@ async fn admit(
         )
         .await;
         return Err(StatusCode::BAD_GATEWAY.into());
+    };
+    let response = if matches!(&*source, config::CredentialSource::Bedrock(_)) {
+        crate::bedrock::response(response)
+    } else {
+        response
     };
     let event_stream = response
         .headers()

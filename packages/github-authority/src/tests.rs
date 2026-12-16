@@ -1083,10 +1083,10 @@ async fn device_slow_down_is_cumulative_and_pending_does_not_reset_it() {
     }
 }
 
+type DeviceLog = (tracing::Level, BTreeMap<String, String>);
+
 #[derive(Clone, Default)]
-struct DeviceLogs(
-    std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, BTreeMap<String, String>)>>>,
-);
+struct DeviceLogs(std::sync::Arc<std::sync::Mutex<Vec<DeviceLog>>>);
 
 struct DeviceLogFields(BTreeMap<String, String>);
 

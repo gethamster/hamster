@@ -189,7 +189,7 @@ export function PrototypeShareControl({
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-lg bg-surface-control text-foreground">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-base font-semibold">
               <Link2 size={16} aria-hidden="true" />
@@ -214,9 +214,13 @@ export function PrototypeShareControl({
                 className="rounded-lg border bg-surface-subtle p-3 text-sm text-muted-foreground"
               >
                 External prototype share links are disabled for this organization. Ask an organization admin to enable them in{" "}
-                <strong className="font-medium text-foreground">
+                <a
+                  href="#settings/organization-agents"
+                  className="rounded-sm font-medium text-foreground underline underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  onClick={() => setOpen(false)}
+                >
                   Settings → Organization → Agents
-                </strong>
+                </a>
                 .
               </div>
             )}

@@ -198,8 +198,10 @@ pub async fn bootstrap_arc(
     Ok(total)
 }
 
-fn bootstrap_areas(inventory: &Inventory) -> Vec<(String, (Vec<String>, Vec<String>))> {
-    let mut areas: BTreeMap<String, (Vec<String>, Vec<String>)> = BTreeMap::new();
+type AreaTerms = (Vec<String>, Vec<String>);
+
+fn bootstrap_areas(inventory: &Inventory) -> Vec<(String, AreaTerms)> {
+    let mut areas: BTreeMap<String, AreaTerms> = BTreeMap::new();
     for anchor in &inventory.anchors {
         let path = match anchor {
             system_product_inventory::Anchor::Code {

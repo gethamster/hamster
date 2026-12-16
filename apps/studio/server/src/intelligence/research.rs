@@ -19,12 +19,10 @@ pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 1024;
 pub(super) const MAX_READ_FILE_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_READ_SLICE_BYTES: usize = 128 * 1024;
 
-const OVERSIZED_FILE: &str =
-    "File exceeds the 16 MiB text read limit. Use research_search to inspect specific matches instead.";
+const OVERSIZED_FILE: &str = "File exceeds the 16 MiB text read limit. Use research_search to inspect specific matches instead.";
 const BINARY_FILE: &str =
     "File contains binary data, not UTF-8 text. Skip this file or read a text file instead.";
-const NON_UTF8_FILE: &str =
-    "File is not UTF-8 text. Skip this file or read a text file instead.";
+const NON_UTF8_FILE: &str = "File is not UTF-8 text. Skip this file or read a text file instead.";
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Source {
@@ -393,8 +391,7 @@ pub async fn execute(
     if capability == "research.list" {
         let requested_project = match args.get("projectId").and_then(Value::as_str) {
             Some(raw) => Some(
-                Uuid::parse_str(raw)
-                    .map_err(|_| AppError::Invalid("Invalid projectId.".into()))?,
+                Uuid::parse_str(raw).map_err(|_| AppError::Invalid("Invalid projectId.".into()))?,
             ),
             None => None,
         };
@@ -417,9 +414,7 @@ pub async fn execute(
         for source in sources
             .iter()
             .filter(|s| s.organization_id == list_ctx.organization_id)
-            .filter(|s| {
-                requested_project.is_none_or(|pid| s.resource_id == pid)
-            })
+            .filter(|s| requested_project.is_none_or(|pid| s.resource_id == pid))
         {
             match authorized(&list_state, &list_ctx, source).await {
                 Ok(()) => {
@@ -574,11 +569,8 @@ mod tests {
             for window in [(1, 200), (1, 1), (2, 2), (10, 5)] {
                 let expected = read_result("f.rs", sample, &digest, window);
                 for chunk_size in [1, 2, 3, 7, 64] {
-                    let mut reader = WindowedUtf8Reader::new(
-                        window,
-                        MAX_READ_FILE_BYTES,
-                        MAX_READ_SLICE_BYTES,
-                    );
+                    let mut reader =
+                        WindowedUtf8Reader::new(window, MAX_READ_FILE_BYTES, MAX_READ_SLICE_BYTES);
                     for chunk in sample.as_bytes().chunks(chunk_size) {
                         reader.push(chunk).unwrap();
                     }

@@ -26,6 +26,20 @@ bundle = load('sandbox_bundle', ROOT / 'apps/agent/scripts/sandbox_bundle.py')
 ELF = b'\x7fELF\x02\x01\x01' + bytes(11) + struct.pack('<HH', 2, 62) + bytes(44)
 
 
+class ExecutionSettings(unittest.TestCase):
+    def test_bedrock_keeps_the_exact_profile_without_build_credentials(self):
+        values = {'EXECUTION_PROFILE': 'studio', 'SANDBOX_BACKEND': 'openshell',
+                  'MODEL_PROVIDER': 'bedrock', 'MODEL_ID': 'us.anthropic.claude-sonnet-4-6',
+                  'CONTEXT_WINDOW_TOKENS': '32000'}
+        with mock.patch.dict(managed.os.environ, values, clear=True):
+            self.assertEqual(managed.settings(), values)
+        for invalid in ('https://bedrock.example/model', "model'; exit 1", 'model\nother'):
+            with self.subTest(invalid=invalid), mock.patch.dict(managed.os.environ,
+                    {**values, 'MODEL_ID': invalid}, clear=True):
+                with self.assertRaises(ValueError):
+                    managed.settings()
+
+
 def supplied(root, *, platform='linux/amd64', state='succeeded', passed=True, binary=ELF):
     """An artifact-input directory holding one oss-verdict build, as the worker stages it."""
     artifacts = root / 'oss-verdict/artifacts'

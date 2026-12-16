@@ -162,12 +162,34 @@ def _previous_check(history, table, name):
     return found
 
 
+# A new binding may extend an existing CHECK with a null-safe disjunction.
+# Limit it to comparisons of columns and JSON fields with string literals.
+_FIELD = r"[a-z_][a-z_0-9]*"
+_LITERAL = r"'[a-zA-Z0-9_.-]+'"
+_LEFT = rf"(?:{_FIELD}(?:->>{_LITERAL})?|jsonb_typeof\({_FIELD}->{_LITERAL}\))"
+_EQUAL = rf"{_LEFT}\s*=\s*{_LITERAL}"
+_EXTRA_CASE = re.compile(rf"\s+OR\s+COALESCE\(\({_EQUAL}(?:\s+AND\s+{_EQUAL})*\),\s*false\)\s*\)")
+
+
+def _extends_check(history, table, name, after):
+    """Keep the entire old expression byte for byte and add only an OR case."""
+    for statement in reversed(history):
+        prior = _ADD_CHECK.match(statement) or _DROP_CONSTRAINT.match(statement)
+        if prior and (prior['table'].lower(), prior['name'].lower()) == (table, name):
+            if 'check' not in prior.groupdict():
+                return False
+            prefix = prior['check'][:-1].rstrip()
+            return after.startswith(prefix) and _EXTRA_CASE.fullmatch(after[len(prefix):]) is not None
+    return False
+
+
 def unsafe_statements(statements_, history):
     """Reasons the statements of one migration can break the previous Studio.
 
     A check constraint dropped and added again under its own name is additive when both are
     `column IN (...)` lists and the new list keeps every value the previous schema allowed:
-    rows the previous Studio wrote, and anything it writes, still pass.
+    rows the previous Studio wrote, and anything it writes, still pass. A named CHECK
+    that preserves its entire expression and adds one alternative also widens it.
     """
     reasons, index = [], 0
     while index < len(statements_):
@@ -177,7 +199,8 @@ def unsafe_statements(statements_, history):
         if add and (add.group('table').lower(), add.group('name').lower()) == (drop.group('table').lower(), drop.group('name').lower()):
             before = _previous_check(history, drop.group('table').lower(), drop.group('name').lower())
             after = _allowed(add.group('check'))
-            if before and after and before[0] == after[0] and before[1] <= after[1]:
+            if ((before and after and before[0] == after[0] and before[1] <= after[1])
+                    or _extends_check(history, drop['table'].lower(), drop['name'].lower(), add['check'])):
                 index += 2
                 continue
         reason = unsafe_statement(statement)

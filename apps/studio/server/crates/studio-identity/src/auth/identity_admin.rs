@@ -1040,10 +1040,7 @@ pub(crate) fn validate_display_name(raw: &str) -> AppResult<String> {
             "Display name must be 200 characters or fewer.".into(),
         ));
     }
-    if raw
-        .chars()
-        .any(|c| c.is_control() || c == '<' || c == '>')
-    {
+    if raw.chars().any(|c| c.is_control() || c == '<' || c == '>') {
         return Err(AppError::Invalid(
             "Display name cannot include control characters or angle brackets (< or >).".into(),
         ));
@@ -1303,7 +1300,7 @@ pub async fn edit_invitation_as(
         json!({"invitationId":id,"projects":projects,"role":terms.access.role_name()}),
     )
     .await?;
-    let access = terms.access.describe(&mut *tx, org).await?;
+    let access = terms.access.describe(&mut tx, org).await?;
     tx.commit().await?;
     Ok(json!({"invitationId": id, "access": access, "note": terms.note}))
 }

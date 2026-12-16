@@ -204,8 +204,11 @@ pub fn open_with(
     owner_id: &str,
     stored: &str,
 ) -> AppResult<String> {
-    let broken =
-        || AppError::from(anyhow!("sealed column value could not be opened for {purpose}"));
+    let broken = || {
+        AppError::from(anyhow!(
+            "sealed column value could not be opened for {purpose}"
+        ))
+    };
     let encoded = stored.strip_prefix(PREFIX).ok_or_else(broken)?;
     let raw = STANDARD.decode(encoded).map_err(|_| broken())?;
     if raw.len() < NONCE_LEN + AES_256_GCM.tag_len() {
@@ -280,8 +283,7 @@ pub fn keyed_digest(
 /// Computes a versioned keyed HMAC-SHA256 digest (`hmac:v1:<hex>`) with an explicit `secret`.
 pub fn keyed_digest_with(secret: &str, purpose: &str, data: &[u8]) -> String {
     let subkey = derive_subkey(secret, purpose);
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(&*subkey).expect("HMAC takes a key of any length");
+    let mut mac = Hmac::<Sha256>::new_from_slice(&*subkey).expect("HMAC takes a key of any length");
     mac.update(data);
     format!("{HMAC_PREFIX}{}", hex::encode(mac.finalize().into_bytes()))
 }
@@ -291,8 +293,7 @@ pub fn keyed_digest_with(secret: &str, purpose: &str, data: &[u8]) -> String {
 /// preserving idempotent retry matching for pre-upgrade rows.
 pub fn keyed_legacy_digest_with(secret: &str, purpose: &str, legacy_hex: &str) -> String {
     let subkey = derive_subkey(secret, purpose);
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(&*subkey).expect("HMAC takes a key of any length");
+    let mut mac = Hmac::<Sha256>::new_from_slice(&*subkey).expect("HMAC takes a key of any length");
     mac.update(b"legacy\0");
     mac.update(legacy_hex.as_bytes());
     format!(
@@ -322,10 +323,7 @@ pub fn digest_matches(stored: &str, keyed: &str, keyed_legacy: &str) -> bool {
 ///
 /// Runs inside a single transaction guarded by a PostgreSQL advisory lock so concurrent replicas
 /// serialize safely. Re-running once all rows are sealed is a fast no-op.
-pub async fn backfill(
-    pool: &PgPool,
-    configured_secret: Option<&str>,
-) -> AppResult<BackfillReport> {
+pub async fn backfill(pool: &PgPool, configured_secret: Option<&str>) -> AppResult<BackfillReport> {
     let secret = resolve_secret(configured_secret)?;
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -619,7 +617,9 @@ mod tests {
         );
 
         // Tampered ciphertext fails.
-        let mut raw = STANDARD.decode(sealed.strip_prefix(PREFIX).unwrap()).unwrap();
+        let mut raw = STANDARD
+            .decode(sealed.strip_prefix(PREFIX).unwrap())
+            .unwrap();
         *raw.last_mut().unwrap() ^= 0x01;
         let tampered = format!("{PREFIX}{}", STANDARD.encode(raw));
         assert!(

@@ -215,7 +215,11 @@ pub(crate) async fn ask_text_with_turns(
     let body = if turns.len() < 2 {
         crate::integrations::conversations::host_context::neutralize(&message.text)
     } else {
-        with_thread(install.provider, &speaker, &named_transcript(&turns, &names))
+        with_thread(
+            install.provider,
+            &speaker,
+            &named_transcript(&turns, &names),
+        )
     };
     let note = origin_note(
         install.provider,
@@ -270,7 +274,9 @@ pub(crate) fn origin_note(
         ),
         ConversationKind::Channel => {
             let first = crate::integrations::conversations::host_context::neutralize(
-                speaker.unwrap_or("Someone").trim_end_matches(" (not linked)"),
+                speaker
+                    .unwrap_or("Someone")
+                    .trim_end_matches(" (not linked)"),
             );
             format!(
                 "Start your answer with \"{first} — \". This message came directly from a teammate in a {platform} channel via the {app}. Your answer is posted in that {platform} thread where teammates read it. {AUDIENCE_NOTE}"
@@ -278,7 +284,9 @@ pub(crate) fn origin_note(
         }
         ConversationKind::SyncChannel => {
             let first = crate::integrations::conversations::host_context::neutralize(
-                speaker.unwrap_or("Someone").trim_end_matches(" (not linked)"),
+                speaker
+                    .unwrap_or("Someone")
+                    .trim_end_matches(" (not linked)"),
             );
             format!(
                 "Start your answer with \"{first} — \". This message came directly from a teammate in the project's {platform} two-way sync channel (where {product} threads are mirrored) via the {app}. Your answer is posted in that {platform} thread where teammates read it. {AUDIENCE_NOTE}"
@@ -516,7 +524,16 @@ pub(crate) async fn engages_reply(
     // The same speaker-named lines the agent turn reads (decision 9c4e5b21).
     let transcript = named_transcript(&turns, &names(state, install, &turns).await);
     let detail = json!({"starter": own, "people": people});
-    judge(state, install, message, event_id, Check::Addressee, &transcript, detail).await
+    judge(
+        state,
+        install,
+        message,
+        event_id,
+        Check::Addressee,
+        &transcript,
+        detail,
+    )
+    .await
 }
 
 /// Which question a recorded judgement answers.
@@ -579,7 +596,16 @@ pub(crate) async fn is_feedback(
 ) -> AppResult<bool> {
     let turns = thread_turns(install, message).await;
     let transcript = named_transcript(&turns, &names(state, install, &turns).await);
-    judge(state, install, message, event_id, Check::Feedback, &transcript, json!({})).await
+    judge(
+        state,
+        install,
+        message,
+        event_id,
+        Check::Feedback,
+        &transcript,
+        json!({}),
+    )
+    .await
 }
 
 /// Asks the decision model one recorded question about the newest message of `transcript`.
@@ -940,13 +966,11 @@ mod tests {
             ),
             turn("UASKER", "Can you summarize this thread?"),
         ];
-        let names: std::collections::HashMap<String, String> = [
-            ("UOTHER", "Mallory (not linked)"),
-            ("UASKER", "Max"),
-        ]
-        .into_iter()
-        .map(|(u, n)| (u.to_owned(), n.to_owned()))
-        .collect();
+        let names: std::collections::HashMap<String, String> =
+            [("UOTHER", "Mallory (not linked)"), ("UASKER", "Max")]
+                .into_iter()
+                .map(|(u, n)| (u.to_owned(), n.to_owned()))
+                .collect();
         let ask = with_thread(
             crate::chat::Provider::Slack,
             "Max",
@@ -995,11 +1019,10 @@ mod tests {
             },
             turn("U1", "Can you tweak the header?"),
         ];
-        let names: std::collections::HashMap<String, String> =
-            [("U1", "Alice"), ("U2", "Bob")]
-                .into_iter()
-                .map(|(u, n)| (u.to_owned(), n.to_owned()))
-                .collect();
+        let names: std::collections::HashMap<String, String> = [("U1", "Alice"), ("U2", "Bob")]
+            .into_iter()
+            .map(|(u, n)| (u.to_owned(), n.to_owned()))
+            .collect();
         let transcript = named_transcript(&turns, &names);
         assert_eq!(
             transcript,

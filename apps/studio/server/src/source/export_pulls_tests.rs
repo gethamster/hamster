@@ -173,7 +173,10 @@ mod db_tests {
             use tokio::io::AsyncWriteExt;
             let _ = stdin.write_all(&body).await;
         }
-        let out = child.wait_with_output().await.expect("wait git-http-backend");
+        let out = child
+            .wait_with_output()
+            .await
+            .expect("wait git-http-backend");
         let raw = out.stdout;
         let split = raw
             .windows(4)
