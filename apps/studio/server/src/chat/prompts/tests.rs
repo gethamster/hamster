@@ -204,12 +204,15 @@ fn a_reply_answers_only_its_own_prompt_from_its_own_member() {
     assert_eq!(correlate(Some(&open), "U2"), Correlated::NotYours);
     assert_eq!(
         correlate(Some(&row("U1", "answered", false)), "U1"),
-        Correlated::Settled
+        Correlated::None
     );
     assert_eq!(
         correlate(Some(&row("U1", "closed", false)), "U1"),
-        Correlated::Settled
+        Correlated::None
     );
+    let mut mention = row("U1", "open", false);
+    mention.kind = "comment_mention".into();
+    assert_eq!(correlate(Some(&mention), "U1"), Correlated::None);
     // In the chat thread that started an ask, a settled question does not stop the ask going on.
     assert_eq!(
         correlate(Some(&row("U1", "answered", true)), "U1"),
@@ -700,8 +703,8 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
         .fetch_one(&pool)
         .await?;
         assert_eq!(recipient, "acknowledged");
-        // The same reply again is already answered.
-        assert_eq!(correlate(Some(&read().await?), "UBOB"), Correlated::Settled);
+        // Settled DM prompts return Correlated::None so follow-up messages route to Chief.
+        assert_eq!(correlate(Some(&read().await?), "UBOB"), Correlated::None);
         Ok(())
     })
     .await
@@ -4294,9 +4297,14 @@ fn thread_comment_mention_aims_and_renders_only_for_targeted_non_author() {
     assert_eq!(targeted[0].kind, "comment_mention");
     assert_eq!(targeted[0].target, thread);
     assert_eq!(targeted[0].request, entry.to_string());
-    assert_eq!(targeted[0].detail["freeform"], true);
+    assert_eq!(targeted[0].detail["freeform"], false);
     let card = &targeted[0].detail["card"];
-    let blocks = prompt_card_blocks(card, Uuid::nil(), &[], &url);
+    let prompt_id = Uuid::new_v4();
+    let blocks = prompt_card_blocks(card, prompt_id, &[], &url);
+    assert_eq!(
+        super::super::slack::markdown::find_quote_indent(&json!({"blocks": blocks})),
+        None
+    );
     let rendered = json!(blocks).to_string();
     assert!(rendered.contains("Ana mentioned you"), "{rendered}");
     assert!(rendered.contains("Tighten Slack DM routing"), "{rendered}");
@@ -4304,13 +4312,36 @@ fn thread_comment_mention_aims_and_renders_only_for_targeted_non_author() {
         rendered.contains("@Edwin Chow can you take a look at this?"),
         "{rendered}"
     );
+    let actions = blocks
+        .iter()
+        .find(|b| b["type"] == "actions")
+        .expect("actions block")["elements"]
+        .as_array()
+        .expect("action elements");
     assert!(
-        rendered.contains(&format!("Open in {}", studio_core::PRODUCT_NAME)),
-        "{rendered}"
+        actions.iter().any(|b| b["action_id"] == super::super::slack::views::MENTION_REPLY
+            && b["text"]["text"] == "Reply on thread"
+            && b["value"] == prompt_id.to_string()),
+        "expected Reply on thread modal button: {rendered}"
     );
     assert!(
-        rendered.contains("Reply to comment on the thread"),
-        "{rendered}"
+        actions
+            .iter()
+            .any(|b| b["action_id"] == "open_link" && b["text"]["text"] == "Open thread"),
+        "expected Open thread link button: {rendered}"
+    );
+    assert!(
+        !rendered.contains("Reply to comment on the thread"),
+        "should not hint raw DM thread reply: {rendered}"
+    );
+    let confirmation = comment_mention_confirmation(&targeted[0].detail);
+    assert_eq!(
+        confirmation,
+        format!("Posted your comment on <{url}|Tighten Slack DM routing>.")
+    );
+    assert_eq!(
+        super::super::slack::markdown::find_quote_indent(&json!({"text": confirmation})),
+        None
     );
 
     // Settled card preserves the quoted comment body.
@@ -4591,8 +4622,10 @@ async fn postgres_thread_comment_mention_sends_slack_dm_only_to_readable_eligibl
             posts[0].1.contains("Ana mentioned you")
                 && posts[0].1.contains("Slack DM comment mentions")
                 && posts[0].1.contains("please check this!")
-                && posts[0].1.contains(&format!("Open in {}", studio_core::PRODUCT_NAME))
-                && posts[0].1.contains("Reply to comment on the thread"),
+                && posts[0].1.contains("Reply on thread")
+                && posts[0].1.contains(super::super::slack::views::MENTION_REPLY)
+                && posts[0].1.contains("Open thread")
+                && !posts[0].1.contains("Reply to comment on the thread"),
             "first DM card blocks: {}",
             posts[0].1
         );
@@ -4603,15 +4636,44 @@ async fn postgres_thread_comment_mention_sends_slack_dm_only_to_readable_eligibl
             posts[1].1
         );
 
-        // 3. Replying to the Slack DM card posts a reply comment back on the thread as Edwin.
-        let first_prompt = prompt(
-            &sqlx::query(&format!(
-                "SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND external_user_id='UEDWIN' ORDER BY created_at LIMIT 1"
-            ))
-            .bind(install_id)
-            .fetch_one(&pool)
-            .await?,
+        // 3. Typing an unrelated message in the DM thread under a comment_mention card does NOT
+        //    hijack the message onto the mentioned Foundry thread; it returns None for Chief.
+        let install = crate::chat::install(&state, install_id).await?.unwrap();
+        let (first_id, first_conv, first_ts): (Uuid, String, String) = sqlx::query_as(
+            "SELECT id, conversation_id, message_ts FROM chat_prompts \
+             WHERE install_id=$1 AND external_user_id='UEDWIN' ORDER BY created_at LIMIT 1",
+        )
+        .bind(install_id)
+        .fetch_one(&pool)
+        .await?;
+        let unrelated = crate::chat::Message {
+            user: "UEDWIN".into(),
+            conversation: first_conv.clone(),
+            thread: first_ts.clone(),
+            in_thread: true,
+            text: "create a checkers prototype".into(),
+            direct: true,
+            mention: false,
+            mentions_other: false,
+            files: Vec::new(),
+        };
+        assert_eq!(
+            reply(&state, &install, &unrelated, &edwin, "ev-chief-1").await?,
+            None,
+            "typed DM message under comment_mention must route to Chief"
         );
+        let hijacked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='comment' AND actor_id=$2",
+        )
+        .bind(thread_id)
+        .bind(edwin.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(hijacked, 0, "unrelated DM text must not post to Foundry thread");
+
+        // 4. Answering via the explicit Reply on thread modal posts the comment as Edwin and
+        //    returns a specific confirmation naming the target thread.
+        let first_prompt = load_prompt(&pool, install_id, first_id).await?.unwrap();
         let reply_status = answer(
             &state,
             &edwin,
@@ -4620,7 +4682,11 @@ async fn postgres_thread_comment_mention_sends_slack_dm_only_to_readable_eligibl
             "chat:ev-reply-1",
         )
         .await?;
-        assert_eq!(reply_status, RECORDED);
+        assert!(
+            reply_status.starts_with("Posted your comment on ")
+                && reply_status.contains("Slack DM comment mentions"),
+            "expected specific thread confirmation, got: {reply_status}"
+        );
         let edwin_comments: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='comment' AND actor_id=$2 AND body='Looks good to me!'",
         )
@@ -4629,6 +4695,68 @@ async fn postgres_thread_comment_mention_sends_slack_dm_only_to_readable_eligibl
         .fetch_one(&pool)
         .await?;
         assert_eq!(edwin_comments, 1);
+
+        // 5. After settlement, typing a follow-up in the DM thread still routes to Chief (no
+        //    "This was already answered." dead end), while late double-submit protection (`already`)
+        //    remains intact.
+        let settled_prompt = load_prompt(&pool, install_id, first_id).await?.unwrap();
+        assert_eq!(settled_prompt.state, "answered");
+        assert_eq!(
+            already(&settled_prompt.detail),
+            "This was already answered by <@UEDWIN>."
+        );
+        assert_eq!(
+            reply(&state, &install, &unrelated, &edwin, "ev-chief-2").await?,
+            None
+        );
+
+        // 6. Verify Reply on thread modal submit enforces fail-closed `slack_member_proven`
+        //    on the second open mention card: mock_slack_server returns empty user for users.info,
+        //    so slack_member_proven is false -> refuses and posts 0 comments!
+        let second_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM chat_prompts WHERE install_id=$1 AND external_user_id='UEDWIN' AND state='open' LIMIT 1",
+        )
+        .bind(install_id)
+        .fetch_one(&pool)
+        .await?;
+        let modal_event = json!({
+            "kind": super::super::slack::views::DECIDE,
+            "form": {
+                "user": "UEDWIN",
+                "connection": edwin.id,
+                "request": {
+                    "MentionReply": {
+                        "project": edwin.project_id,
+                        "prompt": second_id
+                    }
+                }
+            },
+            "fields": {"text": "Should be blocked when membership unproven"}
+        });
+        sqlx::query(
+            "INSERT INTO chat_events(install_id, event_id, envelope) VALUES($1, $2, $3)",
+        )
+        .bind(install_id)
+        .bind("view:unproven-1")
+        .bind(&modal_event)
+        .execute(&pool)
+        .await?;
+        assert!(
+            super::super::slack::views::submit(&state, &install, "view:unproven-1", &modal_event)
+                .await?
+        );
+        let blocked_comments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='comment' AND body='Should be blocked when membership unproven'",
+        )
+        .bind(thread_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            blocked_comments, 0,
+            "unproven Slack member must not post comment via Reply on thread modal"
+        );
+        let still_open = load_prompt(&pool, install_id, second_id).await?.unwrap();
+        assert_eq!(still_open.state, "open");
         Ok(())
     })
     .await;
