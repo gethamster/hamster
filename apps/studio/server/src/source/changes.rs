@@ -845,6 +845,14 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str) -> Value {
             (true, Some(1)) => json!("failed"),
             _ => json!("pending"),
         };
+        check["verdictStatus"] = match (has_verdict, run["exitCode"].as_i64()) {
+            (true, Some(2)) => json!("insufficient_evidence"),
+            (_, Some(3)) => json!("error"),
+            (_, Some(4)) => json!("unavailable"),
+            (false, None) if !run["missingToolchain"].is_null() => json!("not_installed"),
+            (false, _) => json!("error"),
+            _ => Value::Null,
+        };
         check["output"] = run["outputTail"].clone();
         check["verdictPayload"] = run["environment"]["verdictPayload"].clone();
         check["missingToolchain"] = run["missingToolchain"].clone();
@@ -2482,6 +2490,20 @@ mod verdict_tests {
         let mut passed = run.clone();
         passed["exitCode"] = json!(0);
         assert_eq!(verdict_check(&[passed], "repo", "abc")["state"], "passed");
+        let mut error = run.clone();
+        error["exitCode"] = json!(3);
+        error["environment"]["verdictPayload"] = Value::Null;
+        assert_eq!(
+            verdict_check(&[error], "repo", "abc")["verdictStatus"],
+            "error"
+        );
+        let mut unavailable = run.clone();
+        unavailable["exitCode"] = json!(4);
+        unavailable["environment"]["verdictPayload"] = Value::Null;
+        assert_eq!(
+            verdict_check(&[unavailable], "repo", "abc")["verdictStatus"],
+            "unavailable"
+        );
         let mut missing = run.clone();
         missing["exitCode"] = Value::Null;
         missing["missingToolchain"] = json!("oss-verdict");

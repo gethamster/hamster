@@ -157,7 +157,7 @@ pub(super) async fn record(
         .as_object()
         .map(|_| args["environment"].clone())
         .ok_or_else(|| AppError::Invalid("Provide the execution environment.".into()))?;
-    if is_verdict && mode == Some(VerdictMode::Report) {
+    if is_verdict && matches!(mode, Some(VerdictMode::Report | VerdictMode::Enforce)) {
         if !args["verdictPayload"].is_null() {
             environment["verdictPayload"] = args["verdictPayload"].clone();
         }
