@@ -4,6 +4,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import io
@@ -119,6 +120,23 @@ class MetadataTests(unittest.TestCase):
     def generate(self, root=None):
         with producer.DockerImages(self.docker.run) as images:
             return producer.generate(root or self.docker.root,'developer-preview',images)
+
+    def test_read_only_mirror_keeps_the_signed_digest_and_host_boundary(self):
+        registry = '123456789012.dkr.ecr.us-west-2.amazonaws.com'
+        digest = 'sha256:' + 'f' * 64
+        old = 'us-central1-docker.pkg.dev/sample/registry/agent@' + digest
+        images = producer.RegistryImages()
+        with patch.dict(os.environ, SYSTEM_RELEASE_ECR_MIRROR=registry + '/team/platform'):
+            self.assertEqual(images.location(old), (registry, 'team/platform/agent', digest))
+            self.assertEqual(images.location('docker.io/library/nginx@' + digest),
+                             ('registry-1.docker.io', 'library/nginx', digest))
+            with self.assertRaises(ValueError):
+                images.location(old.replace('/agent@', '/other@'))
+        for bad in (registry + '.invalid/platform', registry + '/../platform', registry + '/team?x'):
+            with patch.dict(os.environ, SYSTEM_RELEASE_ECR_MIRROR=bad), self.assertRaises(ValueError):
+                images.location(old)
+        with patch.dict(os.environ, SYSTEM_RELEASE_ECR_MIRROR=''):
+            self.assertEqual(images.location(old), ('us-central1-docker.pkg.dev', 'sample/registry/agent', digest))
 
     def test_exact_root_fields_and_verified_agent_application_revision(self):
         before = copy.deepcopy(self.docker.root)
