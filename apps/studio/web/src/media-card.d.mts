@@ -18,6 +18,7 @@ export type ThreadMedia = {
   byId: string;
   by?: string | null;
   at: string;
+  changes?: { changeId: string; headSha?: string | null }[];
 };
 export type MediaTileImage = { key: string; kind: "image" | "video" | "html"; name: string; src: string; poster?: string; width?: number; height?: number; shareable?: boolean };
 export type MediaCardModel = { key: string; label: string | null; by: string | null; count: number; rows: MediaTileImage[][] };

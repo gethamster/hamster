@@ -171,11 +171,13 @@ test('deriveVisualAids excludes evidence.html / verification HTML and prefers pa
   assert.equal(aids.proposed?.mode, 'single');
   assert.equal(aids.proposed?.tile.key, 'proto-new');
   assert.equal(aids.proposed?.badge, 'Prototype');
-  assert.equal(aids.asBuilt?.mode, 'before_after');
-  assert.equal(aids.asBuilt?.before.key, 'shot-before');
-  assert.equal(aids.asBuilt?.after.key, 'shot-after');
+  assert.equal(aids.asBuilt?.mode, 'gallery');
+  assert.equal(aids.asBuilt?.scenarios.length, 1);
+  assert.equal(aids.asBuilt?.scenarios[0].kind, 'before_after');
+  assert.equal(aids.asBuilt?.scenarios[0].before?.key, 'shot-before');
+  assert.equal(aids.asBuilt?.scenarios[0].after?.key, 'shot-after');
 
-  // Fallback: non-excluded generic visual media surfaces as single preview card when neither proposed nor as-built matches.
+  // Fallback: non-excluded generic visual media surfaces in gallery when neither proposed nor change matches.
   const fallback = deriveVisualAids({
     media: [
       { id: 'ev-only', kind: 'html', caption: 'evidence.html', at: t(1) },
@@ -183,11 +185,13 @@ test('deriveVisualAids excludes evidence.html / verification HTML and prefers pa
     ],
   });
   assert.equal(fallback.proposed, null);
-  assert.equal(fallback.asBuilt?.mode, 'single');
-  assert.equal(fallback.asBuilt?.tile.key, 'img-1');
-  assert.equal(fallback.asBuilt?.label, 'Latest visual');
+  assert.equal(fallback.asBuilt?.mode, 'gallery');
+  assert.equal(fallback.asBuilt?.scenarios.length, 1);
+  assert.equal(fallback.asBuilt?.scenarios[0].kind, 'single');
+  assert.equal(fallback.asBuilt?.scenarios[0].tile?.key, 'img-1');
+  assert.equal(fallback.asBuilt?.label, 'As-built UX');
 
-  // Newer standalone as_built_ux capture beats a stale before_after pair.
+  // Newer standalone capture (>15m later) becomes latest pass and records earlier captures.
   const newerAsBuilt = deriveVisualAids({
     media: [
       { id: 'old-before', kind: 'image', side: 'before', pair: 'old-pair', caption: 'Old composer', at: t(5), width: 1200, height: 800 },
@@ -195,10 +199,13 @@ test('deriveVisualAids excludes evidence.html / verification HTML and prefers pa
       { id: 'new-asbuilt', kind: 'image', side: 'after', caption: 'As-built ThreadOverview v3 light 1440px', at: t(30), width: 1440, height: 900 },
     ],
   });
-  assert.equal(newerAsBuilt.asBuilt?.mode, 'single');
-  assert.equal(newerAsBuilt.asBuilt?.tile.key, 'new-asbuilt');
+  assert.equal(newerAsBuilt.asBuilt?.mode, 'gallery');
+  assert.equal(newerAsBuilt.asBuilt?.scenarios.length, 1);
+  assert.equal(newerAsBuilt.asBuilt?.scenarios[0].kind, 'single');
+  assert.equal(newerAsBuilt.asBuilt?.scenarios[0].tile?.key, 'new-asbuilt');
+  assert.equal(newerAsBuilt.asBuilt?.earlierMediaCount, 2);
 
-  // Same-burst standalone as_built_ux still prefers the before_after pair.
+  // Same-pass standalone image is preserved alongside the before_after pair (never dropped!).
   const sameBurst = deriveVisualAids({
     media: [
       { id: 'b1', kind: 'image', side: 'before', pair: 'p1', caption: 'Overview', at: t(20), width: 1200, height: 800 },
@@ -206,17 +213,20 @@ test('deriveVisualAids excludes evidence.html / verification HTML and prefers pa
       { id: 'extra-after', kind: 'image', side: 'after', caption: 'Overview dark', at: t(21.5), width: 1200, height: 800 },
     ],
   });
-  assert.equal(sameBurst.asBuilt?.mode, 'before_after');
-  assert.equal(sameBurst.asBuilt?.after.key, 'a1');
-  assert.equal(sameBurst.asBuilt?.pairs.length, 1);
+  assert.equal(sameBurst.asBuilt?.mode, 'gallery');
+  assert.equal(sameBurst.asBuilt?.scenarios.length, 2);
+  assert.equal(sameBurst.asBuilt?.scenarios[0].kind, 'before_after');
+  assert.equal(sameBurst.asBuilt?.scenarios[0].after?.key, 'a1');
+  assert.equal(sameBurst.asBuilt?.scenarios[1].kind, 'single');
+  assert.equal(sameBurst.asBuilt?.scenarios[1].tile?.key, 'extra-after');
 });
 
-test('deriveVisualAids prioritizes landscape desktop pairs over later portrait phone pairs and matches active theme', () => {
+test('deriveVisualAids prioritizes landscape desktop pairs over portrait phone pairs and collapses Light/Dark variants', () => {
   const media = [
-    // Stale older burst (should be excluded from latest burst pairs)
+    // Stale older pass (>15m earlier, goes to earlierMediaCount)
     { id: 'old-b', kind: 'image', side: 'before', pair: 'stale-desktop', caption: 'Old desktop light', at: t(1), width: 1440, height: 900 },
     { id: 'old-a', kind: 'image', side: 'after', pair: 'stale-desktop', caption: 'Old desktop light', at: t(2), width: 1440, height: 900 },
-    // Latest burst: desktop uploaded first, portrait phone uploaded LAST
+    // Latest pass: desktop light/dark + mobile light/dark
     { id: 'dl-b', kind: 'image', side: 'before', pair: 'desktop-light', caption: 'Overview desktop light', at: t(20), width: 1440, height: 900 },
     { id: 'dl-a', kind: 'image', side: 'after', pair: 'desktop-light', caption: 'Overview desktop light', at: t(20.1), width: 1440, height: 900 },
     { id: 'dd-b', kind: 'image', side: 'before', pair: 'desktop-dark', caption: 'Overview desktop dark', at: t(20.2), width: 1440, height: 900 },
@@ -227,32 +237,32 @@ test('deriveVisualAids prioritizes landscape desktop pairs over later portrait p
     { id: 'md-a', kind: 'image', side: 'after', pair: 'mobile-dark', caption: 'Overview mobile dark', at: t(20.7), width: 390, height: 844 },
   ];
 
-  // Light theme: desktop-light is index 0, desktop-dark is index 1, then portrait pairs.
+  // Light theme: 2 collapsed scenarios (desktop first, mobile second), defaulting to light variant.
   const lightAids = deriveVisualAids({ media }, { theme: 'light' });
-  assert.equal(lightAids.asBuilt?.mode, 'before_after');
-  assert.deepEqual(
-    lightAids.asBuilt?.pairs.map(p => p.id),
-    ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark'],
-  );
-  assert.equal(lightAids.asBuilt?.after.key, 'dl-a');
-  assert.equal(lightAids.asBuilt?.pairs[0].orientation, 'landscape');
-  assert.equal(lightAids.asBuilt?.pairs[2].orientation, 'portrait');
+  assert.equal(lightAids.asBuilt?.mode, 'gallery');
+  assert.equal(lightAids.asBuilt?.earlierMediaCount, 2);
+  assert.equal(lightAids.asBuilt?.scenarios.length, 2);
+  assert.equal(lightAids.asBuilt?.scenarios[0].viewport, 'desktop');
+  assert.equal(lightAids.asBuilt?.scenarios[0].orientation, 'landscape');
+  assert.equal(lightAids.asBuilt?.scenarios[0].after?.key, 'dl-a');
+  assert.equal(lightAids.asBuilt?.scenarios[0].variants?.light?.id, 'desktop-light');
+  assert.equal(lightAids.asBuilt?.scenarios[0].variants?.dark?.id, 'desktop-dark');
+  assert.equal(lightAids.asBuilt?.scenarios[1].viewport, 'mobile');
+  assert.equal(lightAids.asBuilt?.scenarios[1].orientation, 'portrait');
+  assert.equal(lightAids.asBuilt?.scenarios[1].variants?.light?.id, 'mobile-light');
+  assert.equal(lightAids.asBuilt?.scenarios[1].variants?.dark?.id, 'mobile-dark');
 
-  // Dark theme: desktop-dark is index 0, desktop-light is index 1, then mobile-dark, mobile-light.
+  // Dark theme: same 2 scenarios, defaulting to dark variant.
   const darkAids = deriveVisualAids({ media }, { theme: 'dark' });
-  assert.equal(darkAids.asBuilt?.mode, 'before_after');
-  assert.deepEqual(
-    darkAids.asBuilt?.pairs.map(p => p.id),
-    ['desktop-dark', 'desktop-light', 'mobile-dark', 'mobile-light'],
-  );
-  assert.equal(darkAids.asBuilt?.after.key, 'dd-a');
-  assert.equal(darkAids.asBuilt?.pairs[0].theme, 'dark');
+  assert.equal(darkAids.asBuilt?.scenarios.length, 2);
+  assert.equal(darkAids.asBuilt?.scenarios[0].after?.key, 'dd-a');
+  assert.equal(darkAids.asBuilt?.scenarios[1].after?.key, 'md-a');
 
   // Reversing upload order produces the exact same deterministic ordering.
   const reversedAids = deriveVisualAids({ media: [...media].reverse() }, { theme: 'light' });
   assert.deepEqual(
-    reversedAids.asBuilt?.pairs.map(p => p.id),
-    ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark'],
+    reversedAids.asBuilt?.scenarios.map(s => s.id),
+    lightAids.asBuilt?.scenarios.map(s => s.id),
   );
 });
 
@@ -529,4 +539,208 @@ test('resolveBeforeAfterMode falls back from split when the active pair is not s
     resolveBeforeAfterMode('side-by-side', { width: 1400, height: 420 }, { width: 1400, height: 420 }),
     'side-by-side',
   );
+});
+
+test('deriveVisualAids change precedence: active pending change wins over merged, and merged fallback flags newer empty active change', () => {
+  const mMerged = uuid(101);
+  const mPending = uuid(102);
+
+  // Active pending change with media wins over merged change.
+  const withPendingMedia = deriveVisualAids({
+    teamWork: {
+      sourceChanges: [
+        { id: 'chg-merged', state: 'merged', sourceBranch: 'feat/old', title: 'Old merged', raisedAt: t(5), approvedAt: t(10), headSha: 'aaa1111' },
+        { id: 'chg-pending', state: 'pending', sourceBranch: 'chowed/new-gallery', title: 'New gallery', raisedAt: t(20), updatedAt: t(25), headSha: 'bbb2222' },
+      ],
+    },
+    media: [
+      { id: mMerged, kind: 'image', caption: 'Merged shot', at: t(8), changes: [{ changeId: 'chg-merged', headSha: 'aaa1111' }] },
+      { id: mPending, kind: 'image', caption: 'Pending shot', at: t(22), changes: [{ changeId: 'chg-pending', headSha: 'bbb2222' }] },
+    ],
+  });
+  assert.equal(withPendingMedia.asBuilt?.label, 'Built on this branch');
+  assert.equal(withPendingMedia.asBuilt?.targetChange?.id, 'chg-pending');
+  assert.equal(withPendingMedia.asBuilt?.targetChange?.branch, 'chowed/new-gallery');
+  assert.equal(withPendingMedia.asBuilt?.hasNewerActiveChangeWithoutMedia, false);
+  assert.equal(withPendingMedia.asBuilt?.scenarios.length, 1);
+  assert.equal(withPendingMedia.asBuilt?.scenarios[0].tile?.key, mPending);
+
+  // Newer active change with 0 media falls back to latest merged change with hasNewerActiveChangeWithoutMedia=true.
+  const emptyPending = deriveVisualAids({
+    teamWork: {
+      sourceChanges: [
+        { id: 'chg-merged', state: 'merged', sourceBranch: 'feat/old', title: 'Old merged', raisedAt: t(5), approvedAt: t(10), headSha: 'aaa1111' },
+        { id: 'chg-empty', state: 'pending', sourceBranch: 'chowed/wip', title: 'WIP branch', raisedAt: t(30), updatedAt: t(35), headSha: 'ccc3333' },
+      ],
+    },
+    media: [
+      { id: mMerged, kind: 'image', caption: 'Merged shot', at: t(8), changes: [{ changeId: 'chg-merged', headSha: 'aaa1111' }] },
+    ],
+  });
+  assert.equal(emptyPending.asBuilt?.label, 'As-built UX');
+  assert.equal(emptyPending.asBuilt?.targetChange?.id, 'chg-merged');
+  assert.equal(emptyPending.asBuilt?.targetChange?.isMerged, true);
+  assert.equal(emptyPending.asBuilt?.hasNewerActiveChangeWithoutMedia, true);
+  assert.equal(emptyPending.asBuilt?.scenarios[0].tile?.key, mMerged);
+});
+
+test('deriveVisualAids matches unpaired side=before/after and untagged Before:/After: prefixes while preserving standalone images and videos', () => {
+  const b1 = uuid(201);
+  const a1 = uuid(202);
+  const b2 = uuid(203);
+  const a2 = uuid(204);
+  const s1 = uuid(205);
+  const v1 = uuid(206);
+
+  const aids = deriveVisualAids({
+    teamWork: {
+      sourceChanges: [
+        { id: 'chg-mix', state: 'pending', sourceBranch: 'feat/mix', raisedAt: t(1), updatedAt: t(10), headSha: 'ddd4444' },
+      ],
+    },
+    media: [
+      // Unpaired explicit side=before/after (no `pair` field)
+      { id: b1, kind: 'image', side: 'before', caption: 'Before: Settings form layout desktop', at: t(2), width: 1440, height: 900, changes: [{ changeId: 'chg-mix', headSha: 'ddd4444' }] },
+      { id: a1, kind: 'image', side: 'after', caption: 'After: Settings form layout desktop with validation', at: t(3), width: 1440, height: 900, changes: [{ changeId: 'chg-mix', headSha: 'ddd4444' }] },
+      // Untagged Before:/After: caption prefix (no `side`, no `pair`)
+      { id: b2, kind: 'image', caption: 'Before: Billing card empty state', at: t(4), width: 1200, height: 800, changes: [{ changeId: 'chg-mix', headSha: 'ddd4444' }] },
+      { id: a2, kind: 'image', caption: 'After: Billing card empty state', at: t(5), width: 1200, height: 800, changes: [{ changeId: 'chg-mix', headSha: 'ddd4444' }] },
+      // Standalone single state
+      { id: s1, kind: 'image', caption: 'New confirmation modal state', at: t(6), width: 1200, height: 800, changes: [{ changeId: 'chg-mix', headSha: 'ddd4444' }] },
+      // Video walkthrough
+      { id: v1, kind: 'video', source: 'walkthrough', caption: 'End-to-end checkout flow', at: t(7), changes: [{ changeId: 'chg-mix', headSha: 'ddd4444' }] },
+    ],
+  });
+
+  assert.equal(aids.asBuilt?.scenarios.length, 4);
+  const pairs = aids.asBuilt?.scenarios.filter(s => s.kind === 'before_after') ?? [];
+  const singles = aids.asBuilt?.scenarios.filter(s => s.kind === 'single') ?? [];
+  const videos = aids.asBuilt?.scenarios.filter(s => s.kind === 'video') ?? [];
+  assert.equal(pairs.length, 2);
+  assert.equal(singles.length, 1);
+  assert.equal(videos.length, 1);
+
+  // Dual captions exposed when before and after captions differ; single when identical.
+  const settingsPair = pairs.find(p => p.before?.key === b1);
+  assert.ok(settingsPair);
+  assert.equal(settingsPair.after?.key, a1);
+  assert.equal(settingsPair.hasDistinctCaptions, true);
+  assert.equal(settingsPair.beforeCaption, 'Settings form layout desktop');
+  assert.equal(settingsPair.afterCaption, 'Settings form layout desktop with validation');
+
+  const billingPair = pairs.find(p => p.before?.key === b2);
+  assert.ok(billingPair);
+  assert.equal(billingPair.after?.key, a2);
+  assert.equal(billingPair.hasDistinctCaptions, false);
+  assert.equal(billingPair.caption, 'Billing card empty state');
+});
+
+test('deriveVisualAids partitions standalone items strictly by headSha, preserves cross-SHA explicit pairs, and surfaces stale SHA hint', () => {
+  const pairBefore = uuid(301);
+  const pairAfterOld = uuid(302);
+  const pairAfterNew = uuid(303);
+  const oldSingle = uuid(304);
+  const ciRun1 = uuid(305);
+  const ciRun2 = uuid(306);
+
+  const aids = deriveVisualAids({
+    teamWork: {
+      sourceChanges: [
+        { id: 'chg-sha', state: 'pending', sourceBranch: 'feat/sha', raisedAt: t(1), updatedAt: t(60), headSha: '9999999deadbeef' },
+      ],
+    },
+    media: [
+      // Explicit pair: before captured on sha1 at t(5), after updated on sha2 at t(45) (>2m apart!)
+      { id: pairBefore, kind: 'image', side: 'before', pair: 'p-header', caption: 'Header', at: t(5), width: 1440, height: 900, changes: [{ changeId: 'chg-sha', headSha: '1111111aaaa' }] },
+      { id: pairAfterOld, kind: 'image', side: 'after', pair: 'p-header', caption: 'Header', at: t(6), width: 1440, height: 900, changes: [{ changeId: 'chg-sha', headSha: '1111111aaaa' }] },
+      { id: pairAfterNew, kind: 'image', side: 'after', pair: 'p-header', caption: 'Header', at: t(45), width: 1440, height: 900, changes: [{ changeId: 'chg-sha', headSha: '2222222bbbb' }] },
+      // Standalone items: old sha1 vs 25-minute CI run on sha2 (must NOT split sha2!)
+      { id: oldSingle, kind: 'image', caption: 'Old modal', at: t(7), width: 1200, height: 800, changes: [{ changeId: 'chg-sha', headSha: '1111111aaaa' }] },
+      { id: ciRun1, kind: 'image', caption: 'Modal step 1', at: t(20), width: 1200, height: 800, changes: [{ changeId: 'chg-sha', headSha: '2222222bbbb' }] },
+      { id: ciRun2, kind: 'image', caption: 'Modal step 2', at: t(46), width: 1200, height: 800, changes: [{ changeId: 'chg-sha', headSha: '2222222bbbb' }] },
+    ],
+  });
+
+  // Explicit pair preserves older `before` with newer `after`.
+  const headerPair = aids.asBuilt?.scenarios.find(s => s.kind === 'before_after');
+  assert.equal(headerPair?.before?.key, pairBefore);
+  assert.equal(headerPair?.after?.key, pairAfterNew);
+
+  // Both CI run shots on sha2 stay together (26 min gap not split), while oldSingle on sha1 is in earlierMediaCount.
+  const singles = aids.asBuilt?.scenarios.filter(s => s.kind === 'single').map(s => s.tile?.key);
+  assert.deepEqual(singles?.sort(), [ciRun1, ciRun2].sort());
+  assert.equal(aids.asBuilt?.earlierMediaCount, 2); // pairAfterOld + oldSingle
+
+  // Stale SHA hint: captured at 2222222bbbb, branch head is 9999999deadbeef.
+  assert.equal(aids.asBuilt?.capturedAtSha, '2222222bbbb');
+  assert.equal(aids.asBuilt?.branchHeadSha, '9999999deadbeef');
+  assert.equal(aids.asBuilt?.isStale, true);
+});
+
+test('deriveVisualAids excludes standalone evidence.html posterId images while preserving paired images and Proposed UX HTML prototypes', () => {
+  const standalonePoster = uuid(401);
+  const pairedPoster = uuid(402);
+  const pairedBefore = uuid(403);
+  const evHtml1 = uuid(404);
+  const evHtml2 = uuid(405);
+  const arbitraryHtml = uuid(406);
+  const protoHtml = uuid(407);
+
+  const aids = deriveVisualAids({
+    media: [
+      { id: protoHtml, kind: 'html', caption: 'Interactive prototype: Gallery', at: t(1) },
+      { id: standalonePoster, kind: 'image', caption: 'Evidence report thumbnail', at: t(10), width: 1200, height: 800 },
+      { id: evHtml1, kind: 'html', caption: 'evidence.html', posterId: standalonePoster, at: t(10.1) },
+      { id: pairedBefore, kind: 'image', side: 'before', pair: 'p-reused', caption: 'Reused pair', at: t(11), width: 1200, height: 800 },
+      { id: pairedPoster, kind: 'image', side: 'after', pair: 'p-reused', caption: 'Reused pair', at: t(11.1), width: 1200, height: 800 },
+      { id: evHtml2, kind: 'html', caption: 'Verification report', posterId: pairedPoster, at: t(11.2) },
+      { id: arbitraryHtml, kind: 'html', caption: 'Interactive chart output', at: t(12) },
+    ],
+  });
+
+  // Proposed UX HTML prototype is untouched.
+  assert.equal(aids.proposed?.tile.key, protoHtml);
+
+  // As-built excludes all HTML and standalone poster, but keeps pairedPoster so the pair never breaks.
+  assert.equal(aids.asBuilt?.scenarios.length, 1);
+  assert.equal(aids.asBuilt?.scenarios[0].kind, 'before_after');
+  assert.equal(aids.asBuilt?.scenarios[0].before?.key, pairedBefore);
+  assert.equal(aids.asBuilt?.scenarios[0].after?.key, pairedPoster);
+});
+
+test('deriveVisualAids guards against empty scenarioKey collisions when >2 untitled light/dark scenarios exist', () => {
+  const aids = deriveVisualAids({
+    media: [
+      { id: uuid(501), kind: 'image', caption: 'Light', at: t(10), width: 1200, height: 800 },
+      { id: uuid(502), kind: 'image', caption: 'Dark', at: t(10.1), width: 1200, height: 800 },
+      { id: uuid(503), kind: 'image', caption: 'Light mode', at: t(10.2), width: 1200, height: 800 },
+    ],
+  });
+  assert.equal(aids.asBuilt?.scenarios.length, 3);
+  assert.equal(aids.asBuilt?.scenarios.some(s => s.variants), false);
+});
+
+test('deriveMilestoneArtifacts links media via item.changes', () => {
+  const shotId = uuid(601);
+  const thread = {
+    id: 'th-item-changes',
+    projectId: 'proj-sys',
+    title: 'Item changes linkage',
+    media: [
+      { id: shotId, kind: 'image', caption: 'Branch proof', at: t(50), changes: [{ changeId: 'chg-explicit', headSha: 'abc1234' }] },
+    ],
+    conversation: [],
+    teamWork: {
+      sourceChanges: [
+        { id: 'chg-explicit', title: 'Explicit change', state: 'pending', raisedAt: t(1), updatedAt: t(2) },
+      ],
+      questions: [],
+    },
+    members: [],
+    records: { artifacts: [] },
+    knowledgeProposals: [],
+  };
+  const milestones = threadMilestones(thread);
+  const artifacts = deriveMilestoneArtifacts(thread, milestones);
+  assert.deepEqual(artifacts['change:chg-explicit']?.map(tile => tile.key), [shotId]);
 });

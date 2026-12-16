@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import {
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   ExternalLink,
   Film,
@@ -29,8 +28,10 @@ import {
   deriveVisualAids,
   deriveWhereWereAt,
   resolveBeforeAfterMode,
+  type AsBuiltGalleryAid,
+  type AsBuiltScenario,
+  type AsBuiltScenarioVariant,
   type BeforeAfterViewMode,
-  type BeforeAfterVisualAid,
   type SingleVisualAid,
   type WhereWereAtTone,
 } from "../thread-overview.mjs";
@@ -161,66 +162,135 @@ function SingleAidCard({
   );
 }
 
-function BeforeAfterCard({
+function resolveScenarioVariant(
+  scenario: AsBuiltScenario,
+  preferredTheme: "light" | "dark",
+): AsBuiltScenarioVariant {
+  if (scenario.variants?.light && scenario.variants?.dark) {
+    return preferredTheme === "dark" ? scenario.variants.dark : scenario.variants.light;
+  }
+  return {
+    id: scenario.id,
+    caption: scenario.caption,
+    beforeCaption: scenario.beforeCaption,
+    afterCaption: scenario.afterCaption,
+    hasDistinctCaptions: scenario.hasDistinctCaptions,
+    before: scenario.before,
+    after: scenario.after,
+    tile: scenario.tile,
+    at: scenario.at,
+    orientation: scenario.orientation,
+    theme: scenario.theme,
+    headSha: null,
+  };
+}
+
+function scenarioTypeBadge(kind: AsBuiltScenario["kind"]): string {
+  if (kind === "before_after") return "Before/After";
+  if (kind === "video") return "▶";
+  return "New";
+}
+
+function AsBuiltGalleryCard({
   aid,
+  studioTheme,
   onInspect,
 }: {
-  aid: BeforeAfterVisualAid;
+  aid: AsBuiltGalleryAid;
+  studioTheme: "light" | "dark";
   onInspect: (tile: MediaTileImage, group: MediaTileImage[]) => void;
 }) {
   const [userSelection, setUserSelection] = useState<{
-    pairId: string;
+    variantId: string;
     mode: BeforeAfterViewMode;
+  } | null>(null);
+  const [variantOverride, setVariantOverride] = useState<{
+    scenarioId: string;
+    theme: "light" | "dark";
   } | null>(null);
   const [loadedDims, setLoadedDims] = useState<Record<string, { width: number; height: number }>>({});
   const [split, setSplit] = useState(50);
-  const pairs = useMemo(
-    () =>
-      aid.pairs.length > 0
-        ? aid.pairs
-        : [
-            {
-              id: "default",
-              caption: aid.caption,
-              before: aid.before,
-              after: aid.after,
-              at: aid.at,
-              orientation: "unknown" as const,
-              theme: null,
-            },
-          ],
-    [aid],
-  );
-  const pairsKey = useMemo(() => pairs.map(pair => pair.id).join("|"), [pairs]);
-  const [pairIndex, setPairIndex] = useState(0);
+
+  const scenarios = aid.scenarios;
+  const scenariosKey = useMemo(() => scenarios.map(s => s.id).join("|"), [scenarios]);
+  const [scenarioIndex, setScenarioIndex] = useState(0);
 
   useEffect(() => {
-    setPairIndex(0);
+    setScenarioIndex(0);
     setUserSelection(null);
-  }, [pairsKey]);
+    setVariantOverride(null);
+  }, [scenariosKey]);
 
-  const safeIndex = Math.min(pairIndex, pairs.length - 1);
-  const activePair = pairs[safeIndex];
-  const isPortrait = activePair.orientation === "portrait";
-  const pairImages = [activePair.before, activePair.after];
-  const dateLabel = activePair.at ? shortDate(activePair.at) : "";
+  useEffect(() => {
+    setVariantOverride(null);
+  }, [studioTheme]);
+
+  const safeIndex = Math.min(scenarioIndex, Math.max(0, scenarios.length - 1));
+  const activeScenario = scenarios[safeIndex];
+  const hasLightDarkVariants = Boolean(
+    activeScenario?.variants?.light && activeScenario?.variants?.dark,
+  );
+  const activeVariantTheme: "light" | "dark" =
+    hasLightDarkVariants && variantOverride?.scenarioId === activeScenario.id
+      ? variantOverride.theme
+      : studioTheme;
+  const activeVariant = resolveScenarioVariant(activeScenario, activeVariantTheme);
+
+  // Collect ONLY `kind === 'image'` tiles across the gallery for ImageLightbox stepping.
+  const galleryImageTiles = useMemo(() => {
+    const tiles: MediaTileImage[] = [];
+    for (const scenario of scenarios) {
+      const themeChoice =
+        scenario.variants?.light && scenario.variants?.dark && variantOverride?.scenarioId === scenario.id
+          ? variantOverride.theme
+          : studioTheme;
+      const variant = resolveScenarioVariant(scenario, themeChoice);
+      if (scenario.kind === "before_after") {
+        if (variant.before?.kind === "image") tiles.push(variant.before);
+        if (variant.after?.kind === "image") tiles.push(variant.after);
+      } else if (scenario.kind === "single" && variant.tile?.kind === "image") {
+        tiles.push(variant.tile);
+      }
+    }
+    return tiles;
+  }, [scenarios, studioTheme, variantOverride]);
+
+  const isActiveBranch = Boolean(aid.targetChange?.isActive);
+  const isMergedChange = Boolean(aid.targetChange?.isMerged);
+  const beforePaneLabel = isActiveBranch ? "Live" : "Before";
+  const afterPaneLabel = isActiveBranch ? "This branch" : "After";
+
+  const isBeforeAfter =
+    activeScenario.kind === "before_after" && Boolean(activeVariant.before && activeVariant.after);
+  const isPortrait = activeVariant.orientation === "portrait";
+  const dateLabel = activeVariant.at ? shortDate(activeVariant.at) : "";
+
+  const beforeTile = activeVariant.before;
+  const afterTile = activeVariant.after;
+  const singleTile = activeVariant.tile;
 
   const beforeDims =
-    activePair.before.width && activePair.before.height
-      ? { width: activePair.before.width, height: activePair.before.height }
-      : loadedDims[activePair.before.key];
+    beforeTile?.width && beforeTile?.height
+      ? { width: beforeTile.width, height: beforeTile.height }
+      : beforeTile
+        ? loadedDims[beforeTile.key]
+        : undefined;
   const afterDims =
-    activePair.after.width && activePair.after.height
-      ? { width: activePair.after.width, height: activePair.after.height }
-      : loadedDims[activePair.after.key];
+    afterTile?.width && afterTile?.height
+      ? { width: afterTile.width, height: afterTile.height }
+      : afterTile
+        ? loadedDims[afterTile.key]
+        : undefined;
 
-  const canSplit = canSplitBeforeAfterPair(beforeDims, afterDims);
-  const smartDefault = defaultBeforeAfterMode(beforeDims, afterDims);
+  const canSplit = isBeforeAfter ? canSplitBeforeAfterPair(beforeDims, afterDims) : false;
+  const smartDefault = isBeforeAfter ? defaultBeforeAfterMode(beforeDims, afterDims) : "side-by-side";
   const selectedMode =
-    userSelection && userSelection.pairId === activePair.id
+    userSelection && userSelection.variantId === activeVariant.id
       ? userSelection.mode
       : smartDefault;
-  const mode = resolveBeforeAfterMode(selectedMode, beforeDims, afterDims);
+  const mode = isBeforeAfter
+    ? resolveBeforeAfterMode(selectedMode, beforeDims, afterDims)
+    : "side-by-side";
 
   const modeOptions: { id: BeforeAfterViewMode; label: string }[] = [
     { id: "side-by-side", label: "Side-by-side" },
@@ -240,251 +310,397 @@ function BeforeAfterCard({
     });
   }
 
+  const primaryInspectTile = isBeforeAfter
+    ? afterTile ?? null
+    : activeScenario.kind === "single" && singleTile?.kind === "image"
+      ? singleTile
+      : null;
+
+  const mergedContextLabel =
+    isMergedChange && aid.hasNewerActiveChangeWithoutMedia
+      ? aid.targetChange?.branch || aid.targetChange?.title || null
+      : null;
+
   return (
     <article
       data-visual-card="asbuilt"
-      data-ba-mode={mode}
-      data-ba-can-split={canSplit ? "true" : "false"}
-      data-ba-pair-id={activePair.id}
-      data-ba-orientation={activePair.orientation}
+      data-gallery-kind={activeScenario.kind}
+      data-gallery-scenario-id={activeScenario.id}
+      data-ba-mode={isBeforeAfter ? mode : undefined}
+      data-ba-can-split={isBeforeAfter ? (canSplit ? "true" : "false") : undefined}
+      data-ba-pair-id={activeVariant.id}
+      data-ba-orientation={activeVariant.orientation}
       className="flex min-w-0 flex-col overflow-hidden rounded-panel border border-border bg-surface-panel transition-colors hover:border-stroke-hover sm:col-span-2"
     >
       <header
         data-visual-card-header="asbuilt"
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-panel px-3 py-2"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-panel px-3 py-2 sm:flex-nowrap"
       >
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
-          <span className="truncate text-xs font-semibold tracking-tight text-foreground">
+          <span className="shrink-0 text-xs font-semibold tracking-tight text-foreground">
             {aid.label}
           </span>
+          {isActiveBranch && aid.targetChange?.branch && (
+            <Badge
+              variant="outline"
+              data-gallery-branch
+              title={aid.targetChange.branch}
+              className="h-5 min-w-0 max-w-40 truncate rounded-pill border-border bg-surface-subtle px-2 font-mono text-label font-medium text-muted-foreground"
+            >
+              {aid.targetChange.branch}
+            </Badge>
+          )}
+          {isMergedChange && (
+            <Badge
+              variant="outline"
+              data-gallery-merged
+              className="h-5 shrink-0 rounded-pill border-border bg-surface-subtle px-2 text-label font-medium text-muted-foreground"
+            >
+              Merged
+            </Badge>
+          )}
+          {mergedContextLabel && (
+            <Badge
+              variant="outline"
+              data-gallery-merged-context
+              title={mergedContextLabel}
+              className="h-5 min-w-0 max-w-36 truncate rounded-pill border-border bg-surface-subtle px-2 text-label font-medium text-muted-foreground"
+            >
+              {mergedContextLabel}
+            </Badge>
+          )}
         </div>
+
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {pairs.length > 1 && (
+          {hasLightDarkVariants && (
             <div
               role="group"
-              aria-label="Switch before and after pair"
+              aria-label="Theme variant"
               className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-subtle p-0.5"
             >
-              <button
-                type="button"
-                data-ba-pair-prev
-                aria-label="Previous comparison pair"
-                onClick={() => {
-                  setPairIndex(current => (current - 1 + pairs.length) % pairs.length);
-                  setUserSelection(null);
-                }}
-                className="inline-flex size-5 items-center justify-center rounded-pill text-muted-foreground transition-colors hover:bg-surface-panel hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
-              >
-                <ChevronLeft className="size-3.5" aria-hidden="true" />
-              </button>
-              <span
-                data-ba-pair-counter
-                className="px-1 text-xs font-medium text-muted-foreground tabular-nums"
-              >
-                {safeIndex + 1} / {pairs.length}
-              </span>
-              <button
-                type="button"
-                data-ba-pair-next
-                aria-label="Next comparison pair"
-                onClick={() => {
-                  setPairIndex(current => (current + 1) % pairs.length);
-                  setUserSelection(null);
-                }}
-                className="inline-flex size-5 items-center justify-center rounded-pill text-muted-foreground transition-colors hover:bg-surface-panel hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
-              >
-                <ChevronRight className="size-3.5" aria-hidden="true" />
-              </button>
+              {(["light", "dark"] as const).map(variantTheme => (
+                <button
+                  key={variantTheme}
+                  type="button"
+                  data-gallery-variant={variantTheme}
+                  aria-pressed={activeVariantTheme === variantTheme}
+                  onClick={() =>
+                    setVariantOverride({ scenarioId: activeScenario.id, theme: variantTheme })
+                  }
+                  className={cn(
+                    "h-5 rounded-pill px-2 text-xs font-medium capitalize transition-colors",
+                    activeVariantTheme === variantTheme
+                      ? "bg-surface-panel text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {variantTheme === "light" ? "Light" : "Dark"}
+                </button>
+              ))}
             </div>
           )}
-          <div
-            role="group"
-            aria-label="Compare before and after view"
-            className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-subtle p-0.5"
-          >
-            {modeOptions.map(option => (
-              <button
-                key={option.id}
-                type="button"
-                data-ba-toggle={option.id}
-                aria-pressed={mode === option.id}
-                onClick={() => setUserSelection({ pairId: activePair.id, mode: option.id })}
-                className={cn(
-                  "h-5 rounded-pill px-2 text-xs font-medium transition-colors",
-                  mode === option.id
-                    ? "bg-surface-panel text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon-sm"
-            data-visual-inspect="asbuilt"
-            aria-label={`Inspect ${aid.label}`}
-            title="Inspect full screen"
-            onClick={() => onInspect(activePair.after, pairImages)}
-            className="size-6 rounded-control border-border bg-surface-panel text-foreground hover:border-stroke-hover hover:bg-hover"
-          >
-            <Maximize2 className="size-3.5" aria-hidden="true" />
-          </Button>
+
+          {isBeforeAfter && (
+            <div
+              role="group"
+              aria-label="Compare before and after view"
+              className="inline-flex items-center gap-0.5 rounded-pill border border-border bg-surface-subtle p-0.5"
+            >
+              {modeOptions.map(option => (
+                <button
+                  key={option.id}
+                  type="button"
+                  data-ba-toggle={option.id}
+                  aria-pressed={mode === option.id}
+                  onClick={() => setUserSelection({ variantId: activeVariant.id, mode: option.id })}
+                  className={cn(
+                    "h-5 rounded-pill px-2 text-xs font-medium transition-colors",
+                    mode === option.id
+                      ? "bg-surface-panel text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {primaryInspectTile && (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              data-visual-inspect="asbuilt"
+              aria-label={`Inspect ${aid.label}`}
+              title="Inspect full screen"
+              onClick={() => onInspect(primaryInspectTile, galleryImageTiles)}
+              className="size-6 rounded-control border-border bg-surface-panel text-foreground hover:border-stroke-hover hover:bg-hover"
+            >
+              <Maximize2 className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
         </div>
       </header>
 
-      {mode === "side-by-side" ? (
+      {scenarios.length > 1 && (
         <div
-          data-ba-stage="side-by-side"
-          className="grid grid-cols-1 divide-y divide-border bg-surface-subtle sm:grid-cols-2 sm:divide-x sm:divide-y-0"
+          role="group"
+          aria-label="Gallery scenarios"
+          data-gallery-scenarios
+          className="flex items-center gap-1.5 overflow-x-auto border-b border-border bg-surface-subtle px-3 py-1.5"
         >
-          {(
-            [
-              { side: "before", label: "Before", tile: activePair.before },
-              { side: "after", label: "After", tile: activePair.after },
-            ] as const
-          ).map(pane => (
-            <button
-              key={pane.side}
-              type="button"
-              data-ba-pane={pane.side}
-              onClick={() => onInspect(pane.tile, pairImages)}
-              aria-label={`Inspect ${pane.label}: ${pane.tile.name}`}
-              className={cn(
-                "group/stage relative block w-full cursor-zoom-in overflow-hidden bg-surface-subtle p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong",
-                isPortrait ? "aspect-3/4 max-h-112" : "aspect-16/10",
-              )}
-            >
-              <img
-                src={pane.tile.src}
-                alt={pane.tile.name}
-                width={pane.tile.width}
-                height={pane.tile.height}
-                loading="lazy"
-                onLoad={event => handleImageLoad(pane.tile.key, event)}
-                className="block h-full w-full object-contain"
-              />
-              <span className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
-                {pane.label}
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : mode === "stacked" ? (
-        <div
-          data-ba-stage="stacked"
-          className="grid grid-cols-1 divide-y divide-border bg-surface-subtle"
-        >
-          {(
-            [
-              { side: "before", label: "Before", tile: activePair.before },
-              { side: "after", label: "After", tile: activePair.after },
-            ] as const
-          ).map(pane => (
-            <button
-              key={pane.side}
-              type="button"
-              data-ba-pane={pane.side}
-              onClick={() => onInspect(pane.tile, pairImages)}
-              aria-label={`Inspect ${pane.label}: ${pane.tile.name}`}
-              className="group/stage relative flex min-h-20 max-h-80 w-full cursor-zoom-in items-center justify-center overflow-hidden bg-surface-subtle p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
-            >
-              <img
-                src={pane.tile.src}
-                alt={pane.tile.name}
-                width={pane.tile.width}
-                height={pane.tile.height}
-                loading="lazy"
-                onLoad={event => handleImageLoad(pane.tile.key, event)}
-                className="block h-auto max-h-80 w-full object-contain"
-              />
-              <span className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
-                {pane.label}
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : (
-        <div
-          data-ba-stage="split"
-          className={cn(
-            "relative overflow-hidden bg-surface-subtle select-none",
-            isPortrait ? "aspect-4/3 max-h-112" : "aspect-16/10",
-          )}
-        >
-          <img
-            src={activePair.after.src}
-            alt={activePair.after.name}
-            width={activePair.after.width}
-            height={activePair.after.height}
-            loading="lazy"
-            onLoad={event => handleImageLoad(activePair.after.key, event)}
-            className="absolute inset-0 block h-full w-full object-contain"
-          />
-
-          <div
-            data-ba-split-before
-            className="absolute inset-0 overflow-hidden bg-surface-subtle"
-            style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}
-          >
-            <img
-              src={activePair.before.src}
-              alt={activePair.before.name}
-              width={activePair.before.width}
-              height={activePair.before.height}
-              loading="lazy"
-              onLoad={event => handleImageLoad(activePair.before.key, event)}
-              className="block h-full w-full object-contain"
-            />
-          </div>
-
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 z-10 w-0.5 bg-foreground"
-            style={{ left: `${split}%` }}
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 z-10 flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-surface-panel text-secondary-foreground shadow-xs"
-            style={{ left: `${split}%` }}
-          >
-            <MoveHorizontal className="size-3" />
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={split}
-            data-ba-slider
-            aria-label="Compare before and after"
-            onChange={event => setSplit(Number(event.target.value))}
-            className="absolute inset-0 z-10 m-0 h-full w-full cursor-ew-resize opacity-0"
-          />
-
-          <span className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 rounded-control border border-border bg-surface-panel px-1.5 py-0.5 text-label font-medium text-muted-foreground">
-            Before
-          </span>
-          <span className="pointer-events-none absolute right-2.5 bottom-2.5 z-10 rounded-control border border-border bg-surface-panel px-1.5 py-0.5 text-label font-medium text-muted-foreground">
-            After
-          </span>
+          {scenarios.map((scenario, idx) => {
+            const isSelected = idx === safeIndex;
+            return (
+              <button
+                key={scenario.id}
+                type="button"
+                data-gallery-scenario={scenario.id}
+                aria-pressed={isSelected}
+                onClick={() => {
+                  setScenarioIndex(idx);
+                  setUserSelection(null);
+                }}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong",
+                  isSelected
+                    ? "border-stroke-hover bg-surface-panel text-foreground shadow-xs"
+                    : "border-transparent bg-transparent text-muted-foreground hover:bg-hover hover:text-foreground",
+                )}
+              >
+                <span className="max-w-44 truncate" title={scenario.label}>
+                  {scenario.label}
+                </span>
+                <span className="rounded-control bg-surface-subtle px-1 py-0.5 text-label font-medium text-muted-foreground">
+                  {scenarioTypeBadge(scenario.kind)}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
 
-      <footer className="flex items-center justify-between gap-2 border-t border-border bg-surface-panel px-3 py-2 text-xs text-muted-foreground">
-        <span className="min-w-0 truncate" title={activePair.caption}>
-          {activePair.caption}
-        </span>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {dateLabel && <span className="tabular-nums">{dateLabel}</span>}
-          <Badge
-            variant="outline"
-            className="h-5 rounded-pill border-border bg-surface-subtle px-2 text-xs font-medium text-muted-foreground"
+      {isBeforeAfter && beforeTile && afterTile ? (
+        mode === "side-by-side" ? (
+          <div
+            data-ba-stage="side-by-side"
+            className="grid grid-cols-1 divide-y divide-border bg-surface-subtle sm:grid-cols-2 sm:divide-x sm:divide-y-0"
           >
-            {aid.badge}
-          </Badge>
+            {(
+              [
+                { side: "before", label: beforePaneLabel, tile: beforeTile },
+                { side: "after", label: afterPaneLabel, tile: afterTile },
+              ] as const
+            ).map(pane => (
+              <button
+                key={pane.side}
+                type="button"
+                data-ba-pane={pane.side}
+                onClick={() => onInspect(pane.tile, galleryImageTiles)}
+                aria-label={`Inspect ${pane.label}: ${pane.tile.name}`}
+                className={cn(
+                  "group/stage relative block w-full cursor-zoom-in overflow-hidden bg-surface-subtle p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong",
+                  isPortrait ? "aspect-3/4 max-h-112" : "aspect-16/10",
+                )}
+              >
+                <img
+                  src={pane.tile.src}
+                  alt={pane.tile.name}
+                  width={pane.tile.width}
+                  height={pane.tile.height}
+                  loading="lazy"
+                  onLoad={event => handleImageLoad(pane.tile.key, event)}
+                  className="block h-full w-full object-contain"
+                />
+                <span className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
+                  {pane.label}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : mode === "stacked" ? (
+          <div
+            data-ba-stage="stacked"
+            className="grid grid-cols-1 divide-y divide-border bg-surface-subtle"
+          >
+            {(
+              [
+                { side: "before", label: beforePaneLabel, tile: beforeTile },
+                { side: "after", label: afterPaneLabel, tile: afterTile },
+              ] as const
+            ).map(pane => (
+              <button
+                key={pane.side}
+                type="button"
+                data-ba-pane={pane.side}
+                onClick={() => onInspect(pane.tile, galleryImageTiles)}
+                aria-label={`Inspect ${pane.label}: ${pane.tile.name}`}
+                className="group/stage relative flex min-h-20 max-h-80 w-full cursor-zoom-in items-center justify-center overflow-hidden bg-surface-subtle p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+              >
+                <img
+                  src={pane.tile.src}
+                  alt={pane.tile.name}
+                  width={pane.tile.width}
+                  height={pane.tile.height}
+                  loading="lazy"
+                  onLoad={event => handleImageLoad(pane.tile.key, event)}
+                  className="block h-auto max-h-80 w-full object-contain"
+                />
+                <span className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
+                  {pane.label}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div
+            data-ba-stage="split"
+            className={cn(
+              "relative overflow-hidden bg-surface-subtle select-none",
+              isPortrait ? "aspect-4/3 max-h-112" : "aspect-16/10",
+            )}
+          >
+            <img
+              src={afterTile.src}
+              alt={afterTile.name}
+              width={afterTile.width}
+              height={afterTile.height}
+              loading="lazy"
+              onLoad={event => handleImageLoad(afterTile.key, event)}
+              className="absolute inset-0 block h-full w-full object-contain"
+            />
+
+            <div
+              data-ba-split-before
+              className="absolute inset-0 overflow-hidden bg-surface-subtle"
+              style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}
+            >
+              <img
+                src={beforeTile.src}
+                alt={beforeTile.name}
+                width={beforeTile.width}
+                height={beforeTile.height}
+                loading="lazy"
+                onLoad={event => handleImageLoad(beforeTile.key, event)}
+                className="block h-full w-full object-contain"
+              />
+            </div>
+
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 z-10 w-0.5 bg-foreground"
+              style={{ left: `${split}%` }}
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 z-10 flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-surface-panel text-secondary-foreground shadow-xs"
+              style={{ left: `${split}%` }}
+            >
+              <MoveHorizontal className="size-3" />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={split}
+              data-ba-slider
+              aria-label="Compare before and after"
+              onChange={event => setSplit(Number(event.target.value))}
+              className="absolute inset-0 z-10 m-0 h-full w-full cursor-ew-resize opacity-0"
+            />
+
+            <span className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 rounded-control border border-border bg-surface-panel px-1.5 py-0.5 text-label font-medium text-muted-foreground">
+              {beforePaneLabel}
+            </span>
+            <span className="pointer-events-none absolute right-2.5 bottom-2.5 z-10 rounded-control border border-border bg-surface-panel px-1.5 py-0.5 text-label font-medium text-muted-foreground">
+              {afterPaneLabel}
+            </span>
+          </div>
+        )
+      ) : activeScenario.kind === "video" && singleTile ? (
+        <div
+          data-gallery-stage="video"
+          className="relative aspect-16/10 max-h-112 overflow-hidden bg-surface-subtle"
+        >
+          <video
+            className="block h-full w-full bg-surface-subtle object-contain"
+            src={videoPreviewSrc(singleTile.src, singleTile.poster)}
+            poster={singleTile.poster}
+            controls
+            preload="metadata"
+            playsInline
+            aria-label={singleTile.name}
+          />
+          <span className="pointer-events-none absolute top-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
+            Walkthrough
+          </span>
+        </div>
+      ) : singleTile ? (
+        <div
+          data-gallery-stage="single"
+          className={cn(
+            "relative overflow-hidden bg-surface-subtle",
+            isPortrait ? "aspect-3/4 max-h-112" : "aspect-16/10 max-h-112",
+          )}
+        >
+          <button
+            type="button"
+            onClick={() => onInspect(singleTile, galleryImageTiles)}
+            aria-label={`Inspect ${aid.label}: ${singleTile.name}`}
+            className="group/stage block h-full w-full cursor-zoom-in p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+          >
+            <img
+              src={singleTile.src}
+              alt={singleTile.name}
+              width={singleTile.width}
+              height={singleTile.height}
+              loading="lazy"
+              className="block h-full w-full object-contain"
+            />
+          </button>
+          {isActiveBranch && (
+            <span className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
+              This branch
+            </span>
+          )}
+        </div>
+      ) : null}
+
+      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface-panel px-3 py-2 text-xs text-muted-foreground">
+        {isBeforeAfter && activeVariant.hasDistinctCaptions ? (
+          <div data-gallery-dual-caption className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate" title={activeVariant.beforeCaption ?? undefined}>
+              <span className="font-medium text-secondary-foreground">{beforePaneLabel}:</span>{" "}
+              {activeVariant.beforeCaption}
+            </span>
+            <span className="truncate" title={activeVariant.afterCaption ?? undefined}>
+              <span className="font-medium text-secondary-foreground">{afterPaneLabel}:</span>{" "}
+              {activeVariant.afterCaption}
+            </span>
+          </div>
+        ) : (
+          <span className="min-w-0 flex-1 truncate" title={activeVariant.caption}>
+            {activeVariant.caption}
+          </span>
+        )}
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {aid.isStale && aid.capturedAtSha && (
+            <span
+              data-gallery-stale
+              className="text-label text-muted-foreground tabular-nums"
+              title={`Captured at ${aid.capturedAtSha}; branch head is ${aid.branchHeadSha ?? "newer"}`}
+            >
+              Captured at {aid.capturedAtSha.slice(0, 7)} · newer commits pushed
+            </span>
+          )}
+          {aid.earlierMediaCount > 0 && (
+            <span data-gallery-earlier className="text-label text-muted-foreground tabular-nums">
+              {aid.earlierMediaCount} earlier {aid.earlierMediaCount === 1 ? "capture" : "captures"}
+            </span>
+          )}
+          {dateLabel && <span className="tabular-nums">{dateLabel}</span>}
         </div>
       </footer>
     </article>
@@ -648,7 +864,7 @@ export function ThreadOverview({
 
   const hasBothVisuals = Boolean(visualAids.proposed && visualAids.asBuilt);
   const hasAnyVisual = Boolean(visualAids.proposed || visualAids.asBuilt);
-  const hasFullWidthAsBuilt = visualAids.asBuilt?.mode === "before_after";
+  const hasFullWidthAsBuilt = Boolean(visualAids.asBuilt);
 
   function openLightbox(image: MediaTileImage, images: MediaTileImage[]) {
     setLightbox({ image, images: images.length ? images : [image] });
@@ -852,17 +1068,13 @@ export function ThreadOverview({
                 onInspect={openLightbox}
               />
             )}
-            {visualAids.asBuilt &&
-              (visualAids.asBuilt.mode === "before_after" ? (
-                <BeforeAfterCard aid={visualAids.asBuilt} onInspect={openLightbox} />
-              ) : (
-                <SingleAidCard
-                  aid={visualAids.asBuilt}
-                  inspectId="asbuilt"
-                  dotClass="bg-success"
-                  onInspect={openLightbox}
-                />
-              ))}
+            {visualAids.asBuilt && (
+              <AsBuiltGalleryCard
+                aid={visualAids.asBuilt}
+                studioTheme={theme}
+                onInspect={openLightbox}
+              />
+            )}
           </div>
         )}
       </section>

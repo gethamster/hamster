@@ -7,7 +7,7 @@ use futures::stream::{self, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 struct AttachStory {
@@ -777,7 +777,24 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     // stack frame stays small in debug builds.
     let origin_fut = Box::pin(readable_origin(state, actor, org, origin_row));
     let local_sessions_fut = Box::pin(super::join::local_sessions(&state.pool, org, id));
-    let media_fut = Box::pin(crate::media::thread_media(state, id));
+    let media_fut = Box::pin(async {
+        let items = crate::media::thread_media(state, id).await?;
+        if items.is_empty() {
+            return Ok::<_, AppError>((items, Vec::new()));
+        }
+        let ids: Vec<Uuid> = items
+            .iter()
+            .filter_map(|item| item["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()))
+            .collect();
+        let evidence = match crate::media::change_evidence(state, &ids).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(thread = %id, ?error, "could not read which changes hold the thread's media; omitting changes");
+                Vec::new()
+            }
+        };
+        Ok((items, evidence))
+    });
     let proposals_fut = Box::pin(crate::knowledge_files::acceptance::proposals(
         state, actor, org, id,
     ));
@@ -824,7 +841,7 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     let (
         origin_val,
         local_sessions,
-        media,
+        (mut media, media_evidence),
         proposals,
         follows_from,
         team_work,
@@ -839,6 +856,7 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
         project_extras_fut,
     )?;
 
+    attach_visible_change_evidence(&mut media, &media_evidence, &team_work);
     result["localSessions"] = json!(local_sessions);
     result["media"] = json!(media);
     result["origin"] = origin_val;
@@ -868,6 +886,48 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     result["closure"] = json!({"canClose": owner || admin});
     result["followsFrom"] = follows_from;
     Ok(result)
+}
+
+/// Attach live change-evidence links (`changes: [{ changeId, headSha }]`) onto each projected
+/// thread media item, filtered strictly to change IDs already present in `team_work["sourceChanges"]`
+/// so viewers without access to a change never see unauthorized, foreign, or hidden change IDs.
+fn attach_visible_change_evidence(
+    media: &mut [Value],
+    evidence: &[(Uuid, String, Option<String>)],
+    team_work: &Value,
+) {
+    if media.is_empty() || evidence.is_empty() {
+        return;
+    }
+    let visible_changes: HashSet<&str> = team_work["sourceChanges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|change| change["id"].as_str())
+        .collect();
+    if visible_changes.is_empty() {
+        return;
+    }
+    let mut by_media: HashMap<Uuid, Vec<Value>> = HashMap::new();
+    for (media_id, change_id, head_sha) in evidence {
+        if !visible_changes.contains(change_id.as_str()) {
+            continue;
+        }
+        by_media
+            .entry(*media_id)
+            .or_default()
+            .push(json!({"changeId": change_id, "headSha": head_sha}));
+    }
+    for item in media.iter_mut() {
+        let Some(media_id) = item["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+            continue;
+        };
+        if let Some(changes) = by_media.get(&media_id)
+            && !changes.is_empty()
+        {
+            item["changes"] = json!(changes);
+        }
+    }
 }
 
 async fn project_questions<'a>(
@@ -1611,5 +1671,46 @@ mod lifecycle_tests {
         assert!(fallback_versions[0]["body"].is_null());
         assert!(fallback_versions[1]["body"].is_null());
         assert_eq!(fallback_versions[2]["body"], json!("Current v3 body"));
+    }
+
+    #[test]
+    fn attach_visible_change_evidence_filters_to_source_changes_and_preserves_order() {
+        let m1 = Uuid::new_v4();
+        let m2 = Uuid::new_v4();
+        let m3 = Uuid::new_v4();
+        let mut media = vec![
+            json!({"id": m1, "caption": "Before"}),
+            json!({"id": m2, "caption": "After"}),
+            json!({"id": m3, "caption": "Unlinked"}),
+        ];
+        let evidence = vec![
+            (m1, "chg-visible-1".to_string(), Some("aaa111".to_string())),
+            (m1, "chg-hidden-foreign".to_string(), Some("bbb222".to_string())),
+            (m1, "chg-visible-2".to_string(), None),
+            (m2, "chg-hidden-foreign".to_string(), Some("ccc333".to_string())),
+        ];
+        let team_work = json!({
+            "sourceChanges": [
+                {"id": "chg-visible-1", "state": "merged"},
+                {"id": "chg-visible-2", "state": "pending"},
+            ]
+        });
+
+        attach_visible_change_evidence(&mut media, &evidence, &team_work);
+
+        assert_eq!(
+            media[0]["changes"],
+            json!([
+                {"changeId": "chg-visible-1", "headSha": "aaa111"},
+                {"changeId": "chg-visible-2", "headSha": null},
+            ])
+        );
+        assert!(media[1].get("changes").is_none());
+        assert!(media[2].get("changes").is_none());
+
+        // When viewer lacks source_access (sourceChanges absent/empty), nothing is attached.
+        let mut restricted_media = vec![json!({"id": m1, "caption": "Before"})];
+        attach_visible_change_evidence(&mut restricted_media, &evidence, &json!({}));
+        assert!(restricted_media[0].get("changes").is_none());
     }
 }
