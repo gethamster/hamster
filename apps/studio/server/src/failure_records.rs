@@ -462,6 +462,10 @@ pub(crate) async fn lookup_for_intelligence(
     }
 }
 
+pub(crate) fn http_status(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|status| (100..=599).contains(status))
+}
+
 /// System MCP `read signals/errors/<errorId>` handler, scoped to the grant's org and project.
 pub(crate) async fn lookup_for_mcp(
     state: &AppState,
@@ -477,7 +481,33 @@ pub(crate) async fn lookup_for_mcp(
     )
     .await
     {
-        Ok(record) => serde_json::to_value(record).map_err(|e| AppError::Internal(e.into())),
+        Ok(record) => {
+            let mut status = None;
+            if let Some(conversation) = record.conversation_id {
+                let event_status: Option<Value> = sqlx::query_scalar(
+                    "SELECT event #> '{data,failure,upstreamStatus}' FROM conversation_events
+                     WHERE conversation_id = $1 AND event->>'type' IN ('turn.failed', 'session.failed')
+                       AND COALESCE(
+                           CASE WHEN event #>> '{data,details,errorId}' ~ '^[a-zA-Z0-9_.:-]{1,80}$'
+                                THEN event #>> '{data,details,errorId}' END,
+                           event #>> '{meta,id}'
+                       ) = $2
+                     ORDER BY generation DESC, harness_index DESC LIMIT 1",
+                )
+                .bind(conversation)
+                .bind(&record.error_id)
+                .fetch_optional(&state.pool)
+                .await?
+                .flatten();
+                status = event_status.as_ref().and_then(http_status);
+            }
+            let mut result =
+                serde_json::to_value(record).map_err(|e| AppError::Internal(e.into()))?;
+            if let Some(status) = status {
+                result["upstreamStatus"] = Value::from(status);
+            }
+            Ok(result)
+        }
         Err(AppError::NotFound) => {
             // A member's own OAuth MCP Grant has no chat origin, so no chat-origin guard is needed.
             lookup_platform(
@@ -889,6 +919,48 @@ mod tests {
             let mcp_found = lookup_for_mcp(&state, &owner, &error_id).await?;
             assert_eq!(mcp_found["errorId"], error_id);
             assert_eq!(mcp_found["errorCode"], "workflow_execution_failed");
+
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                .bind(conv_id).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id)
+                .execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,'failure-lookup','system-agent')")
+                .bind(conv_id).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id)
+                .execute(&pool).await?;
+            let generation = crate::integrations::conversations::transcripts::bind(
+                &pool, conv_id, "failure-lookup", None,
+            ).await?;
+            let rejection_id = "model-rejection";
+            record(
+                &pool,
+                NewFailureRecord {
+                    error_id: rejection_id,
+                    org_id: Some(owner.org_id),
+                    project_id: Some(owner.project_id),
+                    conversation_id: Some(conv_id),
+                    thread_id: Some(thread_id),
+                    error_code: "model_call_rejected",
+                    component: "delivery_turn",
+                    reason: "The model call was rejected before the model answered.",
+                },
+            )
+            .await?;
+            let before = lookup_for_mcp(&state, &owner, rejection_id).await?;
+            assert!(before.get("upstreamStatus").is_none());
+            let mut event = json!({"type":"turn.failed", "data":{
+                "details":{"errorId":rejection_id}, "failure":{"code":"model_call_rejected"}
+            }});
+            let insert = "INSERT INTO conversation_events(conversation_id,generation,harness_index,event) VALUES($1,$2,0,$3) ON CONFLICT (conversation_id,generation,harness_index) DO UPDATE SET event=excluded.event";
+            sqlx::query(insert).bind(conv_id).bind(generation).bind(&event).execute(&pool).await?;
+            assert_eq!(lookup_for_mcp(&state, &owner, rejection_id).await?, before);
+            event["data"]["failure"]["upstreamStatus"] = json!(403);
+            sqlx::query(insert).bind(conv_id).bind(generation).bind(&event).execute(&pool).await?;
+            let mut expected = before.clone();
+            expected["upstreamStatus"] = json!(403);
+            assert_eq!(lookup_for_mcp(&state, &owner, rejection_id).await?, expected);
+            assert!(matches!(
+                lookup_for_mcp(&state, &other, rejection_id).await,
+                Err(AppError::NotFound)
+            ));
 
             // 4. Cross-org caller gets NotFound (never Forbidden or data).
             let cross_org_ctx = ExecutionContext {
