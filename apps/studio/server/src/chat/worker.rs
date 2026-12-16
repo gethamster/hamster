@@ -1606,7 +1606,7 @@ fn apply_named(state: &AppState, mut message: Message) -> (Message, bool) {
 }
 
 /// Acts on one message.
-async fn route(
+pub(super) async fn route(
     state: &AppState,
     install: &Install,
     event_id: &str,
@@ -4970,6 +4970,30 @@ async fn handle_assistant_status_shortcut(
 
     let mut rows: Vec<StatusTableRow> = Vec::new();
     let mut actions: Vec<StatusQuickAction> = Vec::new();
+    let mut inbox_unavailable = false;
+    if mode == StatusTableMode::WaitingOnMe {
+        use super::prompts::{counted, message_link, pending_teammate_messages};
+        let row = match pending_teammate_messages(state, &grant).await {
+            Ok(pending) => {
+                let messages = pending["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+                counted(messages.len(), !pending["nextOffset"].is_null(), "teammate message", "teammate messages").map(|title| StatusTableRow {
+                    title,
+                    url: messages.iter().map(|message| message_link(origin, message)).find(|url| !url.is_empty()),
+                    detail: "Message".to_owned(),
+                })
+            }
+            Err(error) => {
+                tracing::debug!(%error, project = %target_project, "assistant status teammate messages skipped");
+                inbox_unavailable = true;
+                Some(StatusTableRow {
+                    title: "I couldn't check your teammate messages.".to_owned(),
+                    url: None,
+                    detail: "Message".to_owned(),
+                })
+            }
+        };
+        rows.extend(row);
+    }
 
     for item in mine_items {
         if rows.len() >= STATUS_TABLE_MAX_ROWS {
@@ -5161,9 +5185,10 @@ async fn handle_assistant_status_shortcut(
         &message.text,
     );
 
+    let count = rows.len() - usize::from(inbox_unavailable);
     let heading = match mode {
-        StatusTableMode::WaitingOnMe if !rows.is_empty() => {
-            format!("{base_heading} ({})", rows.len())
+        StatusTableMode::WaitingOnMe if count > 0 => {
+            format!("{base_heading} ({count})")
         }
         _ => base_heading,
     };
@@ -5176,7 +5201,9 @@ async fn handle_assistant_status_shortcut(
         &actions,
         studio_url.as_deref(),
     );
-    let fallback_text = if rows.is_empty() {
+    let fallback_text = if inbox_unavailable {
+        format!("{heading}: I couldn't check your teammate messages.")
+    } else if rows.is_empty() {
         format!("{heading}: All caught up — nothing waiting on you right now.")
     } else {
         format!("{heading} ({} items)", rows.len())

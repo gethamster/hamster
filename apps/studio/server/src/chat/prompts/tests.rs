@@ -5053,6 +5053,47 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
 
         // 1. "seen" / ack phrase marks the message acknowledged and updates the Slack card.
         let m_seen = send_card("op-seen", "Heads up on deploy.", "10.000100").await?;
+        let sealed_body: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT body_sealed FROM team_messages WHERE id=$1")
+                .bind(m_seen)
+                .fetch_one(&pool)
+                .await?;
+        for (index, question) in [
+            "What decisions, reviews, or questions are waiting on me?",
+            "Status for #unmapped",
+            "What decisions, reviews, or questions are waiting on me?",
+        ].into_iter().enumerate() {
+            let ts = format!("10.00020{index}");
+            if index == 1 {
+                super::super::slack::assistant::remember_context(install.id, "DUBOB", &ts,
+                    super::super::slack::assistant::AssistantContext {
+                        channel_id: Some("C_UNMAPPED".into()), channel_name: Some("unmapped".into()), project_id: None,
+                    });
+            } else if index == 2 {
+                sqlx::query("UPDATE team_messages SET body_sealed=$2 WHERE id=$1")
+                    .bind(m_seen).bind(vec![0_u8]).execute(&pool).await?;
+            }
+            let mut status = dm_event(&ts, question);
+            status.in_thread = false;
+            slack_calls.lock().await.clear();
+            worker::route(&state, &install, &format!("ev-status-{index}"), status).await?;
+            let body = slack_calls.lock().await.iter().rev().find(|(method, _)| method == "chat.postMessage")
+                .expect("status reply").1.clone();
+            let fields: std::collections::HashMap<_, _> = url::form_urlencoded::parse(body.as_bytes()).collect();
+            let blocks: Value = serde_json::from_str(&fields["blocks"])?;
+            let row = &blocks[1]["rows"][1];
+            let expected = if index == 2 { "I couldn't check your teammate messages." } else { "1 teammate message" };
+            assert_eq!(row[1]["text"], expected, "{question}: show status without a broken link");
+            assert_eq!(row[2]["text"], "Message");
+            let heading = if index == 2 { "*Waiting on you*" } else { "*Waiting on you (1)*" };
+            assert!(blocks[0]["text"]["text"].as_str().unwrap().starts_with(heading));
+            assert!(!fields["text"].contains("All caught up"));
+        }
+        sqlx::query("UPDATE team_messages SET body_sealed=$2 WHERE id=$1")
+            .bind(m_seen)
+            .bind(sealed_body)
+            .execute(&pool)
+            .await?;
         let out = reply(&state, &install, &dm_event("10.000100", "thanks"), &bob, "ev-seen")
             .await?;
         assert_eq!(out.as_deref(), Some("Marked as seen."));
