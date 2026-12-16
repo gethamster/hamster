@@ -1829,7 +1829,7 @@ mod tests {
         );
         assert_eq!(
             parse_open_decision_value(&format!(
-                "https://foundry.tryhamster.dev/projects/{p}/knowledge/{d}"
+                "https://foundry.tryhamster.com/projects/{p}/knowledge/{d}"
             )),
             Some(DecisionRef::ProjectDoc {
                 project_id: p,
@@ -1838,7 +1838,7 @@ mod tests {
         );
         assert_eq!(
             parse_open_decision_value(&format!(
-                "https://foundry.tryhamster.dev/#knowledge&project={p}&doc={d}"
+                "https://foundry.tryhamster.com/#knowledge&project={p}&doc={d}"
             )),
             Some(DecisionRef::ProjectDoc {
                 project_id: p,
@@ -1847,7 +1847,7 @@ mod tests {
         );
         assert_eq!(
             parse_open_decision_value(&format!(
-                "https://foundry.tryhamster.dev/#thread={r}&doc={d}"
+                "https://foundry.tryhamster.com/#thread={r}&doc={d}"
             )),
             Some(DecisionRef::BareId(d))
         );
@@ -1878,7 +1878,7 @@ mod tests {
             receipts: vec!["Accepted by Edwin Chow on 2026-12-14 — > Looks solid".into()],
             can_approve: true,
             build_thread: Some((thread_id, "Slack, reimagined".into())),
-            canonical_url: format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{doc_id}"),
+            canonical_url: format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
             status_note: None,
         };
 
@@ -1951,7 +1951,7 @@ mod tests {
             receipts: Vec::new(),
             can_approve: false,
             build_thread: None,
-            canonical_url: format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{doc_id}"),
+            canonical_url: format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
             status_note: None,
         };
         let view = render_decision_modal(&data);
@@ -1975,12 +1975,12 @@ mod tests {
         let d2 = Uuid::new_v4();
         let t = Uuid::new_v4();
         let text = format!(
-            "See [Slack formatting decision](https://foundry.tryhamster.dev/projects/{p}/knowledge/{d1}), \
-             repeat [same doc](https://foundry.tryhamster.dev/#knowledge&project={p}&doc={d1}), \
-             and <https://foundry.tryhamster.dev/#thread={t}&doc={d2}|Latency research>. \
-             Ignore [thread link](https://foundry.tryhamster.dev/threads/{t}) and \
-             `[code](https://foundry.tryhamster.dev/projects/{p}/knowledge/{t})`.\n\
-             ```\n[fenced](https://foundry.tryhamster.dev/projects/{p}/knowledge/{t})\n```"
+            "See [Slack formatting decision](https://foundry.tryhamster.com/projects/{p}/knowledge/{d1}), \
+             repeat [same doc](https://foundry.tryhamster.com/#knowledge&project={p}&doc={d1}), \
+             and <https://foundry.tryhamster.com/#thread={t}&doc={d2}|Latency research>. \
+             Ignore [thread link](https://foundry.tryhamster.com/threads/{t}) and \
+             `[code](https://foundry.tryhamster.com/projects/{p}/knowledge/{t})`.\n\
+             ```\n[fenced](https://foundry.tryhamster.com/projects/{p}/knowledge/{t})\n```"
         );
         let links = extract_knowledge_links(&text);
         assert_eq!(links.len(), 2);

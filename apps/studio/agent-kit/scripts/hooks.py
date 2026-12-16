@@ -106,7 +106,7 @@ MEDIA_FRESH_SECONDS = 300
 MEDIA_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm", ".mov")
 MEDIA_PATH = re.compile(r"[\w@~./+-]*[\w-]\.(?:png|jpe?g|gif|webp|mp4|webm|mov)\b", re.I)
 GIT_COMMIT_OR_PUSH = re.compile(r"\bgit\b[^;&|\n]*?\s(?:commit|push)\b")
-DEFAULT_URL = re.compile(r"^https://[a-z0-9-]+\.tryhamster\.dev/mcp/?$")
+DEFAULT_URL = re.compile(r"^https://(?:[a-z0-9-]+\.tryhamster\.dev|foundry\.tryhamster\.com)/mcp/?$")
 SIGNIN_DAYS = 30
 SIGNIN_WARN_DAYS = 3
 REPOS_STALE_DAYS = 1
@@ -389,7 +389,7 @@ def server_name(name):
 
 def instance_matcher(known):
     """A server URL is an instance's when it is a known instance, the configured
-    `HAMSTER_OSS_MCP_URL`, or a hosted `*.tryhamster.dev/mcp` address."""
+    `HAMSTER_OSS_MCP_URL`, or a hosted address including Foundry."""
     custom = normal_url(env("MCP_URL"))
     known = {normal_url(url) for url in known}
 

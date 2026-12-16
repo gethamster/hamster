@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -240,6 +241,18 @@ class RegistryImages(DockerImages):
     def location(self, reference):
         name, digest = canonical_image(reference).rsplit('@', 1)
         host, path = name.split('/', 1)
+        # During a registry move, sibling components still name their old
+        # immutable locations. Read the same bytes from the operator's mirror.
+        # The output and all manifest, config and layer digest checks stay bound
+        # to the signed input. Never use a mirror for unrelated public images.
+        mirror = os.environ.get('SYSTEM_RELEASE_ECR_MIRROR')
+        if mirror and host.endswith('-docker.pkg.dev'):
+            registry, _, prefix = mirror.partition('/')
+            component = path.rsplit('/', 1)[-1]
+            require(ECR_HOST.fullmatch(registry) and re.fullmatch(r'[a-z0-9]+(?:[._/-][a-z0-9]+)*', prefix)
+                    and component in ('agent', 'studio', 'sandbox-preview', 'zitadel'),
+                    'Invalid ECR mirror or unenrolled component')
+            return registry, prefix + '/' + component, digest
         return ('registry-1.docker.io' if host == 'docker.io' else host), path, digest
 
     def token(self, host, path):

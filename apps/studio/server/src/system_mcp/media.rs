@@ -355,7 +355,7 @@ mod tests {
     #[test]
     fn html_create_without_poster_includes_hint() {
         let item = test_item(media::Kind::Html, media::MediaType::Html, None);
-        let result = created_response("https://foundry.tryhamster.dev", item, Vec::new(), None);
+        let result = created_response("https://foundry.tryhamster.com", item, Vec::new(), None);
         let hint = result["hint"]
             .as_str()
             .expect("HTML without poster should emit hint");
@@ -373,7 +373,7 @@ mod tests {
             media::MediaType::Html,
             Some(Uuid::new_v4()),
         );
-        let result = created_response("https://foundry.tryhamster.dev", item, Vec::new(), None);
+        let result = created_response("https://foundry.tryhamster.com", item, Vec::new(), None);
         assert!(
             result.get("hint").is_none(),
             "HTML with poster should omit hint: {result}"
@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn png_create_without_poster_omits_hint() {
         let item = test_item(media::Kind::Image, media::MediaType::Png, None);
-        let result = created_response("https://foundry.tryhamster.dev", item, Vec::new(), None);
+        let result = created_response("https://foundry.tryhamster.com", item, Vec::new(), None);
         assert!(
             result.get("hint").is_none(),
             "PNG image should omit hint: {result}"

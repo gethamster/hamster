@@ -117,7 +117,7 @@ test("MarkdownView opens same-origin Settings links in place on plain left-click
 
     // 2. Cross-origin Settings link and non-settings same-origin link keep target="_blank".
     for (const href of [
-      "https://foundry.tryhamster.dev/#settings/agents",
+      "https://foundry.tryhamster.com/#settings/agents",
       "https://noodler.tryhamster.dev/threads/123",
     ]) {
       const ext = Anchor({ href, children: "Link" });

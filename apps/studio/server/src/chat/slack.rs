@@ -1527,6 +1527,18 @@ pub(crate) const OPEN_DECISION_ACTION_ID: &str = "open_decision";
 pub(crate) const FLEXPANE_DECISION_ACCEPT_ACTION_ID: &str = "flexpane_decision_accept";
 /// Slack `action_id` for rejecting a proposed knowledge document from the Work Object Flexpane.
 pub(crate) const FLEXPANE_DECISION_REJECT_ACTION_ID: &str = "flexpane_decision_reject";
+/// Slack `action_id` for approving and merging a pending change from the Work Object Flexpane.
+pub(crate) const FLEXPANE_CHANGE_APPROVE_ACTION_ID: &str = "flexpane_change_approve";
+/// Slack `action_id` for rejecting a pending or held change from the Work Object Flexpane.
+pub(crate) const FLEXPANE_CHANGE_REJECT_ACTION_ID: &str = "flexpane_change_reject";
+/// Slack `action_id` for closing a thread from the Work Object Flexpane.
+pub(crate) const FLEXPANE_THREAD_CLOSE_ACTION_ID: &str = "flexpane_thread_close";
+/// Slack `action_id` for reopening a closed thread from the Work Object Flexpane.
+pub(crate) const FLEXPANE_THREAD_REOPEN_ACTION_ID: &str = "flexpane_thread_reopen";
+/// Slack `action_id` for opening the Comment modal on a thread from the Work Object Flexpane.
+pub(crate) const FLEXPANE_THREAD_COMMENT_ACTION_ID: &str = "flexpane_thread_comment";
+/// Slack `action_id` for opening the Close Incident modal from the Work Object Flexpane.
+pub(crate) const FLEXPANE_INCIDENT_CLOSE_ACTION_ID: &str = "flexpane_incident_close";
 /// Slack `action_id` for accepting a team-wide proposal on an Alignment Channel decision card.
 pub(crate) const ALIGNMENT_DECISION_ACCEPT_ACTION_ID: &str = "alignment_decision_accept";
 /// Slack `action_id` for rejecting a team-wide proposal on an Alignment Channel decision card.
@@ -1601,24 +1613,34 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
     // Work Object Flexpane actions arrive as `block_actions` without `channel` or `message`.
-    if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID
-        || action_id == FLEXPANE_DECISION_REJECT_ACTION_ID
-    {
+    if matches!(
+        action_id,
+        FLEXPANE_DECISION_ACCEPT_ACTION_ID
+            | FLEXPANE_DECISION_REJECT_ACTION_ID
+            | FLEXPANE_CHANGE_APPROVE_ACTION_ID
+            | FLEXPANE_CHANGE_REJECT_ACTION_ID
+            | FLEXPANE_THREAD_CLOSE_ACTION_ID
+            | FLEXPANE_THREAD_REOPEN_ACTION_ID
+    ) {
         // Fail closed on workspace identity: `ingress::click` checks `envelope["team"]`.
-        let team = click
+        let top_team = click
             .team_id
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                click
-                    .raw
-                    .get("user")
-                    .and_then(|u| u.get("team_id"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })?;
+            .filter(|s| !s.is_empty());
+        let user_team = click
+            .raw
+            .get("user")
+            .and_then(|u| u.get("team_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let (Some(a), Some(b)) = (top_team, user_team)
+            && a != b
+        {
+            return None;
+        }
+        let team = top_team.or(user_team)?;
         let trigger_id = click
             .raw
             .get("trigger_id")
@@ -1626,32 +1648,96 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
         let value = action.value.as_deref()?.trim();
-        let mut parts = value.split(':');
-        let project_id = Uuid::parse_str(parts.next()?).ok()?;
-        let doc_id = Uuid::parse_str(parts.next()?).ok()?;
-        let revision = Uuid::parse_str(parts.next()?).ok()?;
-        if parts.next().is_some() {
-            return None;
+
+        if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID
+            || action_id == FLEXPANE_DECISION_REJECT_ACTION_ID
+        {
+            let mut parts = value.split(':');
+            let project_id = Uuid::parse_str(parts.next()?).ok()?;
+            let doc_id = Uuid::parse_str(parts.next()?).ok()?;
+            let revision = Uuid::parse_str(parts.next()?).ok()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            let id = format!("wo_decision:{doc_id}:{clicked_at}:{}", click.user_id);
+            if id.len() > 128 {
+                return None;
+            }
+            let decision_action = if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID {
+                "accept"
+            } else {
+                "reject"
+            };
+            return Some((
+                id,
+                json!({
+                    "kind": super::unfurl::FlexpaneDecisionClick::KIND,
+                    "action": decision_action,
+                    "user": click.user_id,
+                    "triggerId": trigger_id,
+                    "projectId": project_id,
+                    "docId": doc_id,
+                    "revision": revision,
+                    "team": team,
+                }),
+            ));
         }
-        let id = format!("wo_decision:{doc_id}:{clicked_at}:{}", click.user_id);
+
+        if action_id == FLEXPANE_CHANGE_APPROVE_ACTION_ID
+            || action_id == FLEXPANE_CHANGE_REJECT_ACTION_ID
+        {
+            let mut parts = value.splitn(3, ':');
+            let project_id = Uuid::parse_str(parts.next()?).ok()?;
+            let submission_id = Uuid::parse_str(parts.next()?).ok()?;
+            let head_sha = parts.next()?.trim();
+            if head_sha.is_empty()
+                || head_sha.len() > 64
+                || !head_sha.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let id = format!("wo_change:{submission_id}:{clicked_at}:{}", click.user_id);
+            if id.len() > 128 {
+                return None;
+            }
+            let change_action = if action_id == FLEXPANE_CHANGE_APPROVE_ACTION_ID {
+                "approve"
+            } else {
+                "reject"
+            };
+            return Some((
+                id,
+                json!({
+                    "kind": super::unfurl::FlexpaneChangeClick::KIND,
+                    "action": change_action,
+                    "user": click.user_id,
+                    "triggerId": trigger_id,
+                    "projectId": project_id,
+                    "submissionId": submission_id,
+                    "headSha": head_sha,
+                    "team": team,
+                }),
+            ));
+        }
+
+        let thread_id = Uuid::parse_str(value).ok()?;
+        let id = format!("wo_thread:{thread_id}:{clicked_at}:{}", click.user_id);
         if id.len() > 128 {
             return None;
         }
-        let decision_action = if action_id == FLEXPANE_DECISION_ACCEPT_ACTION_ID {
-            "accept"
+        let lifecycle_action = if action_id == FLEXPANE_THREAD_CLOSE_ACTION_ID {
+            "close"
         } else {
-            "reject"
+            "reopen"
         };
         return Some((
             id,
             json!({
-                "kind": super::unfurl::FlexpaneDecisionClick::KIND,
-                "action": decision_action,
+                "kind": super::unfurl::FlexpaneThreadLifecycleClick::KIND,
+                "action": lifecycle_action,
                 "user": click.user_id,
                 "triggerId": trigger_id,
-                "projectId": project_id,
-                "docId": doc_id,
-                "revision": revision,
+                "threadId": thread_id,
                 "team": team,
             }),
         ));
@@ -4224,7 +4310,7 @@ mod tests {
                     "type": "thread",
                     "id": "11111111-2222-4333-8444-555555555551"
                 },
-                "entity_url": "https://foundry.tryhamster.dev/threads/11111111-2222-4333-8444-555555555551"
+                "entity_url": "https://foundry.tryhamster.com/threads/11111111-2222-4333-8444-555555555551"
             }
         });
         assert_eq!(
@@ -4257,8 +4343,8 @@ mod tests {
                 "channel": "C456",
                 "message_ts": "1700000000.000100",
                 "links": [
-                    {"domain": "foundry.tryhamster.dev", "url": "https://foundry.tryhamster.dev/threads/1"},
-                    {"domain": "foundry.tryhamster.dev", "url": ""}
+                    {"domain": "foundry.tryhamster.com", "url": "https://foundry.tryhamster.com/threads/1"},
+                    {"domain": "foundry.tryhamster.com", "url": ""}
                 ]
             }
         });
@@ -4268,7 +4354,7 @@ mod tests {
                 user: "U123".into(),
                 channel: "C456".into(),
                 message_ts: "1700000000.000100".into(),
-                links: vec!["https://foundry.tryhamster.dev/threads/1".into()],
+                links: vec!["https://foundry.tryhamster.com/threads/1".into()],
             })
         );
         let no_user = json!({
@@ -4277,7 +4363,7 @@ mod tests {
                 "type": "link_shared",
                 "channel": "C456",
                 "message_ts": "1700000000.000100",
-                "links": [{"domain": "foundry.tryhamster.dev", "url": "https://foundry.tryhamster.dev/threads/1"}]
+                "links": [{"domain": "foundry.tryhamster.com", "url": "https://foundry.tryhamster.com/threads/1"}]
             }
         });
         assert!(super::link_shared(&no_user).is_none());
@@ -4300,7 +4386,7 @@ mod tests {
                 "user": "U123",
                 "channel": "COMPOSER",
                 "message_ts": "1700000000.000100",
-                "links": [{"domain": "foundry.tryhamster.dev", "url": "https://foundry.tryhamster.dev/threads/1"}]
+                "links": [{"domain": "foundry.tryhamster.com", "url": "https://foundry.tryhamster.com/threads/1"}]
             }
         });
         assert!(super::link_shared(&composer).is_none());
@@ -4319,7 +4405,7 @@ mod tests {
     fn grouped_image_blocks_set_title_and_alt_text_and_enforce_limit() {
         let single = vec![super::super::media::Image {
             media_id: None,
-            url: "https://foundry.tryhamster.dev/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
+            url: "https://foundry.tryhamster.com/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
             caption: "Before: two separate Slack replies".into(),
         }];
         let blocks = grouped_image_blocks("Edwin Chow shared an image", &single).unwrap();
@@ -4339,12 +4425,12 @@ mod tests {
             single[0].clone(),
             super::super::media::Image {
                 media_id: None,
-                url: "https://foundry.tryhamster.dev/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
+                url: "https://foundry.tryhamster.com/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
                 caption: "   ".into(),
             },
             super::super::media::Image {
                 media_id: None,
-                url: "https://foundry.tryhamster.dev/m/33333333-3333-3333-3333-333333333333/preview/999/sig".into(),
+                url: "https://foundry.tryhamster.com/m/33333333-3333-3333-3333-333333333333/preview/999/sig".into(),
                 caption: "z".repeat(2500),
             },
         ];
@@ -4374,7 +4460,7 @@ mod tests {
         let max_images: Vec<super::super::media::Image> = (0..MAX_GROUPED_IMAGES)
             .map(|i| super::super::media::Image {
                 media_id: None,
-                url: format!("https://foundry.tryhamster.dev/m/{i}/preview"),
+                url: format!("https://foundry.tryhamster.com/m/{i}/preview"),
                 caption: format!("Shot {i}"),
             })
             .collect();
@@ -4392,7 +4478,7 @@ mod tests {
         let mut too_many = max_images;
         too_many.push(super::super::media::Image {
             media_id: None,
-            url: "https://foundry.tryhamster.dev/m/50/preview".into(),
+            url: "https://foundry.tryhamster.com/m/50/preview".into(),
             caption: "Shot 50".into(),
         });
         assert!(grouped_image_blocks("Edwin Chow shared 50 images", &too_many).is_none());
@@ -4453,12 +4539,12 @@ mod tests {
         // Started state: shows Open in Hamster link and looped-in names, no offer buttons.
         let started = offer_card_started_blocks(
             "Webhook dead-letter replay queue",
-            "https://foundry.tryhamster.dev/#thread=123",
+            "https://foundry.tryhamster.com/#thread=123",
             &["Max Tuzzolino".into(), "Andrew Somervell".into()],
         );
         let started_json = json!(started).to_string();
         assert!(started_json.contains("Open in Hamster"));
-        assert!(started_json.contains("https://foundry.tryhamster.dev/#thread=123"));
+        assert!(started_json.contains("https://foundry.tryhamster.com/#thread=123"));
         assert!(started_json.contains("Looped in: Max Tuzzolino, Andrew Somervell"));
         assert!(!started_json.contains("offer_start_"));
 
@@ -4500,7 +4586,7 @@ mod tests {
         assert_eq!(plain_blocks[0]["type"], "markdown");
         assert_eq!(plain_blocks[0]["text"], "No card here.");
 
-        let url = "https://foundry.tryhamster.dev/#settings/projects/11111111-1111-1111-1111-111111111111/source";
+        let url = "https://foundry.tryhamster.com/#settings/projects/11111111-1111-1111-1111-111111111111/source";
         let action = AskActionButton {
             action_id: "open_link",
             label: format!("Connect GitHub in {PRODUCT_NAME}"),
@@ -4806,6 +4892,116 @@ mod tests {
                 action(&form(bad)).is_none(),
                 "value {bad_val} must be rejected"
             );
+        }
+
+        // Both team.id and user.team_id present and differing must fail closed.
+        let mismatched_team = json!({
+            "type": "block_actions",
+            "user": {"id": "U1", "team_id": "T2"},
+            "team": {"id": "T1"},
+            "trigger_id": "TRIG_MISMATCH",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_DECISION_ACCEPT_ACTION_ID,
+                "value": value,
+                "action_ts": "1700.15"
+            }]
+        });
+        assert!(action(&form(mismatched_team)).is_none());
+    }
+
+    #[test]
+    fn action_parses_flexpane_change_and_thread_lifecycle_clicks() {
+        let project_id = uuid::Uuid::new_v4();
+        let submission_id = uuid::Uuid::new_v4();
+        let thread_id = uuid::Uuid::new_v4();
+        let head_sha = "0123456789abcdef0123456789abcdef01234567";
+        let form = |payload: Value| {
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("payload", &payload.to_string())
+                .finish()
+                .into_bytes()
+        };
+
+        // Change approve with only user.team_id (no top-level team.id) succeeds.
+        let approve = json!({
+            "type": "block_actions",
+            "user": {"id": "U1", "team_id": "T1"},
+            "trigger_id": "TRIG_CH_APP",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_CHANGE_APPROVE_ACTION_ID,
+                "value": format!("{project_id}:{submission_id}:{head_sha}"),
+                "action_ts": "1700.20"
+            }]
+        });
+        let (id, env) = action(&form(approve)).expect("change approve parsed");
+        assert_eq!(id, format!("wo_change:{submission_id}:1700.20:U1"));
+        assert_eq!(env["team"], "T1");
+        let parsed = crate::chat::unfurl::FlexpaneChangeClick::of(&env).expect("FlexpaneChangeClick");
+        assert_eq!(parsed.action, "approve");
+        assert_eq!(parsed.project_id, project_id);
+        assert_eq!(parsed.submission_id, submission_id);
+        assert_eq!(parsed.head_sha, head_sha);
+
+        // Change reject with both team.id and user.team_id matching succeeds.
+        let reject = json!({
+            "type": "block_actions",
+            "user": {"id": "U2", "team_id": "T1"},
+            "team": {"id": "T1"},
+            "trigger_id": "TRIG_CH_REJ",
+            "actions": [{
+                "type": "button",
+                "action_id": FLEXPANE_CHANGE_REJECT_ACTION_ID,
+                "value": format!("{project_id}:{submission_id}:{head_sha}"),
+                "action_ts": "1700.21"
+            }]
+        });
+        let (_, env) = action(&form(reject)).expect("change reject parsed");
+        let parsed = crate::chat::unfurl::FlexpaneChangeClick::of(&env).expect("FlexpaneChangeClick");
+        assert_eq!(parsed.action, "reject");
+
+        // Non-hex or >64-char head_sha fails closed.
+        for bad_sha in ["not-hex!", "", &"a".repeat(65)] {
+            let bad = json!({
+                "type": "block_actions",
+                "user": {"id": "U1", "team_id": "T1"},
+                "trigger_id": "TRIG_BAD",
+                "actions": [{
+                    "type": "button",
+                    "action_id": FLEXPANE_CHANGE_APPROVE_ACTION_ID,
+                    "value": format!("{project_id}:{submission_id}:{bad_sha}"),
+                    "action_ts": "1700.22"
+                }]
+            });
+            assert!(
+                action(&form(bad)).is_none(),
+                "bad sha '{bad_sha}' must fail closed"
+            );
+        }
+
+        // Thread close and reopen clicks.
+        for (aid, expected) in [
+            (FLEXPANE_THREAD_CLOSE_ACTION_ID, "close"),
+            (FLEXPANE_THREAD_REOPEN_ACTION_ID, "reopen"),
+        ] {
+            let click = json!({
+                "type": "block_actions",
+                "user": {"id": "U1", "team_id": "T1"},
+                "trigger_id": "TRIG_TH",
+                "actions": [{
+                    "type": "button",
+                    "action_id": aid,
+                    "value": thread_id.to_string(),
+                    "action_ts": "1700.30"
+                }]
+            });
+            let (id, env) = action(&form(click)).expect("thread lifecycle click parsed");
+            assert_eq!(id, format!("wo_thread:{thread_id}:1700.30:U1"));
+            let parsed = crate::chat::unfurl::FlexpaneThreadLifecycleClick::of(&env)
+                .expect("FlexpaneThreadLifecycleClick");
+            assert_eq!(parsed.action, expected);
+            assert_eq!(parsed.thread_id, thread_id);
         }
     }
 
@@ -5284,7 +5480,7 @@ mod tests {
             "actions": [{
                 "type": "button",
                 "action_id": OPEN_DECISION_ACTION_ID,
-                "url": format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{doc_id}"),
+                "url": format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
                 "action_ts": "1700000001.000150",
             }],
         });
@@ -5358,9 +5554,9 @@ mod tests {
 
         // 1. Chief native markdown/table reply containing a quoted requirement and two knowledge doc links.
         let doc_url_1 =
-            format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{decision_id}");
+            format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{decision_id}");
         let doc_url_2 =
-            format!("https://foundry.tryhamster.dev/projects/{project_id}/knowledge/{thread_id}");
+            format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{thread_id}");
         let chief_blocks = ask_reply_blocks(
             &format!("Demo teammate wrote:\n> Please add a delay.\n\nSee [Latency guide]({doc_url_1}) and [Rollout notes]({doc_url_2}).\n\n| Step | Status |\n| --- | --- |\n| Build | Ready |"),
             &[],
@@ -5462,7 +5658,7 @@ mod tests {
             "Add delay?\n\n> Context line",
             &["Yes".into(), "No".into()],
             Some("Max"),
-            "https://foundry.tryhamster.dev/threads/1",
+            "https://foundry.tryhamster.com/threads/1",
             thread_id,
         )
         .expect("question reply");
@@ -5491,7 +5687,7 @@ mod tests {
                 receipts: vec!["Accepted by Max — > ok".into()],
                 can_approve: true,
                 build_thread: None,
-                canonical_url: "https://foundry.tryhamster.dev/projects/p/knowledge/d".into(),
+                canonical_url: "https://foundry.tryhamster.com/projects/p/knowledge/d".into(),
                 status_note: Some("> Settled".into()),
             },
         );
@@ -5508,7 +5704,7 @@ mod tests {
                 "title": "> Quoted decision title",
                 "status": {"label": "Proposed", "tone": "attention"},
                 "summary": "> Quoted rationale line\n> Second line",
-                "link": {"url": "https://foundry.tryhamster.dev/projects/p/knowledge/d", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/projects/p/knowledge/d", "label": "Open in Hamster"},
                 "data": {
                     "id": doc_uuid.to_string(),
                     "revision": rev_uuid.to_string(),
@@ -5528,7 +5724,7 @@ mod tests {
                 "title": "> Quoted thread",
                 "status": {"label": "Running", "tone": "info"},
                 "summary": "> Working on delivery",
-                "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/threads/t-1", "label": "Open in Hamster"},
                 "data": {"id": Uuid::new_v4().to_string(), "state": "running", "phase": "delivery", "progress": "> Step 1"}
             }),
             json!({
@@ -5536,7 +5732,7 @@ mod tests {
                 "title": "> Quoted change",
                 "status": {"label": "Awaiting review", "tone": "attention"},
                 "summary": "> Diff summary",
-                "link": {"url": "https://foundry.tryhamster.dev/threads/t-1", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/threads/t-1", "label": "Open in Hamster"},
                 "data": {
                     "changeId": "chg-1",
                     "headSha": "ade6b6b1234",
@@ -5555,7 +5751,7 @@ mod tests {
                 "title": "Teammate message",
                 "status": {"label": "Message", "tone": "info"},
                 "summary": "> Please take #2 and #3",
-                "link": {"url": "https://foundry.tryhamster.dev/#messages", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/#messages", "label": "Open in Hamster"},
                 "data": {"messageId": msg_uuid.to_string(), "recipient": "Max", "body": "> Please take #2 and #3"},
                 "actions": [{"id": "ack", "label": "Got it", "allowed": true}]
             }),
@@ -5564,7 +5760,7 @@ mod tests {
                 "title": "Project guidance",
                 "status": {"label": "1 decision · 1 method", "tone": "info"},
                 "summary": "> Applies before building",
-                "link": {"url": "https://foundry.tryhamster.dev/#knowledge", "label": "Open in Hamster"},
+                "link": {"url": "https://foundry.tryhamster.com/#knowledge", "label": "Open in Hamster"},
                 "data": {
                     "decisions": [{"title": "> Rule 1", "why": "> Reason 1"}],
                     "methods": [{"title": "> Method 1", "why": "> Reason 2"}],

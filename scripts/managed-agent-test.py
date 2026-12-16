@@ -26,6 +26,49 @@ bundle = load('sandbox_bundle', ROOT / 'apps/agent/scripts/sandbox_bundle.py')
 ELF = b'\x7fELF\x02\x01\x01' + bytes(11) + struct.pack('<HH', 2, 62) + bytes(44)
 
 
+hosted = load('hosted_agent', ROOT / '.dagger/src/system_build/hosted_agent.py')
+
+
+class HostedBuild(unittest.IsolatedAsyncioTestCase):
+    def test_only_the_hosted_profile_builds_both_providers(self):
+        values = dict(EXECUTION_PROFILE='studio', SANDBOX_BACKEND='openshell', MODEL_PROVIDER='vertex',
+                      MODEL_ID='model', CONTEXT_WINDOW_TOKENS='200000')
+        aws = hosted.companion('linux/amd64', json.dumps(values))
+        self.assertEqual(json.loads(aws), dict(values, MODEL_PROVIDER='bedrock', MODEL_ID=hosted.BEDROCK_MODEL))
+        self.assertIsNone(hosted.companion('linux/amd64', aws))
+        self.assertIsNone(hosted.companion('linux/arm64', json.dumps(values)))
+        self.assertIsNone(hosted.companion('linux/amd64', json.dumps(dict(values, SANDBOX_BACKEND='docker'))))
+
+    async def test_retained_package_is_bound_by_digest_and_same_source(self):
+        commit, build = 'a' * 40, 'b' * 64
+        destination = 'registry.example/agent'
+        execution = dict(profile='studio', sandboxBackend='openshell', modelProvider='bedrock',
+                         modelId=hosted.BEDROCK_MODEL)
+        package = dict(build=dict(execution=execution), source=dict(gitCommit=commit, dirty=False),
+                       application=dict(revision='source:' + 'c' * 64),
+                       artifacts=dict(nativeDeploymentId='build:' + 'd' * 32),
+                       files={'sandbox/agent.tar.gz': 'e' * 64, 'sandbox/agent.json': 'f' * 64},
+                       platform=dict(os='Linux', architecture='x86_64'))
+        def image(manifest):
+            i = mock.Mock()
+            i.with_label.return_value = i
+            i.file.return_value.contents = mock.AsyncMock(return_value=json.dumps(manifest))
+            i.publish = mock.AsyncMock(return_value=destination + '@sha256:' + '1' * 64)
+            return i
+        original = image(dict(package, build=dict(execution=dict(execution, modelProvider='vertex'))))
+        sibling = image(package)
+        await hosted.publish(sibling, original, destination, commit, build)
+        sibling.publish.assert_awaited_once_with(destination + ':bedrock-' + build)
+        original.with_label.assert_any_call(hosted.PREFIX + 'bedrock', 'sha256:' + '1' * 64)
+        for bad in (dict(package, source=dict(gitCommit='9' * 40, dirty=False)),
+                    dict(package, files={'sandbox/agent.tar.gz': 'e' * 64}),
+                    dict(package, build=dict(execution=dict(execution, modelProvider='vertex')))):
+            rejected = image(bad)
+            with self.assertRaises(ValueError):
+                await hosted.publish(rejected, original, destination, commit, build)
+            rejected.publish.assert_not_called()
+
+
 class ExecutionSettings(unittest.TestCase):
     def test_bedrock_keeps_the_exact_profile_without_build_credentials(self):
         values = {'EXECUTION_PROFILE': 'studio', 'SANDBOX_BACKEND': 'openshell',

@@ -2693,20 +2693,20 @@ mod tests {
 
     #[test]
     fn converts_markdown_link_with_backtick_label() {
-        let input = "Landed in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) today.";
+        let input = "Landed in [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) today.";
         assert_eq!(
             gfm_to_slack_mrkdwn(input),
-            "Landed in <https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce> today."
+            "Landed in <https://foundry.tryhamster.com/changes/e091ebce|submission:e091ebce> today."
         );
     }
 
     #[test]
     fn converts_bold_wrapped_backtick_link() {
         let input =
-            "See **[`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce)**.";
+            "See **[`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce)**.";
         assert_eq!(
             gfm_to_slack_mrkdwn(input),
-            "See *<https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>*."
+            "See *<https://foundry.tryhamster.com/changes/e091ebce|submission:e091ebce>*."
         );
     }
 
@@ -2743,14 +2743,14 @@ mod tests {
     #[test]
     fn phase4_wave2_comment_renders_native_table_and_clean_prose() {
         let comment = "\
-Phase 4 Wave 2 landed in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) — cold-start latency dropped **`48.2`** / `37.5` ms (**`-86%` / `-89%`**).
+Phase 4 Wave 2 landed in [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) — cold-start latency dropped **`48.2`** / `37.5` ms (**`-86%` / `-89%`**).
 
 | Metric | Before | After | Delta | Target | Status |
 | :--- | ---: | ---: | ---: | ---: | :--- |
 | P50 cold start | `340ms` | **`48.2`** | **`-86%`** | `<100ms` | Pass |
 | P99 cold start | `350ms` | `37.5` | **`-89%`** | `<100ms` | Pass |
 
-Full trace in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce).";
+Full trace in [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce).";
 
         let rendered =
             format_comment_for_slack(Some("Edwin Chow commented on the thread"), comment, &[], "");
@@ -2769,7 +2769,7 @@ Full trace in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e09
         assert!(!lead_text.contains("\n> "));
         assert!(
             lead_text
-                .contains("<https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>")
+                .contains("<https://foundry.tryhamster.com/changes/e091ebce|submission:e091ebce>")
         );
         assert!(lead_text.contains("`48.2` / `37.5` ms (`-86%` / `-89%`)"));
         assert!(!lead_text.contains("**"), "no raw **: {lead_text}");
@@ -2803,7 +2803,7 @@ Full trace in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e09
         let tail_text = blocks[2]["text"]["text"].as_str().unwrap();
         assert_eq!(
             tail_text,
-            "Full trace in <https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>."
+            "Full trace in <https://foundry.tryhamster.com/changes/e091ebce|submission:e091ebce>."
         );
         assert_eq!(find_quote_indent(&json!({"blocks": blocks})), None);
         assert_eq!(
@@ -2880,14 +2880,14 @@ Second table:
     #[test]
     fn sanitizes_mentions_and_html_in_comments_without_breaking_links() {
         let comment =
-            "Ping <!channel> @here <@U123> and see [`doc`](https://foundry.tryhamster.dev/d/1) <x>";
+            "Ping <!channel> @here <@U123> and see [`doc`](https://foundry.tryhamster.com/d/1) <x>";
         let rendered = format_comment_for_slack(Some("Ann commented"), comment, &[], "");
         assert!(rendered.blocks.is_none());
         let text = &rendered.fallback_mrkdwn;
         assert!(!text.contains("<!channel>"));
         assert!(!text.contains("<@U123>"));
         assert!(!text.contains("@here"));
-        assert!(text.contains("<https://foundry.tryhamster.dev/d/1|doc>"));
+        assert!(text.contains("<https://foundry.tryhamster.com/d/1|doc>"));
         assert!(text.contains("&lt;\u{200b}x&gt;"));
     }
 
@@ -2948,7 +2948,7 @@ Second table:
         assert!(cut_bold.chars().count() <= 25);
 
         // Slack `<url|label>` token backs out before `<`.
-        let link = "See <https://foundry.tryhamster.dev/threads/123|this thread> for details";
+        let link = "See <https://foundry.tryhamster.com/threads/123|this thread> for details";
         let cut_link = truncate_mrkdwn(link, 15);
         assert_eq!(cut_link, "See…");
         assert!(!cut_link.contains('<'));
@@ -2971,7 +2971,7 @@ Second table:
 
     #[test]
     fn truncate_markdown_utf16_never_cuts_mid_markdown_link_or_url() {
-        let input = "Evidence: the cached lesson index stays out of git in a fresh checkout · [your link](https://foundry.tryhamster.dev/threads/3b48d328-c317-4647-8d10-0bb227283b91) and more text";
+        let input = "Evidence: the cached lesson index stays out of git in a fresh checkout · [your link](https://foundry.tryhamster.com/threads/3b48d328-c317-4647-8d10-0bb227283b91) and more text";
         // Cut right in the middle of the URL.
         let cut = truncate_markdown_utf16(input, 102);
         assert!(
@@ -3036,7 +3036,7 @@ Second table:
         // Slack `gfm_to_slack_mrkdwn` renders the truncated preview cleanly with the fence intact
         // and the trailing "Read the full answer" link outside the code block.
         let with_footer = format!(
-            "{preview}\n\n[Read the full answer in Hamster](https://foundry.tryhamster.dev/#system&conversation=00000000-0000-0000-0000-000000000001)"
+            "{preview}\n\n[Read the full answer in Hamster](https://foundry.tryhamster.com/#system&conversation=00000000-0000-0000-0000-000000000001)"
         );
         let rendered = gfm_to_slack_mrkdwn(&with_footer);
         assert!(
@@ -3044,7 +3044,7 @@ Second table:
             "{rendered}"
         );
         assert!(
-            rendered.contains("<https://foundry.tryhamster.dev/#system&conversation=00000000-0000-0000-0000-000000000001|Read the full answer in Hamster>"),
+            rendered.contains("<https://foundry.tryhamster.com/#system&conversation=00000000-0000-0000-0000-000000000001|Read the full answer in Hamster>"),
             "footer link must render outside the closed code fence: {rendered}"
         );
     }

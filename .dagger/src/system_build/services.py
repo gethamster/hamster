@@ -3,6 +3,7 @@ import json
 import re
 import dagger
 from dagger import dag
+from . import hosted_agent
 from .registry import username as registry_username
 
 BUILD_TOOLCHAIN = '1.98.1'
@@ -175,6 +176,12 @@ async def publish_tenant_image(platform, artifacts, execution, registry_token, s
     image = (dag.container(platform=dagger.Platform(platform)).import_(artifacts.file(archive))
              .with_label('org.opencontainers.image.revision', commit)
              .with_registry_auth(destination.split('/', 1)[0], registry_username(destination), registry_token))
+    if component == 'agent' and any(row['name'] == hosted_agent.ARCHIVE for row in identity['artifacts']):
+        if platform != 'linux/amd64':
+            raise ValueError('The AWS agent requires Linux AMD64. Check the publication inputs.')
+        sibling = (dag.container(platform=dagger.Platform(platform)).import_(artifacts.file(hosted_agent.ARCHIVE))
+                   .with_registry_auth(destination.split('/', 1)[0], registry_username(destination), registry_token))
+        image = await hosted_agent.publish(sibling, image, destination, commit, build_id)
     reference = await image.publish(destination + ':' + commit + '-' + platform.split('/')[1] + '-' + build_id)
     if not re.fullmatch(re.escape(destination) + r'(?::[a-z0-9-]+)?@sha256:[a-f0-9]{64}', reference):
         raise ValueError('Registry did not return an immutable service digest')

@@ -99,8 +99,8 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
                 "Leaked: {gh} {aws} AWS_SECRET_ACCESS_KEY={aws_secret} {stripe} {slack} {openai} {whsec} {jwt} Authorization: Bearer {bearer}\n{pem}\n\
                  Safe: commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff \
                  thread de486aa3-64a9-4015-a79f-2d18839b1993 \
-                 https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993 \
-                 https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=10 \
+                 https://foundry.tryhamster.com/#thread=de486aa3-64a9-4015-a79f-2d18839b1993 \
+                 https://foundry.tryhamster.com/api/v1/threads?q=secret&limit=10 \
                  {stripe_test} \
                  {test_jwt} \
                  SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5n \
@@ -127,9 +127,9 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
     assert!(msg.contains("commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff"));
     assert!(msg.contains("thread de486aa3-64a9-4015-a79f-2d18839b1993"));
     assert!(
-        msg.contains("https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993")
+        msg.contains("https://foundry.tryhamster.com/#thread=de486aa3-64a9-4015-a79f-2d18839b1993")
     );
-    assert!(msg.contains("https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=10"));
+    assert!(msg.contains("https://foundry.tryhamster.com/api/v1/threads?q=secret&limit=10"));
     assert!(msg.contains(stripe_test));
     assert!(msg.contains(test_jwt));
     assert!(msg.contains("SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5n"));

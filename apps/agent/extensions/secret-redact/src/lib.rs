@@ -255,8 +255,8 @@ mod tests {
             // UUIDs, thread/change/document IDs
             "Thread de486aa3-64a9-4015-a79f-2d18839b1993 and doc 5c3c1be2-0278-49fc-b4c0-1ffdaa819479.",
             // Foundry & Studio URLs (including query strings)
-            "Open in Hamster: https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993",
-            "https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=20&cursor=2026-12-04T00:00:00Z",
+            "Open in Hamster: https://foundry.tryhamster.com/#thread=de486aa3-64a9-4015-a79f-2d18839b1993",
+            "https://foundry.tryhamster.com/api/v1/threads?q=secret&limit=20&cursor=2026-12-04T00:00:00Z",
             // Test/sandbox keys and short/unsigned JWT-shaped test fixtures in code/docs
             concat!(
                 "const STRIPE_DOC_EXAMPLE = 'sk_test_",
@@ -273,7 +273,7 @@ mod tests {
             // Base64 strings in code
             "const PAYLOAD_B64 = 'SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5nIGluIGNvZGU=';",
             // Slack mrkdwn links and formatting
-            "*<https://foundry.tryhamster.dev/#change=b7aee483|View change>*\n> Ready for review in <#C01234567>",
+            "*<https://foundry.tryhamster.com/#change=b7aee483|View change>*\n> Ready for review in <#C01234567>",
             // Rust & TypeScript code snippets with words like token, key, session_id, auth, password, pwd
             "pub fn post(token: &str, session_id: Uuid, authorization: Option<String>) -> AppResult<()> { let api_key = cfg.primary_key; }",
             "const res = await fetch(url, { credentials: 'include', headers: { accept: 'application/json' } });",

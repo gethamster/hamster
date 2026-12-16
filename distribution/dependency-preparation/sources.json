@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "releases": {
-    "remote": "https://foundry.tryhamster.dev/git/gethamster/oss-releases.git",
+    "remote": "https://foundry.tryhamster.com/git/gethamster/oss-releases.git",
     "commit": "e3e7f2e2a7203a0640f81e7099fcb3962b654492"
   },
   "sre": {
-    "remote": "https://foundry.tryhamster.dev/git/gethamster/oss-sre.git",
+    "remote": "https://foundry.tryhamster.com/git/gethamster/oss-sre.git",
     "commit": "40bfb02f23c3bd6c53a90aee12b913b63d2bb7e9"
   },
   "rust_image": "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959",
