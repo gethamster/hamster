@@ -585,21 +585,29 @@ class InstallerBootstrapTests(unittest.TestCase):
             return output.getvalue().splitlines()
 
     def test_historical_readers_bootstrap_with_fixed_p384_reader_without_preview(self):
-        for target, old, fixed, source, size in [
-            ("local-linux-x86_64", "35d73d808a2d5b8a7927b9b539d6bfd9550746ee814bce074dab8f3a2f88aaa8",
-             "63dd8942c066040eae1b5654250feb46df12d4330318c442b3b447f4c36c338b",
-             "1e0a64300ebf58c6b24639cf1bb5c0889fc1c05f", 6198077),
-            ("local-darwin-arm64", "f3528b425cde5d3e15346842aa8f76a6687a007b5f06b68d033567ebb3facdd8",
-             "fc5fc4c56878978a953467983c447ca549a075c437538a99e5b0f255328e18d5",
-             "1e0a64300ebf58c6b24639cf1bb5c0889fc1c05f", 5470789)]:
-            current = {"local-linux-x86_64": "ecd1c1875b4f2599670f6c6b0fc8cfcd84433bd0cc13ac6bbad5d5a49729007f",
-                       "local-darwin-arm64": "22720b8e0bb7d72c34085b54f359a0e337d8510b3f4ac498904535dc783237c2"}[target]
-            for track, digest in ((track, digest) for track in ("general-release", "early-release") for digest in (old, current)):
-                with self.subTest(target=target, track=track):
-                    result = self.select(target, digest, track)
-                    self.assertEqual(result[1], fixed)
-                    self.assertIn(f"/{source}/", result[0])
-                    self.assertEqual(result[2], str(size))
+        source = '8fddc45cc3bf3804e07dd4f6d96b90ab7780e167'
+        readers = {
+            'local-linux-x86_64': ((
+                '35d73d808a2d5b8a7927b9b539d6bfd9550746ee814bce074dab8f3a2f88aaa8',
+                'ecd1c1875b4f2599670f6c6b0fc8cfcd84433bd0cc13ac6bbad5d5a49729007f',
+                '63dd8942c066040eae1b5654250feb46df12d4330318c442b3b447f4c36c338b',
+                'fc5b4898ccf9cc98dcd9d77b9b33ae81e9fc02ac3aad803c298ad00597142d17',
+            ), '6ae0e97538470ed0801d4d2d1839d67af90f02837c1783d05e5c54b981a33bb9', 6899442),
+            'local-darwin-arm64': ((
+                'f3528b425cde5d3e15346842aa8f76a6687a007b5f06b68d033567ebb3facdd8',
+                '22720b8e0bb7d72c34085b54f359a0e337d8510b3f4ac498904535dc783237c2',
+                'fc5fc4c56878978a953467983c447ca549a075c437538a99e5b0f255328e18d5',
+                '3af01a02d5cec57b734a7ebd9a8dcd7127575f363e9f195ae4594dfa148ad7ff',
+            ), '96d848958df57954ff0a532a2778831e32530bc47d65f0fc7c7e2b69fff0a63e', 5810795),
+        }
+        for target, (superseded, fixed, size) in readers.items():
+            for track in ("general-release", "early-release", "developer-preview"):
+                for digest in superseded:
+                    with self.subTest(target=target, track=track, digest=digest):
+                        result = self.select(target, digest, track)
+                        self.assertEqual(result[1], fixed)
+                        self.assertIn(f"/{source}/", result[0])
+                        self.assertEqual(result[2], str(size))
 
     def test_other_signed_helpers_keep_their_exact_track_selection(self):
         for target in ("local-linux-x86_64", "local-darwin-arm64", "local-linux-arm64"):
