@@ -205,7 +205,7 @@ export function Detail({
   );
   const visualAids = useMemo(
     () => (conversation.id === thread.id ? deriveVisualAids(thread) : { proposed: null, asBuilt: null, totalMediaCount: 0 }),
-    [conversation.id, thread.id, thread.media, thread.conversation],
+    [conversation.id, thread.id, thread.media, thread.conversation, thread.teamWork],
   );
   const hasVisualAids = Boolean(visualAids.proposed || visualAids.asBuilt);
   const canShowOverview = conversation.id === thread.id && (milestones.length > 0 || hasVisualAids);

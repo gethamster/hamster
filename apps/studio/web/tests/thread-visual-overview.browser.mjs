@@ -187,7 +187,7 @@ function makeActiveThread() {
         { id: 'chg-1', repository: 'gethamster/oss-system', state: 'merged', title: 'Add inline Context & Where we are at', raisedBy: 'Jordan Lee', approvedBy: 'Max Tuzzolino', raisedAt: t(6), approvedAt: t(10) },
         { id: 'chg-2', repository: 'gethamster/oss-system', state: 'merged', title: 'Move raw feed behind Full timeline tab', raisedBy: 'Jordan Lee', approvedBy: 'Max Tuzzolino', raisedAt: t(11), approvedAt: t(14) },
         { id: 'chg-4', repository: 'gethamster/oss-system', state: 'pending', title: 'Polish milestone change links', raisedBy: 'Jordan Lee', raisedAt: t(3), updatedAt: t(3) },
-        { id: 'chg-3', repository: 'gethamster/oss-system', state: 'pending', title: 'Wire inline visual overview & lightbox', raisedBy: 'Jordan Lee', raisedAt: t(19), updatedAt: t(25) },
+        { id: 'chg-3', repository: 'gethamster/oss-system', state: 'pending', sourceBranch: 'chowed/visual-overview-gallery', headSha: '9f8e7d6c5b4a', title: 'Wire inline visual overview & lightbox', raisedBy: 'Jordan Lee', raisedAt: t(19), updatedAt: t(25) },
       ],
       questions: [
         { id: 'q-1', question: 'Auto-pin latest Before/After pair on UI changes?', respondentId: 'u-max', answer: null, answeredBy: null, answeredAt: null },
@@ -542,14 +542,19 @@ try {
   assert.equal(await proposedCard.getByRole('button', { name: /^inspect$/i }).count(), 0, 'HTML card has no redundant bottom Inspect button');
   assert.equal(await proposedCard.locator('[data-visual-inspect="proposed"]').count(), 1, 'HTML card has exactly one top-right expand button');
 
-  // Full-width Side-by-side Before/After comparator (desktop light pair prioritized over later mobile pairs).
+  // Full-width unified AsBuiltGalleryCard (active branch framing, Light/Dark collapsing, scenario pill strip).
   const asBuiltCard = whereSection.locator('[data-visual-card="asbuilt"]');
-  assert.equal(await asBuiltCard.getAttribute('data-ba-mode'), 'side-by-side', 'BeforeAfterCard defaults to Side-by-side');
-  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-light', 'Light theme prioritizes desktop-light over later mobile pairs');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-mode'), 'side-by-side', 'AsBuiltGalleryCard defaults to Side-by-side');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-light', 'Light theme defaults desktop scenario to desktop-light');
   assert.equal(await asBuiltCard.getAttribute('data-ba-orientation'), 'landscape');
-  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '1 / 4');
+  assert.ok((await asBuiltCard.locator('[data-visual-card-header="asbuilt"]').textContent())?.includes('Built on this branch'), 'Active change shows Built on this branch header');
+  assert.equal((await asBuiltCard.locator('[data-gallery-branch]').textContent())?.trim(), 'chowed/visual-overview-gallery');
+  assert.equal(await asBuiltCard.locator('[data-gallery-scenario]').count(), 3, 'Collapsed Desktop + Mobile + single review shot = 3 scenario pills');
+  assert.equal(await asBuiltCard.locator('[data-gallery-variant="light"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await asBuiltCard.locator('[data-ba-pane="before"]').textContent(), 'Live');
+  assert.equal(await asBuiltCard.locator('[data-ba-pane="after"]').textContent(), 'This branch');
 
-  // Verify BeforeAfterCard spans the full width of the visual grid and both Before & After panes sit side-by-side.
+  // Verify AsBuiltGalleryCard spans the full width of the visual grid and both Live & This branch panes sit side-by-side.
   const sbsGeometry = await whereSection.evaluate(root => {
     const grid = root.querySelector('[data-overview-visuals]')?.getBoundingClientRect();
     const card = root.querySelector('[data-visual-card="asbuilt"]')?.getBoundingClientRect();
@@ -568,28 +573,30 @@ try {
   assert.ok(sbsGeometry, 'Side-by-side geometry exists');
   assert.ok(
     Math.abs(sbsGeometry.gridWidth - sbsGeometry.cardWidth) <= 2,
-    `BeforeAfterCard spans full visual grid width (${JSON.stringify(sbsGeometry)})`,
+    `AsBuiltGalleryCard spans full visual grid width (${JSON.stringify(sbsGeometry)})`,
   );
-  assert.equal(sbsGeometry.sameRow, true, 'Before and After panes sit side by side on desktop');
-  assert.equal(sbsGeometry.afterToRight, true, 'After pane sits to the right of Before pane');
+  assert.equal(sbsGeometry.sameRow, true, 'Live and This branch panes sit side by side on desktop');
+  assert.equal(sbsGeometry.afterToRight, true, 'This branch pane sits to the right of Live pane');
   assert.ok(sbsGeometry.beforeWidth >= 300 && sbsGeometry.afterWidth >= 300, `Desktop side-by-side panes are generous (${JSON.stringify(sbsGeometry)})`);
 
   await capture(page, 'overview-active-light.png');
 
-  // Switching to dark theme automatically prioritizes desktop-dark as 1 / 4.
+  // Switching to dark theme automatically activates desktop-dark variant.
   await setTheme(page, 'dark');
-  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-dark', 'Dark theme prioritizes desktop-dark as index 0');
-  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '1 / 4');
+  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-dark', 'Dark theme switches active variant to desktop-dark');
+  assert.equal(await asBuiltCard.locator('[data-gallery-variant="dark"]').getAttribute('aria-pressed'), 'true');
   await capture(page, 'overview-active-dark.png');
   await setTheme(page, 'light');
   assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-light');
 
-  // Step < 1 / 4 > through pairs to the portrait phone pair (mobile-light at 3 / 4) and verify portrait side-by-side fills nicely without pillarbox crush.
-  await asBuiltCard.locator('[data-ba-pair-next]').click();
-  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '2 / 4');
+  // Inline Light | Dark toggle overrides theme variant on the active scenario.
+  await asBuiltCard.locator('[data-gallery-variant="dark"]').click();
   assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-dark');
-  await asBuiltCard.locator('[data-ba-pair-next]').click();
-  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '3 / 4');
+  await asBuiltCard.locator('[data-gallery-variant="light"]').click();
+  assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-light');
+
+  // Switch scenario pill to portrait mobile pair and verify portrait side-by-side fills nicely without pillarbox crush.
+  await asBuiltCard.locator('[data-gallery-scenario]').nth(1).click();
   assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'mobile-light');
   assert.equal(await asBuiltCard.getAttribute('data-ba-orientation'), 'portrait');
   const portraitGeometry = await asBuiltCard.evaluate(card => {
@@ -613,11 +620,13 @@ try {
   });
   await capture(page, 'overview-portrait-pair-light.png');
 
-  // Step back with previous arrow and return to 1 / 4 (desktop-light).
-  await asBuiltCard.locator('[data-ba-pair-prev]').click();
-  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '2 / 4');
-  await asBuiltCard.locator('[data-ba-pair-prev]').click();
-  assert.equal((await asBuiltCard.locator('[data-ba-pair-counter]').textContent())?.trim(), '1 / 4');
+  // Switch scenario pill to single standalone screenshot and verify single stage renders cleanly.
+  await asBuiltCard.locator('[data-gallery-scenario]').nth(2).click();
+  assert.equal(await asBuiltCard.getAttribute('data-gallery-kind'), 'single');
+  await asBuiltCard.locator('[data-gallery-stage="single"]').waitFor();
+
+  // Return to Desktop scenario (index 0).
+  await asBuiltCard.locator('[data-gallery-scenario]').nth(0).click();
   assert.equal(await asBuiltCard.getAttribute('data-ba-pair-id'), 'desktop-light');
 
   // Switch Side-by-side <-> Split and drag the split slider.
@@ -656,11 +665,11 @@ try {
     assert.equal(pos.duplicateHtmlExpand, 0, `${id} card does not render duplicate HtmlFrame expand buttons`);
   }
 
-  // Inspect opens ImageLightbox for As-built UX pair and Proposed UX HTML prototype.
+  // Inspect opens ImageLightbox across all image tiles in the gallery (5 images across 3 scenarios) and Proposed UX HTML prototype.
   await asBuiltCard.locator('[data-visual-inspect="asbuilt"]').click();
   const dialog = page.getByRole('dialog');
   await dialog.waitFor();
-  await dialog.getByText('2 of 2').waitFor();
+  await dialog.getByText('2 of 5').waitFor();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
 
@@ -866,7 +875,7 @@ try {
 
   // Switch to wide horizontal pair (>= 2:1, with metadata dimensions omitted to test onLoad fallback):
   // Must automatically default to Stacked (Before full-width on top, After full-width below) and allow Side-by-side & Split.
-  await baCard.locator('[data-ba-pair-next]').click();
+  await baCard.locator('[data-gallery-scenario="pair-b-wide"]').click();
   assert.equal(await baCard.getAttribute('data-ba-pair-id'), 'pair-b-wide');
   await page.waitForFunction(() => {
     const card = document.querySelector('[data-visual-card="asbuilt"]');
@@ -917,7 +926,7 @@ try {
 
   // Switch to mismatched pair (portrait Before + wide landscape After) while in Split mode:
   // Split button must hide AND mode must automatically fall back to Side-by-side (never stuck in Split).
-  await baCard.locator('[data-ba-pair-next]').click();
+  await baCard.locator('[data-gallery-scenario="pair-c-mismatched"]').click();
   assert.equal(await baCard.getAttribute('data-ba-pair-id'), 'pair-c-mismatched');
   assert.equal(await baCard.getAttribute('data-ba-can-split'), 'false');
   assert.equal(await baCard.locator('[data-ba-toggle="split"]').count(), 0, 'Split toggle hidden for mismatched aspect ratios');
