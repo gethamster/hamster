@@ -8,7 +8,7 @@ const server = await createServer({root, server:{host:'127.0.0.1',port:0}});
 await server.listen();
 const browser = await chromium.launch({headless:true, executablePath:process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
 try {
-  for (const [viewportName, viewport] of Object.entries({desktop:{width:1280,height:900},phone:{width:390,height:844}})) {
+  for (const viewport of [{width:1280,height:900}, {width:390,height:844}]) {
     const page = await browser.newPage({viewport});
     page.setDefaultTimeout(15000);
     const errors = [];
@@ -19,10 +19,23 @@ try {
     const reply = (route, body, status=200) => route.fulfill({ status, json:body });
     let profile = {key:'profile/display-name',value:session.user.name,state:'changeable',validValues:{type:'text',maxChars:200}};
     let writes = 0;
+    let refuseRead = false;
+    let pauseRead = false;
+    let readStarted;
+    let releaseRead;
     await page.route('**/api/**', route => reply(route, []));
     await page.route('**/auth/session', route => reply(route, session));
-    await page.route('**/api/v1/settings/personal/me/profile', route => reply(route, {entries:[profile,
-      {key:'profile/email',state:'readable',validValues:{type:'text'},value:session.user.email}]}));
+    await page.route('**/api/v1/settings/personal/me/profile', async route => {
+      if (refuseRead) return reply(route, {error:'You no longer have access to this profile.'}, 403);
+      const entries = [profile, {key:'profile/email',state:'readable',validValues:{type:'text'},value:session.user.email}];
+      if (pauseRead) {
+        await new Promise(resolve => {
+          releaseRead = resolve;
+          readStarted();
+        });
+      }
+      return reply(route, {entries});
+    });
     await page.route('**/api/v1/identity/me/profile', route => {
       assert.equal(route.request().method(), 'PATCH');
       writes += 1;
@@ -51,6 +64,30 @@ try {
       elements.map(element => element.getAttribute('name') || element.textContent.trim())),
       ['displayName', 'Save', 'Manage account']);
     assert.equal(writes, 0);
+    refuseRead = true;
+    await page.reload();
+    await page.getByRole('alert').getByText('You no longer have access to this profile.').waitFor();
+    assert.equal(await field.count(), 0);
+    assert.equal(await page.getByText(session.user.email).count(), 0);
+    assert.equal(writes, 0);
+    refuseRead = false;
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('[name=displayName]')?.maxLength === 201);
+    await page.clock.install();
+    await page.clock.fastForward(31_000);
+    pauseRead = true;
+    const pendingRead = new Promise(resolve => { readStarted = resolve; });
+    await page.evaluate(async () => {
+      window.dispatchEvent(new Event('visibilitychange'));
+    });
+    await pendingRead;
+    await field.fill('Saved name');
+    await page.getByRole('button', {name:'Save',exact:true}).click();
+    await page.getByText('Display name saved.').waitFor();
+    pauseRead = false;
+    releaseRead();
+    assert.equal(await field.inputValue(), 'Saved name');
+    assert.equal(writes, 1);
     assert.deepEqual(errors, []);
     await page.close();
   }

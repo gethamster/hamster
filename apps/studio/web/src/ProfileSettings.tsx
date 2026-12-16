@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { ExternalLink } from "lucide-react";
 import { request } from "./api";
-import { userMessage } from "./api-errors.mjs";
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { useAuth } from "./auth/AuthBoundary";
 import { DividedList } from "./components/DividedList";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -31,6 +31,7 @@ export function ProfileSettings() {
     return () => { alive.current = false; };
   });
 
+  const refused = profile.isError && isAccessRefusal(profile.error);
   const entries = profile.data?.entries;
   const setting = entries?.find(entry => entry.key === "profile/display-name");
   const current = typeof setting?.value === "string" ? setting.value : session.user.name;
@@ -61,7 +62,7 @@ export function ProfileSettings() {
         method: "PATCH",
         body: JSON.stringify({ name: trimmed }),
       });
-      replaceValue("profile/display-name", updated.name);
+      await replaceValue("profile/display-name", updated.name);
       await refresh();
       if (!alive.current) return;
       setDraft(null);
@@ -73,6 +74,15 @@ export function ProfileSettings() {
     } finally {
       if (alive.current) setBusy(false);
     }
+  }
+
+  if (refused) {
+    return (
+      <section className="grid w-full min-w-0 gap-6">
+        <PanelContentHeader title="Profile" />
+        <p role="alert" className="text-sm text-destructive">{userMessage(profile.error)}</p>
+      </section>
+    );
   }
 
   return (

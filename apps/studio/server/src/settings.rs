@@ -10,9 +10,9 @@ use axum::{
     http::{HeaderMap, header},
 };
 use serde::Serialize;
-use studio_identity::settings::{
-    Authority, Availability, Caller, Definition, Entry, InputValue, Target, ValueKind,
-};
+use studio_identity::settings::{Authority, Caller, Definition, Entry, Target};
+#[cfg(test)]
+use studio_identity::settings::{Availability, InputValue, ValueKind};
 use uuid::Uuid;
 
 pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
@@ -21,12 +21,14 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
         .flatten()
 }
 
+#[cfg(test)]
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_lowercase)
 }
 
+#[cfg(test)]
 fn alias_score(phrase: &str, query: &[String]) -> usize {
     let phrase: Vec<_> = words(phrase).collect();
     if phrase.is_empty() || !query.windows(phrase.len()).any(|window| window == phrase) {
@@ -35,6 +37,7 @@ fn alias_score(phrase: &str, query: &[String]) -> usize {
     phrase.len()
 }
 
+#[cfg(test)]
 fn score(definition: &Definition, query: &[String]) -> usize {
     let label = words(definition.label)
         .filter(|word| query.contains(word))
@@ -48,6 +51,7 @@ fn score(definition: &Definition, query: &[String]) -> usize {
     label.max(alias)
 }
 
+#[cfg(test)]
 pub async fn search(state: &AppState, caller: Caller<'_>, query: &str) -> AppResult<Vec<Entry>> {
     caller.recheck(state).await?;
     let words: Vec<_> = words(query).collect();
@@ -65,6 +69,7 @@ pub async fn search(state: &AppState, caller: Caller<'_>, query: &str) -> AppRes
     Ok(matches.into_iter().map(|(_, entry)| entry).collect())
 }
 
+#[cfg(test)]
 pub async fn read(state: &AppState, caller: Caller<'_>, key: &str) -> AppResult<Entry> {
     caller.recheck(state).await?;
     definition(caller, key)?
@@ -73,6 +78,7 @@ pub async fn read(state: &AppState, caller: Caller<'_>, key: &str) -> AppResult<
         .ok_or(AppError::NotFound)
 }
 
+#[cfg(test)]
 pub async fn update(
     state: &AppState,
     caller: Caller<'_>,
@@ -98,6 +104,7 @@ pub async fn update(
         .ok_or(AppError::NotFound)
 }
 
+#[cfg(test)]
 fn definition(caller: Caller<'_>, key: &str) -> AppResult<&'static Definition> {
     definitions()
         .find(|definition| definition.scope == caller.target.scope() && definition.key == key)

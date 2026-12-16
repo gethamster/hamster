@@ -32,7 +32,8 @@ export function useSettingsPage(scope: Scope, target: string, page: string) {
     queryKey,
     queryFn: ({ signal }) => request<SettingsPage>(`/api/v1/settings/${route}`, { signal }),
   });
-  const replaceValue = (key: string, value: SafeValue) => {
+  const replaceValue = async (key: string, value: SafeValue) => {
+    await queryClient.cancelQueries({ queryKey, exact: true });
     queryClient.setQueryData<SettingsPage>(queryKey, (current) => current && ({
       entries: current.entries.map(entry => entry.key === key && entry.state !== "name_only"
         ? { ...entry, value }
