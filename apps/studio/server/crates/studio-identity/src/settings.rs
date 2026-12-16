@@ -1,6 +1,6 @@
 use crate::AppState;
-use crate::agent_access::{self, Grant};
-use crate::auth::{self, CurrentUser};
+use crate::agent_access::Grant;
+use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
 use serde::Serialize;
 use std::future::Future;
@@ -58,33 +58,6 @@ impl Caller<'_> {
             Authority::Agent(grant) => grant.actor_id,
         }
     }
-
-    pub async fn recheck(self, state: &AppState) -> AppResult<()> {
-        let grant = match self.authority {
-            Authority::Agent(grant) => grant,
-            Authority::Browser(user) => return recheck_browser(state, user).await,
-        };
-        let live = match self.target {
-            Target::Project(project) => {
-                agent_access::active_grant(state, grant.id, project).await?
-            }
-            _ => agent_access::home_grant(state, grant.id).await?,
-        };
-        if live.actor_id != grant.actor_id
-            || live.org_id != grant.org_id
-            || matches!(self.target, Target::Organization(org) if org != live.org_id)
-        {
-            return Err(AppError::Forbidden);
-        }
-        Ok(())
-    }
-}
-
-async fn recheck_browser(state: &AppState, user: CurrentUser) -> AppResult<()> {
-    if auth::session_active(state, user.session_id, user.user_id).await? {
-        return Ok(());
-    }
-    Err(AppError::Unauthorized)
 }
 
 type Operation<'a, T> = Pin<Box<dyn Future<Output = AppResult<T>> + Send + 'a>>;

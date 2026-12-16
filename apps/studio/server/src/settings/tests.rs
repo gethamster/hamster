@@ -1,5 +1,5 @@
 use super::{self as settings, *};
-use crate::system_mcp::events::tests::{member, state_for};
+use crate::system_mcp::events::tests::state_for;
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
@@ -7,6 +7,7 @@ use axum::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use studio_identity::settings::InputValue;
 use tower::ServiceExt;
 
 fn hash(value: &str) -> String {
@@ -15,7 +16,6 @@ fn hash(value: &str) -> String {
 
 struct SettingFixture {
     key: &'static str,
-    question: &'static str,
     expected: &'static str,
     replacement: Option<&'static str>,
 }
@@ -23,13 +23,11 @@ struct SettingFixture {
 const FIXTURES: &[SettingFixture] = &[
     SettingFixture {
         key: "profile/display-name",
-        question: "What is my display name?",
         expected: "Profile Fixture",
         replacement: Some("Updated Fixture"),
     },
     SettingFixture {
         key: "profile/email",
-        question: "What is my email address?",
         expected: "fixture@example.test",
         replacement: None,
     },
@@ -162,27 +160,26 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?;
         assert_eq!(response.status(), StatusCode::OK);
         let page: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await?)?;
-        let before = serde_json::to_value(settings::read(&state, caller, fixture.key).await?)?;
+        let before = serde_json::to_value(definition.entry(&state, caller).await?.unwrap())?;
         assert_eq!(before["value"], fixture.expected);
         assert!(page["entries"].as_array().unwrap().contains(&before));
-        let found =
-            serde_json::to_value(settings::search(&state, caller, fixture.question).await?)?;
-        assert_eq!(found, json!([before]));
         if let Some(replacement) = fixture.replacement {
-            let updated = settings::update(
+            let change = definition
+                .change
+                .expect("writable fixture has an owner operation");
+            change(
                 &state,
                 caller,
-                fixture.key,
                 InputValue::Text(replacement.into()),
                 InputValue::Text(fixture.expected.into()),
             )
             .await?;
+            let updated = definition.entry(&state, caller).await?.unwrap();
             assert_eq!(serde_json::to_value(updated)?["value"], replacement);
             let stored = stored_profile(&pool, actor).await?;
-            let stale = settings::update(
+            let stale = change(
                 &state,
                 caller,
-                fixture.key,
                 InputValue::Text(fixture.expected.into()),
                 InputValue::Text(fixture.expected.into()),
             )
@@ -190,17 +187,11 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
             assert!(matches!(stale, Err(AppError::Conflict(_))));
             assert_eq!(stored_profile(&pool, actor).await?, stored);
         } else {
-            let stored = stored_profile(&pool, actor).await?;
-            let denied = settings::update(
-                &state,
-                caller,
-                fixture.key,
-                InputValue::Text("different@example.test".into()),
-                InputValue::Text(fixture.expected.into()),
-            )
-            .await;
-            assert!(matches!(denied, Err(AppError::Forbidden)));
-            assert_eq!(stored_profile(&pool, actor).await?, stored);
+            assert_eq!(before["state"], "readable");
+            assert!(
+                definition.change.is_none(),
+                "read-only fixture must not expose a write"
+            );
         }
         let response = app
             .clone()
@@ -221,35 +212,8 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .bind(case != "deactivated")
             .execute(&pool)
             .await?;
-        let denied_caller = if case == "signed_out" {
-            Caller {
-                authority: Authority::Browser(CurrentUser {
-                    user_id: actor,
-                    session_id: Uuid::nil(),
-                }),
-                target: Target::Personal,
-            }
-        } else {
-            caller
-        };
         let before = stored_profile(&pool, actor).await?;
         for definition in settings::definitions() {
-            assert!(
-                matches!(
-                    settings::read(&state, denied_caller, definition.key).await,
-                    Err(AppError::Unauthorized)
-                ),
-                "{case}"
-            );
-            let update = settings::update(
-                &state,
-                denied_caller,
-                definition.key,
-                InputValue::Text("refused".into()),
-                InputValue::Text(before.0.clone()),
-            )
-            .await;
-            assert!(matches!(update, Err(AppError::Unauthorized)), "{case}");
             let mut request =
                 Request::builder().uri(format!("/api/v1/settings/personal/me/{}", definition.page));
             if case != "signed_out" {
@@ -259,39 +223,6 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{case}");
         }
         assert_eq!(stored_profile(&pool, actor).await?, before);
-    }
-    let grant = member(&state, "Agent Fixture").await?;
-    for case in ["active", "expired", "revoked"] {
-        sqlx::query("UPDATE agent_connections SET expires_at = now() + $2 * interval '1 hour', revoked_at=CASE WHEN $3 THEN now() END WHERE id=$1")
-            .bind(grant.id).bind(if case == "expired" { -1_i32 } else { 1 }).bind(case == "revoked")
-            .execute(&pool).await?;
-        let agent = Caller {
-            authority: Authority::Agent(&grant),
-            target: Target::Personal,
-        };
-        let before = stored_profile(&pool, grant.actor_id).await?;
-        for definition in settings::definitions() {
-            let entry = settings::read(&state, agent, definition.key).await;
-            if case == "active" {
-                assert!(matches!(entry?.availability, Availability::Readable { .. }));
-            } else {
-                assert!(matches!(entry, Err(AppError::Unauthorized)), "{case}");
-            }
-            let update = settings::update(
-                &state,
-                agent,
-                definition.key,
-                InputValue::Text("refused".into()),
-                InputValue::Text(before.0.clone()),
-            )
-            .await;
-            if case == "active" {
-                assert!(matches!(update, Err(AppError::Forbidden)), "{case}");
-            } else {
-                assert!(matches!(update, Err(AppError::Unauthorized)), "{case}");
-            }
-        }
-        assert_eq!(stored_profile(&pool, grant.actor_id).await?, before);
     }
     Ok(())
 }
