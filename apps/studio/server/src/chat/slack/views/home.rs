@@ -444,8 +444,9 @@ fn subtitle(tab: Tab, snapshot: &model::Snapshot, default: bool) -> String {
         },
         Tab::Building => format!("*Building*  ·  {} in flight across the project", rows.len()),
         Tab::Shipped => format!(
-            "*Shipped*  ·  {} merged in the last {} days",
+            "*Shipped*  ·  {} {} merged in the last {} days",
             rows.len(),
+            if rows.len() == 1 { "thread" } else { "threads" },
             data::DAYS
         ),
         Tab::Mine => format!("*My threads*  ·  {} you own or joined", rows.len()),
