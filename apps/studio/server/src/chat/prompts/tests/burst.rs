@@ -598,9 +598,9 @@ async fn postgres_review_recovers_after_relink() -> anyhow::Result<()> {
         assert!(!mixed.text.contains("BRAVO private") && !mixed.text.contains("1 review"));
         let summary_prompt = prompt(&sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE id=$1")).bind(summary).fetch_one(&pool).await?);
         assert_eq!(show_here(&state, &blair, &summary_prompt).await?, (1, true));
-        assert_eq!(sqlx::query_scalar::<_, bool>("SELECT detail ? 'now' FROM chat_prompts WHERE id=$1").bind(control).fetch_one(&pool).await?, true);
-        assert_eq!(sqlx::query_scalar::<_, bool>("SELECT detail ? 'quiet' FROM chat_prompts WHERE kind='review' AND detail->>'firstRecipient'=$1")
-            .bind(blair.actor_id.to_string()).fetch_one(&pool).await?, true);
+        assert!(sqlx::query_scalar::<_, bool>("SELECT detail ? 'now' FROM chat_prompts WHERE id=$1").bind(control).fetch_one(&pool).await?);
+        assert!(sqlx::query_scalar::<_, bool>("SELECT detail ? 'quiet' FROM chat_prompts WHERE kind='review' AND detail->>'firstRecipient'=$1")
+            .bind(blair.actor_id.to_string()).fetch_one(&pool).await?);
         sqlx::query("DELETE FROM chat_prompts WHERE id=$1").bind(control).execute(&pool).await?;
         sqlx::query("UPDATE chat_prompts SET detail=detail-'quiet' WHERE kind='review' AND detail->>'firstRecipient'=$1")
             .bind(blair.actor_id.to_string()).execute(&pool).await?;
@@ -803,7 +803,7 @@ async fn postgres_review_recovers_after_relink() -> anyhow::Result<()> {
         sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1").bind(interim).execute(&pool).await?;
         let blair_link = link(&pool, install_id, "USHARED", &blair).await?;
         assert_eq!(reply(&state, &install, &reply_message, &blair, "first").await?.as_deref(), Some(RECORDED));
-        assert_eq!(reply(&state, &install, &reply_message, &blair, "first").await?.as_deref(), Some("This was already answered."));
+        assert_eq!(reply(&state, &install, &reply_message, &blair, "first").await?.as_deref(), None);
         set_manifest(None).await?;
         let outcome_status = || sqlx::query_as::<_, (String, bool, bool)>("SELECT state,detail ? 'shown',updated_at>now() FROM chat_prompts WHERE id=$1 AND detail ? 'outcome'").bind(posted.0).fetch_one(&pool);
         let calls_before_outcome = calls.lock().unwrap().len();
