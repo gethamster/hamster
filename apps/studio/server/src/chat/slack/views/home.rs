@@ -58,24 +58,80 @@ const LIST_FOOTER: usize = 12;
 
 /// A snoozed row stays off Home until this long after the click.
 const SNOOZE: Duration = Duration::from_secs(24 * 3600);
+/// Maximum number of users and per-user snoozes retained in memory.
+const MAX_SNOOZE_USERS: usize = 2048;
+const MAX_SNOOZES_PER_USER: usize = 128;
 /// Snoozed row keys and when each was snoozed, per install and Slack user.
 type Snoozes = HashMap<(Uuid, String), HashMap<String, Instant>>;
 static SNOOZED: LazyLock<Mutex<Snoozes>> = LazyLock::new(Mutex::default);
 
 fn snoozed(install: Uuid, user: &str) -> HashSet<String> {
     let mut all = SNOOZED.lock().unwrap_or_else(|p| p.into_inner());
-    let mine = all.entry((install, user.to_owned())).or_default();
+    let key = (install, user.to_owned());
+    let Some(mine) = all.get_mut(&key) else {
+        return HashSet::new();
+    };
     mine.retain(|_, until| until.elapsed() < SNOOZE);
-    mine.keys().cloned().collect()
+    let keys: HashSet<String> = mine.keys().cloned().collect();
+    if mine.is_empty() {
+        all.remove(&key);
+    }
+    keys
+}
+
+fn snooze_in(
+    all: &mut Snoozes,
+    install: Uuid,
+    user: &str,
+    row_key: &str,
+    now: Instant,
+    max_users: usize,
+    max_per_user: usize,
+) {
+    let user_key = (install, user.to_owned());
+    if !all.contains_key(&user_key) && all.len() >= max_users {
+        all.retain(|_, m| {
+            m.retain(|_, at| now.saturating_duration_since(*at) < SNOOZE);
+            !m.is_empty()
+        });
+        while all.len() >= max_users {
+            let Some(oldest_user) = all
+                .iter()
+                .min_by_key(|(_, m)| m.values().max().copied())
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            all.remove(&oldest_user);
+        }
+    }
+    let mine = all.entry(user_key).or_default();
+    if !mine.contains_key(row_key) && mine.len() >= max_per_user {
+        mine.retain(|_, at| now.saturating_duration_since(*at) < SNOOZE);
+        while mine.len() >= max_per_user {
+            let Some(oldest_key) = mine
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            mine.remove(&oldest_key);
+        }
+    }
+    mine.insert(row_key.to_owned(), now);
 }
 
 fn snooze(install: Uuid, user: &str, key: &str) {
-    SNOOZED
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .entry((install, user.to_owned()))
-        .or_default()
-        .insert(key.to_owned(), Instant::now());
+    snooze_in(
+        &mut SNOOZED.lock().unwrap_or_else(|p| p.into_inner()),
+        install,
+        user,
+        key,
+        Instant::now(),
+        MAX_SNOOZE_USERS,
+        MAX_SNOOZES_PER_USER,
+    );
 }
 
 pub(super) async fn publish(
@@ -84,6 +140,7 @@ pub(super) async fn publish(
     user: &str,
     event: &Value,
 ) -> AppResult<()> {
+    let started = Instant::now();
     let action = word(&event["action"]).unwrap_or(OVERVIEW);
     // Opening a link already happened in the member's browser; nothing to redraw.
     let choice = word(&event["raw"]["actions"][0]["selected_option"]["value"]).unwrap_or("");
@@ -106,37 +163,97 @@ pub(super) async fn publish(
             json!({"type":"home","blocks":[section(message)]})
         }
     };
+    let build_ms = started.elapsed().as_millis();
+    let is_refresh = action == REFRESH;
     let hash = word(&event["raw"]["view"]["hash"]).map(str::to_owned);
-    send(install, user, view.clone(), hash.as_deref()).await?;
+    let send_started = Instant::now();
+    let published_hash = send(install, user, view.clone(), hash.as_deref(), !is_refresh).await?;
+    let send_ms = send_started.elapsed().as_millis();
     if let (Some(team), Some(metadata)) = (word(&event["team"]), word(&view["private_metadata"])) {
-        refresh::remember(install.id, user, team, metadata);
+        if is_refresh {
+            if let Some(new_hash) = published_hash.as_deref() {
+                refresh::update_hash(install.id, user, new_hash);
+            }
+        } else {
+            refresh::remember(install.id, user, team, metadata, published_hash.as_deref());
+        }
     }
+    tracing::info!(
+        action,
+        build_ms = build_ms as u64,
+        send_ms = send_ms as u64,
+        total_ms = started.elapsed().as_millis() as u64,
+        "Slack Home published"
+    );
     Ok(())
 }
 
 /// `views.publish`, waiting briefly for just-uploaded images to become usable. If Slack still
 /// refuses them, Home is published without images rather than not at all.
-async fn send(install: &Install, user: &str, view: Value, hash: Option<&str>) -> AppResult<()> {
-    let body = |view: &Value| {
+/// Returns Slack's new `view.hash` when published, or `None` when a background redraw
+/// (`retry_on_hash_conflict = false`) aborts on `hash_conflict`.
+async fn send(
+    install: &Install,
+    user: &str,
+    view: Value,
+    hash: Option<&str>,
+    retry_on_hash_conflict: bool,
+) -> AppResult<Option<String>> {
+    send_with(
+        install.id,
+        user,
+        view,
+        hash,
+        retry_on_hash_conflict,
+        |body| async { api::request(&install.token, "views.publish", body).await },
+    )
+    .await
+}
+
+async fn send_with<F, Fut>(
+    install_id: Uuid,
+    user: &str,
+    view: Value,
+    hash: Option<&str>,
+    retry_on_hash_conflict: bool,
+    mut request: F,
+) -> AppResult<Option<String>>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: std::future::Future<Output = AppResult<Value>>,
+{
+    let body = |view: &Value, hash: Option<&str>| {
         let mut body = json!({"user_id":user,"view":view});
         if let Some(hash) = hash {
             body["hash"] = json!(hash);
         }
         body
     };
+    let mut current_hash = hash.map(str::to_owned);
+    let mut allow_retry = retry_on_hash_conflict;
     let mut last = String::new();
     for attempt in 0..4u64 {
-        let answer = api::request(&install.token, "views.publish", body(&view)).await?;
+        let answer = request(body(&view, current_hash.as_deref())).await?;
         if answer["ok"] == true {
-            return Ok(());
+            return Ok(word(&answer["view"]["hash"]).map(str::to_owned));
         }
         last = format!(
             "{} {}",
             answer["error"], answer["response_metadata"]["messages"]
         );
         if answer["error"] == "hash_conflict" {
+            if !allow_retry {
+                tracing::debug!(
+                    install = %install_id,
+                    user,
+                    "Slack Home background refresh skipped on hash_conflict"
+                );
+                return Ok(None);
+            }
             // A newer Home is already showing: publish this one over it.
-            return Box::pin(send(install, user, view, None)).await;
+            current_hash = None;
+            allow_retry = false;
+            continue;
         }
         if !last.contains("slack_file")
             && !last.contains("invalid_blocks")
@@ -147,15 +264,18 @@ async fn send(install: &Install, user: &str, view: Value, hash: Option<&str>) ->
         tokio::time::sleep(Duration::from_millis(700 * (attempt + 1))).await;
     }
     tracing::warn!(reason = %cut(&last, 400), "Slack Home published without images");
-    images::forget(install.id);
-    let answer = api::request(&install.token, "views.publish", body(&without_images(view))).await?;
+    images::forget(install_id);
+    let answer = request(body(&without_images(view), current_hash.as_deref())).await?;
     if answer["ok"] != true {
+        if answer["error"] == "hash_conflict" && !allow_retry {
+            return Ok(None);
+        }
         return Err(AppError::Unavailable(format!(
             "Slack refused views.publish ({}).",
             answer["error"]
         )));
     }
-    Ok(())
+    Ok(word(&answer["view"]["hash"]).map(str::to_owned))
 }
 
 pub(super) fn without_images(mut view: Value) -> Value {
@@ -305,12 +425,11 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     let expanded = clicked == MORE
         || (switched_tab.is_none() && clicked != SWITCH && previous["expanded"] == true);
 
-    let personal = personal_threads(state, &grant).await?;
     let check_update_admin =
         install.managed && install.app_version < super::super::MANIFEST_VERSION;
     let snoozed_rows = snoozed(install.id, user);
     let (read, show_update_notice) =
-        tokio::try_join!(data::read(state, &grant, &personal, &snoozed_rows), async {
+        tokio::try_join!(data::read(state, &grant, &snoozed_rows), async {
             if !check_update_admin {
                 return Ok(false);
             }
@@ -370,7 +489,7 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     let (pulse, chart, mut pictures, previews) = tokio::join!(
         art::pulse(install, &header, snapshot, &read.merges),
         art::tab_chart(install, tab, snapshot, &read.merges, slack.offset),
-        art::art(state, install, snapshot),
+        art::art(state, install, shown, &snapshot.team),
         art::previews(state, install, &grant, shown),
     );
     pictures.previews = previews;
@@ -469,44 +588,75 @@ pub(super) fn project_menu(projects: &[project_routing::ProjectCandidate], curre
     select(SWITCH, options, Some(&current.to_string()))
 }
 
-/// Select the member's own readable threads before the limit. Use the same
-/// repeatable-read snapshot and source-aware activity projection as Studio.
-async fn personal_threads(state: &AppState, grant: &Grant) -> AppResult<Vec<Value>> {
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
-    let rows:Vec<(Uuid,bool)> = sqlx::query_as(
-        "WITH mine AS MATERIALIZED (
-            SELECT r.id,r.updated_at, EXISTS(SELECT 1 FROM audit_events e
-                WHERE e.org_id=$1 AND e.actor_id=$2 AND e.resource_id=r.id AND e.action='local_session'
-                AND e.created_at>now()-make_interval(days=>$4)) AS joined
-            FROM resources r JOIN workspace_thread_members m ON m.thread_id=r.id AND m.user_id=$2
-            WHERE r.org_id=$1 AND r.project_id=$3
-        ) SELECT id,joined FROM mine WHERE id IN (
-            SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT id FROM mine),'read') allowed(id)
-        ) ORDER BY updated_at DESC,id LIMIT 60")
-        .bind(grant.org_id).bind(grant.actor_id).bind(grant.project_id)
-        .bind(crate::workspace::overlap::ACTIVE_DAYS).fetch_all(&mut *tx).await?;
-    let ids: Vec<_> = rows.iter().map(|r| r.0).collect();
-    let mut summaries =
-        crate::workspace::summaries_in_tx(state, &mut tx, grant.actor_id, &ids).await?;
-    tx.commit().await?;
-    crate::team_work::status::add_to_summaries(state, grant.actor_id, &mut summaries).await;
-    for thread in &mut summaries {
-        thread["joinedLocally"] = json!(
-            rows.iter()
-                .any(|(thread_id, joined)| *joined && Some(*thread_id) == id(&thread["id"]))
-        );
-    }
-    Ok(summaries)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{chat::Provider, system_mcp::events::tests as events};
+
+    #[test]
+    fn snooze_cache_is_bounded_per_user_and_globally() {
+        let install = Uuid::new_v4();
+        let mut all = Snoozes::new();
+        let t0 = Instant::now();
+        snooze_in(&mut all, install, "U1", "k1", t0, 2, 2);
+        snooze_in(&mut all, install, "U1", "k2", t0 + Duration::from_secs(1), 2, 2);
+        snooze_in(&mut all, install, "U1", "k3", t0 + Duration::from_secs(2), 2, 2);
+        assert_eq!(all[&(install, "U1".into())].len(), 2);
+        assert!(!all[&(install, "U1".into())].contains_key("k1"));
+
+        snooze_in(&mut all, install, "U2", "k1", t0 + Duration::from_secs(3), 2, 2);
+        snooze_in(&mut all, install, "U3", "k1", t0 + Duration::from_secs(4), 2, 2);
+        assert_eq!(all.len(), 2);
+        assert!(!all.contains_key(&(install, "U1".into())));
+
+        // Reading snoozed for an unseen user does not insert an empty entry.
+        let unseen = Uuid::new_v4();
+        assert!(snoozed(unseen, "UNSEEN").is_empty());
+        assert!(
+            !SNOOZED
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(&(unseen, "UNSEEN".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn send_aborts_on_hash_conflict_for_background_refresh_and_retries_for_clicks() {
+        let install = Uuid::new_v4();
+        let view = json!({"type":"home","blocks":[]});
+
+        // Background refresh (`retry_on_hash_conflict = false`) aborts on hash_conflict.
+        let mut bg_calls = 0usize;
+        let bg = send_with(install, "U1", view.clone(), Some("H1"), false, |body| {
+            bg_calls += 1;
+            assert_eq!(body["hash"], "H1");
+            async { Ok(json!({"ok": false, "error": "hash_conflict"})) }
+        })
+        .await
+        .expect("background refresh should abort cleanly");
+        assert_eq!(bg, None);
+        assert_eq!(bg_calls, 1);
+
+        // Interactive click (`retry_on_hash_conflict = true`) retries without hash and returns new hash.
+        let mut click_calls = 0usize;
+        let click = send_with(install, "U1", view, Some("H1"), true, |body| {
+            click_calls += 1;
+            let call = click_calls;
+            async move {
+                if call == 1 {
+                    assert_eq!(body["hash"], "H1");
+                    Ok(json!({"ok": false, "error": "hash_conflict"}))
+                } else {
+                    assert!(body.get("hash").is_none());
+                    Ok(json!({"ok": true, "view": {"hash": "H2"}}))
+                }
+            }
+        })
+        .await
+        .expect("interactive click should recover on hash_conflict");
+        assert_eq!(click.as_deref(), Some("H2"));
+        assert_eq!(click_calls, 2);
+    }
 
     #[test]
     fn home_handles_suffixed_tab_and_suggestion_actions() {
