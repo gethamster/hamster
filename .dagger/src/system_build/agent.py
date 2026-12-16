@@ -2,6 +2,7 @@
 import json
 import dagger
 from dagger import dag
+from . import hosted_agent
 from .services import BUILD, BUILD_TOOLCHAIN, guarded
 
 RUNTIME = 'debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251'
@@ -45,6 +46,17 @@ def output(source, source_inputs, source_identity, platform, variables, artifact
 
 def release(source, source_inputs, source_identity, platform, variables, artifact_inputs=None):
     built = output(source, source_inputs, source_identity, platform, variables, artifact_inputs)
+    files = built.directory('/output').with_file('agent.oci.tar', package_image(built, platform).as_tarball())
+    aws = hosted_agent.companion(platform, variables)
+    if aws:
+        # Use the same source, SDK, compiler and Verdict input. managed-agent.py
+        # keys the package cache on execution settings and compiles its own sandbox.
+        sibling = output(source, source_inputs, source_identity, platform, aws, artifact_inputs)
+        files = files.with_file(hosted_agent.ARCHIVE, package_image(sibling, platform).as_tarball())
+    return files
+
+
+def package_image(built, platform):
     payload = (built.with_exec(['sh', '-ec', 'mkdir /payload && tar -xzf /output/*.tar.gz -C /payload --strip-components=1'])
                .directory('/payload'))
     image = (dag.container(platform=dagger.Platform(platform)).from_(RUNTIME)
@@ -67,4 +79,4 @@ def release(source, source_inputs, source_identity, platform, variables, artifac
              .with_exposed_port(8080)
              .with_entrypoint(['python3', '/opt/system-native/bin/native_package.py', 'launch', '--package',
                                '/opt/system-native', '--', '--host', '0.0.0.0', '--port', '8080']))
-    return built.directory('/output').with_file('agent.oci.tar', image.as_tarball())
+    return image

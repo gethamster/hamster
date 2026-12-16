@@ -309,3 +309,17 @@ with `scripts/package-sandbox-access.py` as `sandbox-access-darwin-arm64.tar.gz`
 (`bin/system-sandbox-access` and `LICENSE`, the Mac `local-sandbox-access`
 payload). The Mac developer-preview publisher makes that archive the component's
 point, so a merged fix reaches Mac installs without a hand-made release.
+
+## Hosted agent for AWS
+
+The Linux AMD64 hosted Studio and OpenShell recipe retains a second
+`agent-bedrock.oci.tar` alongside the Vertex image. Each package compiles its
+own sandbox definitions and model settings from the same admitted source,
+SDK and artifact inputs. The Bedrock model pin lives in `hosted_agent.py`.
+The existing native archive remains the Vertex package.
+
+Publication pushes the Bedrock image first. The Vertex image carries its
+immutable digest in `com.tryhamster.hosted.bedrock`. Both images identify the
+same source and managed build. The AWS channel publisher follows this binding,
+checks the Bedrock deployment and sandbox identities, and signs the resulting
+Kubernetes target. No tag lookup is needed to select the AWS package.
