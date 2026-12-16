@@ -746,6 +746,20 @@ def execution_environment(execution):
             "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(execution["contextWindowTokens"])}
 
 
+def launch_environment(execution, env):
+    """AWS ships one signed OpenShell agent for both platform model bindings."""
+    selected = execution_environment(execution)
+    if (execution["profile"] == "studio" and execution.get("sandboxBackend") == "openshell"
+            and execution["modelProvider"] == "bedrock"
+            and env.get("SYSTEM_AGENT_MODEL_PROVIDER") == "openrouter"
+            and env.get("SYSTEM_AGENT_MODEL_ID") == "particle-ai/particle-1"
+            and all(env.get("SYSTEM_AGENT_MODEL_BROKER_" + key) for key in ("URL", "CA_FILE", "TOKEN_FILE"))):
+        # The agent validates the broker transport. Never substitute a local API key.
+        selected["SYSTEM_AGENT_MODEL_PROVIDER"] = "openrouter"
+        selected["SYSTEM_AGENT_MODEL_ID"] = "particle-ai/particle-1"
+    return selected
+
+
 def validate_owner_routes(manifest, env):
     require(env.get("SYSTEM_SETUP_ONLY", "0") in ("0", "1"), "SYSTEM_SETUP_ONLY must be 0 or 1")
     raw = env.get("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON", "")
@@ -794,7 +808,7 @@ def launch(args):
             or env["SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID"] == manifest["artifacts"]["nativeDeploymentId"],
             "Selected native deployment identity disagrees with package")
     execution = manifest["build"]["execution"]
-    for key, value in execution_environment(execution).items():
+    for key, value in launch_environment(execution, env).items():
         # The package selects the startup model, including after a model upgrade.
         # An installation's previous model must not prevent that package launching.
         if key != "SYSTEM_AGENT_MODEL_ID":
