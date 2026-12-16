@@ -23,6 +23,7 @@ let held = {...available,id:'thread:thread-2',title:'Clarify the README',branch:
   blockers:['This thread conflicts with the current main in README.md. Ask the thread to merge main, resolve the conflicts and push again, or reject the change.'],
   files:[{path:'README.md',status:'modified',additions:1,deletions:1,patch:heldPatch}]};
 await page.route('**/api/**', route => reply(route, []));
+await page.route('**/media?target=*', route => reply(route, {media:[],canAdd:false}));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance:true,
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
@@ -81,9 +82,20 @@ try {
   assert.match(await page.getByRole('link',{name:'View thread',exact:true}).getAttribute('href'),/#thread=thread-1$/,'The source thread remains reachable when its title is omitted');
   assert.match(page.url(),/change=thread%3Athread-1/);
   await page.getByRole('button',{name:'Overview',exact:true}).click();
+  const panel = page.getByRole('region',{name:'Change review',exact:true});
+  await panel.getByText('Verdict: Failed', {exact:true}).waitFor();
+  assert.doesNotMatch(await panel.innerText(), /unique failing log tail|100 ms baseline/);
+  if (process.env.VERDICT_OVERVIEW) await page.screenshot({path:process.env.VERDICT_OVERVIEW,animations:'disabled'});
+  await panel.getByRole('button',{name:'View evidence'}).click();
+  await panel.getByRole('heading',{name:'Release evidence'}).waitFor();
+  await panel.getByRole('button',{name:'Show all 3'}).click();
+  await panel.getByRole('button',{name:/Failed.*Verdict/}).click();
+  await panel.getByRole('button',{name:/Insufficient evidence.*Controls/}).click();
+  await panel.getByRole('button',{name:/Passed.*Latency/}).click();
   assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),1);
   await page.getByText('Latency: 100 ms baseline → 80 ms candidate · 20% lower · Required at least 10% lower (ratio ≤ 0.9) · 20 samples · synthetic', {exact:true}).waitFor();
-  await page.getByText('Controls: Insufficient evidence (report only)', {exact:true}).waitFor();
+  await panel.getByText('The check could not obtain required evidence.', {exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.getByText('Measurement unavailable.', {exact:true}).waitFor();
   assert.doesNotMatch(await page.getByRole('region',{name:'Change review',exact:true}).innerText(), /NaN%|Infinity%/);
   await page.getByRole('link',{name:'Evidence #12'}).click();
@@ -162,6 +174,25 @@ try {
   assert.equal(await uncertainImport.count(),0,'the retried import approval clears the uncertain outcome');
   assert.deepEqual(imports[0],imports[1],'uncertain import approval retains the reviewed tuple');
   assert.deepEqual({...imports[0],operationId:undefined},{operationId:undefined,repositoryId:imported.repositoryId,baseSha:imported.baseSha,commitSha:imported.commitSha,treeSha:imported.treeSha});
+  // Requesting evidence uses the pinned head and never calls a review or merge endpoint.
+  const requests = [];
+  await page.route('**/threads/thread-1/commands', route => {
+    requests.push(route.request().postDataJSON());
+    return reply(route, {});
+  });
+  const approvalCount = approvals.length;
+  change = {...available, id:'submission:unknown', state:'pending', canReview:false, checks:available.checks.slice(1)};
+  await page.goto(`${base}tests/managed-releases.html?evidence#releases?project=project-1&change=submission%3Aunknown`);
+  await panel.getByText('Verdict: Insufficient evidence',{exact:true}).waitFor();
+  await panel.getByRole('button',{name:'View evidence'}).click();
+  await panel.getByRole('button',{name:'Try again'}).click();
+  assert.equal(requests.length,0);
+  await panel.getByRole('button',{name:'Get fresh evidence'}).click();
+  await panel.getByText('Fresh evidence requested on the thread.').waitFor();
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].action,'message');
+  assert.ok(requests[0].payload.text.includes(available.headSha));
+  assert.equal(approvals.length,approvalCount);
   assert.deepEqual(errors,[]);
   console.log('Source settings exclude review; discovered source changes freeze exact revisions and source/import retries preserve approval identity.');
 } catch (error) { console.error('PAGE ERRORS',errors); console.error((await page.locator('body').innerText()).slice(0,6000)); throw error; } finally { await browser.close(); await server.close(); }

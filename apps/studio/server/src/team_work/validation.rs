@@ -203,6 +203,11 @@ pub(super) async fn record(
     ) {
         environment["verdictTrusted"] = json!(trusted);
         environment["verdictMode"] = json!(mode);
+        environment["verdictScope"] = json!(
+            scope
+                .as_ref()
+                .and_then(|s| s["scope"]["contentSha256"].as_str())
+        );
     }
     let (started, finished) = (
         timestamp(args, "startedAt")?,

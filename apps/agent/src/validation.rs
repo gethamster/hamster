@@ -821,7 +821,7 @@ async fn run_report(
         )
         .is_none_or(|status| !status.trim().is_empty());
     }
-    let environment =
+    let mut environment =
         json!({"os":os(), "workingDirectory":directory.display().to_string(), "path":path});
     let mut exit_code = None;
     let mut missing_toolchain = None;
@@ -959,6 +959,14 @@ async fn run_report(
                     unreachable!()
                 };
                 output_tail = report_tail(&stderr);
+                if exit_code == Some(3)
+                    && matches!(
+                        directory.join(".oss-verdict/contract.toml").try_exists(),
+                        Ok(false)
+                    )
+                {
+                    environment["verdictStatus"] = json!("no_contract");
+                }
             }
             Err(e) => {
                 output_tail = format!("Verdict freeze could not run: {e}");
@@ -1082,7 +1090,7 @@ fn missing_contract_record(input: &Run, workspace: &Path) -> Record {
         exit_code: None,
         missing_toolchain: None,
         revisions: revisions(workspace),
-        environment: json!({"workingDirectory":input.directory.as_deref().unwrap_or(workspace).display().to_string(),"verdictTrusted":false,"outcome":"untrusted"}),
+        environment: json!({"workingDirectory":input.directory.as_deref().unwrap_or(workspace).display().to_string(),"verdictTrusted":false,"outcome":"untrusted","verdictStatus":"no_contract"}),
         verdict_payload: None,
         output_tail: "no frozen contract supplied".into(),
         started_at: started,
