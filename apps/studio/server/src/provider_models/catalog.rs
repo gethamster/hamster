@@ -2,11 +2,14 @@
 //! advertises a context window for every model Studio can select, without a credential.
 use super::*;
 use std::{
-    sync::OnceLock,
+    future::Future,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
-use tokio::sync::Mutex;
+use tokio::sync::watch;
 const FRESH: Duration = Duration::from_secs(300);
+/// Cached OpenRouter models stay usable for up to 24 hours while a background refresh updates them.
+const STALE: Duration = Duration::from_secs(24 * 60 * 60);
 /// A failed fetch is remembered briefly so model steps do not each wait on the network.
 const RETRY: Duration = Duration::from_secs(60);
 /// ChatGPT's model list does not advertise a window. Every Codex model advertises at least
@@ -21,23 +24,212 @@ pub(crate) struct Reasoning {
     pub efforts: Vec<String>,
     pub default: Option<String>,
 }
-type CachedModels = Option<(Instant, Option<Vec<Value>>)>;
-static CACHE: OnceLock<Mutex<CachedModels>> = OnceLock::new();
+type InFlightResult = Option<Result<Arc<Vec<Value>>, ()>>;
+struct CatalogState {
+    models: Option<(Instant, Arc<Vec<Value>>)>,
+    failed_at: Option<Instant>,
+    refreshing: bool,
+    in_flight: Option<watch::Receiver<InFlightResult>>,
+}
+struct CatalogCache {
+    fresh: Duration,
+    stale: Duration,
+    retry: Duration,
+    state: Arc<Mutex<CatalogState>>,
+}
+struct RefreshGuard {
+    state: Arc<Mutex<CatalogState>>,
+    tx: Option<watch::Sender<InFlightResult>>,
+    armed: bool,
+}
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.refreshing = false;
+        if self.tx.is_some() {
+            state.in_flight = None;
+        }
+        drop(state);
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(Err(())));
+        }
+    }
+}
+impl CatalogCache {
+    fn new(fresh: Duration, stale: Duration, retry: Duration) -> Self {
+        Self {
+            fresh,
+            stale,
+            retry,
+            state: Arc::new(Mutex::new(CatalogState {
+                models: None,
+                failed_at: None,
+                refreshing: false,
+                in_flight: None,
+            })),
+        }
+    }
+
+    async fn get_or_fetch<F, Fut>(&self, fetch: F) -> AppResult<Arc<Vec<Value>>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = AppResult<Vec<Value>>> + Send + 'static,
+    {
+        enum Action {
+            Return(Arc<Vec<Value>>),
+            ReturnStaleAndRefresh(Arc<Vec<Value>>),
+            FailFast,
+            Wait(watch::Receiver<InFlightResult>),
+            Lead(watch::Sender<InFlightResult>),
+        }
+
+        let action = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((at, models)) = &state.models {
+                let age = at.elapsed();
+                if age < self.fresh {
+                    Action::Return(Arc::clone(models))
+                } else if age < self.stale {
+                    let stale_models = Arc::clone(models);
+                    let can_refresh = !state.refreshing
+                        && state
+                            .failed_at
+                            .is_none_or(|failed_at| failed_at.elapsed() >= self.retry);
+                    if can_refresh {
+                        state.refreshing = true;
+                        Action::ReturnStaleAndRefresh(stale_models)
+                    } else {
+                        Action::Return(stale_models)
+                    }
+                } else if let Some(rx) = state.in_flight.clone() {
+                    Action::Wait(rx)
+                } else if state
+                    .failed_at
+                    .is_some_and(|failed_at| failed_at.elapsed() < self.retry)
+                {
+                    Action::FailFast
+                } else {
+                    state.refreshing = true;
+                    let (tx, rx) = watch::channel(None);
+                    state.in_flight = Some(rx);
+                    Action::Lead(tx)
+                }
+            } else if let Some(rx) = state.in_flight.clone() {
+                Action::Wait(rx)
+            } else if state
+                .failed_at
+                .is_some_and(|failed_at| failed_at.elapsed() < self.retry)
+            {
+                Action::FailFast
+            } else {
+                state.refreshing = true;
+                let (tx, rx) = watch::channel(None);
+                state.in_flight = Some(rx);
+                Action::Lead(tx)
+            }
+        };
+
+        match action {
+            Action::Return(models) => Ok(models),
+            Action::ReturnStaleAndRefresh(stale_models) => {
+                let state = Arc::clone(&self.state);
+                let fut = fetch();
+                tokio::spawn(async move {
+                    let mut guard = RefreshGuard {
+                        state: Arc::clone(&state),
+                        tx: None,
+                        armed: true,
+                    };
+                    let fetched = fut.await;
+                    guard.armed = false;
+                    let mut locked = state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    match fetched {
+                        Ok(models) => {
+                            locked.models = Some((Instant::now(), Arc::new(models)));
+                            locked.failed_at = None;
+                        }
+                        Err(_) => {
+                            locked.failed_at = Some(Instant::now());
+                        }
+                    }
+                    locked.refreshing = false;
+                });
+                Ok(stale_models)
+            }
+            Action::FailFast => Err(unavailable()),
+            Action::Wait(mut rx) => match rx.wait_for(|item| item.is_some()).await {
+                Ok(guard) => match guard.as_ref().expect("wait_for matched Some") {
+                    Ok(models) => Ok(Arc::clone(models)),
+                    Err(()) => Err(unavailable()),
+                },
+                Err(_) => Err(unavailable()),
+            },
+            Action::Lead(tx) => {
+                let mut guard = RefreshGuard {
+                    state: Arc::clone(&self.state),
+                    tx: Some(tx),
+                    armed: true,
+                };
+                let fetched = fetch().await;
+                guard.armed = false;
+                let tx = guard.tx.take();
+                let outcome = {
+                    let mut locked = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    locked.refreshing = false;
+                    locked.in_flight = None;
+                    match fetched {
+                        Ok(models) => {
+                            let models = Arc::new(models);
+                            locked.models = Some((Instant::now(), Arc::clone(&models)));
+                            locked.failed_at = None;
+                            Ok(models)
+                        }
+                        Err(error) => {
+                            locked.failed_at = Some(Instant::now());
+                            Err(error)
+                        }
+                    }
+                };
+                if let Some(tx) = tx {
+                    let _ = tx.send(Some(outcome.as_ref().map(Arc::clone).map_err(|_| ())));
+                }
+                outcome
+            }
+        }
+    }
+}
+static CACHE: OnceLock<CatalogCache> = OnceLock::new();
+fn cache() -> &'static CatalogCache {
+    CACHE.get_or_init(|| CatalogCache::new(FRESH, STALE, RETRY))
+}
 fn unavailable() -> AppError {
     AppError::Unavailable("Could not load OpenRouter models. Enter a model ID or try again.".into())
 }
-pub(super) async fn openrouter() -> AppResult<Vec<Value>> {
-    let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().await;
-    if let Some((at, models)) = &*cache {
-        match models {
-            Some(models) if at.elapsed() < FRESH => return Ok(models.clone()),
-            None if at.elapsed() < RETRY => return Err(unavailable()),
-            _ => {}
+pub(super) async fn openrouter() -> AppResult<Arc<Vec<Value>>> {
+    cache().get_or_fetch(fetch).await
+}
+/// Warms the OpenRouter model catalog in the background on server startup so the first
+/// Settings → Inference request never blocks on a cold network fetch.
+pub(crate) fn warm() {
+    tokio::spawn(async {
+        if let Err(error) = openrouter().await {
+            tracing::debug!(%error, "Background OpenRouter catalog warm deferred");
         }
-    }
-    let fetched = fetch().await;
-    *cache = Some((Instant::now(), fetched.as_ref().ok().cloned()));
-    fetched
+    });
 }
 async fn fetch() -> AppResult<Vec<Value>> {
     let client = reqwest::Client::builder()
@@ -193,8 +385,14 @@ pub(crate) async fn advertised_reasoning(provider: &str, model: &str) -> Reasoni
 /// Replaces the index with `models`, as OpenRouter's list would give them, so a test reads no network.
 #[cfg(test)]
 pub(crate) async fn set_for_test(models: Value) {
-    *CACHE.get_or_init(|| Mutex::new(None)).lock().await =
-        Some((Instant::now(), parse(&json!({"data":models}))));
+    let mut state = cache()
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.models = parse(&json!({"data": models})).map(|parsed| (Instant::now(), Arc::new(parsed)));
+    state.failed_at = None;
+    state.refreshing = false;
+    state.in_flight = None;
 }
 /// The context window the model advertises, for an agent provider name and model id.
 pub(crate) async fn advertised_window(provider: &str, model: &str) -> Option<u64> {
@@ -240,6 +438,87 @@ mod advertised_tests {
         assert_eq!(
             reasoning_in(&models, "openai/unlisted"),
             Reasoning::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn swr_returns_stale_immediately_and_deduplicates_background_refresh() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = Arc::new(CatalogCache::new(
+            Duration::from_millis(80),
+            Duration::from_secs(60),
+            Duration::from_millis(20),
+        ));
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        // 1. Cold miss populates v1.
+        let v1 = cache
+            .get_or_fetch({
+                let calls = Arc::clone(&calls);
+                move || async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![json!({"id": "openrouter/v1", "name": "v1"})])
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(v1[0]["id"], "openrouter/v1");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 2. Wait for fresh TTL to expire (still well within stale window).
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // 3. Five concurrent callers hit stale cache while background refresh takes 60ms:
+        //    all 5 return stale v1 in <5ms (no lock held across network I/O) and only 1
+        //    background refresh is spawned.
+        let started = Instant::now();
+        let mut results = Vec::new();
+        for _ in 0..5 {
+            let c = Arc::clone(&calls);
+            let res = cache
+                .get_or_fetch(move || async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    Ok(vec![json!({"id": "openrouter/v2", "name": "v2"})])
+                })
+                .await
+                .unwrap();
+            results.push(res);
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(20),
+            "stale hits must return immediately without waiting on 60ms refresh, took {elapsed:?}"
+        );
+        for res in results {
+            assert_eq!(res[0]["id"], "openrouter/v1");
+        }
+
+        // 4. Wait for background refresh to finish; verify singleflight deduplication and v2
+        //    (v2 is still fresh so this does not spawn a v3 refresh).
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "concurrent stale reads must trigger exactly one background refresh"
+        );
+        let v2 = cache
+            .get_or_fetch(|| async { Ok(vec![json!({"id": "openrouter/v3", "name": "v3"})]) })
+            .await
+            .unwrap();
+        assert_eq!(v2[0]["id"], "openrouter/v2");
+
+        // 5. Failed background refresh preserves stale data and clears refreshing flag.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let still_v2 = cache
+            .get_or_fetch(|| async { Err(unavailable()) })
+            .await
+            .unwrap();
+        assert_eq!(still_v2[0]["id"], "openrouter/v2");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            !cache.state.lock().unwrap().refreshing,
+            "refreshing flag must be cleared after failed background refresh"
         );
     }
 }

@@ -5662,6 +5662,7 @@ async fn show(
     let install_id = active_install(&state.pool, org, provider).await?;
     if query.refresh {
         super::slack::invalidate_private_channels(install_id);
+        invalidate_channel_notices(install_id);
     }
     let stored = channel(&state.pool, install_id).await?;
     let overrides = project_channel_overrides(&state.pool, install_id).await?;
@@ -5688,7 +5689,8 @@ async fn show(
                         let state = &state;
                         let install = &install;
                         async move {
-                            let notice = channel_notice(state, install, Some(&channel_id)).await?;
+                            let notice =
+                                channel_notice_cached(state, install, Some(&channel_id)).await?;
                             AppResult::Ok((channel_id, notice))
                         }
                     })
@@ -5759,6 +5761,56 @@ async fn show(
         body["problem"] = json!(problem);
     }
     Ok(Json(body))
+}
+
+const CHANNEL_NOTICE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const CHANNEL_NOTICE_CACHE_STALE_TTL: std::time::Duration =
+    std::time::Duration::from_secs(30 * 60);
+const CHANNEL_NOTICE_CACHE_MAX_ENTRIES: usize = 1024;
+
+type ChannelNoticeKey = (Uuid, String);
+type ChannelNoticeValue = (Option<String>, i64);
+type ChannelNoticeCache = super::slack::TtlSingleFlightCache<ChannelNoticeKey, ChannelNoticeValue>;
+
+static CHANNEL_NOTICE_CACHE: std::sync::LazyLock<ChannelNoticeCache> =
+    std::sync::LazyLock::new(|| {
+        super::slack::TtlSingleFlightCache::with_stale_ttl(
+            CHANNEL_NOTICE_CACHE_TTL,
+            CHANNEL_NOTICE_CACHE_STALE_TTL,
+            CHANNEL_NOTICE_CACHE_MAX_ENTRIES,
+        )
+    });
+
+pub(super) fn invalidate_channel_notices(install_id: Uuid) {
+    CHANNEL_NOTICE_CACHE.invalidate_where(|(id, _)| *id == install_id);
+}
+
+pub(super) fn invalidate_channel_notice_for_channel(conversation: &str) {
+    CHANNEL_NOTICE_CACHE.invalidate_where(|(_, ch)| ch == conversation);
+}
+
+/// Stale-while-revalidate cached wrapper around [`channel_notice`] for Settings views,
+/// strictly scoped by `(install.id, channel_id)`.
+pub(super) async fn channel_notice_cached(
+    state: &AppState,
+    install: &super::Install,
+    channel_id: Option<&str>,
+) -> AppResult<(Option<String>, i64)> {
+    let Some(channel_id) = channel_id else {
+        return Ok((None, 0));
+    };
+    let key = (install.id, channel_id.to_owned());
+    let state = state.clone();
+    let install = install.clone();
+    let channel = channel_id.to_owned();
+    CHANNEL_NOTICE_CACHE
+        .get_or_try_insert_swr(key, move || {
+            let state = state.clone();
+            let install = install.clone();
+            let channel = channel.clone();
+            async move { channel_notice(&state, &install, Some(&channel)).await }
+        })
+        .await
 }
 
 /// The settings sentence for the selected channel, and how many people there are not linked.

@@ -426,6 +426,8 @@ async fn serve() -> anyhow::Result<()> {
     }
     // Installation tokens for project repositories, renewed before they expire.
     let github_rotation = tokio::spawn(crate::github::tokens::run(state.clone()));
+    // Warm the OpenRouter model catalog in the background so Settings → Inference is instant.
+    crate::provider_models::catalog::warm();
     // Device codes members started for GitHub: any pod finishes them, so a release loses none.
     let github_devices = tokio::spawn(crate::github::device::run(state.clone()));
     let source_merges = tokio::spawn(crate::source::run(state.clone()));

@@ -18,7 +18,7 @@ use std::{
     collections::HashMap,
     future::Future,
     hash::Hash,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use studio_core::PRODUCT_NAME;
@@ -26,6 +26,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const PRIVATE_CHANNELS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+const PRIVATE_CHANNELS_CACHE_STALE_TTL: Duration = Duration::from_secs(30 * 60);
 const PRIVATE_CHANNELS_CACHE_MAX_ENTRIES: usize = 512;
 const BOT_LOOKUP_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const BOT_LOOKUP_CACHE_MAX_ENTRIES: usize = 10_000;
@@ -54,26 +55,26 @@ struct CacheState<K, V> {
     in_flight: HashMap<K, InFlight<V>>,
 }
 
-struct TtlSingleFlightCache<K, V> {
+pub(super) struct TtlSingleFlightCache<K, V> {
     ttl: Duration,
+    stale_ttl: Duration,
     max_entries: usize,
-    state: Mutex<CacheState<K, V>>,
+    state: Arc<Mutex<CacheState<K, V>>>,
 }
 
-struct InFlightGuard<'a, K: Eq + Hash + Clone, V> {
-    cache: &'a TtlSingleFlightCache<K, V>,
+struct InFlightGuard<K: Eq + Hash + Clone, V> {
+    state: Arc<Mutex<CacheState<K, V>>>,
     key: K,
     generation: u64,
     armed: bool,
 }
 
-impl<K: Eq + Hash + Clone, V> Drop for InFlightGuard<'_, K, V> {
+impl<K: Eq + Hash + Clone, V> Drop for InFlightGuard<K, V> {
     fn drop(&mut self) {
         if !self.armed {
             return;
         }
         let mut state = self
-            .cache
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -89,8 +90,69 @@ impl<K: Eq + Hash + Clone, V> Drop for InFlightGuard<'_, K, V> {
 
 enum LookupOutcome<V> {
     Hit(V),
+    StaleAndRefresh(V, u64, watch::Sender<Option<Result<V, String>>>),
     Wait(watch::Receiver<Option<Result<V, String>>>),
     Lead(u64, watch::Sender<Option<Result<V, String>>>),
+}
+
+fn finish_in_flight<K: Eq + Hash + Clone, V: Clone>(
+    state_lock: &Arc<Mutex<CacheState<K, V>>>,
+    key: K,
+    generation: u64,
+    stale_ttl: Duration,
+    max_entries: usize,
+    tx: &watch::Sender<Option<Result<V, String>>>,
+    mut guard: InFlightGuard<K, V>,
+    result: AppResult<V>,
+) -> AppResult<V> {
+    guard.armed = false;
+    {
+        let mut state = state_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state
+            .in_flight
+            .get(&key)
+            .is_some_and(|flight| flight.generation == generation)
+        {
+            state.in_flight.remove(&key);
+        }
+        if let Ok(value) = &result
+            && state.generation == generation
+        {
+            if state.entries.len() >= max_entries && !state.entries.contains_key(&key) {
+                state
+                    .entries
+                    .retain(|_, entry| entry.fetched_at.elapsed() < stale_ttl);
+                if state.entries.len() >= max_entries
+                    && let Some(oldest_key) = state
+                        .entries
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.fetched_at)
+                        .map(|(k, _)| k.clone())
+                {
+                    state.entries.remove(&oldest_key);
+                }
+            }
+            state.entries.insert(
+                key,
+                CacheEntry {
+                    fetched_at: Instant::now(),
+                    value: value.clone(),
+                },
+            );
+        }
+    }
+    match result {
+        Ok(value) => {
+            let _ = tx.send(Some(Ok(value.clone())));
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = tx.send(Some(Err(error.to_string())));
+            Err(error)
+        }
+    }
 }
 
 impl<K, V> TtlSingleFlightCache<K, V>
@@ -98,15 +160,20 @@ where
     K: Eq + Hash + Clone,
     V: Clone,
 {
-    fn new(ttl: Duration, max_entries: usize) -> Self {
+    pub(super) fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self::with_stale_ttl(ttl, ttl, max_entries)
+    }
+
+    pub(super) fn with_stale_ttl(ttl: Duration, stale_ttl: Duration, max_entries: usize) -> Self {
         Self {
             ttl,
+            stale_ttl: stale_ttl.max(ttl),
             max_entries: max_entries.max(1),
-            state: Mutex::new(CacheState {
+            state: Arc::new(Mutex::new(CacheState {
                 generation: 0,
                 entries: HashMap::new(),
                 in_flight: HashMap::new(),
-            }),
+            })),
         }
     }
 
@@ -135,6 +202,7 @@ where
 
             match outcome {
                 LookupOutcome::Hit(value) => return Ok(value),
+                LookupOutcome::StaleAndRefresh(value, _, _) => return Ok(value),
                 LookupOutcome::Wait(mut rx) => match rx.wait_for(|item| item.is_some()).await {
                     Ok(guard) => match guard.as_ref().expect("wait_for matched Some") {
                         Ok(value) => return Ok(value.clone()),
@@ -146,65 +214,121 @@ where
                     }
                 },
                 LookupOutcome::Lead(generation, tx) => {
-                    let mut guard = InFlightGuard {
-                        cache: self,
+                    let guard = InFlightGuard {
+                        state: Arc::clone(&self.state),
                         key: key.clone(),
                         generation,
                         armed: true,
                     };
                     let result = fetch().await;
-                    guard.armed = false;
-                    {
-                        let mut state = self
-                            .state
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        if state
-                            .in_flight
-                            .get(&key)
-                            .is_some_and(|flight| flight.generation == generation)
-                        {
-                            state.in_flight.remove(&key);
+                    return finish_in_flight(
+                        &self.state,
+                        key,
+                        generation,
+                        self.stale_ttl,
+                        self.max_entries,
+                        &tx,
+                        guard,
+                        result,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) async fn get_or_try_insert_swr<F, Fut>(&self, key: K, mut fetch: F) -> AppResult<V>
+    where
+        K: Send + Sync + 'static,
+        V: Send + Sync + 'static,
+        F: FnMut() -> Fut,
+        Fut: Future<Output = AppResult<V>> + Send + 'static,
+    {
+        loop {
+            let outcome = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(entry) = state.entries.get(&key) {
+                    let age = entry.fetched_at.elapsed();
+                    if age < self.ttl {
+                        LookupOutcome::Hit(entry.value.clone())
+                    } else if age < self.stale_ttl {
+                        let stale = entry.value.clone();
+                        if state.in_flight.contains_key(&key) {
+                            LookupOutcome::Hit(stale)
+                        } else {
+                            let (tx, rx) = watch::channel(None);
+                            let generation = state.generation;
+                            state
+                                .in_flight
+                                .insert(key.clone(), InFlight { generation, rx });
+                            LookupOutcome::StaleAndRefresh(stale, generation, tx)
                         }
-                        if let Ok(value) = &result
-                            && state.generation == generation
-                        {
-                            if state.entries.len() >= self.max_entries
-                                && !state.entries.contains_key(&key)
-                            {
-                                let ttl = self.ttl;
-                                state
-                                    .entries
-                                    .retain(|_, entry| entry.fetched_at.elapsed() < ttl);
-                                if state.entries.len() >= self.max_entries
-                                    && let Some(oldest_key) = state
-                                        .entries
-                                        .iter()
-                                        .min_by_key(|(_, entry)| entry.fetched_at)
-                                        .map(|(k, _)| k.clone())
-                                {
-                                    state.entries.remove(&oldest_key);
-                                }
-                            }
-                            state.entries.insert(
-                                key,
-                                CacheEntry {
-                                    fetched_at: Instant::now(),
-                                    value: value.clone(),
-                                },
-                            );
-                        }
+                    } else {
+                        state.entries.remove(&key);
+                        Self::join_or_lead(&mut state, &key)
                     }
-                    match result {
-                        Ok(value) => {
-                            let _ = tx.send(Some(Ok(value.clone())));
-                            return Ok(value);
-                        }
-                        Err(error) => {
-                            let _ = tx.send(Some(Err(error.to_string())));
-                            return Err(error);
-                        }
+                } else {
+                    Self::join_or_lead(&mut state, &key)
+                }
+            };
+
+            match outcome {
+                LookupOutcome::Hit(value) => return Ok(value),
+                LookupOutcome::StaleAndRefresh(stale, generation, tx) => {
+                    let state_lock = Arc::clone(&self.state);
+                    let stale_ttl = self.stale_ttl;
+                    let max_entries = self.max_entries;
+                    let fut = fetch();
+                    tokio::spawn(async move {
+                        let guard = InFlightGuard {
+                            state: Arc::clone(&state_lock),
+                            key: key.clone(),
+                            generation,
+                            armed: true,
+                        };
+                        let result = fut.await;
+                        let _ = finish_in_flight(
+                            &state_lock,
+                            key,
+                            generation,
+                            stale_ttl,
+                            max_entries,
+                            &tx,
+                            guard,
+                            result,
+                        );
+                    });
+                    return Ok(stale);
+                }
+                LookupOutcome::Wait(mut rx) => match rx.wait_for(|item| item.is_some()).await {
+                    Ok(guard) => match guard.as_ref().expect("wait_for matched Some") {
+                        Ok(value) => return Ok(value.clone()),
+                        Err(message) => return Err(AppError::Unavailable(message.clone())),
+                    },
+                    Err(_) => {
+                        continue;
                     }
+                },
+                LookupOutcome::Lead(generation, tx) => {
+                    let guard = InFlightGuard {
+                        state: Arc::clone(&self.state),
+                        key: key.clone(),
+                        generation,
+                        armed: true,
+                    };
+                    let result = fetch().await;
+                    return finish_in_flight(
+                        &self.state,
+                        key,
+                        generation,
+                        self.stale_ttl,
+                        self.max_entries,
+                        &tx,
+                        guard,
+                        result,
+                    );
                 }
             }
         }
@@ -223,7 +347,7 @@ where
         }
     }
 
-    fn invalidate(&self, key: &K) {
+    pub(super) fn invalidate(&self, key: &K) {
         let mut state = self
             .state
             .lock()
@@ -233,7 +357,7 @@ where
         state.in_flight.remove(key);
     }
 
-    fn invalidate_where<P: Fn(&K) -> bool>(&self, predicate: P) {
+    pub(super) fn invalidate_where<P: Fn(&K) -> bool>(&self, predicate: P) {
         let mut state = self
             .state
             .lock()
@@ -246,8 +370,9 @@ where
 
 static PRIVATE_CHANNELS_CACHE: LazyLock<TtlSingleFlightCache<Uuid, Vec<(String, String)>>> =
     LazyLock::new(|| {
-        TtlSingleFlightCache::new(
+        TtlSingleFlightCache::with_stale_ttl(
             PRIVATE_CHANNELS_CACHE_TTL,
+            PRIVATE_CHANNELS_CACHE_STALE_TTL,
             PRIVATE_CHANNELS_CACHE_MAX_ENTRIES,
         )
     });
@@ -293,6 +418,7 @@ fn token_cache_key(token: &str) -> TokenKey {
 pub(crate) fn invalidate_channel_caches(conversation: &str) {
     CHANNEL_INFO_CACHE.invalidate_where(|(_, ch)| ch == conversation);
     CONVERSATION_MEMBERS_CACHE.invalidate_where(|(_, ch, _)| ch == conversation);
+    super::thread_list::invalidate_channel_notice_for_channel(conversation);
 }
 
 /// Invalidates cached user profile and workspace membership status for `user` (e.g. on
@@ -311,6 +437,7 @@ pub(crate) fn invalidate_private_channels(install_id: Uuid) {
 /// Invalidates all process-local Slack API caches associated with `install_id`.
 pub(crate) fn invalidate_install_caches(install_id: Uuid) {
     PRIVATE_CHANNELS_CACHE.invalidate(&install_id);
+    super::thread_list::invalidate_channel_notices(install_id);
     BOT_LOOKUP_CACHE.invalidate_where(|(id, _)| *id == install_id);
     CHANNEL_INFO_CACHE.invalidate_where(|_| true);
     CONVERSATION_MEMBERS_CACHE.invalidate_where(|_| true);
@@ -776,14 +903,18 @@ pub(crate) async fn private_members(
     conversation_members_only(token, conversation, max).await
 }
 
-/// Private channels the app is already in, served from a 5-minute TTL single-flight cache keyed
-/// by `install_id`. Errors are never cached.
+/// Private channels the app is already in, served from a 5-minute TTL / 30-minute SWR
+/// single-flight cache keyed by `install_id`. Errors are never cached.
 pub(crate) async fn private_channels_cached(
     install_id: Uuid,
     token: &str,
 ) -> AppResult<Vec<(String, String)>> {
+    let token = token.to_owned();
     PRIVATE_CHANNELS_CACHE
-        .get_or_try_insert(install_id, || private_channels(token))
+        .get_or_try_insert_swr(install_id, move || {
+            let token = token.clone();
+            async move { private_channels(&token).await }
+        })
         .await
 }
 
@@ -5392,5 +5523,121 @@ mod tests {
                 card["kind"]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn swr_channel_cache_returns_stale_immediately_and_isolates_installs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache: TtlSingleFlightCache<Uuid, Vec<(String, String)>> =
+            TtlSingleFlightCache::with_stale_ttl(
+                Duration::from_millis(20),
+                Duration::from_secs(60),
+                64,
+            );
+        let install_a = Uuid::new_v4();
+        let install_b = Uuid::new_v4();
+        let calls_a = Arc::new(AtomicUsize::new(0));
+        let calls_b = Arc::new(AtomicUsize::new(0));
+
+        // 1. Seed two separate installs (tenant isolation).
+        let a1 = cache
+            .get_or_try_insert_swr(install_a, {
+                let calls_a = Arc::clone(&calls_a);
+                move || {
+                    let calls_a = Arc::clone(&calls_a);
+                    async move {
+                        calls_a.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![("CA1".into(), "eng-a".into())])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        let b1 = cache
+            .get_or_try_insert_swr(install_b, {
+                let calls_b = Arc::clone(&calls_b);
+                move || {
+                    let calls_b = Arc::clone(&calls_b);
+                    async move {
+                        calls_b.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![("CB1".into(), "eng-b".into())])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(a1, vec![("CA1".into(), "eng-a".into())]);
+        assert_eq!(b1, vec![("CB1".into(), "eng-b".into())]);
+
+        // 2. Let fresh TTL expire while staying within stale window.
+        tokio::time::sleep(Duration::from_millis(35)).await;
+
+        // 3. Multiple stale reads for install_a return stale immediately (<20ms) and trigger
+        //    only one singleflight 80ms background refresh.
+        let started = Instant::now();
+        for _ in 0..4 {
+            let calls_a = Arc::clone(&calls_a);
+            let stale = cache
+                .get_or_try_insert_swr(install_a, move || {
+                    let calls_a = Arc::clone(&calls_a);
+                    async move {
+                        calls_a.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        Ok(vec![("CA2".into(), "eng-a-v2".into())])
+                    }
+                })
+                .await
+                .unwrap();
+            assert_eq!(stale, vec![("CA1".into(), "eng-a".into())]);
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(25),
+            "stale Slack channel hit must return immediately"
+        );
+
+        // 4. Wait for background refresh; install_a now serves v2 while install_b is untouched.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(calls_a.load(Ordering::SeqCst), 2, "singleflight deduplicates refresh");
+        let a2 = cache
+            .get_or_try_insert_swr(install_a, || async {
+                Ok(vec![("CA99".into(), "unused".into())])
+            })
+            .await
+            .unwrap();
+        assert_eq!(a2, vec![("CA2".into(), "eng-a-v2".into())]);
+
+        // 5. Invalidating install_a clears only install_a and forces a fresh blocking read.
+        cache.invalidate(&install_a);
+        let a3 = cache
+            .get_or_try_insert_swr(install_a, {
+                let calls_a = Arc::clone(&calls_a);
+                move || {
+                    let calls_a = Arc::clone(&calls_a);
+                    async move {
+                        calls_a.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![("CA3".into(), "eng-a-v3".into())])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(a3, vec![("CA3".into(), "eng-a-v3".into())]);
+        assert_eq!(calls_a.load(Ordering::SeqCst), 3);
+
+        // install_b still serves its own isolated entry.
+        let b_still = cache
+            .get_or_try_insert_swr(install_b, {
+                let calls_b = Arc::clone(&calls_b);
+                move || {
+                    let calls_b = Arc::clone(&calls_b);
+                    async move {
+                        calls_b.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![("CB2".into(), "eng-b-v2".into())])
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(b_still, vec![("CB1".into(), "eng-b".into())]);
     }
 }

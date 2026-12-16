@@ -191,9 +191,11 @@ async fn resolve_selected(
                     app_slug: app_slug.clone(),
                     installation: installation as u64,
                 };
+                let authority = app.authority.clone();
                 async move {
-                    let result = cache::installation_exists(key, force_refresh, || async {
-                        app.authority.installation(installation as u64).await.map(|_| ())
+                    let result = cache::installation_exists(key, force_refresh, move || {
+                        let authority = authority.clone();
+                        async move { authority.installation(installation as u64).await.map(|_| ()) }
                     })
                     .await;
                     (installation, result)
@@ -463,9 +465,17 @@ async fn resolve_reachable(
             installation: installation as u64,
             member,
         };
+        let authority = app.authority.clone();
+        let pool = pool.clone();
         async move {
-            let result = cache::repositories(key, force_refresh, || {
-                app.authority.repositories(pool, installation as u64, member)
+            let result = cache::repositories(key, force_refresh, move || {
+                let authority = authority.clone();
+                let pool = pool.clone();
+                async move {
+                    authority
+                        .repositories(&pool, installation as u64, member)
+                        .await
+                }
             })
             .await;
             (installation, account, result)

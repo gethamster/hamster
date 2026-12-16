@@ -127,10 +127,12 @@ pub(crate) async fn list_branches_with(
         installation: installation as u64,
         member: actor,
     };
-    let reach_result = crate::github::cache::repositories(repo_cache_key, false, || async {
-        app.authority
-            .repositories(&state.pool, installation as u64, actor)
-            .await
+    let authority = app.authority.clone();
+    let pool = state.pool.clone();
+    let reach_result = crate::github::cache::repositories(repo_cache_key, false, move || {
+        let authority = authority.clone();
+        let pool = pool.clone();
+        async move { authority.repositories(&pool, installation as u64, actor).await }
     })
     .await;
 
@@ -173,7 +175,9 @@ pub(crate) async fn list_branches_with(
         installation: installation as u64,
         repository: repository as u64,
     };
-    let cached = crate::github::cache::branches(branch_key, false, || {
+    let app_for_branches = app.clone();
+    let cached = crate::github::cache::branches(branch_key, false, move || {
+        let app = app_for_branches.clone();
         let repo = target_repo.clone();
         let grant = grant.clone();
         async move { app.list_branches(&grant, &repo).await }
@@ -355,8 +359,12 @@ pub(crate) async fn save_with(
                         installation: id as u64,
                         member: actor,
                     };
-                    let listed = crate::github::cache::repositories(key, false, || {
-                        app.authority.repositories(&state.pool, id as u64, actor)
+                    let authority = app.authority.clone();
+                    let pool = state.pool.clone();
+                    let listed = crate::github::cache::repositories(key, false, move || {
+                        let authority = authority.clone();
+                        let pool = pool.clone();
+                        async move { authority.repositories(&pool, id as u64, actor).await }
                     })
                     .await
                     .map_err(|error| match error {

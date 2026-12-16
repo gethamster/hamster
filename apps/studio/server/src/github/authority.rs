@@ -8,7 +8,7 @@ use super::{
     tokens,
 };
 use crate::error::{AppError, AppResult, BinderWait};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use system_github_authority::{
     self as authority, Ask, GitHubAccount, Outcome, Permissions,
     wire::{self, Refusal},
@@ -33,9 +33,10 @@ pub(super) fn reset_key_device_clock() {
     KEY_DEVICES.reset_clock();
 }
 
+#[derive(Clone)]
 pub(crate) enum Authority {
     /// This Studio, from its own configuration.
-    Key(authority::App),
+    Key(Arc<authority::App>),
     /// Sandbox access, for this Studio's tenant only. This Studio holds no App secret.
     Access(Client),
 }
