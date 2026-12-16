@@ -161,13 +161,29 @@ pub fn questions_with_offer(candidates: &[Candidate], offer_eligible: bool) -> V
     };
     let mut q: Vec<Question> = candidates
         .iter()
-        .map(|c| Question::YesNo {
-            key: format!("rel_{}", c.label.to_lowercase()),
-            instructions: format!("Does item {} directly bear on what the people are discussing right now, such that it would inform their next step?", c.label),
-            criteria: Some((
-                "Same subject, and it changes or informs what they are about to do.".into(),
-                "Only shares a keyword, or is about a different subject.".into(),
-            )),
+        .map(|c| match c.source {
+            Source::Signals => Question::YesNo {
+                key: format!("rel_{}", c.label.to_lowercase()),
+                instructions: format!(
+                    "Are the people reporting, investigating, or asking about an actual bug, unexpected failure, outage, or error symptom that Signals issue {} directly explains?",
+                    c.label
+                ),
+                criteria: Some((
+                    "Someone is describing an actual bug, unexpected error, failure, degradation, or incident symptom matching this Signals issue.".into(),
+                    "No bug or unexpected failure is being reported (for example a team PSA, planned maintenance, freeze, cutover, deploy, or rollout announcement, status update, or coordination message asking for objections or timing), or it only shares a service or host name.".into(),
+                )),
+            },
+            Source::Knowledge | Source::Thread => Question::YesNo {
+                key: format!("rel_{}", c.label.to_lowercase()),
+                instructions: format!(
+                    "Does item {} directly bear on what the people are discussing right now, such that it would inform their next step?",
+                    c.label
+                ),
+                criteria: Some((
+                    "Same subject, and it changes or informs what they are about to do.".into(),
+                    "Only shares a keyword, is about a different subject, or the message is a routine team PSA, planned maintenance, cutover, deploy, or rollout announcement.".into(),
+                )),
+            },
         })
         .collect();
     if !candidates.is_empty() {
@@ -193,9 +209,8 @@ pub fn questions_with_offer(candidates: &[Candidate], offer_eligible: bool) -> V
     }
     q.push(Question::Score {
         key: "welcome".into(),
-        instructions:
-            "How would the participants feel about a short note from the team assistant right now?"
-                .into(),
+        instructions: "How would the participants feel about a short note from the team assistant right now? Unsolicited notes on team PSAs, planned maintenance, freeze, cutover, deploy, or rollout announcements, status updates, or coordination messages asking teammates for objections or timing are unwelcome interruptions."
+            .into(),
         levels: [
             "Annoyed or interrupted",
             "Indifferent",
@@ -209,7 +224,8 @@ pub fn questions_with_offer(candidates: &[Candidate], offer_eligible: bool) -> V
     if !candidates.is_empty() {
         options.push((
             "reply".into(),
-            "Post a short threaded note pointing at the relevant item.".into(),
+            "Post a short threaded note pointing at the relevant item (for Signals issues, only when someone is reporting or investigating an actual bug, unexpected error, outage, or symptom)."
+                .into(),
         ));
         options.push((
             "react".into(),
@@ -225,10 +241,15 @@ pub fn questions_with_offer(candidates: &[Candidate], offer_eligible: bool) -> V
             ),
         ));
     }
-    options.push(("stay_silent".into(), "Do nothing.".into()));
+    options.push((
+        "stay_silent".into(),
+        "Do nothing (always choose this for team PSAs, planned maintenance, freeze, cutover, deploy, or rollout announcements, status updates, and coordination messages asking teammates for objections or timing)."
+            .into(),
+    ));
     q.push(Question::Choice {
         key: "mode".into(),
-        instructions: "What should the team assistant do now?".into(),
+        instructions: "What should the team assistant do now? Stay silent on team PSAs, planned maintenance, freeze, cutover, deploy, or rollout announcements, status updates, and coordination messages asking teammates for objections or timing, even if they mention a service or host name with an open Signals issue. Only cite a Signals issue when someone is reporting or investigating an actual bug, unexpected error, outage, or symptom."
+            .into(),
         options,
     });
     q
@@ -616,5 +637,53 @@ mod tests {
                     && options.iter().any(|(k, _)| k == "offer_thread")
                     && options.iter().any(|(k, _)| k == "stay_silent")
         )));
+    }
+
+    #[test]
+    fn signals_prompt_requires_actual_bug_and_vetoes_team_psas() {
+        let q = questions(&[candidate("K1"), signals("K2")]);
+        let rel_k2 = q
+            .iter()
+            .find(|x| x.key() == "rel_k2")
+            .expect("Signals relevance question");
+        let Question::YesNo {
+            instructions,
+            criteria: Some((yes_desc, no_desc)),
+            ..
+        } = rel_k2
+        else {
+            panic!("expected YesNo with criteria for rel_k2");
+        };
+        assert!(
+            instructions.contains("actual bug") && instructions.contains("symptom"),
+            "{instructions}"
+        );
+        assert!(yes_desc.contains("unexpected error"), "{yes_desc}");
+        assert!(
+            no_desc.contains("team PSA") && no_desc.contains("planned maintenance"),
+            "{no_desc}"
+        );
+        let mode = q
+            .iter()
+            .find(|x| x.key() == "mode")
+            .expect("mode question");
+        let Question::Choice {
+            instructions,
+            options,
+            ..
+        } = mode
+        else {
+            panic!("expected Choice for mode");
+        };
+        assert!(
+            instructions.contains("team PSAs") && instructions.contains("rollout announcements"),
+            "{instructions}"
+        );
+        let silent_desc = options
+            .iter()
+            .find(|(k, _)| k == "stay_silent")
+            .map(|(_, d)| d.as_str())
+            .unwrap_or_default();
+        assert!(silent_desc.contains("team PSAs"), "{silent_desc}");
     }
 }

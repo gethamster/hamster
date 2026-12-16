@@ -23,6 +23,48 @@ const THREAD_FLOOR: f64 = 4.0;
 const SIGNALS_MIN_TERMS: usize = 2;
 /// …and must have been seen this recently.
 const SIGNALS_WINDOW_DAYS: i64 = 14;
+/// Stemmed symptom/failure indicators used when a burst only overlaps a Signals issue's
+/// service/environment name (e.g. `foundry` + `hosted` matching `foundry-host`), so routine
+/// service mentions and planned-maintenance PSAs do not retrieve unrelated open issues.
+const SIGNALS_SYMPTOM_TERMS: &[&str] = &[
+    "error",
+    "fail",
+    "failure",
+    "500",
+    "500s",
+    "502",
+    "502s",
+    "503",
+    "503s",
+    "504",
+    "504s",
+    "5xx",
+    "4xx",
+    "outage",
+    "down",
+    "crash",
+    "timeout",
+    "slow",
+    "latency",
+    "spike",
+    "broken",
+    "bug",
+    "incident",
+    "alert",
+    "unhealthy",
+    "degrad",
+    "degradation",
+    "oom",
+    "panic",
+    "exception",
+    "refus",
+    "unreachable",
+    "stuck",
+    "stall",
+    "drop",
+    "flak",
+    "flaky",
+];
 /// Chat words matched against a thread's brief: its start is what states the work.
 const BRIEF_CHARS: usize = 2_000;
 
@@ -76,6 +118,12 @@ pub(super) fn merge(knowledge: Vec<Hit>, threads: Vec<Hit>, signals: Vec<Hit>) -
 
 fn word_set(text: &str) -> HashSet<String> {
     tokens(text).into_iter().collect()
+}
+
+fn has_signals_symptom_term(query: &HashSet<String>) -> bool {
+    query
+        .iter()
+        .any(|w| SIGNALS_SYMPTOM_TERMS.contains(&w.as_str()))
 }
 
 /// How well a thread's words match the burst's: each distinct burst word counts 2 when it is
@@ -147,9 +195,18 @@ pub(super) fn signals_hits(
                 text(item, "environment"),
             );
             let summary = text(item, "summary");
-            let issue_words = word_set(&format!("{summary} {kind} {service} {environment}"));
+            let place_words = word_set(&format!("{service} {environment}"));
+            let detail_words: HashSet<String> = word_set(&format!("{summary} {kind}"))
+                .into_iter()
+                .filter(|w| !place_words.contains(w))
+                .collect();
+            let issue_words: HashSet<String> = place_words.union(&detail_words).cloned().collect();
             let shared = query.intersection(&issue_words).count();
             if shared < SIGNALS_MIN_TERMS {
+                return None;
+            }
+            let detail_overlap = query.intersection(&detail_words).next().is_some();
+            if !detail_overlap && !has_signals_symptom_term(query) {
                 return None;
             }
             let title = if summary.is_empty() {
@@ -422,5 +479,46 @@ mod tests {
         );
         // One shared word is not enough.
         assert!(signals_hits(&word_set("production is calm today"), &[issue], now).is_empty());
+    }
+
+    #[test]
+    fn signals_hits_ignores_place_only_team_psa_and_matches_real_symptoms() {
+        let now = DateTime::parse_from_rfc3339("2026-12-16T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let id = Uuid::new_v4();
+        let issue = json!({
+            "id": id.to_string(),
+            "kind": "platform.fleet.error",
+            "service": "foundry-host",
+            "environment": "hosted",
+            "last_seen_at": "2026-12-16T08:00:00Z",
+        });
+        // Real false positive: mentions "foundry" and "hosted" (which stems to "host") in a
+        // planned cutover PSA with no error or symptom terms.
+        let psa = word_set(
+            "Ok team. I'm ready to switch over foundry. I'll need to freeze things, move over \
+             our latest archives, and repoint DNS. I expect foundry to be live, with all our \
+             data intact. After that, I'm gonna build up our build/release publishing to start \
+             producing builds from the new foundry, and roll hosted with that. Planning to start \
+             in around 10 mins unless anybody has any objections @Edwin @Andrew @Eyal @Jeremiah",
+        );
+        assert!(
+            signals_hits(&psa, std::slice::from_ref(&issue), now).is_empty(),
+            "planned cutover PSA must not retrieve place-only Signals hit"
+        );
+
+        // Positive control 1: real symptom term (503s) alongside service name still matches.
+        let symptom_503 =
+            word_set("Anyone else seeing 503s on foundry-host right now? Pushes are timing out.");
+        let hits = signals_hits(&symptom_503, std::slice::from_ref(&issue), now);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].id, id.to_string());
+
+        // Positive control 2: explicit error term matching kind still matches.
+        let error_report =
+            word_set("foundry-host is throwing errors right now, builds are failing.");
+        let hits = signals_hits(&error_report, &[issue], now);
+        assert_eq!(hits.len(), 1, "{hits:?}");
     }
 }
