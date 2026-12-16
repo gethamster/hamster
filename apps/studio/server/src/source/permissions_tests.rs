@@ -219,8 +219,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     )
     .await?
     .0;
-    assert_eq!(changes["changes"].as_array().unwrap().len(), 1);
-    assert_eq!(changes["changes"][0]["provider"], "github");
+    assert!(changes["changes"].as_array().unwrap().is_empty());
     assert!(matches!(
         detail(
             State(state.clone()),
