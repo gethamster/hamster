@@ -118,7 +118,7 @@ fn update_response(view: Value) -> Response {
 }
 
 /// Fail-closed org + project + media scope check. Returns `(install_org_id, item)`.
-async fn verify_prototype_scope(
+pub(super) async fn verify_prototype_scope(
     state: &AppState,
     install: &Install,
     project_id: Uuid,
@@ -148,7 +148,7 @@ async fn verify_prototype_scope(
     Ok((org_id, item))
 }
 
-fn prototype_title(caption: &str) -> String {
+pub(super) fn prototype_title(caption: &str) -> String {
     let trimmed = caption.trim();
     if trimmed.is_empty() {
         "Interactive prototype".to_owned()
