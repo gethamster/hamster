@@ -565,6 +565,20 @@ async fn post_full(
         }
         Item::Proposal => unreachable!("proposal replies are edited in place"),
         Item::Change => {
+            if let Some(rendered) =
+                list::linked_activity_comment_rendered(data, &public, project, &[], "")
+            {
+                list::post_formatted_reply(
+                    install,
+                    &origin.channel,
+                    &origin.thread,
+                    &rendered.fallback_mrkdwn,
+                    &rendered.fallback_mrkdwn,
+                    rendered.blocks.as_deref().unwrap_or(&[]),
+                )
+                .await?;
+                return Ok(true);
+            }
             let linked = list::change_activity_mrkdwn(data, &public, project);
             let text = linked.unwrap_or_else(|| {
                 let url = list::thread_url_for_origin(&public, thread);

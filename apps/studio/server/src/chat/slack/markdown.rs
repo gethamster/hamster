@@ -63,8 +63,9 @@ pub(crate) enum MdSegment {
 /// Rendered Slack payload for a Hamster thread comment.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RenderedComment {
-    /// Block Kit blocks when the comment contains a native `table` block or inline images.
-    /// `None` when plain Slack `mrkdwn` suffices (no table block and no images).
+    /// Block Kit blocks when the comment has an attribution `context` block, a native `table`
+    /// block, or inline images. `None` when plain Slack `mrkdwn` suffices (no attribution, no
+    /// table block, and no images) or when the rendered message exceeds Slack's 50-block limit.
     pub(crate) blocks: Option<Vec<Value>>,
     /// Pre-formatted Slack `mrkdwn` text (used for text-only posts, notifications, and
     /// fallback if Slack refuses `blocks`). All GFM tables use the bulleted-row fallback here.
@@ -1116,20 +1117,107 @@ fn format_table_as_markdown_bullets(table: &GfmTable) -> String {
     lines.join("\n")
 }
 
-/// Formats a Hamster thread comment (optional italic attribution line, Markdown `body`,
+/// Formats a pre-escaped (and optionally hyperlinked) Slack `mrkdwn` attribution line for a
+/// muted Slack `context` block, bolding a clean leading actor name and separating it from the
+/// action with ` · ` (e.g. `*Max Tuzzolino* · commented on the thread`).
+///
+/// Falls back to the trimmed attribution text unchanged if no known action verb is found or if
+/// the leading actor name contains formatting or link characters (`*`, `\n`, `\r`, `<`, `>`).
+pub(crate) fn format_context_descriptor_mrkdwn(mrkdwn: &str) -> String {
+    const VERB_PREFIXES: &[&str] = &[
+        " commented",
+        " shared ",
+        " added ",
+        " raised ",
+        " merged ",
+        " dropped ",
+        " rejected ",
+        " accepted ",
+        " retired ",
+        " brought ",
+        " revised ",
+        " proposed ",
+        " fixed ",
+        " asked ",
+        " took ",
+        " replied to ",
+        " messaged ",
+        " claimed ",
+        " answered",
+    ];
+    let trimmed = mrkdwn.trim();
+    // Only search before any `<url|label>` link so a verb inside a title never steals the split.
+    let search_head = trimmed.split('<').next().unwrap_or(trimmed);
+    let split_at = VERB_PREFIXES
+        .iter()
+        .filter_map(|verb| search_head.find(verb))
+        .min();
+    if let Some(idx) = split_at {
+        let actor = trimmed[..idx].trim();
+        let action = trimmed[idx..].trim_start();
+        let actor_is_clean =
+            !actor.is_empty() && !actor.contains(['*', '\n', '\r', '<', '>']);
+        if actor_is_clean && !action.is_empty() {
+            return format!("*{actor}* · {action}");
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn context_mrkdwn_block(mrkdwn: &str) -> Value {
+    json!({
+        "type": "context",
+        "elements": [{
+            "type": "mrkdwn",
+            "text": mrkdwn,
+        }],
+    })
+}
+
+/// Formats a Hamster thread comment (optional plain-text attribution line, Markdown `body`,
 /// optional inline `images`, and optional `other` attachment Markdown links) into Slack
-/// Block Kit blocks (using native `table` blocks where eligible) plus a clean Slack `mrkdwn`
-/// fallback.
+/// Block Kit blocks (`context` attribution descriptor + full-contrast `section` body blocks +
+/// native `table` / `image` blocks where eligible) plus a clean Slack `mrkdwn` fallback.
 pub(crate) fn format_comment_for_slack(
     attribution: Option<&str>,
     body: &str,
     images: &[Image],
     other: &str,
 ) -> RenderedComment {
-    let safe_attr = attribution
-        .map(str::trim)
+    let escaped_attr = attribution
+        .map(strip_quote_indents)
+        .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .map(|s| format!("_{}_", thread_list::mrkdwn_escape_text(s)));
+        .map(|s| {
+            let escaped = thread_list::mrkdwn_escape_text(&s);
+            // Leave room for `*actor* · ` formatting while staying within Slack's 3,000-char limit.
+            if escaped.chars().count() > MAX_SECTION_CHARS.saturating_sub(4) {
+                thread_list::fit_slack(&escaped, MAX_SECTION_CHARS.saturating_sub(4))
+            } else {
+                escaped
+            }
+        });
+    format_comment_for_slack_with_mrkdwn_attribution(escaped_attr.as_deref(), body, images, other)
+}
+
+/// Formats a Hamster thread comment whose `attribution_mrkdwn` is already escaped Slack `mrkdwn`
+/// (for example, a hyperlinked change or proposal descriptor `<url|title>`).
+///
+/// Emits a muted Slack `context` block for `attribution_mrkdwn` above full-contrast `section`
+/// block(s) for the comment body (plus eligible native `table` / `image` blocks), capped at
+/// `MAX_BLOCKS`. Preserves `fallback_mrkdwn` for notifications, `initial_comment`, and
+/// `refused_blocks` fallback.
+pub(crate) fn format_comment_for_slack_with_mrkdwn_attribution(
+    attribution_mrkdwn: Option<&str>,
+    body: &str,
+    images: &[Image],
+    other: &str,
+) -> RenderedComment {
+    let clean_attr = attribution_mrkdwn
+        .map(strip_quote_indents)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let fallback_attr = clean_attr.as_deref().map(|s| format!("_{s}_"));
 
     let cleaned_body = strip_quote_indents(body);
     let segments = parse_gfm_segments(&cleaned_body);
@@ -1159,7 +1247,7 @@ pub(crate) fn format_comment_for_slack(
         }
     }
     let fallback_body = fallback_body_parts.join("\n\n");
-    let mut fallback_mrkdwn = match (&safe_attr, fallback_body.is_empty()) {
+    let mut fallback_mrkdwn = match (&fallback_attr, fallback_body.is_empty()) {
         (Some(attr), false) => format!("{attr}\n{fallback_body}"),
         (Some(attr), true) => attr.clone(),
         (None, false) => fallback_body,
@@ -1169,12 +1257,13 @@ pub(crate) fn format_comment_for_slack(
         fallback_mrkdwn.push_str(&other_mrkdwn);
     }
 
-    // Decide whether we need Block Kit blocks (at least one eligible native table, or images).
+    // Emit Block Kit blocks whenever we have an attribution context descriptor, an eligible
+    // native table, or inline images.
     let has_eligible_table = segments.iter().any(|seg| match seg {
         MdSegment::Table(t) => can_render_as_slack_table(t),
         MdSegment::Prose(_) => false,
     });
-    if !has_eligible_table && images.is_empty() {
+    if clean_attr.is_none() && !has_eligible_table && images.is_empty() {
         return RenderedComment {
             blocks: None,
             fallback_mrkdwn,
@@ -1182,10 +1271,18 @@ pub(crate) fn format_comment_for_slack(
     }
 
     let mut blocks: Vec<Value> = Vec::new();
-    let mut pending_text = String::new();
-    if let Some(attr) = &safe_attr {
-        pending_text.push_str(attr);
+    if let Some(attr) = &clean_attr {
+        let descriptor = format_context_descriptor_mrkdwn(attr);
+        if descriptor.chars().count() > MAX_SECTION_CHARS {
+            return RenderedComment {
+                blocks: None,
+                fallback_mrkdwn,
+            };
+        }
+        blocks.push(context_mrkdwn_block(&descriptor));
     }
+
+    let mut pending_text = String::new();
     let mut used_table_block = false;
 
     for segment in &segments {
@@ -2758,14 +2855,20 @@ Full trace in [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e09
         let blocks = rendered.blocks.expect("must emit blocks for native table");
         assert_eq!(
             blocks.len(),
-            3,
-            "section + table + trailing section: {blocks:?}"
+            4,
+            "context + section + table + trailing section: {blocks:?}"
         );
 
-        // Block 0: attribution + leading prose (plain text, no quote indent)
-        assert_eq!(blocks[0]["type"], "section");
-        let lead_text = blocks[0]["text"]["text"].as_str().unwrap();
-        assert!(lead_text.starts_with("_Edwin Chow commented on the thread_\n"));
+        // Block 0: muted attribution context descriptor
+        assert_eq!(blocks[0]["type"], "context");
+        assert_eq!(
+            blocks[0]["elements"][0]["text"],
+            "*Edwin Chow* · commented on the thread"
+        );
+
+        // Block 1: leading prose (full-contrast section, no quote indent)
+        assert_eq!(blocks[1]["type"], "section");
+        let lead_text = blocks[1]["text"]["text"].as_str().unwrap();
         assert!(!lead_text.contains("\n> "));
         assert!(
             lead_text
@@ -2778,9 +2881,9 @@ Full trace in [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e09
             "no raw markdown link: {lead_text}"
         );
 
-        // Block 1: native Slack `table` block
-        assert_eq!(blocks[1]["type"], "table");
-        let rows = blocks[1]["rows"].as_array().unwrap();
+        // Block 2: native Slack `table` block
+        assert_eq!(blocks[2]["type"], "table");
+        let rows = blocks[2]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].as_array().unwrap().len(), 6);
         assert_eq!(rows[0][0]["type"], "raw_text");
@@ -2792,15 +2895,15 @@ Full trace in [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e09
         assert_eq!(cell_el["style"]["bold"], true);
         assert_eq!(cell_el["style"]["code"], true);
 
-        let col_settings = blocks[1]["column_settings"].as_array().unwrap();
+        let col_settings = blocks[2]["column_settings"].as_array().unwrap();
         assert_eq!(col_settings.len(), 6);
         assert_eq!(col_settings[0]["align"], "left");
         assert_eq!(col_settings[1]["align"], "right");
         assert_eq!(col_settings[0]["is_wrapped"], true);
 
-        // Block 2: trailing prose (plain text, no quote indent)
-        assert_eq!(blocks[2]["type"], "section");
-        let tail_text = blocks[2]["text"]["text"].as_str().unwrap();
+        // Block 3: trailing prose (plain text, no quote indent)
+        assert_eq!(blocks[3]["type"], "section");
+        let tail_text = blocks[3]["text"]["text"].as_str().unwrap();
         assert_eq!(
             tail_text,
             "Full trace in <https://foundry.tryhamster.com/changes/e091ebce|submission:e091ebce>."
@@ -2857,10 +2960,16 @@ Second table:
             comment.push_str(&format!("| row-{i} | val-{i} |\n"));
         }
         let rendered = format_comment_for_slack(Some("Ann commented"), &comment, &[], "");
+        let blocks = rendered
+            .blocks
+            .as_ref()
+            .expect("attributed comment emits context + section blocks");
+        assert_eq!(blocks[0]["type"], "context");
         assert!(
-            rendered.blocks.is_none(),
+            !blocks.iter().any(|b| b["type"] == "table"),
             "over 100 rows cannot use native table block"
         );
+        assert_eq!(find_quote_indent(&json!({"blocks": blocks})), None);
         assert!(rendered.fallback_mrkdwn.contains("• *row-0* — H2: val-0"));
         assert!(
             rendered
@@ -2873,7 +2982,14 @@ Second table:
     fn pipes_inside_fenced_code_block_are_not_parsed_as_table() {
         let comment = "```\n| A | B |\n| --- | --- |\n| 1 | 2 |\n```";
         let rendered = format_comment_for_slack(Some("Ann commented"), comment, &[], "");
-        assert!(rendered.blocks.is_none());
+        let blocks = rendered
+            .blocks
+            .as_ref()
+            .expect("attributed comment emits context + section blocks");
+        assert_eq!(blocks[0]["type"], "context");
+        assert_eq!(blocks[1]["type"], "section");
+        assert!(!blocks.iter().any(|b| b["type"] == "table"));
+        assert_eq!(find_quote_indent(&json!({"blocks": blocks})), None);
         assert!(rendered.fallback_mrkdwn.contains("| A | B |"));
     }
 
@@ -2882,13 +2998,97 @@ Second table:
         let comment =
             "Ping <!channel> @here <@U123> and see [`doc`](https://foundry.tryhamster.com/d/1) <x>";
         let rendered = format_comment_for_slack(Some("Ann commented"), comment, &[], "");
-        assert!(rendered.blocks.is_none());
+        let blocks = rendered
+            .blocks
+            .as_ref()
+            .expect("attributed comment emits context + section blocks");
+        assert_eq!(blocks[0]["type"], "context");
+        assert_eq!(blocks[0]["elements"][0]["text"], "*Ann* · commented");
+        assert_eq!(blocks[1]["type"], "section");
+        let section_text = blocks[1]["text"]["text"].as_str().unwrap();
+        assert!(!section_text.contains("<!channel>"));
+        assert!(!section_text.contains("<@U123>"));
+        assert!(!section_text.contains("@here"));
+        assert!(section_text.contains("<https://foundry.tryhamster.com/d/1|doc>"));
+        assert!(section_text.contains("&lt;\u{200b}x&gt;"));
+        assert_eq!(find_quote_indent(&json!({"blocks": blocks})), None);
         let text = &rendered.fallback_mrkdwn;
         assert!(!text.contains("<!channel>"));
         assert!(!text.contains("<@U123>"));
         assert!(!text.contains("@here"));
         assert!(text.contains("<https://foundry.tryhamster.com/d/1|doc>"));
         assert!(text.contains("&lt;\u{200b}x&gt;"));
+        assert_eq!(find_quote_indent(&json!({"text": text})), None);
+    }
+
+    #[test]
+    fn attributed_plain_comment_emits_context_above_section_with_zero_quote_indents() {
+        let rendered = format_comment_for_slack(
+            Some("Max Tuzzolino commented on the thread"),
+            "> Quoted line\nShipped `v2` with **clean** hierarchy.",
+            &[],
+            "",
+        );
+        let blocks = rendered
+            .blocks
+            .expect("attributed plain comment must emit blocks");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "context");
+        assert_eq!(
+            blocks[0]["elements"][0]["text"],
+            "*Max Tuzzolino* · commented on the thread"
+        );
+        assert_eq!(blocks[1]["type"], "section");
+        assert_eq!(
+            blocks[1]["text"]["text"],
+            "Quoted line\nShipped `v2` with *clean* hierarchy."
+        );
+        assert_eq!(
+            rendered.fallback_mrkdwn,
+            "_Max Tuzzolino commented on the thread_\nQuoted line\nShipped `v2` with *clean* hierarchy."
+        );
+        assert_eq!(find_quote_indent(&json!({"blocks": blocks})), None);
+        assert_eq!(
+            find_quote_indent(&json!({"text": rendered.fallback_mrkdwn})),
+            None
+        );
+
+        // Unattributed plain prose still short-circuits to blocks: None.
+        let unattributed = format_comment_for_slack(None, "Plain text only", &[], "");
+        assert!(unattributed.blocks.is_none());
+        assert_eq!(unattributed.fallback_mrkdwn, "Plain text only");
+    }
+
+    #[test]
+    fn context_descriptor_formats_clean_actor_and_handles_links_and_long_text() {
+        assert_eq!(
+            format_context_descriptor_mrkdwn(
+                "Edwin Chow commented on the change <https://foundry.tryhamster.com/c/1|Fix shared state>"
+            ),
+            "*Edwin Chow* · commented on the change <https://foundry.tryhamster.com/c/1|Fix shared state>"
+        );
+        assert_eq!(
+            format_context_descriptor_mrkdwn("A*B commented on the thread"),
+            "A*B commented on the thread"
+        );
+        assert_eq!(
+            format_context_descriptor_mrkdwn("The change <https://example.com|Fix> is published"),
+            "The change <https://example.com|Fix> is published"
+        );
+
+        let long_attr = format!("{} commented on the thread", "x".repeat(4_000));
+        let rendered = format_comment_for_slack(Some(&long_attr), "Body", &[], "");
+        let blocks = rendered.blocks.expect("truncated long attribution still fits");
+        assert_eq!(blocks[0]["type"], "context");
+        assert!(
+            blocks[0]["elements"][0]["text"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= MAX_SECTION_CHARS
+        );
+        assert_eq!(find_quote_indent(&json!({"blocks": blocks})), None);
     }
 
     #[test]
