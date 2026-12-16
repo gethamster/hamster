@@ -397,8 +397,6 @@ async fn postgres_session_reports_organization_and_installation_management() -> 
             } else {
                 super::AuthenticatedSession {
                     user,
-                    name: "Session test".into(),
-                    email: None,
                     csrf_token: "csrf".into(),
                     login_kind: "oidc".into(),
                     expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
