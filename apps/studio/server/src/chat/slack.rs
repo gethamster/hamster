@@ -1157,6 +1157,19 @@ pub(crate) fn ask_reply_blocks(
     project_cue: Option<&str>,
     feedback: Option<super::feedback::FeedbackTarget>,
 ) -> Option<Vec<Value>> {
+    ask_reply_blocks_with_shares(text, images, action, project_cue, feedback, &[])
+}
+
+/// Like [`ask_reply_blocks`], optionally attaching compact `Share externally` buttons for Chief
+/// HTML prototypes when the organization's external sharing kill-switch is enabled.
+pub(crate) fn ask_reply_blocks_with_shares(
+    text: &str,
+    images: &[super::media::Image],
+    action: Option<&AskActionButton>,
+    project_cue: Option<&str>,
+    feedback: Option<super::feedback::FeedbackTarget>,
+    share_prototypes: &[super::media::SharePrototypeButton],
+) -> Option<Vec<Value>> {
     let cue = project_cue.map(str::trim).filter(|s| !s.is_empty());
     let action =
         action.filter(|button| !button.label.trim().is_empty() && !button.url.trim().is_empty());
@@ -1172,6 +1185,19 @@ pub(crate) fn ask_reply_blocks(
             "text": {"type": "plain_text", "text": cut(button.label.trim(), LABEL_MAX)},
             "url": button.url.trim(),
         }));
+    }
+    let total_shares = share_prototypes.len().min(super::media::MAX_CREATED_MEDIA);
+    for (idx, proto) in share_prototypes.iter().take(total_shares).enumerate() {
+        if action_elements.len() >= 5 {
+            break;
+        }
+        action_elements.push(views::share::share_button(
+            idx,
+            total_shares,
+            proto.project_id,
+            proto.media_id,
+            &proto.caption,
+        ));
     }
     for (idx, (doc_label, doc_ref)) in super::decision_view::extract_knowledge_links(text)
         .into_iter()

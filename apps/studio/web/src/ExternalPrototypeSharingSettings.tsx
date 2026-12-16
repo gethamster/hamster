@@ -65,7 +65,7 @@ export function ExternalPrototypeSharingSettings({ orgId }: { orgId: string }) {
   return (
     <SettingsSection
       label="External prototype share links"
-      description="Default Chief prototypes stay private to your workspace. When enabled, prototype creators can opt in to mint 1–30 day unauthenticated share links (7 days by default) with instant revocation."
+      description="All prototypes are private to your workspace by default. To create a publicly shareable link, the prototype's creator must explicitly opt in per prototype (7 days by default, 1–30 days, revocable anytime)."
     >
       {query.isLoading && <LoadingPulse label="Loading external sharing setting…" />}
       {query.error && !query.data && (
@@ -81,8 +81,8 @@ export function ExternalPrototypeSharingSettings({ orgId }: { orgId: string }) {
           <SettingsRow
             htmlFor={switchId}
             controlLayout="inline"
-            label="Allow external prototype share links"
-            description="Disabling this immediately blocks new links and invalidates all active external prototype share links in this organization."
+            label="Allow publicly shareable prototype links"
+            description="Organization admin kill-switch. Turning this off blocks all new publicly shareable links and immediately invalidates every active external share link in this organization."
             control={
               <Switch
                 id={switchId}
