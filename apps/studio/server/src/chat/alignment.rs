@@ -301,6 +301,7 @@ async fn show(
     let install_id = thread_list::active_install(&state.pool, org, provider).await?;
     if query.refresh {
         slack::invalidate_private_channels(install_id);
+        thread_list::invalidate_channel_notices(install_id);
         invalidate_health_cache_for_install(install_id);
     }
     let stored = channel(&state.pool, install_id).await?;
@@ -328,9 +329,12 @@ async fn show(
                         let state = &state;
                         let install = &install;
                         async move {
-                            let notice =
-                                thread_list::channel_notice(state, install, Some(&channel_id))
-                                    .await?;
+                            let notice = thread_list::channel_notice_cached(
+                                state,
+                                install,
+                                Some(&channel_id),
+                            )
+                            .await?;
                             AppResult::Ok((channel_id, notice))
                         }
                     })

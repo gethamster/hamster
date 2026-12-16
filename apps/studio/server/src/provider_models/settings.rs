@@ -360,7 +360,7 @@ pub(crate) async fn catalog_for(
 ) -> AppResult<Value> {
     let row = connection(state, user, connection_id).await?;
     let models = match row.get::<String, _>("library_id").as_str() {
-        "openrouter" => catalog::openrouter().await?,
+        "openrouter" => (*catalog::openrouter().await?).clone(),
         "codex" => crate::providers::codex_models(),
         "openai-compatible" => endpoints::models(state, user, &row).await?,
         _ => Vec::new(),
