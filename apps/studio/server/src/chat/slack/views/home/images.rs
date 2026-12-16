@@ -118,17 +118,6 @@ pub(super) async fn file(
     upload_file(token, key, bytes, name, media_type, alt).await
 }
 
-/// A PNG the app drew, as a Slack file id.
-pub(super) async fn png(
-    token: &str,
-    install: Uuid,
-    bytes: Vec<u8>,
-    name: &str,
-    alt: &str,
-) -> AppResult<String> {
-    file(token, install, bytes, name, "image/png", alt).await
-}
-
 /// A pre-encoded PNG with a precomputed SHA-256 digest, avoiding re-hashing and cloning on warm
 /// hits while still recovering automatically after [`forget`].
 pub(super) async fn png_cached(

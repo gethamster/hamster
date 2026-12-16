@@ -5,6 +5,7 @@
 //! cannot fetch from a private instance.
 mod art;
 pub(super) mod blocks;
+mod cache;
 mod canvas;
 mod charts;
 mod data;
@@ -134,6 +135,20 @@ fn snooze(install: Uuid, user: &str, key: &str) {
     );
 }
 
+fn error_view(error: AppError) -> Value {
+    let message = match error {
+        AppError::Unauthorized => LINK,
+        AppError::Forbidden | AppError::NotFound => {
+            "You can't read this project. Open Home again to see your projects."
+        }
+        _ => {
+            tracing::warn!(%error,"Slack Home unavailable");
+            RETRY
+        }
+    };
+    json!({"type":"home","blocks":[section(message)]})
+}
+
 pub(super) async fn publish(
     state: &AppState,
     install: &Install,
@@ -147,24 +162,33 @@ pub(super) async fn publish(
     if action == OPEN || (action == ROW && choice.starts_with("open:")) {
         return Ok(());
     }
-    let view = match build(state, install, user, event).await {
-        Ok(view) => view,
-        Err(error) => {
-            let message = match error {
-                AppError::Unauthorized => LINK,
-                AppError::Forbidden | AppError::NotFound => {
-                    "You can't read this project. Open Home again to see your projects."
-                }
-                _ => {
-                    tracing::warn!(%error,"Slack Home unavailable");
-                    RETRY
-                }
-            };
-            json!({"type":"home","blocks":[section(message)]})
+    let is_refresh = action == REFRESH;
+    let action_gen = (!is_refresh).then(|| cache::bump_generation(install.id, user));
+    let is_snooze = action == ROW && choice.starts_with("snooze:");
+    let is_tab = action.starts_with(&format!("{TAB}:"));
+    let is_fast_path_action = is_tab || action == MORE || is_snooze || action == SWITCH;
+
+    let (view, cache_status, revalidation) = if is_fast_path_action {
+        match try_fast_path(state, install, user, event, action, choice, is_snooze).await {
+            Ok(Some(hit)) => (hit.view, hit.cache_status, hit.revalidation),
+            Ok(None) => match build(state, install, user, event).await {
+                Ok(view) => (view, "miss", None),
+                Err(error) => (error_view(error), "miss_err", None),
+            },
+            Err(error) => (error_view(error), "auth_err", None),
+        }
+    } else {
+        let status = if action == MENU && choice == "refresh" {
+            "bypass"
+        } else {
+            "live"
+        };
+        match build(state, install, user, event).await {
+            Ok(view) => (view, status, None),
+            Err(error) => (error_view(error), status, None),
         }
     };
     let build_ms = started.elapsed().as_millis();
-    let is_refresh = action == REFRESH;
     let hash = word(&event["raw"]["view"]["hash"]).map(str::to_owned);
     let send_started = Instant::now();
     let published_hash = send(install, user, view.clone(), hash.as_deref(), !is_refresh).await?;
@@ -180,11 +204,32 @@ pub(super) async fn publish(
     }
     tracing::info!(
         action,
+        cache = cache_status,
         build_ms = build_ms as u64,
         send_ms = send_ms as u64,
         total_ms = started.elapsed().as_millis() as u64,
         "Slack Home published"
     );
+    if let Some(reval) = revalidation
+        && let Some(guard) = cache::try_acquire_revalidation(reval.key)
+    {
+        let state = state.clone();
+        let install = install.clone();
+        let user = user.to_owned();
+        let expected_gen = action_gen.unwrap_or(0);
+        tokio::spawn(async move {
+            revalidate_in_background(
+                state,
+                install,
+                user,
+                reval,
+                published_hash,
+                expected_gen,
+                guard,
+            )
+            .await;
+        });
+    }
     Ok(())
 }
 
@@ -320,6 +365,374 @@ fn metadata(previous: &Value, key: &str) -> Option<String> {
     word(&previous[key]).map(str::to_owned)
 }
 
+async fn fetch_me(pool: &sqlx::PgPool, actor: Uuid) -> AppResult<String> {
+    let me: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+        .bind(actor)
+        .fetch_optional(pool)
+        .await?;
+    Ok(me.unwrap_or_else(|| "You".to_owned()))
+}
+
+async fn check_update_notice(
+    state: &AppState,
+    install: &Install,
+    person: &Member,
+) -> AppResult<bool> {
+    let check_update_admin =
+        install.managed && install.app_version < super::super::MANIFEST_VERSION;
+    if !check_update_admin {
+        return Ok(false);
+    }
+    Ok(state
+        .authz
+        .check(person.actor, person.org, person.org, "manage_org")
+        .await
+        .is_ok())
+}
+
+struct Revalidation {
+    key: cache::SnapshotKey,
+    team: String,
+    tab: Tab,
+    expanded: bool,
+    phase1_fingerprint: [u8; 32],
+}
+
+struct FastPathHit {
+    view: Value,
+    cache_status: &'static str,
+    revalidation: Option<Revalidation>,
+}
+
+fn should_publish_revalidation(
+    expected_gen: u64,
+    current_gen: u64,
+    phase1_fingerprint: [u8; 32],
+    fresh_fingerprint: [u8; 32],
+) -> bool {
+    current_gen == expected_gen && fresh_fingerprint != phase1_fingerprint
+}
+
+async fn try_fast_path(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    event: &Value,
+    clicked: &str,
+    selected: &str,
+    is_snooze: bool,
+) -> AppResult<Option<FastPathHit>> {
+    let raw = &event["raw"];
+    if raw["view"]["type"] != "home" {
+        return Ok(None);
+    }
+    let team = word(&event["team"]).ok_or(AppError::Forbidden)?;
+    let person = member(state, install.id, user, team).await?;
+    let previous = word(&raw["view"]["private_metadata"])
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap_or_default();
+    if id(&previous["connection"]) != Some(person.connection) {
+        return Err(AppError::Unauthorized);
+    }
+    let project_id = if clicked == SWITCH {
+        let Some(pid) = selected.parse::<Uuid>().ok() else {
+            return Ok(None);
+        };
+        pid
+    } else {
+        let Some(pid) = id(&previous["project"]) else {
+            return Ok(None);
+        };
+        pid
+    };
+    let key = cache::SnapshotKey {
+        install_id: install.id,
+        org_id: person.org,
+        actor_id: person.actor,
+        connection_id: person.connection,
+        project_id,
+    };
+    if let Err(error) = state
+        .authz
+        .check(person.actor, person.org, project_id, "read")
+        .await
+    {
+        cache::evict_key(&key);
+        return Err(error);
+    }
+    let (cached, is_stale) = match cache::get(&key) {
+        cache::Lookup::Fresh(snapshot) => (snapshot, false),
+        cache::Lookup::Stale(snapshot) => (snapshot, true),
+        cache::Lookup::Miss => return Ok(None),
+    };
+    let Some(project) = cached.projects.iter().find(|p| p.id == project_id) else {
+        cache::evict_key(&key);
+        return Ok(None);
+    };
+    if is_snooze
+        && let Some(row_key) = selected.strip_prefix("snooze:")
+    {
+        snooze(install.id, user, row_key);
+    }
+    let switched_tab = clicked
+        .strip_prefix(&format!("{TAB}:"))
+        .and_then(Tab::parse);
+    let tab = switched_tab
+        .or_else(|| metadata(&previous, "tab").as_deref().and_then(Tab::parse))
+        .unwrap_or(Tab::Needs);
+    let expanded = clicked == MORE
+        || (switched_tab.is_none() && clicked != SWITCH && previous["expanded"] == true);
+    let snoozed_rows = snoozed(install.id, user);
+    let snapshot = cached.read.snapshot.without_snoozed(&snoozed_rows);
+    let view = render_view(
+        state,
+        install,
+        user,
+        &person,
+        project,
+        &cached.projects,
+        cached.default_project,
+        &snapshot,
+        &cached.read.merges,
+        &cached.profile,
+        &cached.me,
+        cached.show_update_notice,
+        tab,
+        expanded,
+        None,
+    )
+    .await;
+    Ok(Some(FastPathHit {
+        view,
+        cache_status: if is_stale { "hit_stale" } else { "hit_fresh" },
+        revalidation: is_stale.then(|| Revalidation {
+            key,
+            team: team.to_owned(),
+            tab,
+            expanded,
+            phase1_fingerprint: cached.fingerprint,
+        }),
+    }))
+}
+
+async fn revalidate_in_background(
+    state: AppState,
+    install: Install,
+    user: String,
+    reval: Revalidation,
+    phase1_hash: Option<String>,
+    expected_gen: u64,
+    _guard: cache::InFlightGuard,
+) {
+    let started = Instant::now();
+    let person = match member(&state, install.id, &user, &reval.team).await {
+        Ok(person) if person.connection == reval.key.connection_id => person,
+        _ => {
+            cache::evict_key(&reval.key);
+            return;
+        }
+    };
+    let Ok(projects) =
+        project_routing::readable_rows(&state, person.actor, person.org, None).await
+    else {
+        return;
+    };
+    let Some(project) = projects.iter().find(|p| p.id == reval.key.project_id).cloned() else {
+        cache::evict_key(&reval.key);
+        return;
+    };
+    let grant = match grant(&state, install.id, &user, project.id, person.connection).await {
+        Ok(grant) => grant,
+        Err(_) => {
+            cache::evict_key(&reval.key);
+            return;
+        }
+    };
+    let Ok((read, show_update_notice, profile, me)) = tokio::try_join!(
+        data::read(&state, &grant),
+        check_update_notice(&state, &install, &person),
+        updates::effective_slack(&state.pool, person.org, person.actor, person.dm),
+        fetch_me(&state.pool, person.actor),
+    ) else {
+        return;
+    };
+    let default_project = person.project;
+    let fingerprint = cache::fingerprint(
+        &read,
+        &projects,
+        default_project,
+        &profile,
+        show_update_notice,
+    );
+    let fresh = cache::HomeSnapshot {
+        read,
+        projects,
+        default_project,
+        show_update_notice,
+        profile,
+        me,
+        computed_at: Instant::now(),
+        fingerprint,
+    };
+    cache::insert(reval.key, fresh.clone());
+
+    let current_gen = cache::current_generation(install.id, &user);
+    if !should_publish_revalidation(
+        expected_gen,
+        current_gen,
+        reval.phase1_fingerprint,
+        fingerprint,
+    ) {
+        tracing::debug!(
+            user = %user,
+            expected_gen,
+            current_gen,
+            changed = fingerprint != reval.phase1_fingerprint,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "Slack Home SWR revalidation skipped publish"
+        );
+        return;
+    }
+
+    let snoozed_rows = snoozed(install.id, &user);
+    let snapshot = fresh.read.snapshot.without_snoozed(&snoozed_rows);
+    let view = render_view(
+        &state,
+        &install,
+        &user,
+        &person,
+        &project,
+        &fresh.projects,
+        fresh.default_project,
+        &snapshot,
+        &fresh.read.merges,
+        &fresh.profile,
+        &fresh.me,
+        fresh.show_update_notice,
+        reval.tab,
+        reval.expanded,
+        None,
+    )
+    .await;
+
+    if cache::current_generation(install.id, &user) != expected_gen {
+        tracing::debug!(
+            user = %user,
+            expected_gen,
+            "Slack Home SWR revalidation aborted after render due to newer click"
+        );
+        return;
+    }
+
+    match send(&install, &user, view, phase1_hash.as_deref(), false).await {
+        Ok(Some(new_hash)) => {
+            refresh::update_hash(install.id, &user, &new_hash);
+            tracing::info!(
+                user = %user,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "Slack Home SWR revalidation published updated view"
+            );
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::debug!(%error, "Slack Home SWR revalidation publish failed");
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn render_view(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    person: &Member,
+    project: &project_routing::ProjectCandidate,
+    projects: &[project_routing::ProjectCandidate],
+    default_project: Uuid,
+    snapshot: &model::Snapshot,
+    merges: &[data::Merge],
+    profile: &str,
+    me: &str,
+    show_update_notice: bool,
+    tab: Tab,
+    expanded: bool,
+    question: Option<&str>,
+) -> Value {
+    let slack = art::profile(install, user).await;
+    let first = me.split_whitespace().next().unwrap_or(me).to_owned();
+    let header = art::Header {
+        project: &project.name,
+        person: &first,
+        offset: slack.offset,
+    };
+    let shown = &tab.rows(snapshot)[..tab.rows(snapshot).len().min(if expanded {
+        blocks::MOST
+    } else {
+        blocks::FIRST
+    })];
+    let (pulse, chart, mut pictures, previews) = tokio::join!(
+        art::pulse(install, &header, snapshot, merges),
+        art::tab_chart(install, tab, snapshot, merges, slack.offset),
+        art::art(state, install, shown, &snapshot.team),
+        art::previews(state, install, person.org, person.actor, project.id, shown),
+    );
+    pictures.previews = previews;
+
+    let mut blocks = Vec::new();
+    blocks.extend(pulse);
+    let mut controls = blocks::tabs(snapshot, tab);
+    if projects.len() > 1 {
+        controls.push(project_menu(projects, project.id));
+    }
+    let mut menu = vec![json!({"text":plain("Refresh"),"value":"refresh"})];
+    if project.id != default_project && projects.len() > 1 {
+        menu.push(json!({"text":plain("Make this my DM project"),"value":format!("default:{}", project.id)}));
+    }
+    menu.push(
+        json!({"text":plain("Open Hamster"),"value":"open:hamster","url":state.config.origin()}),
+    );
+    controls.push(json!({"type":"overflow","action_id":MENU,"options":menu}));
+    blocks.push(json!({"type":"actions","block_id":"hamster_home_tabs","elements":controls}));
+    // An org admin on an outdated managed install sees the update card under the tabs.
+    if show_update_notice {
+        blocks.extend(super::super::update_notice::home_blocks(
+            state.config.origin(),
+            install.app_version,
+            super::super::MANIFEST_VERSION,
+        ));
+    }
+    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":subtitle(tab, snapshot, project.id == default_project)}]}));
+    blocks.extend(chart);
+    let now = chrono::Utc::now();
+    let rows = tab.rows(snapshot);
+    // Leave room for the fixed blocks around the list (Slack allows 100).
+    let room = 100usize.saturating_sub(LIST_FOOTER + blocks.len());
+    blocks.extend(blocks::list(
+        rows,
+        expanded,
+        &pictures,
+        now,
+        tab,
+        snapshot.complete,
+        room,
+    ));
+    blocks.push(json!({"type":"divider"}));
+    blocks.extend(blocks::ask(&project.name, question));
+    blocks.extend(blocks::team(&snapshot.team, &pictures));
+    let levels = vec![
+        option("All updates", "all"),
+        option("Balanced", "balanced"),
+        option("Off", "none"),
+    ];
+    blocks.push(json!({"type":"divider"}));
+    blocks.push(json!({"type":"section","text":plain("Direct messages"),"accessory":select(PROFILE,levels,Some(profile))}));
+    let at = (now + chrono::Duration::seconds(i64::from(slack.offset))).format("%H:%M");
+    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":format!("Updated {at}  ·  redraws when your work changes")}]}));
+    blocks.truncate(100);
+    json!({"type":"home","blocks":blocks,"private_metadata":
+        json!({"project":project.id,"connection":person.connection,"tab":tab.key(),"expanded":expanded}).to_string()})
+}
+
 async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -> AppResult<Value> {
     let team = word(&event["team"]).ok_or(AppError::Forbidden)?;
     let person = member(state, install.id, user, team).await?;
@@ -333,6 +746,9 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         .unwrap_or_default();
     if raw["view"]["type"] == "home" && id(&previous["connection"]) != Some(person.connection) {
         return Err(AppError::Unauthorized);
+    }
+    if clicked == MENU && selected == "refresh" {
+        cache::evict_connection(person.connection);
     }
     let mut default_project = person.project;
     let make_default = (clicked == MENU)
@@ -357,6 +773,7 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         {
             return Err(AppError::Unauthorized);
         }
+        cache::evict_connection(person.connection);
         default_project = target;
     }
     let requested = if clicked == SWITCH {
@@ -394,7 +811,9 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
                 args["reason"] = json!("Reopened from Slack Home.");
             }
             match worker::run(state, &grant, capability, args).await {
-                Ok(_) | Err(AppError::Conflict(_)) => {}
+                Ok(_) | Err(AppError::Conflict(_)) => {
+                    cache::evict_project(install.id, project.id);
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -411,6 +830,7 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         prompts::set_slack_profile(&state.pool, install.id, user, choice)
             .await?
             .ok_or(AppError::Unauthorized)?;
+        cache::evict_actor(install.id, person.actor);
         choice.to_owned()
     } else {
         updates::effective_slack(&state.pool, person.org, person.actor, person.dm).await?
@@ -425,21 +845,41 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     let expanded = clicked == MORE
         || (switched_tab.is_none() && clicked != SWITCH && previous["expanded"] == true);
 
-    let check_update_admin =
-        install.managed && install.app_version < super::super::MANIFEST_VERSION;
+    let (read, show_update_notice, me) = tokio::try_join!(
+        data::read(state, &grant),
+        check_update_notice(state, install, &person),
+        fetch_me(&state.pool, person.actor),
+    )?;
+    let fingerprint = cache::fingerprint(
+        &read,
+        &projects,
+        default_project,
+        &profile,
+        show_update_notice,
+    );
+    let cache_key = cache::SnapshotKey {
+        install_id: install.id,
+        org_id: person.org,
+        actor_id: person.actor,
+        connection_id: person.connection,
+        project_id: project.id,
+    };
+    cache::insert(
+        cache_key,
+        cache::HomeSnapshot {
+            read: read.clone(),
+            projects: projects.clone(),
+            default_project,
+            show_update_notice,
+            profile: profile.clone(),
+            me: me.clone(),
+            computed_at: Instant::now(),
+            fingerprint,
+        },
+    );
+
     let snoozed_rows = snoozed(install.id, user);
-    let (read, show_update_notice) =
-        tokio::try_join!(data::read(state, &grant, &snoozed_rows), async {
-            if !check_update_admin {
-                return Ok(false);
-            }
-            Ok(state
-                .authz
-                .check(person.actor, person.org, person.org, "manage_org")
-                .await
-                .is_ok())
-        },)?;
-    let snapshot = &read.snapshot;
+    let snapshot = read.snapshot.without_snoozed(&snoozed_rows);
 
     // An ask: typed, a suggestion, or "Ask about this" on a row.
     let action_ts = word(&action["action_ts"]).unwrap_or("0");
@@ -451,7 +891,7 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     } else if let Some(key) = selected.strip_prefix("ask:").filter(|_| clicked == ROW) {
         Tab::ALL
             .iter()
-            .flat_map(|t| t.rows(snapshot))
+            .flat_map(|t| t.rows(&snapshot))
             .find(|r| r.key == key)
             .map(|r| {
                 format!(
@@ -469,84 +909,24 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         .await?;
     }
 
-    let slack = art::profile(install, user).await;
-    let me: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
-        .bind(person.actor)
-        .fetch_optional(&state.pool)
-        .await?;
-    let me = me.unwrap_or_else(|| "You".to_owned());
-    let first = me.split_whitespace().next().unwrap_or(&me).to_owned();
-    let header = art::Header {
-        project: &project.name,
-        person: &first,
-        offset: slack.offset,
-    };
-    let shown = &tab.rows(snapshot)[..tab.rows(snapshot).len().min(if expanded {
-        blocks::MOST
-    } else {
-        blocks::FIRST
-    })];
-    let (pulse, chart, mut pictures, previews) = tokio::join!(
-        art::pulse(install, &header, snapshot, &read.merges),
-        art::tab_chart(install, tab, snapshot, &read.merges, slack.offset),
-        art::art(state, install, shown, &snapshot.team),
-        art::previews(state, install, &grant, shown),
-    );
-    pictures.previews = previews;
-
-    let mut blocks = Vec::new();
-    blocks.extend(pulse);
-    let mut controls = blocks::tabs(snapshot, tab);
-    if projects.len() > 1 {
-        controls.push(project_menu(&projects, project.id));
-    }
-    let mut menu = vec![json!({"text":plain("Refresh"),"value":"refresh"})];
-    if project.id != default_project && projects.len() > 1 {
-        menu.push(json!({"text":plain("Make this my DM project"),"value":format!("default:{}", project.id)}));
-    }
-    menu.push(
-        json!({"text":plain("Open Hamster"),"value":"open:hamster","url":state.config.origin()}),
-    );
-    controls.push(json!({"type":"overflow","action_id":MENU,"options":menu}));
-    blocks.push(json!({"type":"actions","block_id":"hamster_home_tabs","elements":controls}));
-    // An org admin on an outdated managed install sees the update card under the tabs.
-    if show_update_notice {
-        blocks.extend(super::super::update_notice::home_blocks(
-            state.config.origin(),
-            install.app_version,
-            super::super::MANIFEST_VERSION,
-        ));
-    }
-    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":subtitle(tab, snapshot, project.id == default_project)}]}));
-    blocks.extend(chart);
-    let now = chrono::Utc::now();
-    let rows = tab.rows(snapshot);
-    // Leave room for the fixed blocks around the list (Slack allows 100).
-    let room = 100usize.saturating_sub(LIST_FOOTER + blocks.len());
-    blocks.extend(blocks::list(
-        rows,
-        expanded,
-        &pictures,
-        now,
+    Ok(render_view(
+        state,
+        install,
+        user,
+        &person,
+        project,
+        &projects,
+        default_project,
+        &snapshot,
+        &read.merges,
+        &profile,
+        &me,
+        show_update_notice,
         tab,
-        snapshot.complete,
-        room,
-    ));
-    blocks.push(json!({"type":"divider"}));
-    blocks.extend(blocks::ask(&project.name, question.as_deref()));
-    blocks.extend(blocks::team(&snapshot.team, &pictures));
-    let levels = vec![
-        option("All updates", "all"),
-        option("Balanced", "balanced"),
-        option("Off", "none"),
-    ];
-    blocks.push(json!({"type":"divider"}));
-    blocks.push(json!({"type":"section","text":plain("Direct messages"),"accessory":select(PROFILE,levels,Some(&profile))}));
-    let at = (now + chrono::Duration::seconds(i64::from(slack.offset))).format("%H:%M");
-    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":format!("Updated {at}  ·  redraws when your work changes")}]}));
-    blocks.truncate(100);
-    Ok(json!({"type":"home","blocks":blocks,"private_metadata":
-        json!({"project":project.id,"connection":person.connection,"tab":tab.key(),"expanded":expanded}).to_string()}))
+        expanded,
+        question.as_deref(),
+    )
+    .await)
 }
 
 fn subtitle(tab: Tab, snapshot: &model::Snapshot, default: bool) -> String {
@@ -664,6 +1044,64 @@ mod tests {
         assert!(handles(&format!("{SUGGEST}:2")));
         assert!(handles(REVIEW) && handles(ROW) && handles(MORE) && handles(ASK));
         assert!(!handles("hamster_tabby"));
+    }
+
+    #[tokio::test]
+    async fn generation_fencing_and_hash_conflict_abort_prevent_stale_tab_overwrite() {
+        let install = Uuid::new_v4();
+        let user = "U_FENCE";
+        let fp1 = [1u8; 32];
+        let fp2 = [2u8; 32];
+
+        // Tab 1 click bumps generation to g1.
+        let g1 = cache::bump_generation(install, user);
+        assert_eq!(cache::current_generation(install, user), g1);
+
+        // Unchanged fingerprint must NOT publish phase 2 (zero flicker).
+        assert!(!should_publish_revalidation(
+            g1,
+            cache::current_generation(install, user),
+            fp1,
+            fp1
+        ));
+
+        // Changed fingerprint with matching generation IS eligible to publish.
+        assert!(should_publish_revalidation(
+            g1,
+            cache::current_generation(install, user),
+            fp1,
+            fp2
+        ));
+
+        // User clicks Tab 2 before Tab 1's background revalidation finishes -> generation advances.
+        let g2 = cache::bump_generation(install, user);
+        assert!(g2 > g1);
+        assert!(!should_publish_revalidation(
+            g1,
+            cache::current_generation(install, user),
+            fp1,
+            fp2
+        ));
+
+        // Even if a background phase 2 publish races past the generation check, passing phase1_hash
+        // with retry_on_hash_conflict = false aborts cleanly on Slack hash_conflict without retrying.
+        let mut calls = 0usize;
+        let res = send_with(
+            install,
+            user,
+            json!({"type":"home","blocks":[]}),
+            Some("PHASE1_HASH"),
+            false,
+            |body| {
+                calls += 1;
+                assert_eq!(body["hash"], "PHASE1_HASH");
+                async { Ok(json!({"ok": false, "error": "hash_conflict"})) }
+            },
+        )
+        .await
+        .expect("hash_conflict abort must not error");
+        assert_eq!(res, None);
+        assert_eq!(calls, 1);
     }
 
     #[test]

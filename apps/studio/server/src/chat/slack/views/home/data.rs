@@ -33,6 +33,7 @@ pub(super) struct Merge {
     pub(super) at: DateTime<Utc>,
 }
 
+#[derive(Clone, Debug)]
 pub(super) struct Read {
     pub(super) snapshot: Snapshot,
     pub(super) merges: Vec<Merge>,
@@ -289,11 +290,8 @@ fn change_facts(passed_all: Option<&(usize, usize)>, media: Option<&usize>) -> V
     facts
 }
 
-pub(super) async fn read(
-    state: &AppState,
-    grant: &Grant,
-    snoozed: &HashSet<String>,
-) -> AppResult<Read> {
+/// Reads the member's unsnoozed Home data (snooze filtering is applied dynamically at render time).
+pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
     let origin = state.config.origin();
     let project = grant.project_id;
     let (decisions, hydrated, changes, merged) = tokio::try_join!(
@@ -497,9 +495,8 @@ pub(super) async fn read(
     mine.sort_by_key(|r| (r.closable == Some(true), std::cmp::Reverse(r.at)));
 
     let team = team(&threads, &merged);
-    let keep = |rows: Vec<Row>| {
+    let attach_evidence = |rows: Vec<Row>| {
         rows.into_iter()
-            .filter(|r| !snoozed.contains(&r.key))
             .map(|mut r| {
                 r.evidence = r
                     .thread
@@ -511,10 +508,10 @@ pub(super) async fn read(
     };
     Ok(Read {
         snapshot: Snapshot {
-            needs: keep(needs),
-            building: keep(building),
-            shipped: keep(shipped),
-            mine: keep(mine),
+            needs: attach_evidence(needs),
+            building: attach_evidence(building),
+            shipped: attach_evidence(shipped),
+            mine: attach_evidence(mine),
             team,
             complete: decisions["mine"]["complete"] == true,
         },
