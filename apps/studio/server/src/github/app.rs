@@ -61,6 +61,7 @@ fn sort_branches(branches: &mut Vec<String>, default_branch: &str) {
 const USER_AGENT: &str = "hamster-system-studio";
 
 /// Operator configuration. Every value comes from the App GitHub created.
+#[derive(Clone)]
 pub struct GitHubApp {
     pub slug: String,
     pub client_id: String,
@@ -539,7 +540,7 @@ impl GitHubApp {
             .parse()
             .map_err(|_| anyhow::anyhow!("STUDIO_GITHUB_APP_ID must be a number"))?;
         let callback = callback_url(var(KEY_CALLBACK), KEY_CALLBACK)?;
-        let authority = Authority::Key(
+        let authority = Authority::Key(Arc::new(
             authority::App::new(authority::Config {
                 app_id,
                 client_id: client_id.clone(),
@@ -552,7 +553,7 @@ impl GitHubApp {
                 user_agent: USER_AGENT.into(),
             })
             .map_err(|_| anyhow::anyhow!("STUDIO_GITHUB_PRIVATE_KEY is not an RSA PEM key"))?,
-        );
+        ));
         Ok(Source::Key(Self::new(
             slug,
             client_id,
@@ -620,7 +621,7 @@ impl GitHubApp {
     /// An App against a fake GitHub at `api`, holding its own key.
     #[cfg(test)]
     pub(crate) fn fixture(api: &str) -> Self {
-        Self::with_authority(api, Authority::Key(authority::App::fixture(1, api)))
+        Self::with_authority(api, Authority::Key(Arc::new(authority::App::fixture(1, api))))
     }
 
     #[cfg(test)]
@@ -1168,7 +1169,7 @@ fn callback_url(value: Option<String>, setting: &str) -> anyhow::Result<Option<S
 }
 
 /// How GitHub's redirect comes back to this Studio.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Route {
     /// The `redirect_uri`: the shared callback, or this Studio's own.
     redirect: String,

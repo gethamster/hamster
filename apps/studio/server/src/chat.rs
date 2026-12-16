@@ -989,6 +989,7 @@ impl Provider {
 }
 
 /// An active install and its posting credential.
+#[derive(Clone)]
 pub(crate) struct Install {
     pub id: Uuid,
     pub provider: Provider,
