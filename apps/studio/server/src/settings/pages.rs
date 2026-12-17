@@ -43,9 +43,52 @@ struct Write {
     name: &'static str,
     path: &'static str,
     body: Option<&'static str>,
-    /// Where the read says whether the page offers this change to the person; always offered
-    /// when `None`.
-    offered: Option<&'static str>,
+    /// Whether the page, as its read shows it, offers this change to the person now.
+    offered: fn(&Value) -> Offer,
+}
+
+/// Whether the page offers a change, mirroring when the page shows its button.
+#[derive(PartialEq)]
+enum Offer {
+    Yes,
+    /// The person may not make it.
+    NotAllowed,
+    /// The person may, but the page's state rules it out for now.
+    NotNow,
+}
+
+/// Rebuild caches: the person may approve, the service answers, and a cache failed.
+fn dependencies_retry(read: &Value) -> Offer {
+    let failed = |preparation: &Value| {
+        let status = &preparation["status"];
+        let outcome = &status["result"]["outcome"]["status"];
+        let outcome = if outcome.is_null() { &status["build"]["state"] } else { outcome };
+        outcome == "failed"
+    };
+    if read["permissions"]["retry"] != true {
+        Offer::NotAllowed
+    } else if read["available"] == true && read["preparations"].as_array().is_some_and(|all| all.iter().any(failed)) {
+        Offer::Yes
+    } else {
+        Offer::NotNow
+    }
+}
+
+/// Check for updates: the updater supports it and is neither busy nor waiting on recovery.
+fn updates_check(read: &Value) -> Offer {
+    let supported = read["supported_actions"]
+        .as_array()
+        .is_none_or(|actions| actions.iter().any(|action| action == "check"));
+    let phase = read["status"]["phase"].as_str().unwrap_or_default();
+    if !supported {
+        Offer::NotAllowed
+    } else if !read["pending"].is_null()
+        || ["checking", "downloading", "restarting", "verifying", "recovery_required"].contains(&phase)
+    {
+        Offer::NotNow
+    } else {
+        Offer::Yes
+    }
 }
 
 /// How search learns that the person can open a page without changing anything.
@@ -127,7 +170,7 @@ pub(super) const PAGES: &[Page] = &[
             name: "retry",
             path: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations/retry",
             body: None,
-            offered: Some("/permissions/retry"),
+            offered: dependencies_retry,
         }],
         withhold: &["/preparations/*/status/logTail"],
         reach: Reach::Grant,
@@ -158,7 +201,7 @@ pub(super) const PAGES: &[Page] = &[
             name: "check",
             path: "/api/v1/system/updates",
             body: Some(r#"{"action":"check"}"#),
-            offered: None,
+            offered: updates_check,
         }],
         withhold: &["/status/error"],
         reach: Reach::Grant,
@@ -224,7 +267,7 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
     let changes: Vec<_> = page
         .writes
         .iter()
-        .filter(|write| write.offered.is_none_or(|offered| value.pointer(offered) == Some(&json!(true))))
+        .filter(|write| (write.offered)(&value) == Offer::Yes)
         .map(|write| format!("{}/{}", page.key, write.name))
         .collect();
     if !changes.is_empty() {
@@ -265,16 +308,41 @@ async fn change(
     if !reaches(state, grant, page).await? {
         return Err(AppError::Forbidden);
     }
-    let applied: Option<String> = sqlx::query_scalar("SELECT data->>'setting' FROM audit_events WHERE action='agent.operation' AND actor_id=$1 AND data->>'grantId'=$2 AND data->>'operationId'=$3 AND (data->>'succeeded')::bool LIMIT 1")
-        .bind(grant.actor_id)
-        .bind(grant.id.to_string())
-        .bind(operation)
-        .fetch_optional(&state.pool)
-        .await?;
-    match applied {
-        Some(setting) if setting == key => return Ok(json!({"key": key, "changed": true, "replayed": true})),
-        Some(_) => return Err(AppError::Conflict("This key was already used for another change.".into())),
-        None => {}
+    let mut subject = super::audit_subject(page.scope.as_str(), key);
+    if page.scope == Scope::Project {
+        subject.insert("project".into(), json!(project(caller, grant)));
+    }
+    let applied: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT data->>'scope', data->>'setting', data->>'project' FROM audit_events \
+         WHERE org_id=$1 AND action='agent.operation' AND actor_id=$2 AND data->>'grantId'=$3 \
+         AND data->>'operation'=$4 AND data->>'operationId'=$5 AND (data->>'succeeded')::bool LIMIT 1",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .bind(grant.id.to_string())
+    .bind(super::UPDATE)
+    .bind(operation)
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some(applied) = applied {
+        if offer(state, caller, page, write).await? == Offer::NotAllowed {
+            return Err(AppError::Forbidden);
+        }
+        let field = |name: &str| subject.get(name).and_then(Value::as_str).map(str::to_owned);
+        return if applied == (field("scope"), field("setting"), field("project")) {
+            Ok(json!({"key": key, "changed": true, "replayed": true}))
+        } else {
+            Err(AppError::Conflict("This key was already used for another change.".into()))
+        };
+    }
+    match offer(state, caller, page, write).await? {
+        Offer::Yes => {}
+        Offer::NotAllowed => return Err(AppError::Forbidden),
+        Offer::NotNow => {
+            return Err(AppError::Conflict(
+                "The page doesn't offer this change right now. Read it again for its changes.".into(),
+            ));
+        }
     }
     let (status, mut answer) =
         call(state, caller, page.router, Method::POST, write.path, write.body).await?;
@@ -290,7 +358,7 @@ async fn change(
         grant,
         super::UPDATE,
         &json!({"operationId": operation}),
-        super::audit_subject(page.scope.as_str(), key),
+        subject,
         true,
     )
     .await
@@ -299,6 +367,15 @@ async fn change(
     }
     withhold_secrets(&mut answer);
     Ok(json!({"key": key, "changed": true, "answer": answer}))
+}
+
+/// Whether the page offers this change to the person now, as their browser would show it.
+async fn offer(state: &AppState, caller: Caller<'_>, page: &Page, write: &Write) -> AppResult<Offer> {
+    if !opens(state, caller, page).await? {
+        return Ok(Offer::NotAllowed);
+    }
+    let (status, value) = call(state, caller, page.router, Method::GET, page.read, None).await?;
+    Ok(if status.is_success() { (write.offered)(&value) } else { Offer::NotAllowed })
 }
 
 /// Whether the person can open the page, without changing anything: the route's own answer
@@ -334,6 +411,14 @@ fn grant<'a>(caller: Caller<'a>) -> AppResult<&'a Grant> {
     match caller.authority {
         Authority::Agent(grant) => Ok(grant),
         Authority::Browser(_) => Err(AppError::NotFound),
+    }
+}
+
+/// The project a project page runs for: the one the agent named, else the connection's own.
+fn project(caller: Caller<'_>, grant: &Grant) -> uuid::Uuid {
+    match caller.target {
+        Target::Project(project) => project,
+        _ => grant.project_id,
     }
 }
 
@@ -384,10 +469,7 @@ async fn call(
 ) -> AppResult<(StatusCode, Value)> {
     let person = caller.person(state).await?;
     let grant = grant(caller)?;
-    let project = match caller.target {
-        Target::Project(project) => project,
-        _ => grant.project_id,
-    };
+    let project = project(caller, grant);
     let path = path
         .replace("{org}", &grant.org_id.to_string())
         .replace("{project}", &project.to_string());

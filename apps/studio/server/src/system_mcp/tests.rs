@@ -5670,7 +5670,9 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         let audits: Vec<(bool,)> = sqlx::query_as("SELECT (data->>'succeeded')::bool FROM audit_events WHERE action='agent.operation' AND actor_id=$1 AND data->>'setting'='updates/check' ORDER BY created_at")
             .bind(admin_grant.actor_id).fetch_all(&pool).await?;
         assert_eq!(audits, [(false,), (false,), (true,), (true,), (false,)]);
-        assert_eq!(admin.call("read", key, None).await?["value"]["pending"], request["id"]);
+        let busy = admin.call("read", key, None).await?;
+        assert_eq!(busy["value"]["pending"], request["id"]);
+        assert!(busy.get("changes").is_none(), "{busy}");
         Ok(())
     }).await
 }
@@ -5830,6 +5832,25 @@ async fn postgres_delivery_dependencies_settings_run_the_dependencies_page_route
         let requested = |project: uuid::Uuid| sqlx::query_scalar::<_, bool>("SELECT bool_or(retry_requested) FROM project_dependency_preparations WHERE project_id=$1").bind(project);
         assert!(requested(owner.project_id).fetch_one(&pool).await?);
         assert!(!requested(sibling).fetch_one(&pool).await?);
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+            .bind(owner.id).bind(owner.org_id).bind(sibling).execute(&pool).await?;
+        let reused = client.call("update", "projects/sibling/settings/project/delivery/dependencies/retry?key=retry-1", None).await?;
+        assert_eq!(reused["error"]["code"], "conflict", "{reused}");
+        assert!(!requested(sibling).fetch_one(&pool).await?);
+        let replayed = client.call("update", "settings/project/delivery/dependencies/retry?key=retry-1", None).await?;
+        assert_eq!(replayed["replayed"], true, "{replayed}");
+        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'agent.operation',$4)")
+            .bind(owner.org_id).bind(owner.actor_id).bind(owner.project_id)
+            .bind(json!({"grantId": owner.id, "operation": "delivery.publish", "operationId": "shared-key", "succeeded": true}))
+            .execute(&pool).await?;
+        let shared = client.call("update", "settings/project/delivery/dependencies/retry?key=shared-key", None).await?;
+        assert_eq!(shared["changed"], true, "{shared}");
+        assert!(shared.get("replayed").is_none(), "{shared}");
+        sqlx::query("UPDATE project_dependency_preparations SET status='{\"result\":{\"outcome\":{\"status\":\"succeeded\"}}}' WHERE project_id=$1")
+            .bind(owner.project_id).execute(&pool).await?;
+        assert!(client.call("read", key, None).await?.get("changes").is_none());
+        let healthy = client.call("update", "settings/project/delivery/dependencies/retry?key=retry-healthy", None).await?;
+        assert_eq!(healthy["error"]["code"], "conflict", "{healthy}");
         let reader = viewer(&state, &owner, "Source denied").await?;
         let role = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Dependency source denial',ARRAY['git_read'])")
@@ -5846,6 +5867,12 @@ async fn postgres_delivery_dependencies_settings_run_the_dependencies_page_route
         assert_eq!(reader_client.call("read", key, None).await?["error"]["code"], "not_found");
         let retry = reader_client.call("update", "settings/project/delivery/dependencies/retry?key=retry-2", None).await?;
         assert_eq!(retry["error"]["code"], "forbidden", "{retry}");
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'deny')")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).bind(role).execute(&pool).await?;
+        let revoked = client.call("update", "settings/project/delivery/dependencies/retry?key=retry-1", None).await?;
+        assert_eq!(revoked["error"]["code"], "forbidden", "{revoked}");
+        let other = client.call("update", "settings/project/delivery/dependencies/retry?key=shared-key", None).await?;
+        assert_eq!(other["error"]["code"], "forbidden", "{other}");
         Ok(())
     }).await
 }
