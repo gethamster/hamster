@@ -413,7 +413,13 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
             continue;
         };
         if change == "question" {
-            origin.respondent = respondent(&state.pool, origin.install, data).await?;
+            // A name that cannot be read never holds the question back: it is asked unnamed.
+            origin.respondents = respondents(&state.pool, origin.install, data)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, %delivery, "question posted without naming who it waits on");
+                    Vec::new()
+                });
         }
         if matches!(change, "submitted" | "held") {
             match review::load(state, &install, &origin, delivery, data).await {
@@ -524,7 +530,7 @@ async fn origins(pool: &sqlx::PgPool, delivery: Uuid, key: &str) -> AppResult<Ve
             thread: row.get("origin_thread"),
             external: row.get("external"),
             starter: row.get("starter"),
-            respondent: None,
+            respondents: Vec::new(),
             review: None,
             controls: None,
             sync_link: None,
@@ -540,9 +546,9 @@ struct Origin {
     thread: String,
     external: bool,
     starter: Option<String>,
-    /// The chat user a question waits on, when that member linked this app: the question
-    /// names them, so it reaches them in the conversation it is asked in.
-    respondent: Option<String>,
+    /// The chat users the delivery's questions wait on, for the members who linked this app:
+    /// the question names them, so it reaches them in the conversation it is asked in.
+    respondents: Vec<String>,
     review: Option<review::Review>,
     controls: Option<review::Controls>,
     sync_link: Option<super::thread_list::SyncThreadLink>,
@@ -612,42 +618,65 @@ async fn write<'e>(
     Ok(())
 }
 
-/// The linked chat user of the member the delivery's first question waits on, if any.
-async fn respondent(pool: &sqlx::PgPool, install: Uuid, data: &Value) -> AppResult<Option<String>> {
-    let Some(member) = data["questions"][0]["respondentId"]
-        .as_str()
-        .and_then(|id| Uuid::parse_str(id).ok())
-    else {
-        return Ok(None);
-    };
+/// The linked chat users of the members the delivery's questions wait on, in question order.
+async fn respondents(pool: &sqlx::PgPool, install: Uuid, data: &Value) -> AppResult<Vec<String>> {
+    let mut members: Vec<Uuid> = Vec::new();
+    for member in data["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| q["respondentId"].as_str()?.parse::<Uuid>().ok())
+    {
+        if !members.contains(&member) {
+            members.push(member);
+        }
+    }
+    if members.is_empty() {
+        return Ok(Vec::new());
+    }
     Ok(sqlx::query_scalar(
-        "SELECT external_user_id FROM chat_links WHERE install_id=$1 AND actor_id=$2 AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1",
+        "SELECT u.external_user_id FROM unnest($2::uuid[]) WITH ORDINALITY AS m(actor_id, n) \
+         CROSS JOIN LATERAL (SELECT external_user_id FROM chat_links l WHERE l.install_id=$1 \
+           AND l.actor_id=m.actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) u \
+         ORDER BY m.n",
     )
     .bind(install)
-    .bind(member)
-    .fetch_optional(pool)
+    .bind(&members)
+    .fetch_all(pool)
     .await?)
 }
 
-/// The line that sends a person to a question asked on an earlier message. Slack edits are
+fn mentions(provider: Provider, respondents: &[String]) -> String {
+    respondents
+        .iter()
+        .map(|user| provider.mention(user))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The line that sends people to a question asked on an earlier message. Slack edits are
 /// silent, and a question on a thread started in chat gets no direct message
-/// (`prompts::started_in_chat`): this is how the person it waits on hears of it, by name.
-fn pointer(provider: Provider, respondent: Option<&str>, link: &str) -> String {
-    match respondent {
-        Some(user) => format!(
+/// (`prompts::started_in_chat`): this is how the members it waits on hear of it, by name.
+/// It goes once per question: a repeat of the same question is already handled (`claim`).
+fn pointer(provider: Provider, respondents: &[String], link: &str) -> String {
+    if respondents.is_empty() {
+        format!("Delivery is waiting. <{link}|Answer the question>")
+    } else {
+        format!(
             "{} the delivery is waiting for your answer. <{link}|Answer the question>",
-            provider.mention(user)
-        ),
-        None => format!("Delivery is waiting. <{link}|Answer the question>"),
+            mentions(provider, respondents)
+        )
     }
 }
 
-/// Names the member a question waits on at the start of its message, so a new post reaches them.
-fn address(provider: Provider, respondent: Option<&str>, card: &mut CardElement) {
-    if let Some(user) = respondent
+/// Names the members a question waits on at the start of its message, so a new post reaches
+/// them. The first child is the card's mrkdwn section (its title and status), where a mention
+/// renders as the person's name, as the footer's "Started by" does.
+fn address(provider: Provider, respondents: &[String], card: &mut CardElement) {
+    if !respondents.is_empty()
         && let Some(CardChild::Text { content, .. }) = card.children.first_mut()
     {
-        *content = format!("{} {content}", provider.mention(user));
+        *content = format!("{} {content}", mentions(provider, respondents));
     }
 }
 
@@ -674,7 +703,7 @@ async fn show(
     let interactive =
         change == "question" && super::slack::views::question::render(install, data, &mut live);
     if interactive {
-        address(provider, origin.respondent.as_deref(), &mut live);
+        address(provider, &origin.respondents, &mut live);
     }
     let text = if interactive {
         format!("{} needs an answer.", provider.escape(heading(data)))
@@ -740,7 +769,7 @@ async fn show(
             title: None,
             subtitle: None,
             children: vec![CardChild::Text {
-                content: pointer(provider, origin.respondent.as_deref(), &link),
+                content: pointer(provider, &origin.respondents, &link),
                 style: TextStyle::Plain,
             }],
         };
@@ -755,7 +784,7 @@ async fn show(
             .await?;
     } else if change == "question" && !interactive {
         let mut prompt = question_prompt(provider, data);
-        address(provider, origin.respondent.as_deref(), &mut prompt);
+        address(provider, &origin.respondents, &mut prompt);
         provider
             .post_card(
                 install,

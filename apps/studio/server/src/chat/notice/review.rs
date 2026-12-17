@@ -1014,7 +1014,7 @@ async fn execute_lifecycle(
         thread: row.get("origin_thread"),
         external,
         starter: row.get("starter"),
-        respondent: None,
+        respondents: Vec::new(),
         review: None,
         controls: None,
         sync_link,

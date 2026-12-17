@@ -529,7 +529,7 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         thread: "1.1".into(),
         external: false,
         starter: Some("UANA".into()),
-        respondent: None,
+        respondents: Vec::new(),
         review: None,
         controls: None,
         sync_link: None,
@@ -730,7 +730,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             thread: "100.1".into(),
             external: false,
             starter: Some("U01MEMBER".into()),
-            respondent: None,
+            respondents: Vec::new(),
             review: None,
             controls: None,
             sync_link: None,
@@ -742,7 +742,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             thread: "200.1".into(),
             external: false,
             starter: Some("U01MEMBER".into()),
-            respondent: None,
+            respondents: Vec::new(),
             review: None,
             controls: None,
             sync_link: None,
@@ -1057,12 +1057,14 @@ async fn postgres_question_edits_once_points_to_it_by_name_and_replaces_a_delete
         let question=|who:Value|json!({"id":Uuid::new_v4(),"respondentId":who,
             "question":"Which account?\n\nAnswers: Connected coding subscription · Built-in coding enabled"});
         let mut data=json!({"title":"Add CSV export","studioUrl":"https://example.test","questions":[question(json!(Uuid::new_v4()))]});
-        // The member a question waits on is found by their link, and only on this install.
-        assert_eq!(respondent(&pool,install.id,&data).await?,None);
-        data["questions"][0]=question(json!(eyal));
-        assert_eq!(respondent(&pool,install.id,&data).await?.as_deref(),Some("UEYAL"));
-        assert_eq!(respondent(&pool,Uuid::new_v4(),&data).await?,None);
-        data["questions"][0]=question(json!(Uuid::new_v4()));
+        // The members questions wait on are found by their links, only on this install, once
+        // each and in question order; an unlinked member is not named.
+        let (ana,_)=crate::chat::worker::tests::linked_member(&pool,org,install.id,"UANA2").await?;
+        assert!(respondents(&pool,install.id,&data).await?.is_empty());
+        data["questions"]=json!([question(json!(eyal)),question(json!(Uuid::new_v4())),question(json!(ana)),question(json!(eyal))]);
+        assert_eq!(respondents(&pool,install.id,&data).await?,["UEYAL","UANA2"]);
+        assert!(respondents(&pool,Uuid::new_v4(),&data).await?.is_empty());
+        data["questions"]=json!([question(json!(Uuid::new_v4()))]);
         let send=|change:&'static str, data:Value,now:i64,origin:Origin| {
             let (pool,install)=(pool.clone(),&install);
             async move {
@@ -1070,7 +1072,7 @@ async fn postgres_question_edits_once_points_to_it_by_name_and_replaces_a_delete
                 handle(&pool,install,&origin,change,&key,&data,now).await
             }
         };
-        let copy=|origin:&Origin,respondent:Option<&str>| Origin{respondent:respondent.map(str::to_owned),review:None,controls:None,sync_link:None,key:origin.key.clone(),conversation:origin.conversation.clone(),thread:origin.thread.clone(),starter:origin.starter.clone(),..*origin};
+        let copy=|origin:&Origin,respondent:Option<&str>| Origin{respondents:respondent.map(str::to_owned).into_iter().collect(),review:None,controls:None,sync_link:None,key:origin.key.clone(),conversation:origin.conversation.clone(),thread:origin.thread.clone(),starter:origin.starter.clone(),..*origin};
         assert!(send("started",data.clone(),1,copy(&origin,None)).await?);
         // An edit to a young card is still pointed to: it is the only alert there is.
         assert!(send("question",data.clone(),60,copy(&origin,None)).await?);
@@ -1093,6 +1095,10 @@ async fn postgres_question_edits_once_points_to_it_by_name_and_replaces_a_delete
         data["questions"][0]=question(json!(eyal));
         assert!(send("question",data.clone(),80,copy(&origin,Some("UEYAL"))).await?);
         assert!(blocks(4).contains("<@UEYAL>")&&blocks(4).contains("Which account?"),"{}",blocks(4));
+        // The name is in the card's first mrkdwn section, where Slack renders a mention.
+        let first:Value=serde_json::from_str::<Vec<Value>>(&blocks(4))?.remove(0);
+        assert_eq!((first["type"].as_str(),first["text"]["type"].as_str()),(Some("section"),Some("mrkdwn")),"{first}");
+        assert!(first["text"]["text"].as_str().unwrap().starts_with("<@UEYAL> *Add CSV export*"),"{first}");
         assert!(blocks(5).contains("<@UEYAL> the delivery is waiting for your answer")&&blocks(5).contains("Answer the question")&&!blocks(5).contains("Which account?"),"{}",blocks(5));
         data["questions"][0]=question(Value::Null);
         assert!(send("question",data.clone(),950,copy(&origin,None)).await?);
