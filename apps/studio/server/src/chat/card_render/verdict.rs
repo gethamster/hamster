@@ -285,7 +285,7 @@ mod tests {
         let thread = Uuid::new_v4();
         let mut detail = change(json!([{"name":"oss-verdict","reportOnly":true,
             "verdictStatus":"stale_head","verdictMode":"enforce","previousHead":"ce11234d"}]));
-        let render = |c| {
+        let render = |c: &Value| {
             message("https://studio.example", project, thread, c, None)
                 .unwrap()
                 .blocks
