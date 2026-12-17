@@ -29,6 +29,9 @@ export type VerdictCheck = {
   verdictScope?: string;
   verdictRevision?: string;
   verdictFreeze?: string;
+  displayName?: string;
+  fixing?: boolean;
+  source?: { kind: 'ask' | 'decision' | 'guidance' | 'rule' | 'knowledge'; id: string; title: string; revision?: string };
   evidenceLinks?: string[];
   verdictId?: number;
   evidence?: {

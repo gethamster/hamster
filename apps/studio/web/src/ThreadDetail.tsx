@@ -41,6 +41,7 @@ import {
   ThreadBackButton,
   ThreadMessageAction,
 } from "./components/ThreadNavigation";
+import { ThreadEvidence } from "./ThreadEvidence";
 import { useThreadViewState } from "./components/useThreadViewState";
 import { useFollowLatest } from "./components/useFollowLatest";
 import { useVirtualWindow, VIRTUAL_ROW } from "./hooks/useVirtualWindow";
@@ -120,6 +121,7 @@ type View =
   | "people"
   | "journey"
   | "context"
+  | "evidence"
   | "artifacts";
 
 export function Detail({
@@ -746,7 +748,7 @@ export function Detail({
     onStartDelivery={undefined}
     adding={{ orgId: thread.orgId, onAdd: invite, onRemove: thread.permissions?.manage_access ? removeParticipant : undefined, initiallyOpen: adding?.initiallyOpen ?? false }} />;
   const pageTitle =
-    view === "prototype"
+    view === "evidence" ? "Evidence" : view === "prototype"
         ? "Prototype"
         : view === "release"
           ? "Release"
@@ -769,6 +771,7 @@ export function Detail({
   </Button>;
   const workBody = <>
           {pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
+          {view === "evidence" && <PageContent><ThreadEvidence key={thread.id} thread={thread} /></PageContent>}
           {view === "journey" && (
             <PageContent>
             <Journey
@@ -864,6 +867,7 @@ export function Detail({
       { value: "people", label: "People" },
       { value: "context", label: "Links" },
       { value: "journey", label: "Activity" },
+      ...(thread.projectId && (thread.teamWork?.sourceChanges?.length || thread.media?.length) ? [{ value: "evidence" as const, label: "Evidence" }] : []),
       ...(thread.revision > 0 ? [{ value: "prototype" as const, label: "Prototype" }, { value: "release" as const, label: "Release" }] : []),
       ...(view === "handoff" ? [{ value: "handoff" as const, label: "Assistant context" }] : []),
     ]}

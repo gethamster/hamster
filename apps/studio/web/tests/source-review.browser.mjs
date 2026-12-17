@@ -92,6 +92,10 @@ try {
   await panel.getByRole('button',{name:/Failed.*Verdict/}).click();
   await panel.getByRole('button',{name:/Insufficient evidence.*Controls/}).click();
   await panel.getByRole('button',{name:/Passed.*Latency/}).click();
+  assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),0);
+  const openEvidence = panel.getByRole('button',{name:'Open evidence',exact:true});
+  assert.equal(await openEvidence.count(),3);
+  for(let i=0;i<3;i++) await openEvidence.first().click();
   assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),1);
   await page.getByText('Latency: 100 ms baseline → 80 ms candidate · 20% lower · Required at least 10% lower (ratio ≤ 0.9) · 20 samples · synthetic', {exact:true}).waitFor();
   await panel.getByText('The check could not obtain required evidence.', {exact:true}).waitFor();
