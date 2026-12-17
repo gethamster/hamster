@@ -109,6 +109,93 @@ class ComponentRepositoryTests(unittest.TestCase):
                 release.Release(work)
 
 
+def harness(serves, speaks):
+    """An interface declaration: the agent serves agent-harness SERVES and speaks studio-agent-api SPEAKS."""
+    return {"schema_version": 1, "components": ["agent", "studio"], "interfaces": {
+        "agent-harness": {"provider": "agent", "serves": {"min": serves[0], "max": serves[1]},
+                          "consumers": {"studio": {"speaks": serves[1]}}},
+        "studio-agent-api": {"provider": "studio", "serves": {"min": speaks, "max": speaks},
+                             "consumers": {"agent": {"speaks": speaks}}}}}
+
+
+class ChiefCompatibilityTests(unittest.TestCase):
+    """Studio and the Mac sandbox agent publish separately and must still talk to each other."""
+
+    def setUp(self):
+        import json, subprocess, tempfile
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.system = self.root / "system"
+        self.system.mkdir()
+        self.git = ["git", "-C", str(self.system), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(self.git + ["init", "-q"], check=True)
+        (self.system / "README").write_text("before the declaration")
+        self.undeclared = self.commit("README")
+        self.old = self.declare(harness((1, 3), 1))
+        self.new = self.declare(harness((4, 6), 30))
+        self.json = json
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def commit(self, *paths):
+        import subprocess
+        subprocess.run(self.git + ["add", *paths], check=True)
+        subprocess.run(self.git + ["commit", "-q", "-m", "x"], check=True)
+        return subprocess.check_output(self.git + ["rev-parse", "HEAD"], text=True).strip()
+
+    def declare(self, value):
+        import json
+        (self.system / "contracts").mkdir(exist_ok=True)
+        (self.system / "contracts/interfaces.json").write_text(json.dumps(value))
+        return self.commit("contracts/interfaces.json")
+
+    def release(self, components):
+        work = self.root / ("work-" + str(len(list(self.root.iterdir()))))
+        work.mkdir()
+        (work / "release.json").write_text(self.json.dumps({
+            "source_commit": self.new, "release_tag": "tag", "system_version": "0.1.0",
+            "payloads": str(self.root / "payloads"), "repository": str(self.system),
+            "components": {name: {"version": commit, "source_commit": commit} for name, commit in components.items()}}))
+        return release.Release(work)
+
+    def baseline(self, **commits):
+        return {"artifacts": {name.replace("_", "-"): {"source_commit": commit} for name, commit in commits.items()}}
+
+    def test_a_studio_past_the_stale_sandbox_agent_is_refused(self):
+        # The published Mac release: Studio signs P-384 proofs (agent-harness 6), the
+        # sandbox agent from before them serves 1 to 3 and Chief refuses every message.
+        mac = self.release({"studio": self.new})
+        with self.assertRaisesRegex(ValueError, "agent-harness level 6, sandbox-agent .* serves 1 to 3") as refused:
+            release.require_compatible_chief(mac, self.baseline(studio=self.old, sandbox_agent=self.old))
+        self.assertIn("studio-agent-api level 1, studio", str(refused.exception))
+
+    def test_a_sandbox_agent_older_than_the_published_studio_is_refused(self):
+        mac = self.release({"sandbox-agent": self.old})
+        with self.assertRaisesRegex(ValueError, "cannot talk to each other"):
+            release.require_compatible_chief(mac, self.baseline(studio=self.new, sandbox_agent=self.new))
+
+    def test_a_sandbox_agent_that_serves_the_studio_is_assembled(self):
+        mac = self.release({"sandbox-agent": self.new})
+        release.require_compatible_chief(mac, self.baseline(studio=self.new, sandbox_agent=self.old))
+        release.require_compatible_chief(self.release({"system-helper": self.new}),
+                                         self.baseline(studio=self.old, sandbox_agent=self.old))
+
+    def test_commits_before_the_declaration_count_as_level_one(self):
+        before = {"studio": (self.undeclared, None), "sandbox-agent": (self.old, release.interfaces_at(self.system, self.old))}
+        self.assertEqual(release.interface_mismatches(before), [])
+        before["sandbox-agent"] = (self.new, release.interfaces_at(self.system, self.new))
+        self.assertEqual(len(release.interface_mismatches(before)), 2)
+
+    def test_a_catalog_without_the_sandbox_agent_has_nothing_to_pair(self):
+        release.require_compatible_chief(self.release({"studio": self.new}), self.baseline(studio=self.old))
+
+    def test_a_commit_the_checkout_lacks_is_refused(self):
+        mac = self.release({"studio": self.new})
+        with self.assertRaisesRegex(ValueError, "lacks commit"):
+            release.require_compatible_chief(mac, self.baseline(studio=self.new, sandbox_agent="c" * 40))
+
+
 class StagePreviewTests(unittest.TestCase):
     def staged(self):
         mac, linux = payloads()
