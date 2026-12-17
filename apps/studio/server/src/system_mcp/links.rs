@@ -67,6 +67,7 @@ pub(crate) enum SettingsPage {
     OrganizationAgents,
     OrganizationPeople,
     OrganizationSource,
+    OrganizationUsage,
 }
 
 impl SettingsPage {
@@ -83,6 +84,7 @@ impl SettingsPage {
             Self::OrganizationAgents => "#settings/organization-agents",
             Self::OrganizationPeople => "#settings/people",
             Self::OrganizationSource => "#settings/organization-source",
+            Self::OrganizationUsage => "#settings/usage",
         }
     }
 
@@ -99,6 +101,7 @@ impl SettingsPage {
             Self::OrganizationAgents => "Settings → Organization → Agents",
             Self::OrganizationPeople => "Settings → Organization → People",
             Self::OrganizationSource => "Settings → Organization → Source",
+            Self::OrganizationUsage => "Settings → Organization → Usage",
         }
     }
 
@@ -1036,6 +1039,11 @@ mod tests {
                 SettingsPage::OrganizationSource,
                 "#settings/organization-source",
                 "Settings → Organization → Source",
+            ),
+            (
+                SettingsPage::OrganizationUsage,
+                "#settings/usage",
+                "Settings → Organization → Usage",
             ),
         ];
         for (page, expected_hash, expected_label) in cases {
