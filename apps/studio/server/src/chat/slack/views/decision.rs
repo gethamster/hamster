@@ -196,11 +196,7 @@ pub(super) async fn form(
         true,
     ));
     let source = if action == CARD {
-        word(&raw["channel"]["id"]).and_then(|channel| {
-            word(&raw["message"]["thread_ts"])
-                .or_else(|| word(&raw["message"]["ts"]))
-                .map(|ts| (channel.to_owned(), ts.to_owned()))
-        })
+        clicked_thread(raw)
     } else {
         None
     };

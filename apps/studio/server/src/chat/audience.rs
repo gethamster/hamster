@@ -81,6 +81,59 @@ pub(crate) async fn may_inline_in_project(
     }
 }
 
+/// Whether media attached only to the Chief conversation `invocation` may show inline in the
+/// shared Slack `conversation`: an internal private channel or group DM of at most
+/// [`MAX_MEMBERS`] where every person is a linked member who can read the invocation. Never an
+/// error: anything that cannot be checked answers `false`, so the post keeps links.
+pub(crate) async fn may_inline_conversation(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    invocation: Uuid,
+) -> bool {
+    match everyone_reads_invocation(state, install, grant, conversation, invocation).await {
+        Ok(reads) => reads,
+        Err(error) => {
+            tracing::info!(%error, install = %install.id, "chat prototype kept as a link: audience unknown");
+            false
+        }
+    }
+}
+
+async fn everyone_reads_invocation(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    invocation: Uuid,
+) -> AppResult<bool> {
+    let info = install.provider.channel_info(install, conversation).await?;
+    if info.external || !info.closed_audience {
+        return Ok(false);
+    }
+    let Some(actors) = private_linked_actors_verified_closed(state, install, conversation).await?
+    else {
+        return Ok(false);
+    };
+    let target = media::TargetRef::Conversation(invocation);
+    for actor in actors {
+        if !media::allows(
+            state,
+            actor,
+            grant.org_id,
+            grant.project_id,
+            &target,
+            media::Access::Read,
+        )
+        .await?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// One person in the conversation, before any read check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Person {
@@ -943,6 +996,163 @@ mod tests {
             assert!(actors.contains(&m1.actor_id));
             assert!(actors.contains(&m2.actor_id));
 
+            Ok(())
+        })
+        .await;
+        server.abort();
+        res
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_standalone_prototype_inlines_only_for_an_internal_channel_of_readers()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path, routing::post};
+        use serde_json::json;
+        use uuid::Uuid;
+
+        const CHILD: &str = "STUDIO_AUDIENCE_CONVERSATION_TEST_CHILD";
+        let test_name = "chat::audience::tests::postgres_standalone_prototype_inlines_only_for_an_internal_channel_of_readers";
+        if std::env::var(CHILD).as_deref() != Ok(test_name) {
+            let output = tokio::process::Command::new(std::env::current_exe()?)
+                .args([test_name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, test_name)
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
+        // Each case has its own channel: Slack lookups are cached for 20s per channel.
+        let app = Router::new().route(
+            "/{method}",
+            post(|Path(method): Path<String>, body: String| async move {
+                let is = |name: &str| body.contains(name);
+                Json(match method.as_str() {
+                    "conversations.info" if is("C_INFO_ERROR") => {
+                        json!({"ok": false, "error": "channel_not_found"})
+                    }
+                    "conversations.info" => json!({"ok": true, "channel": {
+                        "is_private": !is("C_PUBLIC") && !is("G_MPIM"),
+                        "is_mpim": is("G_MPIM"),
+                        "is_ext_shared": is("C_CONNECT"),
+                        "is_org_shared": is("C_ORG"),
+                        "is_pending_ext_shared": is("C_PENDING"),
+                    }}),
+                    "conversations.members" if is("C_MEMBERS_ERROR") => {
+                        json!({"ok": false, "error": "fetch_members_failed"})
+                    }
+                    "conversations.members" => {
+                        let mut members = vec!["UAPP".to_owned(), "U_OWNER".into(), "U_READER".into()];
+                        for (channel, extra) in [
+                            ("C_BOT", "U_BOT"),
+                            ("C_GUEST", "U_GUEST"),
+                            ("C_OUTSIDER", "U_OUTSIDER"),
+                            ("C_SUSPENDED", "U_SUSPENDED"),
+                            ("C_USER_ERROR", "U_ERROR"),
+                        ] {
+                            if is(channel) {
+                                members.push(extra.into());
+                            }
+                        }
+                        if is("C_LARGE") {
+                            members.extend((0..super::MAX_MEMBERS).map(|n| format!("U_BOT{n}")));
+                        }
+                        json!({"ok": true, "members": members})
+                    }
+                    "users.info" if is("U_BOT") => json!({"ok": true, "user": {"is_bot": true}}),
+                    "users.info" if is("U_GUEST") => json!({"ok": true, "user": {"is_bot": false}}),
+                    _ => json!({"ok": false, "error": "user_not_found"}),
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &url);
+        }
+
+        let res = studio_db::test_util::isolated("audience_conversation", |pool| async move {
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            let owner = crate::system_mcp::events::tests::member(&state, "Owner").await?;
+            let install_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UAPP','token-ref',1)")
+                .bind(install_id).bind(owner.org_id).execute(&pool).await?;
+            let owner_link = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OWNER',$3,$4)")
+                .bind(owner_link).bind(install_id).bind(owner.actor_id).bind(owner.id).execute(&pool).await?;
+            for (user, reads, suspended) in [
+                ("U_READER", true, false),
+                ("U_OUTSIDER", false, false),
+                ("U_SUSPENDED", true, true),
+            ] {
+                let (actor, connection) = (Uuid::new_v4(), Uuid::new_v4());
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                    .bind(actor).bind(user).execute(&pool).await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id,active,suspended_at) VALUES($1,$2,true,CASE WHEN $3 THEN now() END)")
+                    .bind(owner.org_id).bind(actor).bind(suspended).execute(&pool).await?;
+                if reads {
+                    crate::media::tests::grant(&pool, owner.org_id, owner.project_id, actor, &["read"]).await;
+                }
+                sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',$1::text,now()+interval '1 hour')")
+                    .bind(connection).bind(actor).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+                    .bind(Uuid::new_v4()).bind(install_id).bind(user).bind(actor).bind(connection).execute(&pool).await?;
+            }
+
+            let invocation = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'conversation',true,$4)")
+                .bind(invocation).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,'standalone-prototype')")
+                .bind(invocation).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+            crate::media::tests::grant(&pool, owner.org_id, invocation, owner.actor_id, &["read"]).await;
+            sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,'C_OK','1700.1',$2,$3,'ev','answered')")
+                .bind(install_id).bind(owner_link).bind(invocation).execute(&pool).await?;
+
+            let install = crate::chat::Install {
+                id: install_id,
+                provider: crate::chat::Provider::Slack,
+                app_user_id: "UAPP".into(),
+                token: "xoxb-test".into(),
+                project_id: Some(owner.project_id),
+                app_version: 1,
+                managed: true,
+            };
+            for (channel, inline) in [
+                ("C_OK", true),
+                ("G_MPIM", true),
+                ("C_BOT", true),
+                ("C_PUBLIC", false),
+                ("C_CONNECT", false),
+                ("C_ORG", false),
+                ("C_PENDING", false),
+                ("C_GUEST", false),
+                ("C_OUTSIDER", false),
+                ("C_SUSPENDED", false),
+                ("C_LARGE", false),
+                ("C_INFO_ERROR", false),
+                ("C_MEMBERS_ERROR", false),
+                ("C_USER_ERROR", false),
+            ] {
+                assert_eq!(
+                    super::may_inline_conversation(&state, &install, &owner, channel, invocation).await,
+                    inline,
+                    "{channel}"
+                );
+            }
+            assert!(
+                !super::may_inline_conversation(&state, &install, &owner, "C_OK", Uuid::new_v4()).await,
+                "an unknown conversation"
+            );
             Ok(())
         })
         .await;

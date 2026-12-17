@@ -38,6 +38,13 @@ const FORM: &str = "hamster_submit";
 const LINK: &str = "Link your account first. Send /hamster updates in a direct message to Hamster.";
 const RETRY: &str = "Hamster couldn't load your work. Open Home and try again.";
 
+/// The `(channel, thread_ts)` a clicked message belongs to: its thread, or itself as the root.
+fn clicked_thread(raw: &Value) -> Option<(String, String)> {
+    let channel = word(&raw["channel"]["id"])?;
+    let ts = word(&raw["message"]["thread_ts"]).or_else(|| word(&raw["message"]["ts"]))?;
+    Some((channel.to_owned(), ts.to_owned()))
+}
+
 fn plain(text: &str) -> Value {
     json!({"type":"plain_text","text":system_secret_redact::redact_secrets(text)})
 }
@@ -110,6 +117,9 @@ enum Request {
         project: Uuid,
         media: Uuid,
         title: String,
+        /// The `(channel, thread_ts)` of the message whose button was clicked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<(String, String)>,
     },
     ThreadComment {
         project: Uuid,
@@ -525,6 +535,7 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
         project,
         media,
         title,
+        source,
     } = form.request
     {
         return prototype_handoff::submit_view(
@@ -536,6 +547,7 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
             project,
             media,
             &title,
+            source,
             values,
         )
         .await;

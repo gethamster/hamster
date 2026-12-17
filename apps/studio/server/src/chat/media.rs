@@ -232,8 +232,10 @@ pub(crate) fn created_items(result: &Value) -> Vec<CreatedItem> {
 
 /// Formats Chief-created prototypes (`result["media"]`) for a chat post, each with its own
 /// [`Reach`]: DMs get member links and inline JPEG previews (`Reach::Member`); shared channels
-/// get inline previews only when attached to a thread passing audience checks (`Reach::Readers`),
-/// and otherwise fall back to caption + sign-in link only (`Reach::Shared`).
+/// get inline previews only when everyone there may read the prototype (`Reach::Readers`): through
+/// its threads, or through Chief's conversation when it is on no thread and the channel is an
+/// internal private channel or group DM. Otherwise they get caption + sign-in link only
+/// (`Reach::Shared`).
 pub(crate) async fn created_section(
     state: &AppState,
     grant: &Grant,
