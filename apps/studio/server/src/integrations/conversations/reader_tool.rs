@@ -19,7 +19,13 @@ use uuid::Uuid;
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Input {
-    member_id: Uuid,
+    /// The member's id from `people.list`.
+    #[serde(default)]
+    member_id: Option<Uuid>,
+    /// Their name or email, for someone `people.list` does not show: it lists only people who
+    /// can read this project, so a teammate without project access is found here instead.
+    #[serde(default)]
+    member: Option<String>,
     /// Only say whether they can open it, and why not; change nothing.
     #[serde(default)]
     check_only: bool,
@@ -97,13 +103,52 @@ async fn starter_named(
         || crate::vocabulary::verify::phrase_in(&words, first))
 }
 
+/// The member `input` names: by id, or by their name or email among this instance's active
+/// members. `Err` carries the answer for Chief when no one, or more than one, matches.
+async fn find_member(state: &AppState, org: Uuid, input: &Input) -> AppResult<Result<Uuid, Value>> {
+    if let Some(id) = input.member_id {
+        return Ok(Ok(id));
+    }
+    let Some(named) = input
+        .member
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    else {
+        return Err(AppError::Invalid(
+            "Name the member with memberId, or with member (their name or email).".into(),
+        ));
+    };
+    let found: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id AND m.org_id=$1 WHERE m.active AND u.active AND (lower(u.name)=lower($2) OR lower(u.email)=lower($2)) LIMIT 2",
+    )
+    .bind(org)
+    .bind(named)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(match found.as_slice() {
+        [id] => Ok(*id),
+        [] => Err(refused(
+            "not_a_member",
+            "No active member of this Hamster instance has that name or email. Check the spelling, or an admin can invite them.",
+        )),
+        _ => Err(refused(
+            "ambiguous_member",
+            "More than one member has that name. Ask which one they mean; their email tells them apart.",
+        )),
+    })
+}
+
 pub(crate) async fn execute_native(
     state: &AppState,
     context: &ExecutionContext,
     args: Value,
 ) -> AppResult<Value> {
-    let input: Input = serde_json::from_value(args)
-        .map_err(|_| AppError::Invalid("Name the member with memberId.".into()))?;
+    let input: Input = serde_json::from_value(args).map_err(|_| {
+        AppError::Invalid(
+            "Name the member with memberId, or with member (their name or email).".into(),
+        )
+    })?;
     let id = context.conversation_id.ok_or(AppError::Forbidden)?;
     let row = sqlx::query(
         "SELECT c.org_id,c.creator_id,c.project_id,(c.thread_id IS NULL AND NOT c.isolated AND NOT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=c.id)) AS chief FROM agent_conversations c WHERE c.id=$1",
@@ -129,23 +174,27 @@ pub(crate) async fn execute_native(
             "Only the member who started this conversation can add or remove someone.",
         ));
     }
-    let member = sqlx::query(
-        "SELECT u.name,(m.active AND u.active AND authz_member_valid($1,u.id)) AS active FROM users u JOIN memberships m ON m.user_id=u.id AND m.org_id=$1 WHERE u.id=$2",
-    )
-    .bind(org)
-    .bind(input.member_id)
-    .fetch_optional(&state.pool)
-    .await?;
     let url = format!(
         "{}/#system&conversation={id}",
         state.config.origin().trim_end_matches('/')
     );
+    let member_id = match find_member(state, org, &input).await? {
+        Ok(member_id) => member_id,
+        Err(answer) => return Ok(answer),
+    };
     if input.remove {
-        let removed = readers::remove(state, id, input.member_id).await?;
+        let removed = readers::remove(state, id, member_id).await?;
         return Ok(
-            json!({"member": {"id": input.member_id}, "removed": removed, "conversationUrl": url}),
+            json!({"member": {"id": member_id}, "removed": removed, "conversationUrl": url}),
         );
     }
+    let member = sqlx::query(
+        "SELECT u.name,(m.active AND u.active AND authz_member_valid($1,u.id)) AS active FROM users u JOIN memberships m ON m.user_id=u.id AND m.org_id=$1 WHERE u.id=$2",
+    )
+    .bind(org)
+    .bind(member_id)
+    .fetch_optional(&state.pool)
+    .await?;
     let Some(member) = member.filter(|m| m.get::<bool, _>("active")) else {
         return Ok(refused(
             "not_a_member",
@@ -153,13 +202,13 @@ pub(crate) async fn execute_native(
         ));
     };
     let name: Option<String> = member.get("name");
-    let who = json!({"id": input.member_id, "name": name});
-    if input.member_id == context.actor_id {
+    let who = json!({"id": member_id, "name": name});
+    if member_id == context.actor_id {
         return Ok(json!({"member": who, "canOpen": true, "added": false, "conversationUrl": url}));
     }
     if input.check_only {
         return Ok(
-            match readers::access(state, input.member_id, org, id, project).await? {
+            match readers::access(state, member_id, org, id, project).await? {
                 Ok(why) => {
                     json!({"member": who, "canOpen": true, "added": false, "because": access_reason(why), "conversationUrl": url})
                 }
@@ -178,7 +227,7 @@ pub(crate) async fn execute_native(
         return Ok(answer);
     }
     Ok(
-        match readers::add(state, context.actor_id, org, id, project, input.member_id).await? {
+        match readers::add(state, context.actor_id, org, id, project, member_id).await? {
             AddOutcome::Added {
                 already: Some(why), ..
             } => {

@@ -273,6 +273,19 @@ async fn postgres_slack_thread_members_open_chief_conversations_and_chief_adds_r
             .readers_call(f.starter, from_web, json!({"memberId": Uuid::new_v4()}))
             .await?;
         assert_eq!(stranger["refused"]["code"], "not_a_member");
+        // people.list shows only people who can read the project, so Chief names the rest.
+        let by_name = f
+            .readers_call(
+                f.starter,
+                from_web,
+                json!({"member": "no project", "checkOnly": true}),
+            )
+            .await?;
+        assert_eq!(by_name["refused"]["code"], "no_project_access", "{by_name}");
+        let nobody = f
+            .readers_call(f.starter, from_web, json!({"member": "Nobody here"}))
+            .await?;
+        assert_eq!(nobody["refused"]["code"], "not_a_member");
         // Only the starter adds people: a reader asking Chief in someone else's conversation.
         let not_starter = f
             .readers_call(reader, from_web, json!({"memberId": outsider}))
