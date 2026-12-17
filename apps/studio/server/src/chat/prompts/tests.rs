@@ -5092,6 +5092,70 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
 
         // 1. "seen" / ack phrase marks the message acknowledged and updates the Slack card.
         let m_seen = send_card("op-seen", "Heads up on deploy.", "10.000100").await?;
+        let sealed_body: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT body_sealed FROM team_messages WHERE id=$1")
+                .bind(m_seen)
+                .fetch_one(&pool)
+                .await?;
+        let waiting_question = "What decisions, reviews, or questions are waiting on me?";
+        for (index, (question, heading, expected, fallback)) in [
+            (waiting_question, "Waiting on you (1)", Some("1 teammate message"), "Waiting on you (1)"),
+            ("Status for #unmapped", "Waiting on you (1)", Some("1 teammate message"), "Waiting on you (1)"),
+            (waiting_question, "Waiting on you (3)", Some("3 teammate messages"), "Waiting on you (3)"),
+            (waiting_question, "Waiting on you", None, "Waiting on you: I couldn't check your teammate messages."),
+        ].into_iter().enumerate() {
+            let ts = format!("10.00020{index}");
+            match index {
+                1 => super::super::slack::assistant::remember_context(
+                    install.id, "DUBOB", &ts,
+                    super::super::slack::assistant::AssistantContext {
+                        channel_id: Some("C_UNMAPPED".into()),
+                        channel_name: Some("unmapped".into()),
+                        project_id: None,
+                    },
+                ),
+                2 => {
+                    send_card("op-waiting-one", "One more message.", "11.000100").await?;
+                    send_card("op-waiting-two", "Two more messages.", "12.000100").await?;
+                }
+                3 => {
+                    sqlx::query("UPDATE team_messages SET body_sealed=$2 WHERE id=$1")
+                        .bind(m_seen)
+                        .bind(vec![0_u8])
+                        .execute(&pool)
+                        .await?;
+                }
+                _ => {}
+            }
+
+            let mut status = dm_event(&ts, question);
+            status.in_thread = false;
+            slack_calls.lock().await.clear();
+            worker::route_for_test(&state, &install, &format!("ev-status-{index}"), status).await?;
+            let body = slack_calls.lock().await.iter().rev()
+                .find(|(method, _)| method == "chat.postMessage")
+                .expect("status reply").1.clone();
+            let fields: std::collections::HashMap<_, _> =
+                url::form_urlencoded::parse(body.as_bytes()).collect();
+            let blocks: Value = serde_json::from_str(&fields["blocks"])?;
+            let header = blocks[0]["text"]["text"].as_str().unwrap();
+            assert_eq!(fields["text"], fallback);
+            assert_eq!(header.lines().next(), Some(format!("*{heading}*").as_str()));
+            if let Some(expected) = expected {
+                let row = &blocks[1]["rows"][1];
+                assert_eq!(row[1]["text"], expected);
+                assert_eq!(row[2]["text"], "Message");
+            } else {
+                assert!(header.contains("I couldn't check your teammate messages."));
+                assert!(!header.contains("All caught up"));
+                assert!(blocks.as_array().unwrap().iter().all(|block| block["type"] != "table"));
+            }
+        }
+        sqlx::query("UPDATE team_messages SET body_sealed=$2 WHERE id=$1")
+            .bind(m_seen)
+            .bind(sealed_body)
+            .execute(&pool)
+            .await?;
         let out = reply(&state, &install, &dm_event("10.000100", "thanks"), &bob, "ev-seen")
             .await?;
         assert_eq!(out.as_deref(), Some("Marked as seen."));
