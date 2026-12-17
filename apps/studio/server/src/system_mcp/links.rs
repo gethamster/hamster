@@ -73,6 +73,7 @@ pub(crate) enum SettingsPage {
     OrganizationGroups,
     OrganizationRoles,
     OrganizationActivity,
+    OrganizationSignIn,
 }
 
 impl SettingsPage {
@@ -95,6 +96,7 @@ impl SettingsPage {
             Self::OrganizationGroups => "#settings/groups",
             Self::OrganizationRoles => "#settings/roles",
             Self::OrganizationActivity => "#settings/activity",
+            Self::OrganizationSignIn => "#settings/sign-in",
         }
     }
 
@@ -117,6 +119,7 @@ impl SettingsPage {
             Self::OrganizationGroups => "Settings → Organization → Groups",
             Self::OrganizationRoles => "Settings → Organization → Roles",
             Self::OrganizationActivity => "Settings → Organization → Activity",
+            Self::OrganizationSignIn => "Settings → Organization → Sign-in",
         }
     }
 
@@ -1098,6 +1101,11 @@ mod tests {
                 SettingsPage::OrganizationActivity,
                 "#settings/activity",
                 "Settings → Organization → Activity",
+            ),
+            (
+                SettingsPage::OrganizationSignIn,
+                "#settings/sign-in",
+                "Settings → Organization → Sign-in",
             ),
         ];
         for (page, expected_hash, expected_label) in cases {

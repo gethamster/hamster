@@ -32,6 +32,8 @@ pub(super) struct Page {
     read: &'static str,
     /// The read's top-level fields this page shows, when it shows only part of a shared read.
     fields: &'static [&'static str],
+    /// Further reads the page shows beside the first, each under its name in the value.
+    also: &'static [Also],
     writes: &'static [Write],
     /// Fields of the read the page shows the person but keeps from agents, as JSON pointers
     /// where `*` stands for every element of an array.
@@ -40,6 +42,15 @@ pub(super) struct Page {
     hidden: Option<fn(&mut Value)>,
     reach: Reach,
     link: Link,
+}
+
+/// Another of the page's reads, run as the person beside the first. The page still shows the
+/// rest when this one is refused or unavailable, and so does the entry, with `null` here.
+struct Also {
+    name: &'static str,
+    router: fn() -> Router<AppState>,
+    read: &'static str,
+    fields: &'static [&'static str],
 }
 
 /// A change the page makes with one fixed request to its own write route.
@@ -131,6 +142,71 @@ enum Link {
 
 pub(super) const PAGES: &[Page] = &[
     Page {
+        key: "people",
+        scope: Scope::Organization,
+        label: "People",
+        search_words: &[
+            "people",
+            "members",
+            "member",
+            "invitations",
+            "invite",
+            "pending invitations",
+            "suspended",
+            "recovery accounts",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::authz::router,
+        read: OVERVIEW,
+        fields: &["members", "memberCount", "tiers"],
+        also: &[Also {
+            name: "identity",
+            router: crate::auth::identity_admin::router,
+            read: IDENTITY,
+            fields: &[
+                "users",
+                "invitations",
+                "invitationPolicyError",
+                "capabilities",
+                "mode",
+            ],
+        }],
+        writes: &[],
+        withhold: &[
+            "/identity/users/*/issuer",
+            "/identity/users/*/subject",
+            "/identity/invitations/*/subject",
+        ],
+        hidden: None,
+        reach: Reach::WholeOrganization,
+        link: Link::Page(SettingsPage::OrganizationPeople),
+    },
+    Page {
+        key: "sign-in",
+        scope: Scope::Organization,
+        label: "Sign-in",
+        search_words: &[
+            "sign-in",
+            "sign in",
+            "login",
+            "single sign-on",
+            "sso",
+            "identity providers",
+            "identity provider",
+            "issuer",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::auth::identity_admin::router,
+        read: IDENTITY,
+        fields: &["issuer", "providers", "capabilities"],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::OrganizationSignIn),
+    },
+    Page {
         key: "units",
         scope: Scope::Organization,
         label: "Business units",
@@ -145,6 +221,7 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::authz::router,
         read: OVERVIEW,
         fields: &["units"],
+        also: &[],
         writes: &[],
         withhold: &[],
         hidden: None,
@@ -171,6 +248,7 @@ pub(super) const PAGES: &[Page] = &[
             "repositories",
             "repositoriesUnavailable",
         ],
+        also: &[],
         writes: &[],
         withhold: &[],
         hidden: None,
@@ -186,6 +264,7 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::authz::router,
         read: OVERVIEW,
         fields: &["groups"],
+        also: &[],
         writes: &[],
         withhold: &[],
         hidden: None,
@@ -208,6 +287,7 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::authz::router,
         read: OVERVIEW,
         fields: &["tiers", "roles", "actions"],
+        also: &[],
         writes: &[],
         withhold: &[],
         hidden: Some(custom_role_actions),
@@ -230,6 +310,7 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::authz::router,
         read: OVERVIEW,
         fields: &["audit"],
+        also: &[],
         writes: &[],
         withhold: &[],
         hidden: None,
@@ -247,6 +328,7 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::team_work::usage::router,
         read: "/api/v1/admin/organizations/{org}/usage",
         fields: &[],
+        also: &[],
         writes: &[],
         withhold: &[],
         hidden: None,
@@ -269,6 +351,7 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::github::router,
         read: "/api/v1/admin/organizations/{org}/github",
         fields: &[],
+        also: &[],
         writes: &[],
         withhold: &["/githubWaitingAuthorizations"],
         hidden: None,
@@ -295,6 +378,7 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::dependency_preparations::router,
         read: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations",
         fields: &[],
+        also: &[],
         writes: &[Write {
             name: "retry",
             path: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations/retry",
@@ -328,6 +412,7 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::system_updates::router,
         read: "/api/v1/system/updates",
         fields: &[],
+        also: &[],
         writes: &[Write {
             name: "check",
             path: "/api/v1/system/updates",
@@ -344,6 +429,9 @@ pub(super) const PAGES: &[Page] = &[
 /// The organization overview that the Business units, Projects, Groups, Roles and Activity
 /// pages each show part of.
 const OVERVIEW: &str = "/api/v1/admin/organizations/{org}";
+
+/// The organization's identity overview that the People and Sign-in pages each show part of.
+const IDENTITY: &str = "/api/v1/identity/{org}";
 
 const WHOLE_ORGANIZATION: &str = "This page covers every project in the organization, and this connection reaches only some of them. Open it in signed-in Studio.";
 const SIGN_IN: &str = "This needs a recent sign-in. Open the page in signed-in Studio.";
@@ -397,14 +485,16 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             error => Err(error),
         };
     }
-    if !page.fields.is_empty() {
-        let Value::Object(read) = &mut value else {
-            return Err(AppError::Internal(anyhow::anyhow!(
-                "Settings page {} answered without its fields",
-                page.key
-            )));
-        };
-        read.retain(|field, _| page.fields.contains(&field.as_str()));
+    keep(&mut value, page.fields, page.key)?;
+    for also in page.also {
+        let (status, mut more) =
+            call(state, caller, also.router, Method::GET, also.read, None).await?;
+        if status.is_success() {
+            keep(&mut more, also.fields, page.key)?;
+        } else {
+            more = Value::Null;
+        }
+        value[also.name] = more;
     }
     for pointer in page.withhold {
         withhold(&mut value, pointer.trim_start_matches('/').split('/'));
@@ -609,6 +699,21 @@ fn refusal(status: StatusCode, body: &Value) -> AppError {
         StatusCode::SERVICE_UNAVAILABLE => AppError::Unavailable(message),
         status => AppError::Internal(anyhow::anyhow!("Settings page route answered {status}")),
     }
+}
+
+/// Keeps only the top-level fields a page shows; all of them when it names none. A read
+/// that is not an object cannot show them, so it is refused rather than passed through.
+fn keep(value: &mut Value, fields: &[&str], page: &str) -> AppResult<()> {
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let Value::Object(read) = value else {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "Settings page {page} answered without its fields"
+        )));
+    };
+    read.retain(|field, _| fields.contains(&field.as_str()));
+    Ok(())
 }
 
 /// Removes the field a pointer names, `*` standing for every element of an array.
