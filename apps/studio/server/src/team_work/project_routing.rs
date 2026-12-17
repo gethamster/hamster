@@ -164,16 +164,14 @@ pub(crate) async fn resolve(
                         .into(),
                 )
             })?;
-        let decision = provider::decide(
+        let decided = provider::decide(
                 resolved.provider.as_ref(), resolved.key.as_ref().map(|k| k.as_str()),
                 &prompt, &questions,
                 json!({"organization":context.organization_id,"project":home,"tier":"delivery_project"}),
-            ).await.map_err(|error| {
-                tracing::warn!(%error, %conversation, "delivery repository check failed; no thread started");
-                AppError::Unavailable("Delivery could not check repository ownership. Try again in a few minutes.".into())
-            })?;
+            ).await.map(|decision| decision.answers);
+        let answers = ownership_answers(decided, &brief, &repositories, conversation)?;
         match tracing::info_span!("delivery_project", %conversation, organization = %context.organization_id)
-            .in_scope(|| choose(home, &brief, &candidates, &repositories, &decision.answers)) {
+            .in_scope(|| choose(home, &brief, &candidates, &repositories, &answers)) {
             Ok(project) => project,
             Err(receipt) => return Ok(Resolution::Clarify(receipt)),
         }
@@ -371,6 +369,83 @@ fn choose(
         "projects": candidates.iter().map(|p| json!({"name":p.name,"repositories":p.repositories,"description":p.description,"recentThreads":p.recent_threads})).collect::<Vec<_>>(),
         "nextStep": next_step
     }))
+}
+
+/// The decision model's answers. With no decision model on this installation (no model
+/// broker or key, `not_configured`), the repositories the brief names are the ownership that
+/// can still be checked. Any other failure starts no work.
+fn ownership_answers(
+    decided: Result<Answers, String>,
+    brief: &str,
+    repositories: &[String],
+    conversation: Uuid,
+) -> AppResult<Answers> {
+    match decided {
+        Ok(answers) => Ok(answers),
+        Err(error) if error.starts_with("not_configured") => {
+            tracing::info!(%error, %conversation, "delivery repository check without a decision model; named repositories decide");
+            Ok(named_repositories(brief, repositories))
+        }
+        Err(error) => {
+            tracing::warn!(%error, %conversation, "delivery repository check failed; no thread started");
+            Err(AppError::Unavailable(
+                "Delivery could not check repository ownership. Try again in a few minutes.".into(),
+            ))
+        }
+    }
+}
+
+/// The answers without a decision model: a repository is required when the brief names it,
+/// in full, by its name after the owner, or by its Our Git label. With no accessible
+/// repository at all, no project can own the code, so the delivery needs none.
+fn named_repositories(brief: &str, repositories: &[String]) -> Answers {
+    let brief = brief.to_lowercase();
+    let mut answers = Answers::new();
+    if repositories.is_empty() {
+        answers.insert("source".into(), Answer::YesNo(0.0));
+    }
+    for (index, repository) in repositories.iter().enumerate() {
+        let full = repository.to_lowercase();
+        let short = full.rsplit('/').next().unwrap_or(&full);
+        let named = [full.as_str(), short, our_git_label(short)]
+            .into_iter()
+            .any(|name| mentions(&brief, name));
+        answers.insert(
+            format!("r{index}"),
+            Answer::YesNo(if named { 1.0 } else { 0.0 }),
+        );
+    }
+    answers
+}
+
+/// The name a person gave an Our Git repository, without the `-<32 hex>` that Studio adds
+/// to keep it unique (`hello-api-d334…` is `hello-api`). Any other name is returned as is.
+fn our_git_label(name: &str) -> &str {
+    match name.rsplit_once('-') {
+        Some((label, id))
+            if !label.is_empty() && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            label
+        }
+        _ => name,
+    }
+}
+
+/// Whether `text` names `name` whole: no letter, digit, `-` or `_` continues it on either
+/// side, and no owner (`other/`) comes before it.
+fn mentions(text: &str, name: &str) -> bool {
+    let continues = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    !name.is_empty()
+        && text.match_indices(name).any(|(at, _)| {
+            !text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| continues(c) || c == '/')
+                && !text[at + name.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(continues)
+        })
 }
 
 fn repositories(candidates: &[ProjectCandidate]) -> Vec<String> {
