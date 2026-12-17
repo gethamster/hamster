@@ -10,15 +10,16 @@ export type ToolResultLike = { structuredContent?: unknown; content?: unknown; i
 export type ErrorCard = { kind: "error"; code: string; message: string; hint: string };
 export type Person = { actor: string; at: string };
 /** `proposedBy` is set only on proposals in a list that asked for them (open_decisions); search rows have none. */
-export type DecisionRow = { id: string; title: string; typeLabel: string; standing: string; snippet: string; proposedBy: Person | null; studioUrl: string };
+export type DecisionRow = { id: string; title: string; typeLabel: string; standing: string; snippet: string; proposedBy: Person | null; studioUrl: string; waitingOnYou: boolean; project: string; projectName: string };
 /** `canDecide`: this host can decide on a card and the member may accept or reject proposals. */
-export type DecisionsCard = { kind: "decisions"; mode: "open" | "find"; query: string; decisions: DecisionRow[]; total: number; canDecide: boolean; studioUrl: string };
+export type DecisionsCard = { kind: "decisions"; mode: "open" | "find"; query: string; decisions: DecisionRow[]; projectName: string; refreshPath: string; nextPath: string; waitingComplete: boolean; waitingTotal: number | null; total: number; canDecide: boolean; studioUrl: string };
 /** `rel` and `direction` say which relation it is; `label` is its words, for display only. `standing` and `status` are
  * the linked document's, so a relation row can say whether it still holds. */
 export type DecisionLink = { rel: string; direction: "outgoing" | "backlink"; label: string; id: string; title: string; standing: string; status: string; studioUrl: string };
 export type DecisionReceipt = { id: string; action: string; actor: string; at: string; channel: string; note: string };
 export type DecisionCard = {
   kind: "decision";
+  project: string;
   document: { id: string; title: string; typeLabel: string; standing: string; rationale: string; appliesTo: string[]; body: string; status: string; studioUrl: string };
   links: DecisionLink[];
   receipts: DecisionReceipt[];
@@ -188,6 +189,7 @@ export function inProject(name: string, args: Record<string, unknown>, project: 
 export function refusal(result: ToolResultLike, kind: string): ErrorCard;
 export function documentUrl(studioUrl: string | undefined, id: string | null): string;
 export function decisionsCard(data: unknown): DecisionsCard;
+export function decisionPage(result: ToolResultLike): Card;
 export function typeLabel(type: unknown): string;
 export function decisionCard(data: unknown): DecisionCard;
 export function messageCard(data: unknown): MessageCard;
@@ -275,6 +277,9 @@ export const CARD_WORDS: {
   awaitingYourDecisionBy: (actor: string) => string;
   appliesTo: string;
   allDecisions: string;
+  waitingOnYou: string;
+  nothingWaiting: string;
+  waitingIncomplete: string;
   openAll: (total: number) => string;
   why: string;
   relations: string;

@@ -556,6 +556,20 @@ pub(super) async fn tell(install: &Install, message: &Message, text: &str) -> Ap
     }
 }
 
+/// Answers the person who pressed a button so only they see it, also in their DM: a note about
+/// a card that is already settled is never posted as a reply in its thread.
+pub(super) async fn tell_private(
+    install: &Install,
+    message: &Message,
+    text: &str,
+) -> AppResult<()> {
+    let thread = message.in_thread.then_some(message.thread.as_str());
+    install
+        .provider
+        .post_private(install, &message.conversation, &message.user, thread, text)
+        .await
+}
+
 /// A reply under a thread-list parent, posted as that person's comment. A mention does not come here.
 pub(super) async fn list_comment(
     state: &AppState,
@@ -3072,6 +3086,54 @@ async fn continue_ask(
     Ok(true)
 }
 
+/// Carries a person's answer to a question that ended on as a follow-up in that question's
+/// conversation `invocation`, from the Slack thread that asked it (`message.thread`). Returns
+/// `Ok(false)` when no follow-up was sent: the person has no live link here, or a turn is
+/// already running in the thread.
+pub(crate) async fn carry_on(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+    invocation: Uuid,
+    event_id: &str,
+) -> AppResult<bool> {
+    let link: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND actor_id=$3 AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .bind(&message.user)
+    .bind(grant.actor_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(link) = link else {
+        return Ok(false);
+    };
+    // The thread that asked keeps following the conversation; nothing waits on the ended question.
+    let ask = sqlx::query(
+        "INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,$2,$3,$4,$5,$6,'answered') \
+         ON CONFLICT(install_id,conversation_id,thread_id) DO UPDATE SET state=CASE WHEN chat_asks.state='waiting' THEN 'answered' ELSE chat_asks.state END,updated_at=now() \
+         RETURNING state,last_event_id",
+    )
+    .bind(install.id)
+    .bind(&message.conversation)
+    .bind(&message.thread)
+    .bind(link)
+    .bind(invocation)
+    .bind(event_id)
+    .fetch_one(&state.pool)
+    .await?;
+    let ask_state: String = ask.get("state");
+    if matches!(ask_state.as_str(), "working" | "posting") {
+        return Ok(false);
+    }
+    let key = format!("chat:{event_id}");
+    continue_ask(
+        state, install, message, grant, link, invocation, &key, event_id, false,
+    )
+    .await
+}
+
 /// Deep-link URL to a Chief conversation in Hamster.
 fn conversation_url(origin: &str, invocation: Uuid) -> String {
     format!(
@@ -4456,39 +4518,40 @@ async fn media_section(
                 tracing::warn!(%error, install = %install.id, "chat answer posted without prototype media");
             }
         }
-        if crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)
-            .await
-            .unwrap_or(false)
+        let candidate_ids: Vec<Uuid> = with_reach.iter().map(|(item, _)| item.id).collect();
+        let eligible_ids: Vec<Uuid> = match sqlx::query_scalar(
+            "SELECT m.id
+             FROM media m
+             WHERE m.id = ANY($1)
+               AND m.org_id = $2
+               AND m.project_id = $3
+               AND m.kind = 'html'
+               AND m.state = 'ready'
+               AND EXISTS (
+                   SELECT 1
+                   FROM media_attachments ma
+                   WHERE ma.media_id = m.id
+                     AND ma.source = 'chief'
+                     AND ma.removed_at IS NULL
+               )",
+        )
+        .bind(&candidate_ids)
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .fetch_all(&state.pool)
+        .await
         {
-            let candidate_ids: Vec<Uuid> = with_reach.iter().map(|(item, _)| item.id).collect();
-            let eligible_ids: Vec<Uuid> = match sqlx::query_scalar(
-                "SELECT m.id
-                 FROM media m
-                 WHERE m.id = ANY($1)
-                   AND m.org_id = $2
-                   AND m.project_id = $3
-                   AND m.kind = 'html'
-                   AND m.state = 'ready'
-                   AND EXISTS (
-                       SELECT 1
-                       FROM media_attachments ma
-                       WHERE ma.media_id = m.id
-                         AND ma.source = 'chief'
-                         AND ma.removed_at IS NULL
-                   )",
-            )
-            .bind(&candidate_ids)
-            .bind(grant.org_id)
-            .bind(grant.project_id)
-            .fetch_all(&state.pool)
-            .await
-            {
-                Ok(ids) => ids,
-                Err(error) => {
-                    tracing::warn!(%error, install = %install.id, "could not check prototype external share eligibility");
-                    Vec::new()
-                }
-            };
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::warn!(%error, install = %install.id, "could not check prototype action eligibility");
+                Vec::new()
+            }
+        };
+        if !eligible_ids.is_empty() {
+            let share_enabled =
+                crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)
+                    .await
+                    .unwrap_or(false);
             for (item, _) in &with_reach {
                 if eligible_ids.contains(&item.id)
                     && out.share_prototypes.len() < super::media::MAX_CREATED_MEDIA
@@ -4497,6 +4560,7 @@ async fn media_section(
                         project_id: grant.project_id,
                         media_id: item.id,
                         caption: item.caption.clone(),
+                        share_enabled,
                     });
                 }
             }
@@ -4998,6 +5062,34 @@ async fn handle_assistant_status_shortcut(
 
     let mut rows: Vec<StatusTableRow> = Vec::new();
     let mut actions: Vec<StatusQuickAction> = Vec::new();
+    const INBOX_UNAVAILABLE: &str = "I couldn't check your teammate messages.";
+    let mut inbox_note = None;
+    let mut teammate_count = 0;
+    let mut more_messages = false;
+    if mode == StatusTableMode::WaitingOnMe {
+        use super::prompts::{counted, message_link, pending_teammate_messages};
+        match pending_teammate_messages(state, &grant).await {
+            Ok(pending) => {
+                let messages = pending["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+                teammate_count = messages.len();
+                more_messages = !pending["nextOffset"].is_null();
+                if let Some(title) = counted(
+                    teammate_count,
+                    more_messages,
+                    "teammate message",
+                    "teammate messages",
+                ) {
+                    let url = messages.iter().map(|message| message_link(origin, message))
+                        .find(|url| !url.is_empty());
+                    rows.push(StatusTableRow { title, url, detail: "Message".to_owned() });
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, project = %target_project, "assistant status teammate messages skipped");
+                inbox_note = Some(INBOX_UNAVAILABLE);
+            }
+        }
+    }
 
     for item in mine_items {
         if rows.len() >= STATUS_TABLE_MAX_ROWS {
@@ -5189,9 +5281,11 @@ async fn handle_assistant_status_shortcut(
         &message.text,
     );
 
+    let count = rows.len() + teammate_count.saturating_sub(1);
     let heading = match mode {
-        StatusTableMode::WaitingOnMe if !rows.is_empty() => {
-            format!("{base_heading} ({})", rows.len())
+        StatusTableMode::WaitingOnMe if count > 0 => {
+            let plus = if more_messages { "+" } else { "" };
+            format!("{base_heading} ({count}{plus})")
         }
         _ => base_heading,
     };
@@ -5199,13 +5293,18 @@ async fn handle_assistant_status_shortcut(
     let blocks = assistant_status_blocks(
         &heading,
         subtitle.as_deref(),
+        inbox_note,
         mode,
         &rows,
         &actions,
         studio_url.as_deref(),
     );
-    let fallback_text = if rows.is_empty() {
+    let fallback_text = if let Some(note) = inbox_note {
+        format!("{heading}: {note}")
+    } else if rows.is_empty() {
         format!("{heading}: All caught up — nothing waiting on you right now.")
+    } else if mode == StatusTableMode::WaitingOnMe {
+        heading
     } else {
         format!("{heading} ({} items)", rows.len())
     };

@@ -582,10 +582,27 @@ enum Attempt {
 fn reservation_error(error: anyhow::Error) -> Attempt {
     if studio_unavailable(&error) {
         tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
-        return Attempt::Unavailable(budgets::error(RESERVATION_UNAVAILABLE));
+        let replacement = crate::minion::binding()
+            .ok()
+            .flatten()
+            .is_some_and(|binding| binding.kind == "thread" && binding.generation > 1);
+        return Attempt::Unavailable(reservation_unavailable(&error, replacement));
     }
     Attempt::Failed(budgets::studio_error(error))
 }
+/// A replacement can outlive Studio's restart window. Only a 503 before
+/// admission can hand the unsent turn back to the harness for a fresh attempt.
+/// A provider call, an explicit denial and an unknown outcome never come here.
+fn reservation_unavailable(error: &anyhow::Error, replacement: bool) -> ModelError {
+    let retry = replacement
+        && error
+            .downcast_ref::<crate::client::CapabilityError>()
+            .is_some_and(|e| {
+                e.status == reqwest::StatusCode::SERVICE_UNAVAILABLE && e.retryable != Some(false)
+            });
+    ModelError::call_failed(RESERVATION_UNAVAILABLE, FailureEffect::None, retry, None)
+}
+
 const RESERVATION_UNAVAILABLE: &str =
     "Studio did not answer, so the model call did not start. Try again in a few minutes.";
 
@@ -811,7 +828,7 @@ pub(crate) async fn stream(
         ));
     }
     // A route the sandbox's model relay does not carry is refused inside the sandbox with a
-    // bare 403, which reads as the model refusing: say what happened before reserving.
+    // bare 403: say what happened before reserving.
     if !relayable(model.provider(), model.model_id()) {
         tracing::warn!(
             provider = model.provider(),
@@ -1182,8 +1199,8 @@ mod tests {
             describe_model_call_failure(&adam_harness::HarnessError::from(error)).code
         };
         assert_eq!(reported(error), FailureCode::ModelCallNotStarted);
-        // What the relay's bare 403 read as before: the model refusing the request.
-        let relay_refusal = ModelError::ApiCall {
+        // A relay's bare 403 is not the model refusing: it is a rejected call with its status.
+        let relay_rejection = ModelError::ApiCall {
             provider: "openai.chat".into(),
             status: 403,
             message: "HTTP 403".into(),
@@ -1191,7 +1208,10 @@ mod tests {
             data: None,
             retryable: None,
         };
-        assert_eq!(reported(relay_refusal), FailureCode::ModelRequestRefused);
+        let rejected =
+            describe_model_call_failure(&adam_harness::HarnessError::from(relay_rejection));
+        assert_eq!(rejected.code, FailureCode::ModelCallRejected);
+        assert_eq!(rejected.upstream_status, Some(403));
     }
 
     #[test]
@@ -1348,6 +1368,47 @@ mod tests {
     fn web_file(path: &str) -> Value {
         let file = format!("{}/../studio/web/{path}", env!("CARGO_MANIFEST_DIR"));
         serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn studio_has_reader_sentences_for_harness_failures() {
+        use adam_protocol::FailureCode::*;
+
+        let table = web_file("src/turn-failures.json");
+        for code in [
+            SessionEffectOutcomeUnknown,
+            ModelReplyEmpty,
+            ModelCallOutcomeUnknown,
+            ModelCallUnavailable,
+            ModelCallFailed,
+            ModelReplyUnusable,
+            ModelReplyFiltered,
+            ModelCallNotStarted,
+            ModelRequestRefused,
+            ModelCallRejected,
+            ModelConfigurationInvalid,
+            ModelAccessRefused,
+        ] {
+            match code {
+                SessionEffectOutcomeUnknown
+                | ModelReplyEmpty
+                | ModelCallOutcomeUnknown
+                | ModelCallUnavailable
+                | ModelCallFailed
+                | ModelReplyUnusable
+                | ModelReplyFiltered
+                | ModelCallNotStarted
+                | ModelRequestRefused
+                | ModelCallRejected
+                | ModelConfigurationInvalid
+                | ModelAccessRefused => {}
+            }
+            let row = &table["failures"][code.as_str()];
+            assert!(
+                row["reason"].is_string() && row["next"].is_string(),
+                "{code:?}"
+            );
+        }
     }
 
     /// Studio admits a reservation: a receipt for the call it was asked for.
@@ -2219,6 +2280,12 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                 panic!("relay {status} was not waited out");
             };
             assert_eq!(error.to_string(), RESERVATION_UNAVAILABLE);
+            assert!(not_started(&error));
+            let replacement = HarnessError::from(reservation_unavailable(&refused(status), true));
+            assert_eq!(
+                classify_model_call_error(&replacement) == ModelCallErrorClass::Retry,
+                status == 503
+            );
         }
         for status in [400, 403, 409, 500] {
             assert!(!studio_unavailable(&refused(status)), "{status}");

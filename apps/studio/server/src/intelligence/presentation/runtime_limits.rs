@@ -157,7 +157,23 @@ pub(in crate::intelligence) async fn capture(
     Ok(snapshots::CapturedSnapshot::Current(json!(snapshot)))
 }
 
-/// Only a canonical ordinary Chief token-limit request uses permission-only source closure.
+/// A question Chief asked with `ask_question` in its own session, not routed to a teammate. It
+/// returns the person's answer and approves no artifact or grant, so a source it read that
+/// changed since does not end it; losing access to one still does.
+pub(in crate::intelligence) fn ordinary_question(
+    conversation: &conversations::Conversation,
+    request: &Value,
+) -> bool {
+    request["kind"] == "question"
+        && request["action"]["kind"] == "tool-call"
+        && request["action"]["toolName"] == "ask_question"
+        && !crate::intelligence::outreach::names_route(request)
+        && conversation.application_id == "system-agent"
+        && conversation.native_external_grant.is_none()
+}
+
+/// Only a canonical ordinary Chief token-limit request and an ordinary question
+/// ([`ordinary_question`]) use permission-only source closure.
 pub(in crate::intelligence) async fn valid(
     state: &AppState,
     conn: &mut PgConnection,
@@ -166,7 +182,9 @@ pub(in crate::intelligence) async fn valid(
     request: &Value,
     snapshot: &Value,
 ) -> AppResult<bool> {
-    if !eligible(conn, context, conversation, request).await? {
+    if !ordinary_question(conversation, request)
+        && !eligible(conn, context, conversation, request).await?
+    {
         if request["kind"] == "session-limit" {
             return Ok(false);
         }

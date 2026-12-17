@@ -24,7 +24,7 @@ pub(super) struct Row {
     pub(super) kind: Kind,
     pub(super) title: String,
     pub(super) person: Option<Person>,
-    /// What the person row is doing: "waiting", "asked", "proposed", "merged".
+    /// What the person row is doing: "waiting", "asked", "mentioned you", "merged".
     pub(super) role: &'static str,
     pub(super) at: Option<chrono::DateTime<chrono::Utc>>,
     pub(super) facts: Vec<String>,

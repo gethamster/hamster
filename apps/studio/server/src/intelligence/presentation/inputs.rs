@@ -66,7 +66,8 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
         let version:i64=sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2 FOR SHARE").bind(conversation.org).bind(target).fetch_one(&mut *tx).await?;
         let (snapshot,drifted)=match super::runtime_limits::capture(state,&mut tx,&scoped,conversation,&request).await? {
             super::snapshots::CapturedSnapshot::Current(snapshot)=>(snapshot,false),
-            super::snapshots::CapturedSnapshot::Drifted(snapshot) if request["kind"]=="question"=>(snapshot,true),
+            // A source read before the question changed: an ordinary question stays answerable.
+            super::snapshots::CapturedSnapshot::Drifted(snapshot) if request["kind"]=="question"=>(snapshot,!super::runtime_limits::ordinary_question(conversation,&request)),
             super::snapshots::CapturedSnapshot::Drifted(_)=>return Err(AppError::Forbidden),
         };
         sqlx::query("INSERT INTO intelligence_native_inputs(id,org_id,conversation_id,session_id,input_request_id,respondent_id,target_id,target_version,audience,policy_revision,native_request,source_snapshot,input_event_id,delivery_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT(conversation_id,session_id,input_request_id) DO NOTHING").bind(Uuid::new_v4()).bind(conversation.org).bind(id).bind(session).bind(&request_id).bind(respondent).bind(target).bind(version).bind(&scoped.audience).bind(scoped.policy_revision).bind(&request).bind(snapshot).bind(event_id).bind(deliveries).execute(&mut *tx).await?;

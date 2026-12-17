@@ -441,6 +441,7 @@ async fn execute_observed(
     args: &Value,
 ) -> AppResult<Value> {
     match operation {
+        crate::system_mcp::decision_documents::READ => crate::system_mcp::decision_documents::read(state, grant, args).await,
         "collaboration.decisions" => decisions::read(state, grant, args).await,
         "collaboration.feature" => features::read(state, grant, args).await,
         "team.start" | "team.get" | "team.answer" | "team.message" | "team.retry" | "team.stop" => {

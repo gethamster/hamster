@@ -1098,8 +1098,8 @@ pub const SETTINGS: &[Definition] = &[
                 else {
                     return Err(AppError::Invalid("Enter a display name as text.".into()));
                 };
-                change_display_name(state, caller, &value, Some(&expected)).await?;
-                Ok(())
+                let name = change_display_name(state, caller, &value, Some(&expected)).await?;
+                Ok(SafeValue::Text(name))
             })
         }),
     },

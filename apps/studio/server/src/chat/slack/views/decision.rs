@@ -195,6 +195,15 @@ pub(super) async fn form(
         "multiline":true,"max_length":1000,"placeholder":plain("If you reject this proposal, explain why.")}),
         true,
     ));
+    let source = if action == CARD {
+        word(&raw["channel"]["id"]).and_then(|channel| {
+            word(&raw["message"]["thread_ts"])
+                .or_else(|| word(&raw["message"]["ts"]))
+                .map(|ts| (channel.to_owned(), ts.to_owned()))
+        })
+    } else {
+        None
+    };
     modal(
         Form {
             user: user.to_owned(),
@@ -205,6 +214,7 @@ pub(super) async fn form(
                 revision,
                 cloud,
                 local,
+                source,
             },
         },
         "Review proposal",
@@ -235,6 +245,24 @@ pub(super) fn fields(values: &Value, cloud: Option<Uuid>, local: bool) -> Fields
     Ok(json!({"action":action,"reason":reason}))
 }
 
+pub(super) fn format_receipt(
+    base: &str,
+    sync_link: Option<&crate::chat::thread_list::SyncThreadLink>,
+    studio_url: Option<&str>,
+) -> String {
+    let product = studio_core::PRODUCT_NAME;
+    match sync_link {
+        Some(sync) => format!(
+            "{base} · [Follow in Slack]({}) · [Open in {product}]({})",
+            sync.permalink, sync.studio_url
+        ),
+        None => match studio_url.map(str::trim).filter(|u| !u.is_empty()) {
+            Some(url) => format!("{base} · [Open in {product}]({url})"),
+            None => base.to_owned(),
+        },
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn submit(
     state: &AppState,
@@ -245,6 +273,7 @@ pub(super) async fn submit(
     document: Uuid,
     revision: Uuid,
     cloud: Option<Uuid>,
+    source: Option<(String, String)>,
     fields: &Value,
 ) -> AppResult<bool> {
     let action = word(&fields["action"]).ok_or(AppError::Forbidden)?;
@@ -290,7 +319,7 @@ pub(super) async fn submit(
         request,
     )
     .await;
-    let message = match &result {
+    let base_message = match &result {
         Ok(receipt) => word(&receipt["buildStatus"]).unwrap_or(if action == "reject" {
             "Proposal rejected."
         } else {
@@ -303,10 +332,66 @@ pub(super) async fn submit(
         }
         Err(_) => return result.map(|_| false),
     };
+    let source_external = match source.as_ref() {
+        Some((channel, _)) => {
+            crate::chat::audience::conversation_is_external(install, channel).await
+        }
+        None => false,
+    };
+    let (sync_link, studio_url) = if destination.is_some()
+        && let Ok(receipt) = &result
+        && prompts::build_queued(receipt)
+        && let Some(thread_id) = cloud
+    {
+        let sync = match crate::chat::thread_list::ensure_sync_link(
+            state,
+            install,
+            thread_id,
+            source.as_ref().map(|(channel, _)| channel.as_str()),
+            source_external,
+        )
+        .await
+        {
+            Ok(link) => link,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    %thread_id,
+                    "failed to resolve Slack sync thread link after decision modal"
+                );
+                None
+            }
+        };
+        let studio = (!source_external).then(|| {
+            crate::chat::thread_list::thread_url_for_origin(
+                &crate::chat::public_origin(state),
+                thread_id,
+            )
+        });
+        (sync, studio)
+    } else {
+        (None, None)
+    };
+    let message = format_receipt(base_message, sync_link.as_ref(), studio_url.as_deref());
+    let post_target = source.as_ref().filter(|_| result.is_ok() && !source_external);
     // A transient Slack refusal retries only the receipt. Re-running a successful
     // decision would find a settled proposal and send a misleading conflict.
-    sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{receipt}',to_jsonb($3::text)) WHERE install_id=$1 AND event_id=$2")
-        .bind(install.id).bind(event_id).bind(message).execute(&state.pool).await?;
-    super::super::post_direct(&install.token, user, message).await?;
+    if let Some((channel, thread_ts)) = post_target {
+        let target = json!({"channel": channel, "threadTs": thread_ts});
+        sqlx::query(
+            "UPDATE chat_events \
+             SET envelope=jsonb_set(jsonb_set(envelope,'{receipt}',to_jsonb($3::text)),'{receiptTarget}',$4) \
+             WHERE install_id=$1 AND event_id=$2",
+        )
+        .bind(install.id)
+        .bind(event_id)
+        .bind(&message)
+        .bind(target)
+        .execute(&state.pool)
+        .await?;
+        api::post(&install.token, channel, Some(thread_ts), &message).await?;
+    } else {
+        receipt(state, install, event_id, grant, user, &message, result.is_ok()).await?;
+    }
     Ok(true)
 }

@@ -438,11 +438,12 @@ async fn delivery_reach(
     connection: Option<Uuid>,
 ) -> AppResult<Vec<Reach>> {
     const LIVE: &str = "c.actor_id=m.id AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND c.client_id NOT IN ($5,$6) AND ($4::uuid IS NULL OR c.id=$4)";
+    let delivers = crate::system_mcp::events::chat::DELIVERS.as_str();
     let rows = sqlx::query(&format!("SELECT m.id,u.name, \
         EXISTS(SELECT 1 FROM agent_connections c WHERE {LIVE}) AS connected, \
-        EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now())) AS listening, \
-        NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL) AS failing, \
-        (SELECT ARRAY[s.origin,s.url] FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL ORDER BY s.last_delivery_at DESC NULLS LAST LIMIT 1) AS receiver \
+        EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND {delivers} AND (s.expires_at IS NULL OR s.expires_at>now())) AS listening, \
+        NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND {delivers} AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL) AS failing, \
+        (SELECT ARRAY[s.origin,s.url] FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND {delivers} AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL ORDER BY s.last_delivery_at DESC NULLS LAST LIMIT 1) AS receiver \
         FROM unnest($1::uuid[]) WITH ORDINALITY AS m(id,n) JOIN users u ON u.id=m.id ORDER BY m.n"))
         .bind(members).bind(org).bind(EVENT).bind(connection).bind(crate::signal_discovery::HANDOFF_CLIENT).bind(crate::agent_access::WEB_CLIENT)
         .fetch_all(&mut *conn).await?;

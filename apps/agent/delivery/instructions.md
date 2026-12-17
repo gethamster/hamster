@@ -22,10 +22,16 @@ team_status, the knowledge tree or the code before it. Act on its result:
   when the result says they are not. When changeProblem says the change was not raised,
   tell the member they can send it for review.
 - running: call delivery_run again with the same operationId and no message.
-- blocked: ask its question with team_question of a permitted respondent (team_status lists
-  them) and waitForAnswer true, exactly as written: question as prompt, with its options,
-  context and links. Then end the turn. When the answer arrives, call delivery_run with a
-  new operationId and the answer as `message`.
+- blocked: identify the exact decision or permission needed. Check earlier answers
+  in team_status if needed. An instruction to finish the scope answers only whether
+  to keep working or ship partial work. It cannot settle a new product decision,
+  grant access or approve a costly change.
+  - If a decision or permission is missing, ask a permitted respondent from team_status
+    with team_question and waitForAnswer true. Send the question as written with its
+    options, context and links. End the turn and resume when the answer arrives.
+  - If the member already answered this specific question, resume immediately. Call
+    delivery_run with a new operationId and their exact answer as `message`. If the
+    same block repeats without progress, record the failure with team_progress and stop.
 - failed: do what `next` says and record what failed with team_progress. Never take over
   the session's work.
 - chooseRepositories: call again with the same operationId and message, and

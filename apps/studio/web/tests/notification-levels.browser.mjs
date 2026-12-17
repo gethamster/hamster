@@ -46,7 +46,9 @@ try {
 
   // Each row shows its selected level's meaning as text, with no hover-only tooltip.
   await agentRow.getByText('Fixture: what needs you.', { exact: true }).waitFor();
-  await slackRow.getByText('Fixture: nothing.', { exact: true }).waitFor();
+  // Slack's None is Home only: the work still shows on the app's Home.
+  await slackRow.getByText(/^No direct messages\./).waitFor();
+  assert.equal(await slackRow.getByRole('combobox', { name: 'Notifications', exact: true }).innerText(), 'Home only');
   assert.equal(await agentRow.locator('[title="Fixture: what needs you."]').count(), 0);
 
   // The open picker shows each option by name, with its meaning as the option's description.

@@ -2,7 +2,7 @@
 //! Results always carry that revision and each document's standing.
 use super::graph::{self, Graph};
 use super::*;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -337,6 +337,83 @@ pub(super) async fn with_provenance(
     found["receipts"] = receipts;
     found["proposedBy"] = proposed_by;
     Ok(found)
+}
+
+pub(crate) async fn open_decisions(state: &AppState, grant: &Grant) -> AppResult<Value> {
+    let authority = Authority::from(grant);
+    authorize(state, &authority, "read").await?;
+    let Some(revision) = head(state, grant.project_id).await? else {
+        return empty_read("knowledge.list");
+    };
+    let storage = Storage::configured()?;
+    let graph = graph_at(state, &authority, Some(revision), &storage).await?;
+    let types = ["decision".to_owned()];
+    let mut proposals = Vec::new();
+    let mut documents = Vec::new();
+    for id in graph.nodes.keys().copied() {
+        if !graph.lists(id, &types, None, true)
+            || graph
+                .successor(id)
+                .is_some_and(|successor| graph.lists(successor, &types, None, true))
+        {
+            continue;
+        }
+        let mut document = graph.summary(id);
+        if document["standing"] == "proposed" {
+            proposals.push(id.to_string());
+        }
+        document["snippet"] = json!(graph.snippet(id, ""));
+        document["rationale"] = json!(graph.rationale(id));
+        documents.push(document);
+    }
+    if !proposals.is_empty() {
+        let audience: BTreeMap<String, (bool, bool, bool)> =
+            sqlx::query_as::<_, (String, bool, bool, bool)>(
+                "SELECT proposal.id, \
+               EXISTS (SELECT 1 FROM thread_activity e WHERE e.org_id=$1 AND e.project_id=$2 \
+                 AND e.subject_kind='document' AND e.subject_id=proposal.id \
+                 AND e.kind='review_requested' AND cardinality(e.addressed)>0), \
+               EXISTS (SELECT 1 FROM thread_activity e WHERE e.org_id=$1 AND e.project_id=$2 \
+                 AND e.subject_kind='document' AND e.subject_id=proposal.id \
+                 AND e.kind='review_requested' AND $4=ANY(e.addressed)), \
+               EXISTS (SELECT 1 FROM workspace_artifacts a JOIN resources r ON r.id=a.thread_id \
+                 WHERE a.document_id=proposal.id::uuid AND r.org_id=$1 AND r.project_id=$2 \
+                   AND (r.creator_id=$4 OR EXISTS (SELECT 1 FROM workspace_thread_members m \
+                     WHERE m.thread_id=a.thread_id AND m.user_id=$4))) \
+             FROM unnest($3::text[]) AS proposal(id)",
+            )
+            .bind(grant.org_id)
+            .bind(grant.project_id)
+            .bind(&proposals)
+            .bind(grant.actor_id)
+            .fetch_all(&state.pool)
+            .await?
+            .into_iter()
+            .map(|(id, requested, asked, participant)| (id, (requested, asked, participant)))
+            .collect();
+        for document in documents
+            .iter_mut()
+            .filter(|row| row["standing"] == "proposed")
+        {
+            let deciders = decision_deciders(document);
+            let mut has_deciders = false;
+            let mut named = false;
+            for decider in deciders {
+                has_deciders = true;
+                named |= decider == grant.actor_id;
+            }
+            let (requested, asked, participant) = document["id"]
+                .as_str()
+                .and_then(|id| audience.get(id))
+                .copied()
+                .unwrap_or_default();
+            document["waitingOnYou"] =
+                json!(named || asked || (!has_deciders && !requested && participant));
+        }
+    }
+    name_proposers(state, grant.project_id, &graph, &mut documents, &storage).await;
+    authorize(state, &authority, "read").await?;
+    Ok(json!({"revision":revision,"documents":documents}))
 }
 
 /// Adds `proposedBy` to each proposal row, as `knowledge.get` does. The proposer only

@@ -80,11 +80,55 @@ pub(super) async fn context_after_replacement(
         "the replaced binding is refused: {stale}"
     );
     assert_eq!(held().await?, None);
+    // Attach the documents under the thread so its whole audience can read them,
+    // including the member with thread-only access. The callback adds source 251.
+    let documents: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id)
+         SELECT gen_random_uuid(),$1,$2,$3,'document',$4 FROM generate_series(1,250) RETURNING id",
+    )
+    .bind(t.org)
+    .bind(t.project)
+    .bind(t.thread)
+    .bind(t.actor)
+    .fetch_all(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision)
+         SELECT $1,$2,id,1,$3,1 FROM unnest($4::uuid[]) AS docs(id)",
+    )
+    .bind(t.org)
+    .bind(t.conversation)
+    .bind(t.actor)
+    .bind(&documents)
+    .execute(pool)
+    .await?;
     assert_eq!(
         call(b2, k2, RESUMED).await?,
         StatusCode::OK,
         "the replacement sandbox resumes the session it holds"
     );
+    assert_eq!(call(b2, k2, RESUMED).await?, StatusCode::OK);
+    let retained: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM intelligence_context_sources
+         WHERE conversation_id=$1 AND (source_id=ANY($2) OR source_id=$3)",
+    )
+    .bind(t.conversation)
+    .bind(&documents)
+    .bind(t.thread)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(retained, 251, "all earlier sources and the thread, once");
+    sqlx::query(
+        "DELETE FROM intelligence_context_sources WHERE conversation_id=$1 AND source_id=ANY($2)",
+    )
+    .bind(t.conversation)
+    .bind(&documents)
+    .execute(pool)
+    .await?;
+    sqlx::query("DELETE FROM resources WHERE id=ANY($1)")
+        .bind(&documents)
+        .execute(pool)
+        .await?;
     assert_eq!(held().await?.as_deref(), Some(RESUMED));
     let active = transcripts::active(pool, t.conversation).await?.unwrap();
     assert_eq!(

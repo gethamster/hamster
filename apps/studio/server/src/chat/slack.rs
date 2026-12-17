@@ -1188,22 +1188,28 @@ pub(crate) fn ask_reply_blocks_with_shares(
     }
     let total_shares = share_prototypes.len().min(super::media::MAX_CREATED_MEDIA);
     for (idx, proto) in share_prototypes.iter().take(total_shares).enumerate() {
-        if action_elements.len() >= 5 {
-            break;
-        }
-        action_elements.push(views::share::share_button(
+        action_elements.push(views::prototype_handoff::send_local_button(
             idx,
             total_shares,
             proto.project_id,
             proto.media_id,
             &proto.caption,
         ));
+        if proto.share_enabled {
+            action_elements.push(views::share::share_button(
+                idx,
+                total_shares,
+                proto.project_id,
+                proto.media_id,
+                &proto.caption,
+            ));
+        }
     }
     for (idx, (doc_label, doc_ref)) in super::decision_view::extract_knowledge_links(text)
         .into_iter()
         .enumerate()
     {
-        if action_elements.len() >= 5 {
+        if action_elements.len() >= 10 {
             break;
         }
         let btn_action_id = if idx == 0 {
@@ -1217,11 +1223,17 @@ pub(crate) fn ask_reply_blocks_with_shares(
             &btn_action_id,
         ));
     }
-    if !action_elements.is_empty() && blocks.len() + 1 < markdown::MAX_BLOCKS {
-        blocks.push(json!({
-            "type": "actions",
-            "elements": action_elements,
-        }));
+    let trailing_blocks = usize::from(cue.is_some()) + usize::from(feedback.is_some());
+    let actions_blocks_needed = action_elements.len().div_ceil(5);
+    if actions_blocks_needed > 0
+        && blocks.len() + actions_blocks_needed + trailing_blocks <= markdown::MAX_BLOCKS
+    {
+        for chunk in action_elements.chunks(5) {
+            blocks.push(json!({
+                "type": "actions",
+                "elements": chunk,
+            }));
+        }
     }
     if let Some(cue) = cue {
         let label = if cue.starts_with("Project: ") || cue.starts_with("Projects: ") {
@@ -1824,6 +1836,26 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         if id.len() > 128 {
             return None;
         }
+        let source_channel = click
+            .channel_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let source_thread_ts = click
+            .raw
+            .get("message")
+            .and_then(|m| m.get("thread_ts").or_else(|| m.get("ts")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                click
+                    .message_ts
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let source = source_channel.zip(source_thread_ts);
         return Some((
             id,
             super::decision_view::OpenDecisionClick::to_envelope(
@@ -1831,6 +1863,7 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 trigger_id,
                 &target,
                 team,
+                source,
             ),
         ));
     }
@@ -1859,6 +1892,13 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
+        let source = super::decision_view::parse_modal_source_metadata(
+            click
+                .raw
+                .get("view")
+                .and_then(|v| v.get("private_metadata"))
+                .and_then(Value::as_str),
+        );
         let (project_id, doc_id, revision, thread_id) =
             super::decision_view::parse_modal_action_value(action.value.as_deref()?)?;
         let id = format!("decision_view:{doc_id}:{clicked_at}:{}", click.user_id);
@@ -1876,6 +1916,7 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 revision,
                 thread_id,
                 team,
+                source.as_ref().map(|(c, t)| (c.as_str(), t.as_str())),
             ),
         ));
     }
@@ -3385,7 +3426,29 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             .as_str()
             .map(|s| format!(" · {}", escaped(s)))
             .unwrap_or_default();
-        format!("{mark}*{done}*{who}{when}{reason}{build}{open}")
+        let sync_url = outcome["syncLink"]["url"]
+            .as_str()
+            .map(str::trim)
+            .filter(|u| !u.is_empty());
+        let sync_studio_url = outcome["syncLink"]["studioUrl"]
+            .as_str()
+            .map(str::trim)
+            .filter(|u| !u.is_empty());
+        let (sync_links, trailing_open) = match sync_url {
+            Some(url) => {
+                let mut part = format!(" · <{url}|Follow in Slack>");
+                let open_target = match sync_studio_url {
+                    Some(studio_url) => {
+                        part.push_str(&format!(" · <{studio_url}|Open in {PRODUCT_NAME}>"));
+                        String::new()
+                    }
+                    None => open,
+                };
+                (part, open_target)
+            }
+            None => (String::new(), open),
+        };
+        format!("{mark}*{done}*{who}{when}{reason}{build}{sync_links}{trailing_open}")
     } else if detail["card"]["kind"] == "approval" {
         let done = said.unwrap_or("Settled");
         let mark = if done.starts_with("Approved") {
@@ -5804,6 +5867,9 @@ mod tests {
                 build_thread: None,
                 canonical_url: "https://foundry.tryhamster.com/projects/p/knowledge/d".into(),
                 status_note: Some("> Settled".into()),
+                sync_link: None,
+                source_channel: None,
+                source_thread_ts: None,
             },
         );
         assert_eq!(markdown::find_quote_indent(&json!({"view": modal})), None);
@@ -6127,5 +6193,159 @@ mod tests {
         assert_eq!(click_btn.action_id, CHIEF_CARD_DECISION_ACCEPT_ACTION_ID);
         assert_eq!(click_btn.acted_row, Some(1));
         assert_eq!(click_btn.message_blocks.len(), 2);
+    }
+
+    #[test]
+    fn prompt_outcome_renders_sync_link_without_escaping_duplication_or_quote_indents() {
+        let thread_url =
+            "https://foundry.tryhamster.com/threads/00000000-0000-0000-0000-000000000123";
+        let sync_url = "https://slack.com/archives/CSYNC/p1700000001000100";
+        let detail = json!({
+            "decide": true,
+            "link": thread_url,
+            "card": {
+                "kind": "decision",
+                "title": "Ship synced Slack thread link"
+            },
+            "outcome": {
+                "answer": "Accept",
+                "name": "Edwin Chow",
+                "at": 1700000000,
+                "buildStatus": "Cloud delivery queued on this thread.",
+                "syncLink": {
+                    "url": sync_url,
+                    "channel": "CSYNC",
+                    "studioUrl": thread_url
+                }
+            }
+        });
+        let (_fallback, blocks) = outcome_blocks("Ship synced Slack thread link", &detail);
+        let serialized = json!({"blocks": blocks}).to_string();
+        assert!(
+            serialized.contains(&format!("<{sync_url}|Follow in Slack>")),
+            "{serialized}"
+        );
+        assert_eq!(
+            serialized
+                .matches(&format!("<{thread_url}|Open in "))
+                .count(),
+            1,
+            "Studio thread link must not be duplicated: {serialized}"
+        );
+        assert!(
+            !serialized.contains("&lt;") && !serialized.contains("&gt;"),
+            "must not HTML-escape link angle brackets: {serialized}"
+        );
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"blocks": blocks})),
+            None
+        );
+
+        // Without syncLink (e.g. Slack Connect external channel suppression), Follow in Slack is omitted.
+        let mut external_detail = detail.clone();
+        external_detail["outcome"]
+            .as_object_mut()
+            .unwrap()
+            .remove("syncLink");
+        let (_, ext_blocks) = outcome_blocks("Ship synced Slack thread link", &external_detail);
+        let ext_serialized = json!({"blocks": ext_blocks}).to_string();
+        assert!(
+            !ext_serialized.contains("Follow in Slack"),
+            "{ext_serialized}"
+        );
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"blocks": ext_blocks})),
+            None
+        );
+    }
+
+    #[test]
+    fn prototype_reply_buttons_respect_sharing_toggle_chunk_multi_prototype_and_max_blocks() {
+        let project = Uuid::new_v4();
+        let m1 = Uuid::new_v4();
+        let m2 = Uuid::new_v4();
+        let m3 = Uuid::new_v4();
+
+        // 1. Sharing disabled still renders "Send to local agent" and omits "Share externally".
+        let disabled = [crate::chat::media::SharePrototypeButton {
+            project_id: project,
+            media_id: m1,
+            caption: "Pricing Simulator".into(),
+            share_enabled: false,
+        }];
+        let blocks = ask_reply_blocks_with_shares("Prototype ready.", &[], None, None, None, &disabled)
+            .expect("blocks");
+        let actions: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "actions").collect();
+        assert_eq!(actions.len(), 1);
+        let elems = actions[0]["elements"].as_array().unwrap();
+        assert_eq!(elems.len(), 1);
+        assert_eq!(elems[0]["action_id"], views::prototype_handoff::SEND_PROTOTYPE_LOCAL);
+        assert_eq!(elems[0]["text"]["text"], "Send to local agent");
+
+        // 2. Three prototypes with sharing enabled produce 6 buttons split across 2 actions blocks
+        // with unique action_ids.
+        let three = [
+            crate::chat::media::SharePrototypeButton {
+                project_id: project,
+                media_id: m1,
+                caption: "One".into(),
+                share_enabled: true,
+            },
+            crate::chat::media::SharePrototypeButton {
+                project_id: project,
+                media_id: m2,
+                caption: "Two".into(),
+                share_enabled: true,
+            },
+            crate::chat::media::SharePrototypeButton {
+                project_id: project,
+                media_id: m3,
+                caption: "Three".into(),
+                share_enabled: true,
+            },
+        ];
+        let blocks = ask_reply_blocks_with_shares("Three prototypes.", &[], None, None, None, &three)
+            .expect("blocks");
+        let actions: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "actions").collect();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0]["elements"].as_array().unwrap().len(), 5);
+        assert_eq!(actions[1]["elements"].as_array().unwrap().len(), 1);
+        let mut ids: Vec<&str> = actions
+            .iter()
+            .flat_map(|b| b["elements"].as_array().unwrap())
+            .map(|e| e["action_id"].as_str().unwrap())
+            .collect();
+        let total_ids = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), total_ids, "all button action_ids must be unique");
+
+        // 3. MAX_BLOCKS guard accounts for 2 actions blocks + project cue + feedback buttons so
+        // the returned payload never exceeds Slack's 50-block cap.
+        let images: Vec<crate::chat::media::Image> = (0..47)
+            .map(|i| crate::chat::media::Image {
+                media_id: None,
+                url: format!("https://example.com/{i}.png"),
+                caption: format!("Shot {i}"),
+            })
+            .collect();
+        let feedback = Some(crate::chat::feedback::FeedbackTarget::ChiefAnswer(Uuid::new_v4()));
+        // 1 markdown + 47 images = 48 blocks; + 2 actions + 1 cue + 1 feedback = 52 > 50,
+        // so the actions blocks are omitted cleanly and total blocks == 50 (never overflows).
+        let capped = ask_reply_blocks_with_shares(
+            "Near limit.",
+            &images,
+            None,
+            Some("Core"),
+            feedback,
+            &three,
+        )
+        .expect("blocks within 50-block limit");
+        assert!(capped.len() <= markdown::MAX_BLOCKS, "got {} blocks", capped.len());
+        assert_eq!(
+            capped.iter().filter(|b| b["type"] == "actions").count(),
+            0,
+            "2 actions blocks would overflow 50-block cap when cue and feedback are present"
+        );
     }
 }

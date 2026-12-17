@@ -219,12 +219,45 @@ impl DecisionModalAction {
     }
 }
 
+/// Parses optional Slack source thread coordinates from modal `private_metadata` (`{"c","t"}`).
+#[must_use]
+pub(crate) fn parse_modal_source_metadata(raw: Option<&str>) -> Option<(String, String)> {
+    let parsed: Value = serde_json::from_str(raw?.trim()).ok()?;
+    let channel = parsed.get("c")?.as_str()?.trim();
+    let thread_ts = parsed.get("t")?.as_str()?.trim();
+    if channel.is_empty() || thread_ts.is_empty() {
+        return None;
+    }
+    Some((channel.to_owned(), thread_ts.to_owned()))
+}
+
+/// Formats the concise non-quoted Slack thread follow-up posted after Accept & build starts cloud
+/// delivery from the decision modal.
+#[must_use]
+pub(crate) fn format_thread_followup(
+    sync_link: Option<&super::thread_list::SyncThreadLink>,
+    studio_url: &str,
+) -> String {
+    let product = studio_core::PRODUCT_NAME;
+    match sync_link {
+        Some(sync) => format!(
+            "Accepted. Cloud delivery queued on this thread. · <{}|Follow in Slack> · <{}|Open in {product}>",
+            sync.permalink, sync.studio_url
+        ),
+        None => format!(
+            "Accepted. Cloud delivery queued on this thread. · <{studio_url}|Open in {product}>"
+        ),
+    }
+}
+
 /// Queued `chat_events` envelope for clicking an `open_decision` button.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenDecisionClick {
     pub(crate) user: String,
     pub(crate) trigger_id: String,
     pub(crate) target: DecisionRef,
+    pub(crate) source_channel: Option<String>,
+    pub(crate) source_thread_ts: Option<String>,
 }
 
 impl OpenDecisionClick {
@@ -258,10 +291,22 @@ impl OpenDecisionClick {
                 .and_then(|s| Uuid::parse_str(s).ok())?;
             DecisionRef::BareId(bare)
         };
+        let source_channel = envelope["sourceChannel"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let source_thread_ts = envelope["sourceThreadTs"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         Some(Self {
             user: user.to_owned(),
             trigger_id: trigger_id.to_owned(),
             target,
+            source_channel,
+            source_thread_ts,
         })
     }
 
@@ -271,6 +316,7 @@ impl OpenDecisionClick {
         trigger_id: &str,
         target: &DecisionRef,
         team: &str,
+        source: Option<(&str, &str)>,
     ) -> Value {
         let mut obj = json!({
             "kind": Self::KIND,
@@ -287,6 +333,10 @@ impl OpenDecisionClick {
                 obj["bareId"] = json!(id);
             }
         }
+        if let Some((channel, thread_ts)) = source {
+            obj["sourceChannel"] = json!(channel);
+            obj["sourceThreadTs"] = json!(thread_ts);
+        }
         obj
     }
 }
@@ -301,6 +351,8 @@ pub(crate) struct DecisionViewActionClick {
     pub(crate) doc_id: Uuid,
     pub(crate) revision: Uuid,
     pub(crate) thread_id: Option<Uuid>,
+    pub(crate) source_channel: Option<String>,
+    pub(crate) source_thread_ts: Option<String>,
 }
 
 impl DecisionViewActionClick {
@@ -323,6 +375,16 @@ impl DecisionViewActionClick {
         let thread_id = envelope["threadId"]
             .as_str()
             .and_then(|s| Uuid::parse_str(s).ok());
+        let source_channel = envelope["sourceChannel"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let source_thread_ts = envelope["sourceThreadTs"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         Some(Self {
             user: user.to_owned(),
             view_id: view_id.to_owned(),
@@ -331,6 +393,8 @@ impl DecisionViewActionClick {
             doc_id,
             revision,
             thread_id,
+            source_channel,
+            source_thread_ts,
         })
     }
 
@@ -345,6 +409,7 @@ impl DecisionViewActionClick {
         revision: Uuid,
         thread_id: Option<Uuid>,
         team: &str,
+        source: Option<(&str, &str)>,
     ) -> Value {
         let mut obj = json!({
             "kind": Self::KIND,
@@ -358,6 +423,10 @@ impl DecisionViewActionClick {
         });
         if let Some(tid) = thread_id {
             obj["threadId"] = json!(tid);
+        }
+        if let Some((channel, thread_ts)) = source {
+            obj["sourceChannel"] = json!(channel);
+            obj["sourceThreadTs"] = json!(thread_ts);
         }
         obj
     }
@@ -529,6 +598,9 @@ pub(crate) struct DecisionModalData {
     pub(crate) build_thread: Option<(Uuid, String)>,
     pub(crate) canonical_url: String,
     pub(crate) status_note: Option<String>,
+    pub(crate) sync_link: Option<super::thread_list::SyncThreadLink>,
+    pub(crate) source_channel: Option<String>,
+    pub(crate) source_thread_ts: Option<String>,
 }
 
 /// Minimal fail-closed modal shown when the Slack reader is not linked to Hamster.
@@ -663,6 +735,24 @@ pub(crate) fn render_decision_modal(data: &DecisionModalData) -> Value {
             "type": "section",
             "text": {"type": "mrkdwn", "text": format!("*Status:* {}", slack::escaped(&clean))},
         }));
+    }
+    if let Some(sync) = &data.sync_link {
+        let mut links = Vec::new();
+        if !sync.permalink.trim().is_empty() {
+            links.push(format!("<{}|Follow in Slack>", sync.permalink));
+        }
+        if !sync.studio_url.trim().is_empty() {
+            links.push(format!("<{}|Open in {product}>", sync.studio_url));
+        }
+        if !links.is_empty() {
+            blocks.push(json!({
+                "type": "context",
+                "elements": [{
+                    "type": "mrkdwn",
+                    "text": links.join(" · "),
+                }],
+            }));
+        }
     }
 
     // 4. Summary / rationale section (when present).
@@ -832,12 +922,25 @@ pub(crate) fn render_decision_modal(data: &DecisionModalData) -> Value {
         }
     }
 
-    json!({
+    let mut modal = json!({
         "type": "modal",
         "title": {"type": "plain_text", "text": modal_title},
         "close": {"type": "plain_text", "text": "Close"},
         "blocks": blocks,
-    })
+    });
+    if let (Some(channel), Some(thread_ts)) = (
+        data.source_channel
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        data.source_thread_ts
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        modal["private_metadata"] = json!(json!({"c": channel, "t": thread_ts}).to_string());
+    }
+    modal
 }
 
 /// Time budget to resolve the full decision modal before exchanging `trigger_id` with a
@@ -942,6 +1045,9 @@ async fn resolve_open_view(
         project_id,
         doc_id,
         None,
+        None,
+        click.source_channel.as_deref(),
+        click.source_thread_ts.as_deref(),
     )
     .await?
     {
@@ -1096,6 +1202,7 @@ pub(crate) async fn handle_action(
             &public_origin,
             &click,
             Some(&note),
+            None,
         )
         .await;
         return Ok(true);
@@ -1114,6 +1221,7 @@ pub(crate) async fn handle_action(
                     &public_origin,
                     &click,
                     Some(&note),
+                    None,
                 )
                 .await;
                 return Ok(true);
@@ -1141,6 +1249,7 @@ pub(crate) async fn handle_action(
     {
         Ok(result) => {
             super::unfurl::mark_dirty(&state.pool, "knowledge", click.doc_id).await;
+            let mut started_thread: Option<Uuid> = None;
             let status_note = if let Some((thread_id, thread_title)) = build_target {
                 let replayed = result["replayed"] == true || result["unchanged"] == true;
                 if replayed {
@@ -1150,23 +1259,75 @@ pub(crate) async fn handle_action(
                         .as_str()
                         .and_then(|s| Uuid::parse_str(s).ok())
                         .unwrap_or(click.revision);
-                    Some(
-                        start_cloud_build_after_accept(
-                            state,
-                            &grant,
-                            thread_id,
-                            &thread_title,
-                            click.doc_id,
-                            result_rev,
-                        )
-                        .await,
+                    let (note, started) = start_cloud_build_after_accept(
+                        state,
+                        &grant,
+                        thread_id,
+                        &thread_title,
+                        click.doc_id,
+                        result_rev,
                     )
+                    .await;
+                    if started {
+                        started_thread = Some(thread_id);
+                    }
+                    Some(note)
                 }
             } else if click.action == DecisionModalAction::Accept {
                 Some("Accepted.".to_owned())
             } else {
                 Some("Rejected.".to_owned())
             };
+            let source = click
+                .source_channel
+                .as_deref()
+                .zip(click.source_thread_ts.as_deref());
+            let mut sync_link: Option<super::thread_list::SyncThreadLink> = None;
+            if let Some(thread_id) = started_thread {
+                let source_external = match source {
+                    Some((channel, _)) => {
+                        super::audience::conversation_is_external(install, channel).await
+                    }
+                    None => false,
+                };
+                sync_link = match super::thread_list::ensure_sync_link(
+                    state,
+                    install,
+                    thread_id,
+                    source.map(|(channel, _)| channel),
+                    source_external,
+                )
+                .await
+                {
+                    Ok(link) => link,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            %thread_id,
+                            "failed to resolve Slack sync thread link after decision modal build"
+                        );
+                        None
+                    }
+                };
+                if let Some((channel, thread_ts)) = source
+                    && !source_external
+                {
+                    let studio_url =
+                        super::thread_list::thread_url_for_origin(&public_origin, thread_id);
+                    let reply = format_thread_followup(sync_link.as_ref(), &studio_url);
+                    if let Err(error) =
+                        api::post_in_thread_raw_mrkdwn(&install.token, channel, thread_ts, &reply)
+                            .await
+                    {
+                        tracing::warn!(
+                            %error,
+                            %thread_id,
+                            channel,
+                            "failed to post decision build follow-up in Slack thread"
+                        );
+                    }
+                }
+            }
             refresh_modal_best_effort(
                 state,
                 install,
@@ -1175,6 +1336,7 @@ pub(crate) async fn handle_action(
                 &public_origin,
                 &click,
                 status_note.as_deref(),
+                sync_link.as_ref(),
             )
             .await;
             Ok(true)
@@ -1189,6 +1351,7 @@ pub(crate) async fn handle_action(
                 &public_origin,
                 &click,
                 Some(note),
+                None,
             )
             .await;
             Ok(true)
@@ -1202,6 +1365,7 @@ pub(crate) async fn handle_action(
                 &public_origin,
                 &click,
                 Some(&msg),
+                None,
             )
             .await;
             Ok(true)
@@ -1273,7 +1437,7 @@ async fn start_cloud_build_after_accept(
     thread_title: &str,
     doc_id: Uuid,
     revision: Uuid,
-) -> String {
+) -> (String, bool) {
     let scoped = AppState {
         authz: Arc::new(
             state
@@ -1290,19 +1454,25 @@ async fn start_cloud_build_after_accept(
     match team_work::start_in_thread(&scoped, grant, thread_id, &key, thread_title, &brief, None)
         .await
     {
-        Ok(team_work::ThreadStart::Started) => {
-            "Accepted. Cloud delivery queued on this thread.".to_owned()
-        }
-        Ok(team_work::ThreadStart::AlreadyHasWork) => {
-            "Accepted. This thread already has a delivery, so no second build started.".to_owned()
-        }
-        Ok(team_work::ThreadStart::MemberLacks(_)) => {
-            "Accepted. Cloud delivery needs permission; ask a project admin for access.".to_owned()
-        }
+        Ok(team_work::ThreadStart::Started) => (
+            "Accepted. Cloud delivery queued on this thread.".to_owned(),
+            true,
+        ),
+        Ok(team_work::ThreadStart::AlreadyHasWork) => (
+            "Accepted. This thread already has a delivery, so no second build started.".to_owned(),
+            false,
+        ),
+        Ok(team_work::ThreadStart::MemberLacks(_)) => (
+            "Accepted. Cloud delivery needs permission; ask a project admin for access.".to_owned(),
+            false,
+        ),
         Err(error) => {
             tracing::warn!(%thread_id, %error, "cloud delivery after Slack modal accept not confirmed");
-            "Accepted. Cloud delivery could not be confirmed; check the thread before starting again."
-                .to_owned()
+            (
+                "Accepted. Cloud delivery could not be confirmed; check the thread before starting again."
+                    .to_owned(),
+                false,
+            )
         }
     }
 }
@@ -1316,6 +1486,7 @@ async fn refresh_modal_best_effort(
     public_origin: &str,
     click: &DecisionViewActionClick,
     note: Option<&str>,
+    sync_link: Option<&super::thread_list::SyncThreadLink>,
 ) {
     if let Ok(Some(data)) = load_decision_modal_data(
         state,
@@ -1325,6 +1496,9 @@ async fn refresh_modal_best_effort(
         click.project_id,
         click.doc_id,
         note,
+        sync_link,
+        click.source_channel.as_deref(),
+        click.source_thread_ts.as_deref(),
     )
     .await
     {
@@ -1502,6 +1676,9 @@ async fn load_decision_modal_data(
     project_id: Uuid,
     doc_id: Uuid,
     status_note: Option<&str>,
+    sync_link: Option<&super::thread_list::SyncThreadLink>,
+    source_channel: Option<&str>,
+    source_thread_ts: Option<&str>,
 ) -> AppResult<Option<DecisionModalData>> {
     let Some((org_id, project_name)): Option<(Uuid, String)> =
         sqlx::query_as("SELECT org_id, name FROM projects WHERE id=$1")
@@ -1640,6 +1817,9 @@ async fn load_decision_modal_data(
         build_thread,
         canonical_url,
         status_note: status_note.map(str::to_owned),
+        sync_link: sync_link.cloned(),
+        source_channel: source_channel.map(str::to_owned),
+        source_thread_ts: source_thread_ts.map(str::to_owned),
     }))
 }
 
@@ -1880,6 +2060,9 @@ mod tests {
             build_thread: Some((thread_id, "Slack, reimagined".into())),
             canonical_url: format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
             status_note: None,
+            sync_link: None,
+            source_channel: None,
+            source_thread_ts: None,
         };
 
         let view = render_decision_modal(&data);
@@ -1953,6 +2136,9 @@ mod tests {
             build_thread: None,
             canonical_url: format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
             status_note: None,
+            sync_link: None,
+            source_channel: None,
+            source_thread_ts: None,
         };
         let view = render_decision_modal(&data);
         assert_eq!(view["title"]["text"], "Research");
@@ -2127,6 +2313,8 @@ mod tests {
                     user: "U_UNLINKED".into(),
                     trigger_id: "trig-1".into(),
                     target: DecisionRef::ProjectDoc { project_id, doc_id },
+                    source_channel: None,
+                    source_thread_ts: None,
                 },
             )
             .await?;
@@ -2140,6 +2328,8 @@ mod tests {
                     user: "U_OUTSIDER".into(),
                     trigger_id: "trig-2".into(),
                     target: DecisionRef::ProjectDoc { project_id, doc_id },
+                    source_channel: None,
+                    source_thread_ts: None,
                 },
             )
             .await?;
@@ -2156,6 +2346,8 @@ mod tests {
                         project_id: other_project,
                         doc_id,
                     },
+                    source_channel: None,
+                    source_thread_ts: None,
                 },
             )
             .await?;
@@ -2186,5 +2378,95 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    #[test]
+    fn decision_modal_sync_link_metadata_and_thread_followup_are_unescaped_and_quote_free() {
+        let project_id = Uuid::new_v4();
+        let doc_id = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let thread_id = Uuid::new_v4();
+        let studio_url = format!("https://foundry.tryhamster.com/threads/{thread_id}");
+        let sync = super::super::thread_list::SyncThreadLink {
+            channel_id: "CSYNC".into(),
+            parent_ts: "1700.0001".into(),
+            permalink: "https://slack.com/archives/CSYNC/p17000001".into(),
+            studio_url: studio_url.clone(),
+        };
+
+        let data = DecisionModalData {
+            project_id,
+            doc_id,
+            revision,
+            project_name: "oss-system".into(),
+            title: "Share synced thread link".into(),
+            kind_label: "Decision".into(),
+            state_label: "Accepted".into(),
+            is_proposed: false,
+            is_revision: false,
+            applies_to: Vec::new(),
+            summary: None,
+            body: "Decision body".into(),
+            versions: Vec::new(),
+            reviewers: Vec::new(),
+            receipts: Vec::new(),
+            can_approve: false,
+            build_thread: None,
+            canonical_url: format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
+            status_note: Some("Accepted. Cloud delivery queued on this thread.".into()),
+            sync_link: Some(sync.clone()),
+            source_channel: Some("C_KICKOFF".into()),
+            source_thread_ts: Some("1700.0042".into()),
+        };
+
+        let view = render_decision_modal(&data);
+        let meta = parse_modal_source_metadata(view["private_metadata"].as_str());
+        assert_eq!(meta, Some(("C_KICKOFF".to_owned(), "1700.0042".to_owned())));
+        let serialized = view.to_string();
+        assert!(serialized.contains("<https://slack.com/archives/CSYNC/p17000001|Follow in Slack>"), "{serialized}");
+        assert!(serialized.contains(&format!("<{studio_url}|Open in ")), "{serialized}");
+        assert!(!serialized.contains("&lt;") && !serialized.contains("&gt;"), "{serialized}");
+        assert_eq!(markdown::find_quote_indent(&json!({"view": view})), None);
+
+        // Thread follow-up with sync link.
+        let with_sync = format_thread_followup(Some(&sync), &studio_url);
+        assert!(with_sync.contains("<https://slack.com/archives/CSYNC/p17000001|Follow in Slack>"), "{with_sync}");
+        assert!(with_sync.contains(&format!("<{studio_url}|Open in ")), "{with_sync}");
+        assert!(!with_sync.contains("&lt;") && !with_sync.contains("&gt;"), "{with_sync}");
+        assert_eq!(markdown::find_quote_indent(&json!({"text": with_sync})), None);
+
+        // Thread follow-up when source_channel == list_channel (sync_link is None).
+        let without_sync = format_thread_followup(None, &studio_url);
+        assert!(!without_sync.contains("Follow in Slack"), "{without_sync}");
+        assert!(without_sync.contains(&format!("<{studio_url}|Open in ")), "{without_sync}");
+        assert!(!without_sync.contains("&lt;") && !without_sync.contains("&gt;"), "{without_sync}");
+        assert_eq!(markdown::find_quote_indent(&json!({"text": without_sync})), None);
+
+        // Envelopes preserve source coordinates and remain backwards-compatible without them.
+        let open_env = OpenDecisionClick::to_envelope(
+            "U1",
+            "trig-1",
+            &DecisionRef::ProjectDoc { project_id, doc_id },
+            "T1",
+            Some(("C_KICKOFF", "1700.0042")),
+        );
+        let parsed_open = OpenDecisionClick::of(&open_env).expect("open click");
+        assert_eq!(parsed_open.source_channel.as_deref(), Some("C_KICKOFF"));
+        assert_eq!(parsed_open.source_thread_ts.as_deref(), Some("1700.0042"));
+
+        let action_env = DecisionViewActionClick::to_envelope(
+            "U1",
+            "V1",
+            DecisionModalAction::AcceptAndBuild,
+            project_id,
+            doc_id,
+            revision,
+            Some(thread_id),
+            "T1",
+            Some(("C_KICKOFF", "1700.0042")),
+        );
+        let parsed_action = DecisionViewActionClick::of(&action_env).expect("action click");
+        assert_eq!(parsed_action.source_channel.as_deref(), Some("C_KICKOFF"));
+        assert_eq!(parsed_action.source_thread_ts.as_deref(), Some("1700.0042"));
     }
 }

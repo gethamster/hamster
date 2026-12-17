@@ -74,7 +74,7 @@ fn card_tools_are_complete_and_explicit() {
     let wordless: Vec<Card> = Card::ALL.into_iter().filter(|card| !card.draws()).collect();
     assert!(wordless.is_empty(), "all cards draw natively: {wordless:?}");
     let returns = [
-        "Returns your team's decisions",
+        "Returns decisions waiting on the person",
         "Returns the decision records that match",
         "Returns one decision record in full",
         "Saves a decision or intent from this conversation",
@@ -328,8 +328,8 @@ fn cards_translate_to_one_routed_operation() {
         (
             Card::OpenDecisions,
             json!({}),
-            "knowledge.list",
-            json!({"types":["decision"],"proposed":"any","limit":500}),
+            super::super::decision_documents::READ,
+            json!({}),
         ),
         (
             Card::FindDecisions,
@@ -677,18 +677,16 @@ fn the_thread_list_is_bounded_and_puts_what_needs_the_person_first() {
 #[test]
 fn card_results_follow_the_contract() {
     let page = format!("https://studio.example/#knowledge&project={PROJECT}");
-    let mut documents = vec![
-        doc("b accepted", "accepted"),
-        doc("z historical", "historical"),
-        doc("B proposed", "proposed"),
-        doc("a accepted", "accepted"),
-        doc("a proposed", "proposed"),
-    ];
-    documents.extend((0..40).map(|n| doc(&format!("r{n:02}"), "reference")));
+    let mut named = doc("Zebra assigned decision", "proposed");
+    let mut shared = doc("Earlier Share request", "proposed");
+    named["waitingOnYou"] = json!(true);
+    shared["waitingOnYou"] = json!(true);
+    let mut documents = vec![named, shared, doc("a accepted", "accepted")];
+    documents.extend((0..27).map(|n| doc(&format!("r{n:02}"), "reference")));
     let listed = card_of(
         Card::OpenDecisions,
         json!({}),
-        json!({"revision":null,"documents":documents,"untrusted":["documents"]}),
+        json!({"revision":null,"documents":documents,"total":45,"untrusted":["documents"]}),
     );
     assert_eq!(
         listed["_meta"][CARD_META],
@@ -701,18 +699,18 @@ fn card_results_follow_the_contract() {
         .iter()
         .map(|d| d["title"].as_str().unwrap())
         .collect();
-    assert_eq!(titles.len(), OPEN_LIMIT);
+    assert_eq!(titles.len(), 30);
     assert_eq!(
         titles[..5],
         [
-            "a proposed",
-            "B proposed",
+            "Zebra assigned decision",
+            "Earlier Share request",
             "a accepted",
-            "b accepted",
-            "r00"
+            "r00",
+            "r01"
         ]
     );
-    assert_eq!(content["total"], 45, "the count before the card's limit");
+    assert_eq!(content["total"], 45, "the routed total before pagination");
     assert_eq!(content["studioUrl"], page);
     assert_eq!(content["untrusted"], json!(["decisions"]));
     assert_eq!(
@@ -1784,7 +1782,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(
         decisions["structuredContent"],
-        json!({"revision":null,"total":0,"decisions":[],"studioUrl":page,"untrusted":["decisions"],"canDecide":true,"decisionGuidance":guidance})
+        json!({"revision":null,"total":0,"waitingComplete":true,"waitingTotal":0,"nextRead":null,"decisions":[],"studioUrl":page,"untrusted":["decisions"],"canDecide":false,"decisionGuidance":guidance})
     );
 
     // `read source` is served beside `perform`'s operations; the card reaches it the same way.
@@ -2819,6 +2817,72 @@ async fn card_projects(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(spent, 0, "a call outside the project spends nothing");
 
+    // Read the same data through the real card call, with and without explicit scope.
+    let seed = |project, title, deciders: Vec<Uuid>, extra: usize| {
+        let grant = Grant {
+            project_id: project,
+            ..owner.clone()
+        };
+        let state = state.clone();
+        async move {
+            let roster = serde_json::to_string(&deciders)?;
+            let id = Uuid::new_v4();
+            let file = |id: Uuid, name: &str, path: &str| {
+                let content = format!(
+                    "---\ntype: Decision\ntitle: {name}\nsupabuild:\n  status: proposed\n  deciders: {roster}\n---\nChoose a rollout.\n"
+                );
+                json!({"id":id,"path":path,"content":content})
+            };
+            let mut files = vec![file(id, title, "decisions/rollout.md")];
+            files.extend((0..extra).map(|index| {
+                file(
+                    Uuid::new_v4(),
+                    &format!("Rollout option {index}"),
+                    &format!("decisions/option-{index}.md"),
+                )
+            }));
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            external_agents::perform(&state, guard, &grant, "knowledge.publish", &json!({
+                "operationId": Uuid::new_v4().to_string(), "expectedRevision": null, "files":files
+            })).await?;
+            anyhow::Ok(id)
+        }
+    };
+    let home_decision = seed(owner.project_id, "A decision anyone may approve", vec![], 0).await?;
+    let api_decision = seed(api, "A decision waiting on you", vec![owner.actor_id], 30).await?;
+    let result = call("open_decisions", json!({})).await?;
+    conforms(Card::OpenDecisions, &result).unwrap_or_else(|error| panic!("{error}"));
+    let data = &result["structuredContent"];
+    assert_eq!(data["waitingComplete"], true, "{result}");
+    assert_eq!(data["waitingTotal"], 31, "{result}");
+    assert_eq!(data["decisions"][0]["id"], json!(api_decision));
+    assert_eq!(data["decisions"][0]["project"], named);
+    let next_path = data["nextRead"]["arguments"]["path"]
+        .as_str()
+        .expect("next page");
+    let next = call("read", json!({"path":next_path})).await?;
+    assert_eq!(next["isError"], false, "{next}");
+    assert_eq!(next["structuredContent"]["documents"][0]["project"], named);
+    assert_eq!(
+        next["structuredContent"]["documents"][0]["waitingOnYou"],
+        true
+    );
+    assert_eq!(
+        next["structuredContent"]["documents"][1]["id"],
+        json!(home_decision)
+    );
+    assert_eq!(
+        next["structuredContent"]["documents"][1]["waitingOnYou"],
+        false
+    );
+    let document_read = call("read", json!({"path":"projects/api/decisions/documents"})).await?;
+    assert_eq!(document_read["isError"], false, "{document_read}");
+    assert_eq!(
+        document_read["structuredContent"]["documents"][0]["id"],
+        json!(api_decision)
+    );
+    assert_eq!(document_read["structuredContent"]["total"], 31);
+
     // The decision cards read the named project's knowledge and link its page.
     let decisions = call("open_decisions", json!({"project": "api"})).await?;
     assert_eq!(decisions["isError"], false, "{decisions}");
@@ -2828,6 +2892,13 @@ async fn card_projects(pool: sqlx::PgPool) -> anyhow::Result<()> {
         links::knowledge_page(state.config.origin(), api)
     );
     assert_eq!(decisions["structuredContent"]["project"], named);
+    assert_eq!(
+        decisions["structuredContent"]["decisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        30
+    );
 
     // A project the connection does not cover, though its member can read it, names nothing:
     // a card says so as a tool error, a card action as a refusal its card shows.

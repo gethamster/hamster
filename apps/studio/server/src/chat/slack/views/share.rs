@@ -118,7 +118,7 @@ fn update_response(view: Value) -> Response {
 }
 
 /// Fail-closed org + project + media scope check. Returns `(install_org_id, item)`.
-async fn verify_prototype_scope(
+pub(super) async fn verify_prototype_scope(
     state: &AppState,
     install: &Install,
     project_id: Uuid,
@@ -148,7 +148,7 @@ async fn verify_prototype_scope(
     Ok((org_id, item))
 }
 
-fn prototype_title(caption: &str) -> String {
+pub(super) fn prototype_title(caption: &str) -> String {
     let trimmed = caption.trim();
     if trimmed.is_empty() {
         "Interactive prototype".to_owned()
@@ -406,7 +406,10 @@ pub(super) async fn submit_view(
     };
 
     // Best-effort DM receipt so the creator keeps the copyable link + 1-click Revoke button
-    // after closing the modal. Never blocks or fails the modal update.
+    // after closing the modal. Never blocks or fails the modal update. Not sent on Home only:
+    // the Share form lists the active links with Revoke.
+    let receipt_state = state.clone();
+    let actor = grant.actor_id;
     let token = install.token.clone();
     let dm_user = user.to_owned();
     let dm_fallback = format!(
@@ -416,6 +419,9 @@ pub(super) async fn submit_view(
     );
     let dm_blocks = receipt_blocks(&display_title, project_id, media_id, &link);
     tokio::spawn(async move {
+        if !matches!(home_only(&receipt_state, org_id, actor).await, Ok(false)) {
+            return;
+        }
         if let Err(error) = api::post_blocks(&token, &dm_user, None, &dm_fallback, dm_blocks).await
         {
             tracing::debug!(%error, "Slack external share receipt DM unavailable");

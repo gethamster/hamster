@@ -1,9 +1,19 @@
-//! Reads what Home shows, as the member: their decisions and questions, the project's
-//! changes, the threads they can read, and what merged. Every list keeps the member's own
+//! Reads what Home shows, as the member: their decisions and questions, the comments and
+//! messages that wait for them, the project's changes, the threads they can read, and what
+//! merged. Every list keeps the member's own
 //! read rights; nothing here is shared between people.
 use super::charts::Kind;
 use super::model::{Person, Primary, Row, Snapshot, Teammate, stage_of};
-use crate::{AppState, agent_access::Grant, chat::worker, error::AppResult, system_mcp::links};
+use crate::{
+    AppState,
+    agent_access::Grant,
+    chat::{
+        prompts::{headline, summary_open},
+        worker,
+    },
+    error::AppResult,
+    system_mcp::links,
+};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -214,6 +224,122 @@ async fn evidence(
     Ok(rows.into_iter().map(|(t, n)| (t, n as usize)).collect())
 }
 
+/// Comments that name the member and loop-ins that say why, on this project's threads they can
+/// read, in the last [`DAYS`]. One leaves when their agent picks it up, when they write on the
+/// thread by hand after it, or when they reply to it, also from its direct-message card.
+async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult<Vec<Row>> {
+    #[derive(sqlx::FromRow)]
+    struct Entry {
+        id: Uuid,
+        thread_id: Uuid,
+        title: String,
+        author: Uuid,
+        name: String,
+        kind: String,
+        body: Option<String>,
+        reason: Option<String>,
+        created_at: DateTime<Utc>,
+    }
+    let entries: Vec<Entry> = sqlx::query_as(
+        "WITH named AS MATERIALIZED (
+            SELECT e.id,e.thread_id,e.actor_id,e.kind,e.body,e.data->>'reason' AS reason,e.created_at
+            FROM thread_activity e JOIN resources r ON r.id=e.thread_id AND r.org_id=$1 AND r.project_id=$3
+            WHERE e.org_id=$1 AND e.kind IN ('comment','participant_added')
+              AND e.created_at>now()-make_interval(days=>$4)
+              AND $2=ANY(e.addressed) AND e.actor_id<>$2
+              AND (e.kind='comment' OR btrim(coalesce(e.data->>'reason',''))<>'')
+              AND NOT EXISTS(SELECT 1 FROM thread_activity p WHERE p.org_id=e.org_id AND p.kind='picked_up'
+                AND p.subject_kind='entry' AND p.subject_id=e.id::text AND p.actor_id=$2)
+              AND NOT EXISTS(SELECT 1 FROM thread_activity a WHERE a.thread_id=e.thread_id AND a.kind='comment'
+                AND a.actor_id=$2 AND a.created_at>e.created_at
+                AND (a.data->>'via' IN ('studio','slack') OR a.data->'replyTo'->>'entryId'=e.id::text))
+              AND NOT EXISTS(SELECT 1 FROM chat_links l JOIN chat_prompts c ON c.install_id=l.install_id AND c.external_user_id=l.external_user_id
+                WHERE l.actor_id=$2 AND c.kind='comment_mention' AND c.request_id=e.id::text AND c.state='answered')
+        ) SELECT n.id,n.thread_id,t.title,u.id AS author,u.name,n.kind,n.body,n.reason,n.created_at
+          FROM named n JOIN workspace_threads t ON t.id=n.thread_id JOIN users u ON u.id=n.actor_id
+          WHERE n.thread_id IN (
+            SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT thread_id FROM named),'read') allowed(id))
+          ORDER BY n.created_at DESC,n.id LIMIT 30",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .bind(grant.project_id)
+    .bind(DAYS as i32)
+    .fetch_all(pool)
+    .await?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| {
+            let mention = entry.kind == "comment";
+            let said = if mention { &entry.body } else { &entry.reason };
+            let said = said
+                .as_deref()
+                .map(|text| headline(text.trim_start_matches(['>', ' ', '\n'])).0)
+                .filter(|text| !text.is_empty());
+            let mut row = Row::new(
+                format!("m:{}", entry.id),
+                Kind::Thread,
+                said.as_deref().unwrap_or(&entry.title),
+                links::thread(origin, &entry.thread_id.to_string()),
+            );
+            row.thread = Some(entry.thread_id);
+            row.person = Some(Person {
+                id: Some(entry.author),
+                name: entry.name,
+            });
+            row.role = if mention { "mentioned you" } else { "looped you in" };
+            row.at = Some(entry.created_at);
+            if said.is_some() {
+                row.facts
+                    .push(format!("on {}", super::super::cut(&entry.title, 60)));
+            }
+            row.primary = Some(Primary::Link("Open thread"));
+            row
+        })
+        .collect())
+}
+
+/// Teammates' messages that wait for the member, from every project of the organization they can
+/// read: a message is for its member, not a project. The words stay in Hamster, where they are
+/// sealed, so a row names only the sender.
+async fn messages(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult<Vec<Row>> {
+    type Waiting = (Uuid, Option<Uuid>, Uuid, String, DateTime<Utc>);
+    let waiting: Vec<Waiting> = sqlx::query_as(
+        "WITH waiting AS MATERIALIZED (
+            SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at FROM team_message_recipients r
+            JOIN team_messages t ON t.id=r.message_id
+            WHERE r.recipient_id=$2 AND r.state='pending' AND t.org_id=$1
+        ) SELECT w.id,w.thread_id,u.id,u.name,w.created_at FROM waiting w JOIN users u ON u.id=w.sender_id
+          WHERE w.project_id IN (
+            SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT project_id FROM waiting),'read') allowed(id))
+          ORDER BY w.created_at DESC,w.id LIMIT 30",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(waiting
+        .into_iter()
+        .map(|(id, thread, sender, name, at)| {
+            let read = json!({"messageId": id, "thread": {"threadId": thread}});
+            let mut row = Row::new(
+                format!("i:{id}"),
+                Kind::Message,
+                &format!("Message from {name}"),
+                summary_open(origin, &[read]),
+            );
+            row.person = Some(Person {
+                id: Some(sender),
+                name,
+            });
+            row.role = "wrote to you";
+            row.at = Some(at);
+            row.primary = Some(Primary::Link("Reply"));
+            row
+        })
+        .collect())
+}
+
 fn owner(thread: &Value) -> Option<Person> {
     Some(Person {
         id: uuid(&thread["creatorId"]),
@@ -294,7 +420,7 @@ fn change_facts(passed_all: Option<&(usize, usize)>, media: Option<&usize>) -> V
 pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
     let origin = state.config.origin();
     let project = grant.project_id;
-    let (decisions, hydrated, changes, merged) = tokio::try_join!(
+    let (decisions, hydrated, changes, merged, mentions, messages) = tokio::try_join!(
         worker::run(
             state,
             grant,
@@ -313,6 +439,8 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             )
         },
         merges(state, grant),
+        mentions(&state.pool, origin, grant),
+        messages(&state.pool, origin, grant),
     )?;
     let threads = hydrated.project;
     let personal = hydrated.personal;
@@ -447,6 +575,8 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             needs.push(row);
         }
     }
+    needs.extend(mentions);
+    needs.extend(messages);
     // The longest wait first: that is the one to clear.
     needs.sort_by_key(|r| r.at.map_or(i64::MAX, |at| at.timestamp()));
 

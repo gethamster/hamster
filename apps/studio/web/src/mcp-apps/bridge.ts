@@ -12,6 +12,7 @@ export type BridgeState = {
   hostContext: McpUiHostContext;
   toolInput: Record<string, unknown> | null;
   toolResult: ToolResultLike | null;
+  toolResultVersion: number;
   /** A host request that failed after the card rendered, shown on the card. */
   failure: string;
   /** The view opened from ChatGPT's rail or a deep link and loaded the decisions itself. */
@@ -41,13 +42,14 @@ export const studioOrigin = new URL(import.meta.url).origin;
 
 const app = new App({ name: "supabuild-cards", version: "1.0.0" }, { availableDisplayModes: MODES }, { autoResize: false });
 
-let state: BridgeState = { connected: false, hostContext: {}, toolInput: null, toolResult: null, failure: "", entrypoint: false, disconnected: false };
+let state: BridgeState = { connected: false, hostContext: {}, toolInput: null, toolResult: null, toolResultVersion: 0, failure: "", entrypoint: false, disconnected: false };
 const listeners = new Set<() => void>();
 const teardowns = new Set<() => void>();
 let stopSizeNotifications: (() => void) | null = null;
 
 function setState(patch: Partial<BridgeState>) {
-  state = { ...state, ...patch };
+  const toolResultVersion = state.toolResultVersion + Number("toolResult" in patch);
+  state = { ...state, ...patch, toolResultVersion };
   for (const listener of listeners) listener();
 }
 

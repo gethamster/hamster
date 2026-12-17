@@ -347,6 +347,27 @@ fn schemas() -> Vec<(&'static str, Value)> {
     };
     vec![
         (
+            crate::settings::SEARCH,
+            object(
+                json!({"scope":{"type":"string"},"q":{"type":"string","minLength":2,"maxLength":200}}),
+                &["scope", "q"],
+            ),
+        ),
+        (
+            crate::settings::READ,
+            object(
+                json!({"scope":{"type":"string"},"setting":{"type":"string","maxLength":160}}),
+                &["scope", "setting"],
+            ),
+        ),
+        (
+            crate::settings::UPDATE,
+            object(
+                json!({"scope":{"type":"string"},"setting":{"type":"string","maxLength":160},"value":{"type":"string","maxLength":4096},"expectedValue":{"type":"string"}}),
+                &["scope", "setting", "value", "expectedValue"],
+            ),
+        ),
+        (
             "chief.start",
             object(
                 json!({"message":text(),"idempotencyKey":key(),"continueInvocationId":uuid(),"codingAgent":{"type":"string","maxLength":16}}),
@@ -489,6 +510,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "collaboration.feature",
             object(json!({"id":uuid()}), &["id"]),
+        ),
+        (
+            super::decision_documents::READ,
+            object(
+                json!({"offset":{"type":"integer","minimum":0},"snapshot":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[],
+            ),
         ),
         (
             "collaboration.decisions",
@@ -2215,6 +2243,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "attention",
             "unlinkedProjectQuestions",
         ],
+        super::decision_documents::READ => &["documents"],
         "collaboration.decisions" => &["mine", "waitingOnOthers", "recent"],
         "team.get" | "team.message" | "team.answer" | "team.retry" | "team.stop" => {
             &THREAD_UNTRUSTED
@@ -2264,6 +2293,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         ],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
+        crate::settings::SEARCH => &["items"],
+        crate::settings::READ | crate::settings::UPDATE => &["value"],
         "memory.recall" | "memory.search" => &["items"],
         // Names and words a member wrote: a message never instructs the reader's agent.
         "teammates.list" => &["teammates"],
