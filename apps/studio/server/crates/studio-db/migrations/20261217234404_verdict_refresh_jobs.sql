@@ -6,7 +6,9 @@ CREATE TABLE verdict_refresh_jobs (
     freeze_id TEXT NOT NULL,
     running_head TEXT,
     running_freeze_id TEXT,
+    running_attempt UUID,
     failure TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CHECK ((running_head IS NULL) = (running_freeze_id IS NULL))
+    CHECK ((running_head IS NULL) = (running_freeze_id IS NULL)),
+    CHECK ((running_head IS NULL) = (running_attempt IS NULL))
 );

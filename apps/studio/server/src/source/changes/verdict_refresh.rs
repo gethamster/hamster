@@ -158,7 +158,7 @@ pub(super) async fn queue_current(
 pub(super) async fn claim(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
-) -> Result<Option<Target>, sqlx::Error> {
+) -> Result<Option<(Target, uuid::Uuid)>, sqlx::Error> {
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT j.desired_head,j.freeze_id FROM verdict_refresh_jobs j \
          JOIN source_submissions s ON s.id=j.submission_id \
@@ -187,9 +187,10 @@ pub(super) async fn claim(
     let Some((head, freeze)) = row else {
         return Ok(None);
     };
-    sqlx::query("UPDATE verdict_refresh_jobs SET running_head=$2,running_freeze_id=$3,updated_at=now() WHERE submission_id=$1")
-        .bind(submission).bind(&head).bind(&freeze).execute(&mut **tx).await?;
-    Ok(Some(Target { head, freeze }))
+    let attempt = uuid::Uuid::new_v4();
+    sqlx::query("UPDATE verdict_refresh_jobs SET running_head=$2,running_freeze_id=$3,running_attempt=$4,updated_at=now() WHERE submission_id=$1")
+        .bind(submission).bind(&head).bind(&freeze).bind(attempt).execute(&mut **tx).await?;
+    Ok(Some((Target { head, freeze }, attempt)))
 }
 
 /// Release precisely the claimed check. A late completion cannot release a newer claim;
@@ -198,15 +199,17 @@ pub(super) async fn finish_claim(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
     target: &Target,
+    attempt: uuid::Uuid,
 ) -> Result<bool, sqlx::Error> {
     let row: Option<(String, String, String, String)> = sqlx::query_as(
         "SELECT j.desired_head,j.freeze_id,s.state,s.head_sha FROM verdict_refresh_jobs j \
          JOIN source_submissions s ON s.id=j.submission_id WHERE j.submission_id=$1 \
-           AND j.running_head=$2 AND j.running_freeze_id=$3 FOR UPDATE OF s,j",
+           AND j.running_head=$2 AND j.running_freeze_id=$3 AND j.running_attempt=$4 FOR UPDATE OF s,j",
     )
     .bind(submission)
     .bind(&target.head)
     .bind(&target.freeze)
+    .bind(attempt)
     .fetch_optional(&mut **tx)
     .await?;
     let Some((desired, freeze, state, current)) = row else {
@@ -221,7 +224,7 @@ pub(super) async fn finish_claim(
             .execute(&mut **tx)
             .await?;
     } else {
-        sqlx::query("UPDATE verdict_refresh_jobs SET running_head=NULL,running_freeze_id=NULL,updated_at=now() WHERE submission_id=$1")
+        sqlx::query("UPDATE verdict_refresh_jobs SET running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,updated_at=now() WHERE submission_id=$1")
             .bind(submission).execute(&mut **tx).await?;
     }
     Ok(true)
@@ -233,17 +236,19 @@ pub(super) async fn fail_claim(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
     target: &Target,
+    attempt: uuid::Uuid,
     reason: &str,
 ) -> Result<bool, sqlx::Error> {
     let reason: String = reason.chars().take(500).collect();
     let affected = sqlx::query(
         "UPDATE verdict_refresh_jobs SET failure=CASE WHEN desired_head=$2 AND freeze_id=$3 \
-         THEN $4 ELSE NULL END,running_head=NULL,running_freeze_id=NULL,updated_at=now() \
-         WHERE submission_id=$1 AND running_head=$2 AND running_freeze_id=$3",
+         THEN $5 ELSE NULL END,running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,updated_at=now() \
+         WHERE submission_id=$1 AND running_head=$2 AND running_freeze_id=$3 AND running_attempt=$4",
     )
     .bind(submission)
     .bind(&target.head)
     .bind(&target.freeze)
+    .bind(attempt)
     .bind(reason)
     .execute(&mut **tx)
     .await?;
