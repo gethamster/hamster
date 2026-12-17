@@ -105,6 +105,51 @@ export function agentDeliveryError(events, actorId) {
   return "";
 }
 
+/** How a rate-limit sentence names the model when its reader has only the failed event. */
+const SELECTED_MODEL = "the selected model";
+const MODEL_ID = /^[A-Za-z0-9._:/@-]{1,120}$/;
+
+/** The model the failed turn last asked, as its `step.started` recorded it, without the outer
+ * router: the same model a reply shows under it. The agent writes the event, so only a plain
+ * model id is ever shown. */
+function turnModel(events, before, turnId) {
+  for (let index = before - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event?.type !== "step.started" || (turnId !== undefined && event.data?.turnId !== turnId)) continue;
+    const id = typeof event.data?.modelId === "string" ? event.data.modelId : "";
+    const model = id.includes("/") ? id.slice(id.indexOf("/") + 1) : id;
+    return model !== "dynamic" && MODEL_ID.test(model) ? model : undefined;
+  }
+  return undefined;
+}
+
+/** A turn's failure, its rate limit naming the model the turn asked. */
+function failureOfTurn(events, index) {
+  const failure = turnFailure(events[index]);
+  if (failure?.code !== "model_provider_rate_limited") return failure;
+  const model = turnModel(events, index, events[index].data?.turnId);
+  return model ? { ...failure, reason: failure.reason.replace(SELECTED_MODEL, model) } : failure;
+}
+
+/** A failure sentence's link, which the web app draws over its words: a rate limit's step opens
+ * the model choice in Settings, where a member chooses their own model and an administrator
+ * also reaches the instance's. */
+export const FAILURE_LINKS = Object.freeze([
+  Object.freeze({ text: "choose another model in Settings", href: "#settings/personal-inference?tab=models" }),
+]);
+
+/** A failure sentence in parts, each a plain `text` or a link with its `href`. */
+export function failureParts(sentence) {
+  const link = FAILURE_LINKS.find(({ text }) => sentence.includes(text));
+  if (!link) return [{ text: sentence }];
+  const at = sentence.indexOf(link.text);
+  return [
+    { text: sentence.slice(0, at) },
+    { text: link.text, href: link.href },
+    { text: sentence.slice(at + link.text.length) },
+  ].filter(part => part.text);
+}
+
 /** The failure a list of events ends on: the last `turn.failed`, or the last `session.failed`
  * when the turn recorded none. A later turn boundary makes an earlier failure stale. */
 export function latestTurnFailure(events) {
@@ -112,7 +157,7 @@ export function latestTurnFailure(events) {
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index];
     if (["turn.started", "turn.completed", "turn.cancelled", "session.completed"].includes(event.type)) break;
-    if (event.type === "turn.failed") return turnFailure(event);
+    if (event.type === "turn.failed") return failureOfTurn(events, index);
     if (event.type === "session.failed") {
       const failure = turnFailure(event);
       if (failure?.code === "session_effect_outcome_unknown") return failure;

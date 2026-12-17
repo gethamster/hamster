@@ -75,10 +75,15 @@ impl TurnFailure {
         {
             return Some(failure);
         }
-        let failed = |kind: &str| events.iter().rev().find(|e| e["type"] == kind);
-        failed("turn.failed")
-            .or_else(|| failed("session.failed"))
-            .and_then(Self::from_event)
+        let failed = |kind: &str| events.iter().rposition(|e| e["type"] == kind);
+        let at = failed("turn.failed").or_else(|| failed("session.failed"))?;
+        let mut failure = Self::from_event(&events[at])?;
+        if failure.code == ModelRefusal::ModelProviderRateLimited.code()
+            && let Some(model) = turn_model(&events[..at], &events[at]["data"]["turnId"])
+        {
+            failure.reason = failure.reason.replacen(SELECTED_MODEL, &model, 1);
+        }
+        Some(failure)
     }
 
     /// The failure one `turn.failed` or `session.failed` event records; `None` for any other
@@ -133,6 +138,28 @@ impl TurnFailure {
             .get(code)
             .map(|s| (s.reason.as_str(), s.next.as_str()))
     }
+}
+
+/// How a rate-limit sentence names the model when its reader has only the failed event.
+const SELECTED_MODEL: &str = "the selected model";
+
+/// The model the failed turn last asked, as its `step.started` recorded it, without the
+/// outer router (`openrouter/particle-ai/particle-1` is `particle-ai/particle-1`), the
+/// same model a reply shows under it. `None` when the turn recorded none or the value is
+/// not a plain model id: the agent writes the event, so nothing else is shown.
+fn turn_model(before: &[Value], turn: &Value) -> Option<String> {
+    let step = before.iter().rev().find(|event| {
+        event["type"] == "step.started" && (turn.is_null() || event["data"]["turnId"] == *turn)
+    })?;
+    let id = step["data"]["modelId"].as_str()?;
+    let model = id.split_once('/').map_or(id, |(_, model)| model);
+    (!model.is_empty()
+        && model != "dynamic"
+        && model.len() <= 120
+        && model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:/@-".contains(c)))
+    .then(|| model.to_owned())
 }
 
 fn failure(code: &str, reason: &str, next: &str, retryable: bool) -> TurnFailure {
@@ -314,11 +341,11 @@ mod tests {
         for (reason, sentence) in [
             (
                 "model_provider_rate_limited",
-                "The model provider is rate limiting calls, so the model was not asked. Try again in a few minutes.",
+                "The model provider is rate limiting the selected model, so the model was not asked. Try again in a few minutes, or choose another model in Settings.",
             ),
             (
                 "team_model_calls_full",
-                "Too many model calls are running for this team, so the model was not asked. Try again in a minute.",
+                "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
             ),
         ] {
             let failure = TurnFailure::from_event(&turn_failed(json!({
@@ -340,6 +367,73 @@ mod tests {
             assert!(failure.retryable, "{reason}");
             assert!(!failure.sentence().contains("people who run"), "{reason}");
         }
+    }
+
+    /// Rolling deploy: a Studio that does not know the agent's reason yet (before
+    /// agent-harness level 7) reads the harness's own code for the refusal. It names a
+    /// refused call and to send a message again, never an empty line or "ask the people who
+    /// run this installation". Here an unknown reason stands for the new one.
+    #[test]
+    fn a_reason_studio_does_not_know_yet_reads_as_the_harness_refusal() {
+        let failure = TurnFailure::from_event(&turn_failed(json!({
+            "code":"MODEL_CALL_FAILED",
+            "message":"The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.",
+            "details":{"personFacingReason":"a_reason_this_studio_does_not_know","retryable":false},
+            "failure":{"success":false,"code":"model_access_refused",
+                "reason":"The model call was refused.","effect":"none","retryable":false,
+                "next":"Send a message to continue."}
+        })))
+        .unwrap();
+        assert_eq!(failure.code, "model_access_refused");
+        assert_eq!(
+            failure.sentence(),
+            "Hamster did not permit the model call. Check the model access and its allowance, then send a message to continue."
+        );
+        assert!(!failure.sentence().contains("people who run"));
+    }
+
+    /// A reader with the turn's events names the model the turn asked, as a reply shows it;
+    /// a model id that is not plain, or another turn's step, leaves "the selected model".
+    #[test]
+    fn a_rate_limit_names_the_model_its_turn_asked() {
+        let step = |turn: &str, model: &str| json!({"type":"step.started","data":{"turnId":turn,"stepIndex":0,"modelId":model}});
+        let failed = |reason: &str| {
+            json!({"type":"turn.failed","data":{"turnId":"turn_1","code":"MODEL_CALL_FAILED",
+                "details":{"personFacingReason":reason,"errorId":"e1"}}})
+        };
+        let read = |events: Vec<Value>| TurnFailure::latest(&events).unwrap().sentence();
+        assert_eq!(
+            read(vec![
+                step("turn_1", "openrouter/particle-ai/particle-1"),
+                failed("model_provider_rate_limited")
+            ]),
+            "The model provider is rate limiting particle-ai/particle-1, so the model was not asked. Try again in a few minutes, or choose another model in Settings."
+        );
+        let generic = ModelRefusal::ModelProviderRateLimited.sentence();
+        for events in [
+            vec![failed("model_provider_rate_limited")],
+            vec![
+                step("turn_0", "openrouter/other/model"),
+                failed("model_provider_rate_limited"),
+            ],
+            vec![
+                step("turn_1", "openrouter/<b>x</b>"),
+                failed("model_provider_rate_limited"),
+            ],
+            vec![
+                step("turn_1", "dynamic"),
+                failed("model_provider_rate_limited"),
+            ],
+        ] {
+            assert_eq!(read(events), generic);
+        }
+        assert_eq!(
+            read(vec![
+                step("turn_1", "openrouter/particle-ai/particle-1"),
+                failed("team_model_calls_full")
+            ]),
+            ModelRefusal::TeamModelCallsFull.sentence()
+        );
     }
 
     /// Foundry, 16 December 2026: something on the route answered a model call with a bare 403.

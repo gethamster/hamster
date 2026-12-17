@@ -1272,7 +1272,7 @@ async fn an_openrouter_rate_limit_reset_reaches_the_client_as_its_wait() {
                 .insert_header("x-ratelimit-remaining", "0")
                 .insert_header("x-ratelimit-reset", (now_ms + 30_000).to_string().as_str())
                 .set_body_json(json!({"error":{"code":429,"message":"Rate limit exceeded",
-                    "metadata":{"error_type":"rate_limit_exceeded"}}})),
+                    "metadata":{"error_type":"rate_limit_exceeded","provider_name":"particle-ai"}}})),
         )
         .mount(&f.upstream)
         .await;
@@ -1303,6 +1303,7 @@ async fn an_openrouter_rate_limit_reset_reaches_the_client_as_its_wait() {
     assert_eq!(lines.len(), 1, "{lines:#?}");
     for field in [
         "status=429",
+        "provider_name=\"particle-ai\"",
         "upstream_message=\"Rate limit exceeded\"",
         "new_account_limit=false",
         "ratelimit_limit=20",

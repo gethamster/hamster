@@ -188,7 +188,7 @@ pub(crate) async fn throttle(
         .clone()
         .try_acquire_owned()
         .map_err(|_| {
-            tracing::warn!(
+            tracing::info!(
                 tenant = %tenant.binding.id,
                 limit = "concurrent",
                 "team model share is full; call refused"
@@ -203,7 +203,7 @@ pub(crate) async fn throttle(
         .filter(|at| now.duration_since(*at) < std::time::Duration::from_secs(60))
         .collect();
     if recent.len() >= 60 {
-        tracing::warn!(
+        tracing::info!(
             tenant = %tenant.binding.id,
             limit = "per_minute",
             "team model share is full; call refused"
@@ -556,9 +556,10 @@ async fn admit(
         // broker cannot relay or measure: its outcome is unknown and it is never replayed.
         let answered_success = response.status().is_success();
         let status = response.status().as_u16();
-        let wait = crate::upstream::provider_wait(response.headers(), SystemTime::now());
+        let now = SystemTime::now();
+        let sent_retry_after = crate::upstream::retry_after(response.headers(), now).is_some();
+        let wait = crate::upstream::provider_wait(response.headers(), now);
         let limit_headers = crate::upstream::RateLimitHeaders::read(response.headers());
-        let rate_limited = crate::upstream::rate_limited(status, wait);
         let (provider_code, upstream) = if answered_success {
             drop(response);
             (None, crate::upstream::ErrorBody::default())
@@ -567,6 +568,8 @@ async fn admit(
             timing.response_id(body.id.take());
             (body.code.take(), body)
         };
+        let rate_limited =
+            crate::upstream::rate_limited(status, sent_retry_after, provider_code.as_deref());
         if answered_success {
             timing.failure("unknown", "invalid_stream");
             stream::complete(
@@ -595,7 +598,9 @@ async fn admit(
         // sanitized message, which says whose limit was hit (OpenRouter's new-account limit
         // among them). Its error code and the generation id (in the `model_call` line) let
         // its support find the call.
-        let upstream_message = if rate_limited {
+        // Only a named provider's message: OpenRouter names the provider whose limit it
+        // passes on, and its own limits (the new-account limit among them) say so in words.
+        let upstream_message = if rate_limited && upstream.provider_name.is_some() {
             upstream.message.as_deref().unwrap_or("-")
         } else {
             "-"

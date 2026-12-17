@@ -453,11 +453,19 @@ message again later. The harness neither retries nor reissues them, because each
 wait out the limit again. Before `agent-harness` level 7 such a
 call failed as `model_call_not_started`, which every reader showed as "Hamster could not
 start the model call … ask the people who run this installation"; a Studio at level 6
-reads the new codes as `model_access_refused`.
+reads the new codes as `model_access_refused` ("Hamster did not permit the model call. Check
+the model access and its allowance, then send a message to continue.").
+
+A reader that has the turn's events names the model in the rate-limit sentence: the
+`modelId` of the turn's last `step.started`, without its outer router, the same model a
+reply shows under it; one that has only the failed event says "the selected model". The web
+app draws "choose another model in Settings" as a link to the personal model choice, where an
+administrator also reaches the instance's. A full team share names no Settings step, because
+another model shares the same limit.
 
 | Code | State that produces it | Who can act |
 |---|---|---|
-| `model_provider_rate_limited` | The model provider still rate limits the call after the Agent waited | Nobody: a later message works |
+| `model_provider_rate_limited` | The model provider still rate limits the call after the Agent waited | Nobody: a later message works, or the person chooses another model |
 | `team_model_calls_full` | The team's share of the model broker is still full after the Agent waited | Nobody: a later message works |
 
 Nothing else reaches the person as written:
