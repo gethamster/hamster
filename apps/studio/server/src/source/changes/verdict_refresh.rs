@@ -152,8 +152,18 @@ pub(super) async fn claim(
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT j.desired_head,j.freeze_id FROM verdict_refresh_jobs j \
          JOIN source_submissions s ON s.id=j.submission_id \
+         JOIN team_work w ON w.thread_id=s.thread_id \
+         JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' \
+           AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') \
+         JOIN team_validation_runs f ON f.thread_id=s.thread_id AND f.operation_id=j.freeze_id \
+           AND f.operation_id='scope-freeze:' || (w.scope_binding->'scope'->>'contentSha256') \
+           AND f.command->>0='/sandbox/.system-agent/bin/oss-verdict' AND f.command->>1='freeze' \
+           AND f.exit_code=0 AND f.missing_toolchain IS NULL \
+           AND f.environment->'verdictTrusted'='true'::jsonb \
+           AND f.environment->>'verdictRevision'=w.scope_binding->>'revision' \
+           AND f.environment->>'verdictScope'=w.scope_binding->'scope'->>'contentSha256' \
          WHERE j.submission_id=$1 AND j.running_head IS NULL \
-           AND s.state='pending' AND s.head_sha=j.desired_head \
+           AND s.state='pending' AND s.head_sha=j.desired_head AND w.state='completed' \
          FOR UPDATE OF s,j SKIP LOCKED",
     )
     .bind(submission)
