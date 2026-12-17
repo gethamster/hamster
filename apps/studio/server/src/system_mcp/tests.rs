@@ -6150,6 +6150,16 @@ async fn postgres_organization_people_and_sign_in_settings_show_their_reads() ->
         let narrow = connection.call("read", "settings/organization/people", None).await?;
         assert_eq!(narrow["state"], "needs_person", "{narrow}");
         assert!(narrow.get("value").is_none(), "{narrow}");
+        assert!(!narrow.to_string().contains("invited@example.test"), "{narrow}");
+        // Groups names people, not projects, so a narrow connection still reads it, members included.
+        let group = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,'Narrow group')")
+            .bind(group).bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+            .bind(owner.org_id).bind(group).bind(owner.actor_id).execute(&pool).await?;
+        let groups = connection.call("read", "settings/organization/groups", None).await?;
+        assert_eq!(groups["state"], "readable", "{groups}");
+        assert_eq!(groups["value"]["groups"][0]["members"][0]["name"], "People owner", "{groups}");
         assert_eq!(connection.call("read", "settings/organization/sign-in", None).await?["state"], "readable");
         Ok(())
     }).await
