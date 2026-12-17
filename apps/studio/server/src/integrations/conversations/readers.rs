@@ -199,7 +199,7 @@ pub(crate) async fn record_origin(
 }
 
 /// What happened when the starter asked to add `member` as a reader.
-pub(crate) enum Added {
+pub(crate) enum AddOutcome {
     /// They can now open it. `before` is why they could not until now, or `None` when they
     /// already could (`already`).
     Added {
@@ -222,16 +222,16 @@ pub(crate) async fn add(
     id: Uuid,
     project: Option<Uuid>,
     member: Uuid,
-) -> AppResult<Added> {
+) -> AppResult<AddOutcome> {
     let before = access(state, member, org, id, project).await?;
     match before {
         Ok(already) => {
-            return Ok(Added::Added {
+            return Ok(AddOutcome::Added {
                 before: None,
                 already: Some(already),
             });
         }
-        Err(Refusal::NoProjectAccess) => return Ok(Added::Refused(Refusal::NoProjectAccess)),
+        Err(Refusal::NoProjectAccess) => return Ok(AddOutcome::Refused(Refusal::NoProjectAccess)),
         Err(_) => {}
     }
     let inserted = sqlx::query(
@@ -247,7 +247,7 @@ pub(crate) async fn add(
     // The same checks a read makes, as the new reader: a conversation that used something
     // they cannot see stays closed to them, and the row is not kept.
     match super::authorized(state, member, id, "read").await {
-        Ok(_) => Ok(Added::Added {
+        Ok(_) => Ok(AddOutcome::Added {
             before: before.err(),
             already: None,
         }),
@@ -261,7 +261,7 @@ pub(crate) async fn add(
                 .execute(&state.pool)
                 .await?;
             }
-            Ok(Added::SourcesHidden)
+            Ok(AddOutcome::SourcesHidden)
         }
         Err(error) => Err(error),
     }
@@ -352,18 +352,18 @@ pub(crate) async fn execute_native(
     }
     Ok(
         match add(state, context.actor_id, org, id, project, input.member_id).await? {
-            Added::Added {
+            AddOutcome::Added {
                 already: Some(why), ..
             } => {
                 json!({"member": who, "canOpen": true, "added": false, "because": access_reason(why), "conversationUrl": url})
             }
-            Added::Added { before, .. } => {
+            AddOutcome::Added { before, .. } => {
                 json!({"member": who, "canOpen": true, "added": true, "couldNotOpen": before.map(refusal), "conversationUrl": url})
             }
-            Added::Refused(why) => {
+            AddOutcome::Refused(why) => {
                 json!({"member": who, "canOpen": false, "added": false, "refused": refusal(why), "conversationUrl": url})
             }
-            Added::SourcesHidden => {
+            AddOutcome::SourcesHidden => {
                 json!({"member": who, "canOpen": false, "added": false, "refused": {"code": "sources_hidden", "reason": "This conversation draws on records they cannot read in Hamster, so it stays closed to them."}, "conversationUrl": url})
             }
         },
