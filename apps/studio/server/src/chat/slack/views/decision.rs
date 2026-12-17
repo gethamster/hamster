@@ -391,13 +391,7 @@ pub(super) async fn submit(
         .await?;
         api::post(&install.token, channel, Some(thread_ts), &message).await?;
     } else {
-        sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{receipt}',to_jsonb($3::text)) WHERE install_id=$1 AND event_id=$2")
-            .bind(install.id)
-            .bind(event_id)
-            .bind(&message)
-            .execute(&state.pool)
-            .await?;
-        super::super::post_direct(&install.token, user, &message).await?;
+        receipt(state, install, event_id, grant, user, &message, result.is_ok()).await?;
     }
     Ok(true)
 }

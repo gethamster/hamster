@@ -3,7 +3,7 @@ import { SettingsRow } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { StatusRegion } from './components/StatusRegion';
 import { chooseSlackDirectMessages, loadSlackDirectMessages, type SlackDirectMessages as State } from './chat';
-import { askProjectText, directMessagesHelp } from './slack-direct-messages.mjs';
+import { askProjectText, directMessagesHelp, HOME_ONLY, slackNotificationLevels } from './slack-direct-messages.mjs';
 import { levelMeaning, NotificationLevel, type NotificationLevelInfo, type NotificationProfile } from './NotificationLevel';
 import { userMessage } from './api-errors.mjs';
 
@@ -36,8 +36,9 @@ export function SlackDirectMessages({ orgId, levels, projectName, onChanged }: {
   }
 
   if (!state?.installed) return null;
-  const profile = state.profile ?? 'balanced';
-  const meaning = state.linked ? levelMeaning(levels, profile) : directMessagesHelp(state);
+  const profile = state.profile ?? 'none';
+  const slackLevels = slackNotificationLevels(levels);
+  const meaning = state.linked ? levelMeaning(slackLevels, profile) : directMessagesHelp(state);
   const askProject = state.projectName || projectName || '';
   const project = askProjectText(askProject);
   const description = <>
@@ -46,7 +47,7 @@ export function SlackDirectMessages({ orgId, levels, projectName, onChanged }: {
   </>;
   return <DividedList card>
     <SettingsRow label="Slack direct messages" description={description} htmlFor={`slack-direct-messages-${orgId}`}
-      control={<NotificationLevel id={`slack-direct-messages-${orgId}`} levels={levels} value={profile} disabled={busy || !state.linked} onChange={next => void choose(next)} />}>
+      control={<NotificationLevel id={`slack-direct-messages-${orgId}`} levels={slackLevels} noneLabel={HOME_ONLY} value={profile} disabled={busy || !state.linked} onChange={next => void choose(next)} />}>
       {failure && <StatusRegion className="text-destructive">{failure}</StatusRegion>}
     </SettingsRow>
   </DividedList>;

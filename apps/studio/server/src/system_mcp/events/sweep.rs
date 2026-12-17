@@ -386,13 +386,16 @@ async fn deliver_event(
     // A chat subscription has no webhook: the chat core records a prompt and
     // its worker posts it.
     if event.subscription.origin == super::chat::ORIGIN {
-        if let Err(error) =
-            crate::chat::prompts::record(state, &event.subscription, &event.body).await
-        {
-            tracing::warn!(%error, "chat prompt not recorded; will retry next sweep");
-            return false;
+        match crate::chat::prompts::record(state, &event.subscription, &event.body).await {
+            Ok(true) => messages_delivered(&state.pool, &event.subscription, &event.body).await,
+            // Home only: no direct message goes out, so a teammate's message is not delivered
+            // yet and the member's agent still counts it at session start.
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "chat prompt not recorded; will retry next sweep");
+                return false;
+            }
         }
-        messages_delivered(&state.pool, &event.subscription, &event.body).await;
         // The member's Slack Home shows the same work: redraw it if they opened it.
         crate::chat::slack::views::home_changed(state, event.subscription.grant_id).await;
         return true;

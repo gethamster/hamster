@@ -15,6 +15,7 @@ use crate::{
     agent_access::Grant,
     chat::{Install, project_routing, worker},
     error::{AppError, AppResult},
+    system_mcp::events::updates,
 };
 use axum::{
     Json,
@@ -357,12 +358,11 @@ struct Member {
     org: Uuid,
     connection: Uuid,
     project: Uuid,
-    dm: bool,
 }
 
 async fn member(state: &AppState, install: Uuid, user: &str, team: &str) -> AppResult<Member> {
-    let (actor,org,connection,project,dm) = sqlx::query_as(
-        "SELECT l.actor_id,c.org_id,c.id,c.project_id,l.dm_prompts FROM chat_links l
+    let (actor,org,connection,project) = sqlx::query_as(
+        "SELECT l.actor_id,c.org_id,c.id,c.project_id FROM chat_links l
          JOIN chat_installs i ON i.id=l.install_id AND i.revoked_at IS NULL AND i.workspace_id=$3
          JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id AND c.org_id=i.org_id
          WHERE i.id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL
@@ -373,7 +373,6 @@ async fn member(state: &AppState, install: Uuid, user: &str, team: &str) -> AppR
         org,
         connection,
         project,
-        dm,
     })
 }
 
@@ -452,6 +451,41 @@ async fn load(
     } else {
         decision::form(state, install, user, &person, action, raw).await
     }
+}
+
+/// Whether the member keeps Slack's Chat tab for their own conversations: Home shows what their
+/// form did, so a line that only confirms it is not sent as a direct message.
+async fn home_only(state: &AppState, org: Uuid, actor: Uuid) -> AppResult<bool> {
+    Ok(updates::effective_slack(&state.pool, org, actor).await? == "none")
+}
+
+/// Saves what a submitted form did, so a retry never runs it again, then tells the member in a
+/// direct message. `done` is a plain success: on Home only it is saved and not sent. A failure
+/// is always sent, because the form has closed by then.
+async fn receipt(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    grant: &Grant,
+    user: &str,
+    message: &str,
+    done: bool,
+) -> AppResult<()> {
+    let quiet = done && home_only(state, grant.org_id, grant.actor_id).await?;
+    sqlx::query(
+        "UPDATE chat_events SET envelope=envelope||jsonb_build_object('receipt',$3::text,'receiptQuiet',$4::boolean) \
+         WHERE install_id=$1 AND event_id=$2",
+    )
+    .bind(install.id)
+    .bind(event_id)
+    .bind(message)
+    .bind(quiet)
+    .execute(&state.pool)
+    .await?;
+    if !quiet {
+        super::post_direct(&install.token, user, message).await?;
+    }
+    Ok(())
 }
 
 fn selection<'a>(values: &'a Value, key: &str) -> Option<&'a str> {
@@ -588,6 +622,9 @@ pub(crate) async fn submit(
         Err(AppError::Forbidden | AppError::Unauthorized | AppError::NotFound) => return Ok(false),
         Err(error) => return Err(error),
     };
+    if event["receiptQuiet"] == true {
+        return Ok(true);
+    }
     if let Some(message) = word(&event["receipt"]) {
         if let (Some(channel), Some(thread_ts)) = (
             word(&event["receiptTarget"]["channel"]),

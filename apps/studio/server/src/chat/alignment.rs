@@ -3277,6 +3277,15 @@ g2
                     )
                     .bind(link_id).bind(install_id).bind(slack_user).bind(actor_id).bind(conn_id)
                     .execute(&pool).await?;
+                    // These members chose direct messages.
+                    sqlx::query(
+                        "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) \
+                         VALUES($1,$2,'slack','balanced') ON CONFLICT DO NOTHING",
+                    )
+                    .bind(org)
+                    .bind(actor_id)
+                    .execute(&pool)
+                    .await?;
                     conn_ids.insert(slack_user, conn_id);
                 }
 

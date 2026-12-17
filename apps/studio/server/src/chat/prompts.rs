@@ -12,9 +12,9 @@
 //!   the member who replied. Proposals and pending changes with a known `headSha` carry inline
 //!   action buttons alongside their Studio link.
 //! - **Limits.** At most [`HOURLY`] prompts per member and hour; past that, one message says more
-//!   wait. `/hamster dm off` stores a Slack profile of `none` and stops them. A profile of
-//!   `none` sends nothing. The organization's direct-message switch does not.
-//!   An unlinked chat user gets nothing.
+//!   wait. Only a saved Slack profile of `balanced` or `all` gets prompts: with none saved, or
+//!   `none` (`/hamster dm off`), the member is on Home only. The organization's direct-message
+//!   switch is not a gate. An unlinked chat user gets nothing.
 use super::{Install, Message, install, worker};
 use crate::{
     AppState, agent_access,
@@ -1011,16 +1011,17 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
     outcome
 }
 
-/// When direct messages reach a linked member (`l` a link, `i` its install): the person left
-/// prompts on. A Slack profile of `none` is excluded in [`reached`]. The organization's
-/// `dm_prompts_enabled` switch is not a gate.
+/// A linked member (`l` a link, `i` its install) who left prompts on. This alone sends nothing:
+/// direct messages also need [`SLACK_OPTED_IN`]. The organization's `dm_prompts_enabled` switch
+/// is not a gate.
 pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL";
 
-/// Slack profile `all` for this link: only an explicit saved row. No saved profile is Balanced,
-/// so choosing Slack as where updates go does not turn progress on.
+/// Slack profile `all` for this link: only an explicit saved row.
 const SLACK_ALL: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='all')";
-/// An explicit Slack profile of `none` reaches nobody, even when the link still has prompts on.
-const SLACK_NONE: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='none')";
+/// Direct messages are opt-in: only a saved Slack profile of `balanced` or `all` gets them. No
+/// saved profile is Home only, as `none` is: the work shows on the app's Home, and the Chat tab
+/// holds only what the person asked for.
+pub(crate) const SLACK_OPTED_IN: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile IN ('balanced','all'))";
 
 const REVIEW_RECIPIENT: &str = "(CASE WHEN p.kind='review' THEN CASE WHEN p.detail ? 'firstRecipient' \
     THEN COALESCE(p.detail->>'firstRecipient'=$3::text,false) ELSE COALESCE(( \
@@ -1044,7 +1045,7 @@ async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uui
     Ok(sqlx::query_as(&format!(
         "SELECT l.install_id,l.external_user_id,{SLACK_ALL} \
          FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND {REACHES} AND NOT {SLACK_NONE}"
+         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND {REACHES} AND {SLACK_OPTED_IN}"
     ))
     .bind(connection)
     .fetch_optional(pool)
@@ -1149,21 +1150,23 @@ pub(crate) async fn send_test(
 }
 
 /// Called by the sweep for each event of a chat subscription: closes what the event settles,
-/// then records a prompt for each item the member can act on. Nothing is posted here.
+/// then records a prompt for each item the member can act on. Nothing is posted here. Returns
+/// whether direct messages reach the member: `false` on Home only, where nothing is recorded.
 pub(crate) async fn record(
     state: &AppState,
     subscription: &Subscription,
     body: &str,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     let Some((install, user, all_updates)) = reached(&state.pool, subscription.grant_id).await?
     else {
-        return Ok(());
+        return Ok(false);
     };
     let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     // The messages that waited before this link arrive as one event. They are not replayed one
     // by one: the member's summary shows them, read again as the member when it is posted.
     if event["name"] == "message.updated" && event["data"]["change"] == "waiting" {
-        return touch_summary(&state.pool, install, &user, true).await;
+        touch_summary(&state.pool, install, &user, true).await?;
+        return Ok(true);
     }
     let outcome = elsewhere(&event);
     // A change that merges after it was approved shows "merged" on the card that said "approved".
@@ -1414,7 +1417,7 @@ pub(crate) async fn record(
     // A live summary follows what this event opened or settled.
     touch_summary(&state.pool, install, &user, false).await?;
     worker::wake_prompts();
-    Ok(())
+    Ok(true)
 }
 
 /// The request id of a member's one summary row (kind `overflow`).
@@ -1869,19 +1872,20 @@ async fn insert_or_update_approval(
     })
 }
 
-/// Ends each link whose connection ended (revoked or expired) on an app with prompts on, for a
-/// member who did not opt out, and records one "link again" prompt for it. The link's own id is
-/// the prompt's target, so each lapse is told once.
+/// Ends each link whose connection ended (revoked or expired), for a member who did not turn
+/// prompts off. A member who gets direct messages also gets one "link again" prompt for it; on
+/// Home only, Home itself says to link again. The link's own id is the prompt's target, so each
+/// lapse is told once.
 pub(crate) async fn lapse(pool: &sqlx::PgPool) -> AppResult<()> {
-    let ended: Vec<(Uuid, Uuid, String)> = sqlx::query_as(&format!(
+    let ended: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(&format!(
         "UPDATE chat_links l SET revoked_at=now() FROM chat_installs i, agent_connections c \
          WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND {REACHES} \
          AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL) \
-         RETURNING l.id,l.install_id,l.external_user_id"
+         RETURNING l.id,l.install_id,l.external_user_id,{SLACK_OPTED_IN}"
     ))
     .fetch_all(pool)
     .await?;
-    for (link, install, user) in ended {
+    for (link, install, user, _) in ended.into_iter().filter(|(.., opted_in)| *opted_in) {
         sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id) VALUES($1,$2,$3,'relink',$4) ON CONFLICT DO NOTHING")
             .bind(Uuid::new_v4()).bind(install).bind(user).bind(link)
             .execute(pool).await?;
@@ -2105,13 +2109,20 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
     Ok(true)
 }
 
-/// The member's link while prompts still reach them: (link, connection).
+/// The member's link while they left prompts on: (link, connection). Cards already sent are
+/// still edited and closed through it on Home only; a new one needs [`post_link`].
 async fn live_link(
     pool: &sqlx::PgPool,
     install: Uuid,
     user: &str,
 ) -> AppResult<Option<(Uuid, Uuid)>> {
     Ok(sqlx::query_as(&format!("SELECT l.id,l.connection_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND {REACHES}"))
+        .bind(install).bind(user).fetch_optional(pool).await?)
+}
+
+/// The connection a new direct message to this chat user reads with, while they get any.
+async fn post_link(pool: &sqlx::PgPool, install: Uuid, user: &str) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(&format!("SELECT l.connection_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND {REACHES} AND {SLACK_OPTED_IN}"))
         .bind(install).bind(user).fetch_optional(pool).await?)
 }
 
@@ -2156,12 +2167,11 @@ async fn post(
         );
         (text.clone(), text, Vec::new())
     } else {
-        // The setting or the opt-out may have changed since the sweep recorded the prompt.
-        let connection = if prompt.kind == "review" {
+        // The setting or the opt-out may have changed since the sweep recorded the prompt. A
+        // test was asked for, so it also goes out on Home only.
+        let connection = if matches!(prompt.kind.as_str(), "review" | "test") {
             None
-        } else if let Some((_, connection)) =
-            live_link(&state.pool, install.id, &prompt.user).await?
-        {
+        } else if let Some(connection) = post_link(&state.pool, install.id, &prompt.user).await? {
             Some(connection)
         } else {
             close(&state.pool, prompt.id, "closed").await?;
@@ -2398,7 +2408,7 @@ async fn review_dm_link(
     member: Uuid,
 ) -> AppResult<Option<(Uuid, Uuid)>> {
     Ok(sqlx::query_as(&format!("SELECT l.id,l.connection_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-        WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.actor_id=$3 AND l.revoked_at IS NULL AND {REACHES} AND NOT {SLACK_NONE}"))
+        WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.actor_id=$3 AND l.revoked_at IS NULL AND {REACHES} AND {SLACK_OPTED_IN}"))
         .bind(install).bind(user).bind(member).fetch_optional(pool).await?)
 }
 
@@ -2408,10 +2418,10 @@ async fn review_link(
     pending: bool,
 ) -> AppResult<Option<ReviewLink>> {
     let recipient = REVIEW_RECIPIENT.replace("$3", "l.actor_id");
-    let slack_none = SLACK_NONE.replace("i.org_id", "install.org_id");
+    let opted_in = SLACK_OPTED_IN.replace("i.org_id", "install.org_id");
     Ok(sqlx::query_as(&format!(
         "SELECT l.id AS link,l.connection_id AS connection,l.actor_id AS member,install.org_id AS org, \
-         {recipient} AS owns,(l.dm_prompts AND NOT {slack_none}) AS enabled FROM chat_prompts p \
+         {recipient} AS owns,(l.dm_prompts AND {opted_in}) AS enabled FROM chat_prompts p \
          JOIN chat_links l ON l.install_id=p.install_id AND l.external_user_id=p.external_user_id AND l.revoked_at IS NULL \
          JOIN chat_installs install ON install.id=p.install_id \
          JOIN agent_connections connection ON connection.id=l.connection_id AND connection.actor_id=l.actor_id AND connection.org_id=install.org_id \
@@ -4205,7 +4215,7 @@ async fn prepare_summary(
             return Ok(None);
         }
         let review_opt_in: Option<bool> = sqlx::query_scalar(&format!(
-            "SELECT NOT {SLACK_NONE} FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+            "SELECT {SLACK_OPTED_IN} FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
              WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.id=$3 AND l.connection_id=$4 \
                AND l.actor_id=$5 AND l.revoked_at IS NULL AND {REACHES}"
         ))
@@ -4291,6 +4301,10 @@ async fn render_summary(
         total,
         prompt.detail["total"].as_u64().unwrap_or(0),
     );
+    // On Home only a summary already there is kept current; a new one is not sent.
+    if step == SummaryStep::Post && !eligible {
+        return Ok(());
+    }
     // What waits can come here as cards, one per sender.
     let show_value = format!("{}:{SHOW}", prompt.id);
     let show = (total > 0 && actions).then_some(show_value.as_str());
@@ -7457,9 +7471,9 @@ pub(crate) async fn ask_set_in_thread(
     Ok(true)
 }
 
-/// `/hamster dm on|off`: whether prompts reach this chat user. Off stores profile `none` and ends
-/// their subscriptions at once. On from `none` stores `balanced`. On from `all` or `balanced`
-/// leaves that profile and only turns prompts on. `None` when the chat user is not linked.
+/// `/hamster dm on|off`: whether prompts reach this chat user. Off stores profile `none`. On
+/// stores `balanced`, unless `all` or `balanced` is saved: that stays, and prompts turn on.
+/// `None` when the chat user is not linked.
 pub(crate) async fn set_dm(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -7469,8 +7483,8 @@ pub(crate) async fn set_dm(
     write_slack(pool, install, user, SlackWrite::Switch(on)).await
 }
 
-/// Settings stores an explicit Slack profile. `none` turns prompts off and ends subscriptions.
-/// `all` and `balanced` turn prompts on.
+/// Settings stores an explicit Slack profile. `none` turns prompts off; `all` and `balanced`
+/// turn them on. The member's chat subscription stays either way: it also redraws their Home.
 pub(crate) async fn set_slack_profile(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -7492,8 +7506,8 @@ async fn write_slack(
     write: SlackWrite<'_>,
 ) -> AppResult<Option<()>> {
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, Uuid, Uuid, bool)> = sqlx::query_as(
-        "SELECT l.connection_id,i.org_id,l.actor_id,l.dm_prompts FROM chat_links l \
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT i.org_id,l.actor_id FROM chat_links l \
          JOIN chat_installs i ON i.id=l.install_id \
          WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL \
          FOR UPDATE OF l",
@@ -7502,7 +7516,7 @@ async fn write_slack(
     .bind(user)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((connection, org, member, prompts_on)) = row else {
+    let Some((org, member)) = row else {
         return Ok(None);
     };
     let current: Option<String> = sqlx::query_scalar(
@@ -7516,9 +7530,9 @@ async fn write_slack(
         SlackWrite::Profile(profile) => (profile != "none", Some(profile.to_owned())),
         SlackWrite::Switch(false) => (false, Some("none".to_owned())),
         SlackWrite::Switch(true) => {
-            let from_none =
-                current.as_deref() == Some("none") || (current.is_none() && !prompts_on);
-            (true, from_none.then(|| "balanced".to_owned()))
+            // No saved profile is Home only, so turning direct messages on must save one.
+            let opted_in = matches!(current.as_deref(), Some("balanced" | "all"));
+            (true, (!opted_in).then(|| "balanced".to_owned()))
         }
     };
     sqlx::query("UPDATE chat_links SET dm_prompts=$2 WHERE install_id=$1 AND external_user_id=$3 AND revoked_at IS NULL")
@@ -7539,9 +7553,6 @@ async fn write_slack(
         .await?;
     }
     tx.commit().await?;
-    if !on {
-        crate::system_mcp::events::chat::remove(pool, &[connection]).await?;
-    }
     Ok(Some(()))
 }
 
