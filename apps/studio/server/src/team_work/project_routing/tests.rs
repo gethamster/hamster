@@ -290,3 +290,120 @@ fn multiple_eligible_projects_outside_home_require_a_project_choice() {
         Ok(explicit)
     );
 }
+
+#[test]
+fn a_configured_decision_model_still_decides_ownership() {
+    let platform = candidate("Platform", &["gethamster/oss-sre"]);
+    let system = candidate("System", &["gethamster/oss-sre", "gethamster/oss-system"]);
+    let candidates = vec![platform.clone(), system.clone()];
+    let repositories = repositories(&candidates);
+    let brief = "Fix the bug in gethamster/oss-system";
+    // The model's answers decide even when the brief names another repository.
+    let decided = ownership_answers(
+        Ok(answers(&repositories, &["gethamster/oss-sre"])),
+        brief,
+        &repositories,
+        Uuid::new_v4(),
+    )
+    .expect("the model answered");
+    assert_eq!(
+        choose(platform.id, brief, &candidates, &repositories, &decided),
+        Ok(platform.id)
+    );
+    // A model that is configured but fails starts no work; it never falls back to names.
+    for error in [
+        "transport: connection refused",
+        "status 502 Bad Gateway: upstream",
+    ] {
+        assert!(matches!(
+            ownership_answers(Err(error.into()), brief, &repositories, Uuid::new_v4()),
+            Err(AppError::Unavailable(_))
+        ));
+    }
+}
+
+#[test]
+fn without_a_decision_model_named_repositories_decide_ownership() {
+    let platform = candidate(
+        "Platform",
+        &["gethamster/oss-sre", "gethamster/oss-dashboard"],
+    );
+    let system = candidate("System", &["gethamster/oss-sre", "gethamster/oss-system"]);
+    let candidates = vec![platform.clone(), system.clone()];
+    let repositories = repositories(&candidates);
+    let route = |brief: &str| {
+        let answers = ownership_answers(
+            Err("not_configured: no broker authority".into()),
+            brief,
+            &repositories,
+            Uuid::new_v4(),
+        )
+        .expect("named repositories decide");
+        choose(platform.id, brief, &candidates, &repositories, &answers)
+    };
+    assert_eq!(route("Fix gethamster/oss-system routing"), Ok(system.id));
+    assert_eq!(route("Fix the oss-system routing."), Ok(system.id));
+    assert_eq!(route("Tune OSS-SRE's updater"), Ok(platform.id));
+    let unavailable = route("Change oss-dashboard and oss-system together").unwrap_err();
+    assert_eq!(unavailable["routingReason"], "repositories_unavailable");
+    // Only a whole name counts: no continuation, and not another owner's repository.
+    for brief in [
+        "Polish oss-system-docs",
+        "Fix someone/oss-system",
+        "Fix the system",
+    ] {
+        let unidentified = route(brief).unwrap_err();
+        assert_eq!(
+            unidentified["routingReason"], "repositories_unidentified",
+            "{brief}"
+        );
+    }
+}
+
+#[test]
+fn without_a_decision_model_or_any_repository_the_home_project_serves() {
+    let home = candidate("Home", &[]);
+    let candidates = vec![home.clone(), candidate("Other", &[])];
+    let repositories = repositories(&candidates);
+    let answers = named_repositories("Write the onboarding note", &repositories);
+    assert_eq!(
+        choose(
+            home.id,
+            "Write the onboarding note",
+            &candidates,
+            &repositories,
+            &answers
+        ),
+        Ok(home.id)
+    );
+}
+
+#[test]
+fn without_a_decision_model_an_our_git_repository_is_named_by_its_label() {
+    let repository =
+        "system-fc0c6efcdee44d738e6dc47fe85ad965/hello-api-d334369eccb083e0b85c6e389497a3d2";
+    let home = candidate(
+        "Home",
+        &["system-fc0c6efcdee44d738e6dc47fe85ad965/web-0123456789abcdef0123456789abcdef"],
+    );
+    let api = candidate("Api", &[repository]);
+    let candidates = vec![home.clone(), api.clone()];
+    let repositories = repositories(&candidates);
+    let route = |brief: &str| {
+        choose(
+            home.id,
+            brief,
+            &candidates,
+            &repositories,
+            &named_repositories(brief, &repositories),
+        )
+    };
+    assert_eq!(
+        route("Add GET /health to the hello-api repository"),
+        Ok(api.id)
+    );
+    assert_eq!(
+        route("Add GET /health to hello").unwrap_err()["routingReason"],
+        "repositories_unidentified"
+    );
+}

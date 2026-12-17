@@ -350,7 +350,7 @@ async fn postgres_delegate_without_scope_drafts_and_accepts_request_scope() -> a
     studio_db::test_util::isolated("team_auto_scope", move |pool| exercise(pool, url)).await
 }
 
-fn state(pool: &PgPool, url: String, authz: crate::authz::Authorization) -> AppState {
+pub(super) fn state(pool: &PgPool, url: String, authz: crate::authz::Authorization) -> AppState {
     AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
@@ -374,12 +374,17 @@ fn state(pool: &PgPool, url: String, authz: crate::authz::Authorization) -> AppS
 }
 
 /// A member's Chief conversation in the project, as native dispatch admits it.
-struct Member {
-    context: ExecutionContext,
-    grant: Grant,
+pub(super) struct Member {
+    pub(super) context: ExecutionContext,
+    pub(super) grant: Grant,
 }
 
-async fn member(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> anyhow::Result<Member> {
+pub(super) async fn member(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+) -> anyhow::Result<Member> {
     let grant = Grant {
         id: Uuid::new_v4(),
         actor_id: actor,
