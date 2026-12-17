@@ -1,0 +1,383 @@
+//! Home only, Slack's default profile: work appears on Home, Home stays current, and the Chat
+//! tab gets no card and no confirmation that the member did not ask for.
+use super::super::super::FLEXPANE_THREAD_COMMENT_ACTION_ID;
+use super::*;
+use crate::{
+    chat::Provider,
+    system_mcp::events::{chat as chat_events, roleplay_eval::teammate, sweep, tests as events},
+    thread_conversation::{Entry, Subject, record},
+};
+
+fn environment() {
+    // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
+    unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+}
+
+async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
+    let install = Install {
+        id: Uuid::new_v4(),
+        provider: Provider::Slack,
+        token: "xoxb-test".into(),
+        app_user_id: "BOT".into(),
+        project_id: Some(of.project_id),
+        app_version: crate::chat::slack::MANIFEST_VERSION,
+        managed: true,
+    };
+    sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id,app_version) VALUES($1,$2,'slack','T1','BOT','tok',$3,$4)")
+        .bind(install.id).bind(of.org_id).bind(of.project_id).bind(install.app_version).execute(pool).await?;
+    Ok(install)
+}
+
+/// A link with no saved Slack profile, as a new member has.
+async fn link(pool: &sqlx::PgPool, install: &Install, user: &str, to: &Grant) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+        .bind(Uuid::new_v4()).bind(install.id).bind(user).bind(to.actor_id).bind(to.id).execute(pool).await?;
+    Ok(())
+}
+
+async fn save(pool: &sqlx::PgPool, of: &Grant, profile: &str) -> anyhow::Result<()> {
+    let mut conn = pool.acquire().await?;
+    updates::save_profile(&mut conn, of.org_id, of.actor_id, "slack", profile).await?;
+    Ok(())
+}
+
+async fn thread(state: &AppState, of: &Grant, title: &str) -> anyhow::Result<Uuid> {
+    let made = crate::workspace::create_thread_as(
+        state,
+        of.actor_id,
+        crate::workspace::CreateThread {
+            org_id: of.org_id,
+            project_id: Some(of.project_id),
+            idea: title.into(),
+            operation_id: format!("start-{title}"),
+            attachment_ids: Vec::new(),
+        },
+    )
+    .await?;
+    Ok(made["id"].as_str().expect("thread id").parse()?)
+}
+
+async fn comment(state: &AppState, by: &Grant, thread: Uuid, body: &str) -> anyhow::Result<()> {
+    crate::chat::worker::run(
+        state,
+        by,
+        "threads.comment",
+        json!({"threadId": thread, "operationId": Uuid::new_v4().to_string(), "body": body}),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn message(state: &AppState, by: &Grant, to: &Grant, body: &str) -> anyhow::Result<Uuid> {
+    let sent = crate::team_messages::execute(
+        state,
+        by,
+        "messages.send",
+        &json!({"operationId": Uuid::new_v4().to_string(), "body": body, "memberId": to.actor_id}),
+    )
+    .await?;
+    Ok(sent["messageId"].as_str().expect("message id").parse()?)
+}
+
+/// What waits for the member from teammates: role, title and facts of each mention and message.
+async fn waiting(state: &AppState, grant: &Grant) -> anyhow::Result<Vec<(String, String, String)>> {
+    Ok(data::read(state, grant)
+        .await?
+        .snapshot
+        .needs
+        .into_iter()
+        .filter(|row| row.key.starts_with("m:") || row.key.starts_with("i:"))
+        .map(|row| {
+            assert!(matches!(row.primary, Some(model::Primary::Link(_))));
+            (row.role.to_owned(), row.title, row.facts.join(" "))
+        })
+        .collect())
+}
+
+async fn prompt_kinds(pool: &sqlx::PgPool) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar("SELECT kind FROM chat_prompts ORDER BY kind")
+        .fetch_all(pool)
+        .await?)
+}
+
+/// One real sweep each way. On Home only, a mention and a teammate's message reach Home, which
+/// is scheduled to redraw, and no direct message is recorded. On Balanced the same two events
+/// are also direct messages.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_home_only_redraws_home_and_sends_no_direct_message() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_only_sweep", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = teammate(&state, &ana, "Bob").await?;
+        let install = install(&pool, &ana).await?;
+        link(&pool, &install, "U1", &bob).await?;
+        assert_eq!(
+            updates::effective_slack(&pool, bob.org_id, bob.actor_id).await?,
+            "none"
+        );
+        chat_events::ensure(&state).await?;
+        let subscriptions = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat'",
+            )
+            .bind(bob.id)
+            .fetch_one(&pool)
+            .await
+        };
+        assert_eq!(subscriptions().await?, 5);
+        // `/hamster dm off` and Home only in Settings keep them too.
+        prompts::set_dm(&pool, install.id, "U1", false).await?;
+        prompts::set_slack_profile(&pool, install.id, "U1", "none").await?;
+        chat_events::ensure(&state).await?;
+        assert_eq!(subscriptions().await?, 5);
+
+        let thread = thread(&state, &ana, "Checkout").await?;
+        let delivered = |id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, bool>("SELECT delivered_at IS NOT NULL FROM team_message_recipients WHERE message_id=$1")
+                    .bind(id).fetch_one(&pool).await
+            }
+        };
+        for (profile, recorded) in [("none", false), ("balanced", true)] {
+            save(&pool, &bob, profile).await?;
+            sqlx::query("UPDATE chat_links SET dm_prompts=true")
+                .execute(&pool)
+                .await?;
+            refresh::remember(install.id, "U1", "T1", "{}", None);
+            assert!(!refresh::redraw_pending(install.id, "U1"));
+            comment(&state, &ana, thread, "@Bob please check the total").await?;
+            let sent = message(&state, &ana, &bob, "Can you look today?").await?;
+            sweep(&state, &crate::webhooks::Sender::loopback()).await?;
+            assert!(refresh::redraw_pending(install.id, "U1"), "{profile}");
+            assert_eq!(delivered(sent).await?, recorded, "{profile}");
+            let kinds = prompt_kinds(&pool).await?;
+            if recorded {
+                assert_eq!(kinds, ["comment_mention", "message"], "{profile}");
+            } else {
+                assert!(kinds.is_empty(), "{profile}: {kinds:?}");
+            }
+        }
+        assert_eq!(waiting(&state, &bob).await?.len(), 4);
+
+        // Home only does not tell the sender, or the member, that Slack brings the message.
+        save(&pool, &bob, "none").await?;
+        let reach = crate::team_messages::message_delivery(&pool, &bob).await?;
+        assert_eq!(reach["member"], "none", "{reach}");
+        let shown = updates::state(&pool, bob.org_id, bob.actor_id).await?;
+        assert_eq!(shown["setUp"], false, "{shown}");
+        save(&pool, &bob, "balanced").await?;
+        let reach = crate::team_messages::message_delivery(&pool, &bob).await?;
+        assert_eq!(reach["member"], "receiving", "{reach}");
+        Ok(())
+    })
+    .await
+}
+
+/// Needs you holds what names the member and still waits: not their own words, not what their
+/// agent picked up or they answered, not a bare join, and nothing on a thread they cannot read.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_needs_you_holds_mentions_and_pending_messages_the_member_can_read()
+-> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_only_needs", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = teammate(&state, &ana, "Bob").await?;
+        let cara = teammate(&state, &ana, "Cara").await?;
+        let checkout = thread(&state, &ana, "Checkout").await?;
+        let entry = |actor: Uuid, to: Uuid, kind: &'static str, body: Option<&'static str>, data: Value, subject: Option<Subject<'static>>| {
+            let pool = pool.clone();
+            let ana = ana.clone();
+            async move {
+                let mut conn = pool.acquire().await?;
+                record(&mut conn, Entry {
+                    org: ana.org_id, project: Some(ana.project_id), thread: Some(checkout),
+                    actor: Some(actor), kind, subject, addressed: vec![to], body, data,
+                    operation: Uuid::new_v4().to_string(),
+                }).await
+            }
+        };
+        let before = data::read(&state, &bob).await?;
+        let picked = entry(ana.actor_id, bob.actor_id, "comment", Some("Picked up already"), json!({}), None).await?;
+        entry(bob.actor_id, ana.actor_id, "picked_up", None, json!({"agent": "chief"}), Some(Subject::Entry(picked))).await?;
+        entry(bob.actor_id, bob.actor_id, "comment", Some("Note to self"), json!({}), None).await?;
+        entry(ana.actor_id, cara.actor_id, "comment", Some("For Cara only"), json!({}), None).await?;
+        entry(ana.actor_id, bob.actor_id, "participant_added", None, json!({}), Some(Subject::Member(bob.actor_id))).await?;
+        let old = entry(ana.actor_id, bob.actor_id, "comment", Some("Long ago"), json!({}), None).await?;
+        sqlx::query("UPDATE thread_activity SET created_at=now()-interval '40 days' WHERE id=$1")
+            .bind(old).execute(&pool).await?;
+        assert!(waiting(&state, &bob).await?.is_empty());
+
+        let asked = entry(ana.actor_id, bob.actor_id, "comment", Some("> Is the total right?"), json!({}), None).await?;
+        entry(ana.actor_id, bob.actor_id, "participant_added", None, json!({"reason": "You know the tax rules"}), Some(Subject::Member(bob.actor_id))).await?;
+        let sent = message(&state, &ana, &bob, "The secret words").await?;
+        let rows = waiting(&state, &bob).await?;
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        for expected in [
+            ("mentioned you", "Is the total right?", "on Checkout"),
+            ("looped you in", "You know the tax rules", "on Checkout"),
+            ("wrote to you", "Message from Ana", ""),
+        ] {
+            assert!(
+                rows.iter().any(|(role, title, fact)| (role.as_str(), title.as_str(), fact.as_str()) == expected),
+                "{expected:?} in {rows:?}"
+            );
+        }
+        assert!(waiting(&state, &ana).await?.is_empty(), "the sender's own words wait for no one");
+
+        // Each new row changes the fingerprint, so an open Home is published again.
+        let after = data::read(&state, &bob).await?;
+        let print = |read: &data::Read| cache::fingerprint(read, &[], bob.project_id, "none", false);
+        assert_ne!(print(&before), print(&after));
+        assert!(!format!("{:?}", waiting(&state, &bob).await?).contains("secret words"));
+
+        // Their agent's plain progress note does not answer a mention; their reply to it does.
+        entry(bob.actor_id, ana.actor_id, "comment", Some("Agent note"), json!({"via": "mcp"}), None).await?;
+        assert_eq!(waiting(&state, &bob).await?.len(), 3);
+        entry(bob.actor_id, ana.actor_id, "comment", Some("Yes"), json!({"via": "mcp", "replyTo": {"entryId": asked}}), None).await?;
+        assert_eq!(waiting(&state, &bob).await?.len(), 2);
+        // Written by hand on the thread: the loop-in is answered too.
+        entry(bob.actor_id, ana.actor_id, "comment", Some("On it"), json!({"via": "slack"}), None).await?;
+        assert_eq!(waiting(&state, &bob).await?.len(), 1);
+        crate::team_messages::execute(&state, &bob, "messages.respond", &json!({"operationId": "answer", "messageId": sent, "body": "Yes"})).await?;
+        assert!(waiting(&state, &bob).await?.is_empty());
+
+        // Answered from its direct-message card: only the member who answered is done with it.
+        let install = install(&pool, &ana).await?;
+        link(&pool, &install, "U1", &bob).await?;
+        link(&pool, &install, "U2", &cara).await?;
+        let both = entry(ana.actor_id, bob.actor_id, "comment", Some("Both of you"), json!({}), None).await?;
+        sqlx::query("UPDATE thread_activity SET addressed=$2 WHERE id=$1")
+            .bind(both).bind(vec![bob.actor_id, cara.actor_id]).execute(&pool).await?;
+        let cards = || async {
+            anyhow::Ok((waiting(&state, &bob).await?.len(), waiting(&state, &cara).await?.len()))
+        };
+        assert_eq!(cards().await?, (1, 2), "Cara also has the comment for her only");
+        for (user, state) in [("U1", "answered"), ("U2", "open")] {
+            sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,state) VALUES($1,$2,$3,'comment_mention',$4,$5,$6)")
+                .bind(Uuid::new_v4()).bind(install.id).bind(user).bind(checkout).bind(both.to_string()).bind(state).execute(&pool).await?;
+        }
+        assert_eq!(cards().await?, (0, 2));
+
+        // Access is read each time: without it, neither a mention nor a message shows.
+        entry(ana.actor_id, bob.actor_id, "comment", Some("One more"), json!({}), None).await?;
+        message(&state, &ana, &bob, "And one more").await?;
+        assert_eq!(waiting(&state, &bob).await?.len(), 2);
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_id=$2")
+            .bind(bob.org_id).bind(bob.actor_id).execute(&pool).await?;
+        match waiting(&state, &bob).await {
+            Ok(rows) => assert!(rows.is_empty(), "{rows:?}"),
+            Err(error) => assert!(error.downcast_ref::<AppError>().is_some_and(|e| matches!(e, AppError::Forbidden | AppError::NotFound)), "{error:?}"),
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A form that did what the member asked sends no confirmation on Home only, and one on Balanced
+/// and All. A failure is always sent, and a retry of the queued form sends nothing new.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_form_receipts_are_quiet_on_home_only() -> anyhow::Result<()> {
+    environment();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    // SAFETY: isolated database tests run in a separate process.
+    unsafe {
+        std::env::set_var(
+            "STUDIO_SLACK_API_URL",
+            format!("http://{}", listener.local_addr()?),
+        )
+    };
+    let (posted, mut posts) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let stub = axum::Router::new()
+        .route(
+            "/chat.postMessage",
+            axum::routing::post(move |body: String| async move {
+                posted.send(body).expect("test waits");
+                Json(json!({"ok":true,"channel":"D1","ts":"1.0"}))
+            }),
+        )
+        .fallback(|| async { Json(json!({"ok":true,"channel":{"id":"D1"}})) });
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, stub).await;
+    });
+    studio_db::test_util::isolated("home_only_receipts", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = teammate(&state, &ana, "Bob").await?;
+        let install = install(&pool, &ana).await?;
+        link(&pool, &install, "U1", &bob).await?;
+        let checkout = thread(&state, &ana, "Checkout").await?;
+        let mut sent = || {
+            let mut texts = Vec::new();
+            while let Ok(body) = posts.try_recv() {
+                let text = url::form_urlencoded::parse(body.as_bytes())
+                    .find(|(key, _)| key == "markdown_text" || key == "text")
+                    .map(|(_, text)| text.into_owned());
+                texts.push(text.expect("text"));
+            }
+            texts
+        };
+        let form = |view: &'static str| {
+            let (state, install, pool) = (state.clone(), &install, pool.clone());
+            async move {
+                let raw = json!({"team":{"id":"T1"},"actions":[{"action_id":FLEXPANE_THREAD_COMMENT_ACTION_ID,"value":checkout.to_string()}]});
+                let mut modal = load(&state, install, "U1", FLEXPANE_THREAD_COMMENT_ACTION_ID, &raw).await?;
+                modal["id"] = json!(view);
+                modal["state"] = json!({"values":{"comment":{"comment":{"value":format!("From {view}")}}}});
+                assert_eq!(enqueue(&state, install.id, "U1", &modal).await?.status(), StatusCode::OK);
+                anyhow::Ok(sqlx::query_scalar::<_, Value>("SELECT envelope FROM chat_events WHERE event_id=$1")
+                    .bind(format!("view:{view}")).fetch_one(&pool).await?)
+            }
+        };
+        let posted = "Comment posted to thread.";
+        for (view, profile, expected) in [
+            ("DEFAULT", None, vec![]),
+            ("NONE", Some("none"), vec![]),
+            ("BALANCED", Some("balanced"), vec![posted.to_owned()]),
+            ("ALL", Some("all"), vec![posted.to_owned()]),
+        ] {
+            if let Some(profile) = profile {
+                save(&pool, &bob, profile).await?;
+            }
+            let envelope = form(view).await?;
+            let event_id = format!("view:{view}");
+            assert!(submit(&state, &install, &event_id, &envelope).await?);
+            assert_eq!(sent(), expected, "{view}");
+            let stored: Value =
+                sqlx::query_scalar("SELECT envelope FROM chat_events WHERE event_id=$1")
+                    .bind(&event_id)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(stored["receipt"], posted, "{view}");
+            assert_eq!(stored["receiptQuiet"], expected.is_empty(), "{view}");
+            // The queue retries: the saved result stands, and a quiet one stays quiet.
+            assert!(submit(&state, &install, &event_id, &stored).await?);
+            assert_eq!(sent(), expected, "{view} again");
+        }
+        let comments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE kind='comment' AND actor_id=$1",
+        )
+        .bind(bob.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(comments, 4, "every form posted once");
+
+        // The thread is gone when the form is submitted: the failure is told, also on Home only.
+        save(&pool, &bob, "none").await?;
+        let mut envelope = form("GONE").await?;
+        envelope["form"]["request"]["ThreadComment"]["thread"] = json!(Uuid::new_v4());
+        submit(&state, &install, "view:GONE", &envelope).await?;
+        let told = sent();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with("Hamster couldn't post your comment"), "{told:?}");
+        Ok(())
+    })
+    .await?;
+    server.abort();
+    Ok(())
+}

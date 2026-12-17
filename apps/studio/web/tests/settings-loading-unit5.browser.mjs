@@ -119,7 +119,6 @@ try {
       defaults: [
         { scope: 'personal', role: 'system', connectionId: 'conn-shared', modelId: 'particle-ai/particle-1' },
         { scope: 'personal', role: 'discovery', connectionId: 'conn-shared', modelId: 'particle-ai/particle-1' },
-        { scope: 'personal', role: 'delivery', connectionId: 'conn-shared', modelId: 'particle-ai/particle-1' },
         { scope: 'instance', role: 'system', connectionId: 'conn-shared', modelId: 'particle-ai/particle-1' },
       ],
     };
@@ -151,15 +150,15 @@ try {
 
     const defaultRole = dialog.getByRole('region', { name: 'Default model', exact: true });
     const discoveryRole = dialog.getByRole('region', { name: 'Discovery model', exact: true });
-    const deliveryRole = dialog.getByRole('region', { name: 'Delivery agent model', exact: true });
     await defaultRole.getByRole('combobox', { name: 'Default model', exact: true }).filter({ hasText: 'Particle' }).waitFor();
     await discoveryRole.getByRole('combobox', { name: 'Discovery model', exact: true }).filter({ hasText: 'Particle' }).waitFor();
-    await deliveryRole.getByRole('combobox', { name: 'Delivery agent model', exact: true }).filter({ hasText: 'Particle' }).waitFor();
+    // A delivery runs on the Discovery model: there is no Delivery row.
+    assert.equal(await dialog.getByRole('region', { name: /Delivery/ }).count(), 0, 'Models must not show a Delivery row');
 
     assert.equal(
       catalogReads.filter(id => id === 'conn-shared').length,
       1,
-      `3 roles sharing 1 connection must emit 1 catalog request, got ${catalogReads.length}`,
+      `2 roles sharing 1 connection must emit 1 catalog request, got ${catalogReads.length}`,
     );
 
     // Switch Personal -> Instance -> Personal within staleTime -> 0 duplicate models/settings & catalog requests.
@@ -225,7 +224,7 @@ try {
     // Advance past staleTime (30s) and trigger window focus refetch with updated server data.
     modelSettings = {
       ...modelSettings,
-      defaults: [{ scope: 'personal', role: 'delivery', connectionId: 'conn-manual', modelId: 'server/updated-delivery' }],
+      defaults: [{ scope: 'personal', role: 'discovery', connectionId: 'conn-manual', modelId: 'server/updated-discovery' }],
     };
     const refetchPromise = page.waitForResponse(
       res => res.url().endsWith('/api/v1/models/settings') && res.request().method() === 'GET',
@@ -233,7 +232,7 @@ try {
     await page.clock.fastForward(35_000);
     await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
     await refetchPromise;
-    await deliveryRole.getByRole('textbox', { name: 'Delivery agent model ID', exact: true }).waitFor();
+    await discoveryRole.getByRole('textbox', { name: 'Discovery model ID', exact: true }).waitFor();
     assert.equal(
       await manualInput.inputValue(),
       'draft/unsaved-model-id',

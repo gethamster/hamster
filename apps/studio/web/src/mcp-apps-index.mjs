@@ -45,8 +45,8 @@ export const SURFACES = [
   {
     id: "decisions", name: "Decisions", tool: "open_decisions",
     states: [
-      { id: "proposals", label: "You may decide", result: "decisions-open.shaped" },
-      { id: "review", label: "Read only", result: "decisions-review.shaped" },
+      { id: "proposals", label: "Waiting on you", result: "decisions-open.shaped" },
+      { id: "review", label: "Other proposals", result: "decisions-review.shaped" },
       { id: "empty", label: "Empty", result: "decisions-empty.shaped" },
       { id: "error", label: "Unavailable", result: "refusal-unavailable.shaped" },
     ],

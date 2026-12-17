@@ -495,13 +495,18 @@ pub(super) async fn submit_view(
     }
 
     // Best-effort DM receipt so the member keeps a direct link to the thread after closing the
-    // modal. Never blocks or fails the modal update.
+    // modal. Never blocks or fails the modal update. Not sent on Home only.
+    let receipt_state = state.clone();
+    let actor = grant.actor_id;
     let token = install.token.clone();
     let dm_user = user.to_owned();
     let url = thread_url(origin, thread_id);
     let dm_fallback = format!("{display_title} sent to your local agent: {url}");
     let dm_blocks = receipt_blocks(origin, &display_title, thread_id, reused_existing);
     tokio::spawn(async move {
+        if !matches!(home_only(&receipt_state, org_id, actor).await, Ok(false)) {
+            return;
+        }
         if let Err(error) = api::post_blocks(&token, &dm_user, None, &dm_fallback, dm_blocks).await
         {
             tracing::debug!(%error, "Slack prototype local handoff receipt DM unavailable");

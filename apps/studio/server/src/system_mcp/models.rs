@@ -1,5 +1,5 @@
 //! `models`: what Settings → Personal → Inference / Instance → Inference (Models tab) shows and changes, the model each job (Default, Discovery,
-//! Delivery, Decisions) runs on, through the same Studio code under the member's own role. Only an
+//! Decisions) runs on; a delivery runs on the Discovery model, through the same Studio code under the member's own role. Only an
 //! installation administrator changes the instance's defaults; every member changes their own.
 use crate::{
     AppState,
@@ -44,7 +44,7 @@ pub(super) async fn execute(
             ) || !matches!(args["scope"].as_str(), Some("personal" | "instance"))
             {
                 return Err(AppError::Invalid(
-                    "Use models/defaults/<job> with job system, discovery, delivery or decisions, and ?scope=personal or ?scope=instance (decisions: only instance).".into(),
+                    "Use models/defaults/<job> with job system, discovery or decisions, and ?scope=personal or ?scope=instance (decisions: only instance). Delivery runs on the Discovery model.".into(),
                 ));
             }
             let input = Save {

@@ -260,8 +260,8 @@ pub(super) struct Swap<'a> {
 }
 
 /// Saves a new active install in place of the old one. A replaced install for the same
-/// workspace keeps its project, links and open asks; another workspace's links end. Returns
-/// the replaced installs, whose secrets the caller revokes after commit.
+/// workspace keeps its project, links, open asks and prompt cards; another workspace's links
+/// end. Returns the replaced installs, whose secrets the caller revokes after commit.
 pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResult<Secrets> {
     let Swap {
         org,
@@ -310,11 +310,13 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(&connected.workspace_id)
     .execute(&mut *tx)
     .await?;
-    // The same app's people, threads, channel settings, notices, thread list and decision history
-    // move to the new install (an app update re-consents into one); another workspace's do not.
+    // The same app's people, threads, open questions and cards, channel settings, notices, thread
+    // list and decision history move to the new install (an app update re-consents into one), so
+    // a button on a card posted before the update still answers it; another workspace's do not.
     for table in [
         "chat_links",
         "chat_asks",
+        "chat_prompts",
         "chat_link_offers",
         "chat_channels",
         "chat_channel_notices",
@@ -719,6 +721,37 @@ mod tests {
                 thread_list::resource_for_parent(&pool, other.install, "C9", "1.1").await?,
                 Some(ParentPlace::Current(other.resource))
             );
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_same_workspace_app_update_keeps_open_question_cards() -> anyhow::Result<()>
+    {
+        studio_db::test_util::isolated("chat_swap_prompts", |pool| async move {
+            let card = |install: Uuid| {
+                sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) VALUES($1,$2,'U1','D1','1.1','discovery_input',$3,'q1','{\"inThread\":true,\"cardTs\":\"1.2\"}')")
+                    .bind(Uuid::new_v4())
+                    .bind(install)
+                    .bind(Uuid::new_v4())
+            };
+            let installed_on = |pool: sqlx::PgPool| async move {
+                sqlx::query_scalar::<_, Uuid>("SELECT install_id FROM chat_prompts")
+                    .fetch_all(&pool)
+                    .await
+            };
+            let same = listed(&pool, "T1").await?;
+            card(same.install).execute(&pool).await?;
+            let fresh = swap_workspace(&pool, same.org, "T1").await?;
+            assert_eq!(installed_on(pool.clone()).await?, vec![fresh]);
+
+            sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+            let other = listed(&pool, "T-other").await?;
+            card(other.install).execute(&pool).await?;
+            swap_workspace(&pool, other.org, "T-new").await?;
+            assert_eq!(installed_on(pool.clone()).await?, vec![other.install]);
             Ok(())
         })
         .await

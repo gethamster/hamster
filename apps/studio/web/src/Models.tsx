@@ -17,7 +17,8 @@ import type { ProviderScope } from './provider-connections';
 import { isTransientError, userMessage } from "./api-errors.mjs";
 
 type Choice = { connectionId: string; modelId: string };
-const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'},{id:'delivery',name:'Delivery agent'}];
+// Delivery has no row: each thread's delivery agent runs on the Discovery model.
+const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'}];
 const codingAgentNames: Record<CodingAgent,string> = {claude:'Claude Code',codex:'Codex',cursor:'Cursor'};
 const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
@@ -37,7 +38,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
   const [drafts,setDrafts] = useState<Record<string,Choice>>({});
   const [error,setError] = useState('');
   const [errorRole,setErrorRole] = useState<ModelRole>();
-  const [busy,setBusy] = useState<ModelRole>();
+  const [busy,setBusy] = useState<ModelRole|'coding-agent'>();
   const applying = useRef(false);
 
   const settingsQuery = useQuery({
@@ -117,7 +118,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
     if(!settings||applying.current)return;
     const codingAgent=(value||null) as CodingAgent|null;
     if(codingAgent===settings.codingAgent)return;
-    applying.current=true;setBusy('delivery');setError('');
+    applying.current=true;setBusy('coding-agent');setError('');
     try {
       await saveCodingAgent(codingAgent);
       queryClient.setQueryData<ModelSettings>(settingsKey, current => current ? {...current, codingAgent} : current);
@@ -209,7 +210,7 @@ function ModelChoice({userId,role,name,scope,selected,connections,effective,inhe
   const sourceLabel=unavailable||(!selected.connectionId&&inheritedUnavailable)?'Unavailable':effective?.source==='personal'?'Personal':effective?.source==='instance'?'Instance':effective?.source==='installation'?'Installation configuration':'Unavailable';
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider',disabled:true});
   return <section className="grid gap-2" aria-label={`${name} model`} aria-describedby={saveError ? errorId : undefined}>
-    <SettingsSection label={name} description={role==='delivery'?'Oversees the thread and its coding agent. It does not write the code.':undefined} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
+    <SettingsSection label={name} description={role==='discovery'?'Chief and the agent that runs each thread’s delivery.':undefined} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
       <DividedList as="div" card>
         <SettingsRow label="Provider" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
           onChange={connectionId=>{const next={connectionId,modelId:''};onChange(next);if(!connectionId)onApply(next);}}/></div>}/>

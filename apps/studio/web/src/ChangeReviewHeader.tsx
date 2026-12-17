@@ -1,3 +1,4 @@
+import { VerdictFooter } from './VerdictEvidence';
 import { Button } from './components/ui/button';
 import { changeDescription, releaseTitle } from './change-title.mjs';
 import { MarkdownView } from './MarkdownView';
@@ -12,11 +13,13 @@ import { threadUrl } from './navigation.mjs';
  * `acceptable` offers Accept where approval is not the reader's step;
  * `onReject` is absent while the reader confirms a rejection below.
  */
-export function ChangeReviewActions({ change, busy, acceptable, onApprove, onAccept, onReject }: {
-  change: ReleaseChange; busy: boolean; acceptable: boolean;
+export function ChangeReviewActions({ change, busy, acceptable, stale = false, onApprove, onAccept, onReject }: {
+  change: ReleaseChange; busy: boolean; acceptable: boolean; stale?: boolean;
   onApprove: () => void; onAccept: () => void; onReject?: () => void;
 }) {
-  return <DocumentReviewActions status={<ChangeStatus state={change.state} />} label="Change review actions"
+  const showVerdict = (change.state === 'available' || change.state === 'pending') && change.checks?.some(check => check.reportOnly);
+  const status = showVerdict ? <VerdictFooter change={change} stale={stale} /> : <ChangeStatus state={change.state} />;
+  return <DocumentReviewActions separateStatus={showVerdict} status={status} label="Change review actions"
     canDecide={false} disabled={busy} pending={busy} reason={null} error=""
     onDecide={action => action === 'accept' ? (acceptable ? onAccept() : onApprove()) : onReject?.()}
     actions={<>

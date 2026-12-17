@@ -1,6 +1,8 @@
 {
   "structuredContent": {
     "revision": "r1",
+    "waitingComplete": true,
+    "waitingTotal": 0,
     "total": 3,
     "canDecide": false,
     "studioUrl": "{origin}/#knowledge&project={project}",

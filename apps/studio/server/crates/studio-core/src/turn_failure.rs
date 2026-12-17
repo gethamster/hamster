@@ -3,8 +3,8 @@
 //!
 //! The agent harness records a typed failure (ADR 0014's envelope) on `turn.failed`. Studio
 //! reads it here, once, for every reader: a Discovery ask over MCP, Slack, the thread status
-//! line and the operator log. The web app's Chief page reads the same table
-//! (`apps/studio/web/src/turn-failures.json`, checked against [`READER_SENTENCES`]).
+//! line and the operator log. Studio and the web app share the sentences in
+//! `apps/studio/web/src/turn-failures.json`.
 //!
 //! The agent writes the event, and its free `message` may be a provider's upstream text, so it
 //! is never shown. What is shown comes from Studio's own sentences, or from the envelope's
@@ -14,96 +14,29 @@ use serde_json::{Value, json};
 
 use crate::error::ModelRefusal;
 
-/// Studio's sentences for each failure code it knows: the code, what happened, and the one
-/// step the reader can take. A code the harness adds later that is missing here still reads,
-/// with the envelope's own sentences; a row here only improves its wording.
-///
-/// Where the harness sentence could be read as the model's fault when it is not, Studio's
-/// sentence says who failed: a call that did not start never reached the model.
-pub const READER_SENTENCES: &[(&str, &str, &str)] = &[
-    (
-        "session_effect_outcome_unknown",
-        "Chief stopped before it could confirm the result of an operation.",
-        "Ask the people who run this Hamster installation to check the interrupted operation before continuing.",
-    ),
-    (
-        "workflow_execution_failed",
-        "Chief's conversation stopped unexpectedly.",
-        "Send a message to continue from the saved conversation.",
-    ),
-    (
-        "model_call_not_started",
-        "Hamster could not start the model call, so the model was not asked.",
-        "Ask the people who run this Hamster installation to check Hamster, then send your message again.",
-    ),
-    (
-        "model_call_unavailable",
-        "The model did not answer.",
-        "The work before it stands. Send a message to continue.",
-    ),
-    (
-        "model_reply_empty",
-        "The model gave an empty reply.",
-        "The work before it stands. Send a message to continue.",
-    ),
-    (
-        "model_call_outcome_unknown",
-        "The reply to a model call did not arrive.",
-        "The work before it stands. Send a message to continue.",
-    ),
-    (
-        "model_call_failed",
-        "A model call failed.",
-        "The work before it stands. Send a message to continue.",
-    ),
-    (
-        "model_reply_unusable",
-        "The model replied, but Chief could not use the reply.",
-        "The work before it stands. Send a message to continue.",
-    ),
-    (
-        "model_reply_filtered",
-        "The model provider blocked the reply.",
-        "Change the request, then send it again.",
-    ),
-    (
-        "model_request_refused",
-        "The model refused this request.",
-        "Start a new conversation, or select another model.",
-    ),
-    (
-        "model_configuration_invalid",
-        "The model settings on this installation are not valid.",
-        "Ask the people who run this Hamster installation to check the model settings.",
-    ),
-    (
-        "model_access_refused",
-        "Hamster did not permit the model call.",
-        "Check the model access and its allowance, then send a message to continue.",
-    ),
-    (
-        "credential_unavailable",
-        "This installation’s model access was unavailable, so the work stopped.",
-        "Send a message to try again. If it fails again, ask the people who run this Hamster installation.",
-    ),
-    (
-        "tool_execution_failed",
-        "A tool that Chief ran failed and stopped the turn.",
-        "Send a message to continue.",
-    ),
-    (
-        "subagent_execution_failed",
-        "A helper agent that Chief started failed.",
-        "Send a message to continue.",
-    ),
-];
+#[derive(serde::Deserialize)]
+struct Sentences {
+    reason: String,
+    next: String,
+}
 
-/// The code and sentences of a failed turn that says nothing Studio can read.
-pub const UNKNOWN: (&str, &str, &str) = (
-    "turn_failed",
-    "Chief stopped before it finished.",
-    "Send a message to continue.",
-);
+#[derive(serde::Deserialize)]
+struct Unknown {
+    code: String,
+    #[serde(flatten)]
+    sentences: Sentences,
+}
+
+#[derive(serde::Deserialize)]
+struct ReaderSentences {
+    failures: std::collections::HashMap<String, Sentences>,
+    unknown: Unknown,
+}
+
+static READER: std::sync::LazyLock<ReaderSentences> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../web/src/turn-failures.json"))
+        .expect("valid turn-failures.json")
+});
 
 /// The longest envelope sentence Studio passes on as written.
 const MAX_SENTENCE: usize = 300;
@@ -195,10 +128,10 @@ impl TurnFailure {
 
     /// Studio's sentences for `code`, if it has its own.
     pub fn known(code: &str) -> Option<(&'static str, &'static str)> {
-        READER_SENTENCES
-            .iter()
-            .find(|(known, _, _)| *known == code)
-            .map(|(_, reason, next)| (*reason, *next))
+        READER
+            .failures
+            .get(code)
+            .map(|s| (s.reason.as_str(), s.next.as_str()))
     }
 }
 
@@ -239,8 +172,8 @@ fn envelope(envelope: &Value) -> Option<TurnFailure> {
     let (reason, next) = match TurnFailure::known(code) {
         Some((reason, next)) => (reason.to_owned(), next.to_owned()),
         None => (
-            plain(&envelope["reason"]).unwrap_or_else(|| UNKNOWN.1.to_owned()),
-            plain(&envelope["next"]).unwrap_or_else(|| UNKNOWN.2.to_owned()),
+            plain(&envelope["reason"]).unwrap_or_else(|| READER.unknown.sentences.reason.clone()),
+            plain(&envelope["next"]).unwrap_or_else(|| READER.unknown.sentences.next.clone()),
         ),
     };
     Some(TurnFailure {
@@ -265,8 +198,11 @@ fn uncoded(data: &Value) -> TurnFailure {
         .as_str()
         .map(str::to_ascii_lowercase)
         .filter(|code| is_code(code))
-        .unwrap_or_else(|| UNKNOWN.0.to_owned());
-    let (reason, next) = TurnFailure::known(&code).unwrap_or((UNKNOWN.1, UNKNOWN.2));
+        .unwrap_or_else(|| READER.unknown.code.clone());
+    let (reason, next) = TurnFailure::known(&code).unwrap_or((
+        &READER.unknown.sentences.reason,
+        &READER.unknown.sentences.next,
+    ));
     failure(
         &code,
         reason,
@@ -353,6 +289,31 @@ mod tests {
         assert!(!failure.sentence().contains("broker"));
     }
 
+    /// Foundry, 16 December 2026: something on the route answered a model call with a bare 403.
+    /// The reader learns the call was rejected, never the status the harness names.
+    #[test]
+    fn a_rejected_call_reads_in_plain_words_not_its_status() {
+        let event = turn_failed(json!({
+            "code":"MODEL_CALL_FAILED",
+            "message":"HTTP 403",
+            "details":{"errorId":"c6fe0ae5-c801-4344-85b3-b0918191996c"},
+            "failure":{"success":false,"code":"model_call_rejected",
+                "reason":"Model call failed: HTTP 403 Forbidden from the model route.",
+                "effect":"none","retryable":false,"upstreamStatus":403,
+                "next":"Send a message to try again. If it fails again, ask an administrator."}
+        }));
+        let failure = TurnFailure::from_event(&event).unwrap();
+        assert_eq!(failure.code, "model_call_rejected");
+        assert_eq!(
+            failure.sentence_with_id(),
+            "The model call was rejected before the model answered. Ask the people who run this Hamster installation to check the model connection, then send your message again. (Error c6fe0ae5-c801-4344-85b3-b0918191996c)"
+        );
+        assert!(!failure.retryable);
+        for internal in ["403", "HTTP", "route"] {
+            assert!(!failure.sentence().contains(internal), "{internal}");
+        }
+    }
+
     /// A code a later harness adds reads with the envelope's own sentences, no change here.
     #[test]
     fn a_new_code_surfaces_with_the_envelopes_sentences() {
@@ -382,7 +343,7 @@ mod tests {
         let odd = TurnFailure::from_event(&turn_failed(json!({"code":"X","message":upstream,
             "failure":{"code":"model_new","reason":"line one\nline two","retryable":false}})))
         .unwrap();
-        assert_eq!(odd.reason, UNKNOWN.1);
+        assert_eq!(odd.reason, READER.unknown.sentences.reason);
     }
 
     #[test]
@@ -432,9 +393,13 @@ mod tests {
     /// Every sentence follows the user-messages rules: short sentences, no internals.
     #[test]
     fn sentences_are_short_and_plain() {
-        for (code, reason, next) in READER_SENTENCES.iter().chain([&UNKNOWN]) {
+        for (code, sentences) in READER
+            .failures
+            .iter()
+            .chain([(&READER.unknown.code, &READER.unknown.sentences)])
+        {
             assert!(is_code(code), "{code}");
-            for sentence in [reason, next] {
+            for sentence in [&sentences.reason, &sentences.next] {
                 assert!(sentence.ends_with('.'), "{code}: {sentence}");
                 assert!(!sentence.contains('_'), "{code}: {sentence}");
                 for part in sentence.split(". ") {

@@ -32,6 +32,7 @@ mod own;
 mod read_page;
 pub(crate) mod request_scope;
 mod retrieval;
+pub(crate) use retrieval::open_decisions;
 pub mod revision_lines;
 mod selection;
 pub(crate) mod storage;
@@ -1121,7 +1122,13 @@ async fn execute_authorized(
             if args["revision"].is_null() && head(state, grant.project_id).await?.is_none() =>
         {
             authorize(state, grant, "read").await?;
-            empty_read(operation)
+            let mut package = empty_read(operation)?;
+            if operation == "knowledge.context" {
+                package["verdictMode"] = json!(
+                    crate::source::changes::project_verdict_mode(state, grant.project_id).await?
+                );
+            }
+            Ok(package)
         }
         "knowledge.search"
         | "knowledge.list"
@@ -1159,6 +1166,8 @@ async fn execute_authorized(
             // The overlap check (decision 144ffc24): other threads on the same idea, judged by
             // meaning, which Chief names before it opens a thread.
             package["overlap"] = overlap.json();
+            package["verdictMode"] =
+                json!(crate::source::changes::project_verdict_mode(state, grant.project_id).await?);
             Ok(package)
         }
         // Line search for a delivery sandbox's `knowledge search` (`team.knowledge.search`);
@@ -1407,16 +1416,19 @@ async fn with_discussion(state: &AppState, org: Uuid, mut found: Value) -> AppRe
         .await?
     );
     if found["document"]["standing"] == "proposed" {
-        let deciders: Vec<Uuid> = found["document"]["deciders"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|d| d.as_str().and_then(|d| Uuid::parse_str(d).ok()))
-            .collect();
+        let deciders: Vec<_> = decision_deciders(&found["document"]).collect();
         let thread = crate::thread_conversation::document_thread(&mut conn, id).await?;
         found["waitingOn"] = waiting_on(&mut conn, thread, &deciders, &found["discussion"]).await?;
     }
     Ok(found)
+}
+
+pub(crate) fn decision_deciders(document: &Value) -> impl Iterator<Item = Uuid> + '_ {
+    document["deciders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().and_then(|id| Uuid::parse_str(id).ok()))
 }
 
 /// Who a proposal waits on: its named deciders, and the people asked to review it (shared with

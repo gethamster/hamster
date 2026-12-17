@@ -523,7 +523,9 @@ impl SystemMcp {
     ) -> Result<Value, ErrorData> {
         let (reference, arguments) = match tools::project_scope(verb, arguments) {
             Err(refused) => return Ok(refused),
-            Ok(tools::Scope::Home) => return self.path_in(verb, arguments, access, context).await,
+            Ok(tools::Scope::Home) => {
+                return self.path_in(verb, arguments, access, false, context).await;
+            }
             Ok(tools::Scope::Projects) => {
                 return Ok(
                     match agent_access::covered_projects(&self.state, &access.grant).await {
@@ -584,7 +586,9 @@ impl SystemMcp {
             grant,
             guard: access.guard.clone(),
         };
-        let result = self.path_in(verb, &arguments, &scoped, context).await?;
+        let result = self
+            .path_in(verb, &arguments, &scoped, true, context)
+            .await?;
         Ok(tools::in_project(result, &tools::project_summary(&project)))
     }
 
@@ -680,6 +684,7 @@ impl SystemMcp {
         verb: tools::Verb,
         arguments: &Value,
         access: &Access,
+        project_only: bool,
         context: &RequestContext<RoleServer>,
     ) -> Result<Value, ErrorData> {
         if let Ok(tools::Resolved::Call(call)) = tools::route(verb, arguments) {
@@ -698,6 +703,13 @@ impl SystemMcp {
             Ok(tools::Resolved::Whole) => tools::ontology_text(tools::whole(self.managed())),
             Ok(tools::Resolved::Section(text)) => tools::ontology_text(text),
             Ok(tools::Resolved::Ontology) => self.read_ontology(access).await?,
+            Ok(tools::Resolved::Call(mut call))
+                if call.operation() == super::decision_documents::READ =>
+            {
+                call.arguments["projectOnly"] = serde_json::json!(project_only);
+                let outcome = self.perform(&call, access, context, None).await?;
+                tools::outcome_recorded(&self.state.pool, &access.grant, &call, outcome).await
+            }
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::READ => {
                 tools::outcome(&call, crate::agent_kit::read(&self.state, &call.arguments))
             }
@@ -852,6 +864,17 @@ impl SystemMcp {
                 if variables::OPERATIONS.contains(&call.operation()) =>
             {
                 self.variables(&call, access).await?
+            }
+            Ok(tools::Resolved::Call(call))
+                if crate::settings::OPERATIONS.contains(&call.operation()) =>
+            {
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.settings(&call, access).await?,
+                )
+                .await
             }
             Ok(tools::Resolved::Call(call)) if delivery::OPERATIONS.contains(&call.operation()) => {
                 tools::outcome_recorded(
@@ -1318,6 +1341,7 @@ impl SystemMcp {
         host: &Host,
         arguments: &Value,
         access: &Access,
+        project_only: bool,
         context: &RequestContext<RoleServer>,
     ) -> Result<Value, ErrorData> {
         let mut translated = match card.request(arguments) {
@@ -1329,7 +1353,7 @@ impl SystemMcp {
         {
             translated.arguments = arguments;
         }
-        let call = match tools::route(translated.verb, &translated.arguments) {
+        let mut call = match tools::route(translated.verb, &translated.arguments) {
             Ok(tools::Resolved::Call(call)) => call,
             Err(refused) => return Ok(refused),
             Ok(
@@ -1341,6 +1365,9 @@ impl SystemMcp {
                 ));
             }
         };
+        if card == mcp_apps::Card::OpenDecisions {
+            call.arguments["projectOnly"] = serde_json::json!(project_only);
+        }
         // A capture's one effect is a document Chief saves as the person, under their own
         // edit permission. Without it the ask could only fail, so it is refused before Chief.
         if card == mcp_apps::Card::Capture {
@@ -1369,11 +1396,10 @@ impl SystemMcp {
         };
         let result = match settled {
             Ok(content) => {
-                // A proposal's card, and a decision list's proposal rows, say whether the person
-                // decides here: this host decides on cards and the member holds approve.
+                // A proposal’s detail offers actions only on a trusted host and under the member’s approval rights.
                 let decidable = match card {
                     mcp_apps::Card::ShowDecision => content["document"]["standing"] == "proposed",
-                    mcp_apps::Card::OpenDecisions | mcp_apps::Card::FindDecisions => true,
+                    mcp_apps::Card::FindDecisions => true,
                     _ => false,
                 };
                 let can_decide = decidable
@@ -1883,6 +1909,80 @@ impl SystemMcp {
         })
     }
 
+    async fn settings(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = self.setting(call, &access.grant).await;
+        if call.operation() == crate::settings::UPDATE && outcome.is_err() {
+            let subject = crate::settings::audit_subject(
+                call.arguments["scope"].as_str().unwrap_or_default(),
+                call.arguments["setting"].as_str().unwrap_or_default(),
+            );
+            if let Err(error) = agent_access::audit_operation_on(
+                &self.state,
+                &access.grant,
+                call.operation(),
+                &Value::Null,
+                subject,
+                false,
+            )
+            .await
+            {
+                return Ok(Err(error));
+            }
+        }
+        Ok(guard.commit().await.and(outcome))
+    }
+
+    async fn setting(&self, call: &tools::Call, grant: &Grant) -> Result<Value, AppError> {
+        use crate::settings;
+        use serde_json::json;
+        use studio_identity::settings::{Authority, Caller, InputValue, Target};
+
+        let target = match call.arguments["scope"].as_str() {
+            Some("personal") => Target::Personal,
+            Some("instance") => Target::Instance,
+            _ => return Err(AppError::NotFound),
+        };
+        let caller = Caller {
+            authority: Authority::Agent(grant),
+            target,
+        };
+        let key = call.arguments["setting"].as_str().unwrap_or_default();
+        match call.operation() {
+            settings::SEARCH => {
+                let question = call.arguments["q"].as_str().unwrap_or_default();
+                Ok(json!({"items": settings::search(&self.state, caller, question).await?}))
+            }
+            settings::READ => Ok(json!(settings::read(&self.state, caller, key).await?)),
+            settings::UPDATE => {
+                let value = InputValue::Text(
+                    call.arguments["value"]
+                        .as_str()
+                        .ok_or_else(|| {
+                            AppError::Invalid("Provide the new setting value as the body.".into())
+                        })?
+                        .to_owned(),
+                );
+                let expected = InputValue::Text(
+                    call.arguments["expectedValue"]
+                        .as_str()
+                        .ok_or_else(|| {
+                            AppError::Invalid("Provide expectedValue from the last read.".into())
+                        })?
+                        .to_owned(),
+                );
+                Ok(json!(
+                    settings::update(&self.state, caller, key, value, expected).await?
+                ))
+            }
+            _ => Err(AppError::NotFound),
+        }
+    }
+
     /// `delivery` (`delivery.rs`): Settings > Delivery under the member's own `manage_org`, for
     /// the grant's project only, audited as an agent operation.
     async fn delivery(
@@ -2273,6 +2373,7 @@ impl ServerHandler for SystemMcp {
                                         &host,
                                         &named.arguments,
                                         &named.access,
+                                        named.project.is_some(),
                                         &context,
                                     )
                                     .await?,

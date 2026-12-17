@@ -764,7 +764,9 @@ pub async fn changed_invocations(
     // starts. It changes again when `read discovery/<invocationId>` may report it lost,
     // measured as that read measures it: its silence reaches `SILENT_AFTER` or `LOST_AFTER`,
     // an open model call's permit expires, or the sandbox its session ran in is replaced
-    // within the hour after its last activity. The newest event and session are primary-key
+    // within the hour after its last activity. Beyond LOST_AFTER, starting or ending a
+    // session cannot newly lose the ask. A follow-up advances active on its own clock.
+    // The newest event and session are primary-key
     // probes; deliveries use the creator's (org_id, actor_id) key prefix; open permits use
     // their partial index.
     let minutes = |span: chrono::Duration| i32::try_from(span.num_minutes()).unwrap_or(i32::MAX);
@@ -776,7 +778,10 @@ pub async fn changed_invocations(
             (SELECT COALESCE(GREATEST(b.revoked_at,w.updated_at),now()) FROM team_workspace_bindings b LEFT JOIN team_workspaces w ON w.project_id=b.project_id WHERE b.id=s.route_binding AND (w.project_id IS NULL OR w.sandbox_id IS DISTINCT FROM b.sandbox_id)) AS moved, \
             (SELECT max(p.deadline) FROM model_call_permits p WHERE p.conversation_id=c.id AND p.completion IS NULL AND p.deadline<=now()) AS expired \
             FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT * FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) s ON true) f \
-        CROSS JOIN LATERAL (SELECT GREATEST(f.active,f.ended,f.started,(SELECT max(i.replied_at) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$1),CASE WHEN f.active+make_interval(mins=>$7)<=now() THEN f.active+make_interval(mins=>$7) END,CASE WHEN f.active+make_interval(mins=>$9)<=now() THEN f.active+make_interval(mins=>$9) END,CASE WHEN f.moved>=f.active AND f.moved<f.active+make_interval(mins=>$7) THEN LEAST(f.moved,now()) END,CASE WHEN f.expired>f.active THEN f.expired END) AS at) changed \
+        CROSS JOIN LATERAL (SELECT GREATEST(f.active, \
+            CASE WHEN f.ended<f.active+make_interval(mins=>$7) THEN f.ended END, \
+            CASE WHEN f.started<f.active+make_interval(mins=>$7) THEN f.started END, \
+            (SELECT max(i.replied_at) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$1),CASE WHEN f.active+make_interval(mins=>$7)<=now() THEN f.active+make_interval(mins=>$7) END,CASE WHEN f.active+make_interval(mins=>$9)<=now() THEN f.active+make_interval(mins=>$9) END,CASE WHEN f.moved>=f.active AND f.moved<f.active+make_interval(mins=>$7) THEN LEAST(f.moved,now()) END,CASE WHEN f.expired>f.active THEN f.expired END) AS at) changed \
         WHERE c.org_id=$2 AND c.project_id=ANY($3) AND ((c.creator_id=$1 AND (c.creation_operation LIKE 'mcp-invocation-%' OR ($8 AND c.creation_operation NOT LIKE 'team:%'))) OR EXISTS(SELECT 1 FROM intelligence_events r WHERE r.org_id=c.org_id AND r.resource_id=c.id AND r.producer='studio:teammate-outreach' AND r.direction='observe' AND r.kind='teammate.mcp-route' AND r.payload->>'respondentId'=$1::text AND (r.payload->>'expiresAt')::timestamptz>now() AND NOT EXISTS(SELECT 1 FROM intelligence_events x WHERE x.org_id=r.org_id AND x.producer=r.producer AND x.direction='observe' AND x.kind='teammate.cancelled' AND x.operation_id='teammate.cancelled:'||r.id::text))) AND ($4::uuid IS NULL OR c.id=$4) AND changed.at>$5 ORDER BY changed.at LIMIT $6")
         .bind(grant.actor_id).bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64).bind(lost).bind(own).bind(silent)
         .fetch_all(pool).await?)

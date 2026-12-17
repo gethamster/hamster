@@ -722,7 +722,7 @@ async fn postgres_review_recovers_after_relink() -> anyhow::Result<()> {
             assert!(sent[0].1.to_string().contains("Ordinary original"));
             sent.clear();
         }
-        sqlx::query("DELETE FROM member_notification_profiles WHERE org_id=$1 AND member_id=$2 AND target='slack'")
+        sqlx::query("UPDATE member_notification_profiles SET profile='balanced' WHERE org_id=$1 AND member_id=$2 AND target='slack'")
             .bind(blair.org_id).bind(blair.actor_id).execute(&pool).await?;
         *refuse_update.lock().unwrap() = Some((pool.clone(), ordinary, "UPDATE chat_prompts SET detail=jsonb_set(detail,'{text}',to_jsonb('Ordinary fresh'::text)) WHERE id=$1"));
         make_due(summary).await?;

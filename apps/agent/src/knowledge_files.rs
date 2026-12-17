@@ -1520,6 +1520,9 @@ pub struct Delegate {
     /// joins the thread. Omit it to start delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_delivery: Option<bool>,
+    /// Only for a read-only investigation that will make no code change.
+    #[serde(default)]
+    pub read_only: bool,
     /// The thread this new thread follows from: set it when the request is new work for a
     /// Closed thread, so the new thread links back to it. Omit it otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2301,6 +2304,7 @@ mod delegate_receipt_tests {
         assert_eq!(omitted.coding_agent, None);
         let serialized = serde_json::to_value(&omitted).unwrap();
         assert!(serialized.get("codingAgent").is_none(), "{serialized}");
+        assert_eq!(serialized["readOnly"], false);
 
         for (raw, expected) in [
             ("claude", CodingAgent::Claude),

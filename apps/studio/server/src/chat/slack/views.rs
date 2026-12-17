@@ -15,6 +15,7 @@ use crate::{
     agent_access::Grant,
     chat::{Install, project_routing, worker},
     error::{AppError, AppResult},
+    system_mcp::events::updates,
 };
 use axum::{
     Json,
@@ -97,6 +98,8 @@ enum Request {
         revision: Uuid,
         cloud: Option<Uuid>,
         local: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<(String, String)>,
     },
     SharePrototype {
         project: Uuid,
@@ -355,12 +358,11 @@ struct Member {
     org: Uuid,
     connection: Uuid,
     project: Uuid,
-    dm: bool,
 }
 
 async fn member(state: &AppState, install: Uuid, user: &str, team: &str) -> AppResult<Member> {
-    let (actor,org,connection,project,dm) = sqlx::query_as(
-        "SELECT l.actor_id,c.org_id,c.id,c.project_id,l.dm_prompts FROM chat_links l
+    let (actor,org,connection,project) = sqlx::query_as(
+        "SELECT l.actor_id,c.org_id,c.id,c.project_id FROM chat_links l
          JOIN chat_installs i ON i.id=l.install_id AND i.revoked_at IS NULL AND i.workspace_id=$3
          JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id AND c.org_id=i.org_id
          WHERE i.id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL
@@ -371,7 +373,6 @@ async fn member(state: &AppState, install: Uuid, user: &str, team: &str) -> AppR
         org,
         connection,
         project,
-        dm,
     })
 }
 
@@ -450,6 +451,41 @@ async fn load(
     } else {
         decision::form(state, install, user, &person, action, raw).await
     }
+}
+
+/// Whether the member keeps Slack's Chat tab for their own conversations: Home shows what their
+/// form did, so a line that only confirms it is not sent as a direct message.
+async fn home_only(state: &AppState, org: Uuid, actor: Uuid) -> AppResult<bool> {
+    Ok(updates::effective_slack(&state.pool, org, actor).await? == "none")
+}
+
+/// Saves what a submitted form did, so a retry never runs it again, then tells the member in a
+/// direct message. `done` is a plain success: on Home only it is saved and not sent. A failure
+/// is always sent, because the form has closed by then.
+async fn receipt(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    grant: &Grant,
+    user: &str,
+    message: &str,
+    done: bool,
+) -> AppResult<()> {
+    let quiet = done && home_only(state, grant.org_id, grant.actor_id).await?;
+    sqlx::query(
+        "UPDATE chat_events SET envelope=envelope||jsonb_build_object('receipt',$3::text,'receiptQuiet',$4::boolean) \
+         WHERE install_id=$1 AND event_id=$2",
+    )
+    .bind(install.id)
+    .bind(event_id)
+    .bind(message)
+    .bind(quiet)
+    .execute(&state.pool)
+    .await?;
+    if !quiet {
+        super::post_direct(&install.token, user, message).await?;
+    }
+    Ok(())
 }
 
 fn selection<'a>(values: &'a Value, key: &str) -> Option<&'a str> {
@@ -586,8 +622,18 @@ pub(crate) async fn submit(
         Err(AppError::Forbidden | AppError::Unauthorized | AppError::NotFound) => return Ok(false),
         Err(error) => return Err(error),
     };
+    if event["receiptQuiet"] == true {
+        return Ok(true);
+    }
     if let Some(message) = word(&event["receipt"]) {
-        super::post_direct(&install.token, user, message).await?;
+        if let (Some(channel), Some(thread_ts)) = (
+            word(&event["receiptTarget"]["channel"]),
+            word(&event["receiptTarget"]["threadTs"]),
+        ) {
+            api::post(&install.token, channel, Some(thread_ts), message).await?;
+        } else {
+            super::post_direct(&install.token, user, message).await?;
+        }
         return Ok(true);
     }
     match form.request {
@@ -601,10 +647,11 @@ pub(crate) async fn submit(
             document,
             revision,
             cloud,
+            source,
             ..
         } => {
             decision::submit(
-                state, install, event_id, &grant, user, document, revision, cloud, fields,
+                state, install, event_id, &grant, user, document, revision, cloud, source, fields,
             )
             .await
         }
@@ -785,6 +832,59 @@ mod tests {
         assert_eq!(
             flexpane::close_incident_fields(&valid_reason).unwrap()["reason"],
             "Rolled back bad deploy."
+        );
+    }
+
+    #[test]
+    fn decide_request_backwards_compat_and_receipt_markdown_links() {
+        let project = Uuid::new_v4();
+        let document = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let thread_id = Uuid::new_v4();
+
+        // Legacy in-flight Request::Decide without `source` deserializes cleanly.
+        let legacy = json!({
+            "Decide": {
+                "project": project,
+                "document": document,
+                "revision": revision,
+                "cloud": thread_id,
+                "local": false
+            }
+        });
+        let parsed: Request = serde_json::from_value(legacy).expect("legacy Request::Decide");
+        match parsed {
+            Request::Decide { source, .. } => assert!(source.is_none()),
+            _ => panic!("expected Request::Decide"),
+        }
+
+        // Receipt with sync link uses Markdown links (for Slack `markdown` blocks), zero `&lt;`/`&gt;`, zero quote indents.
+        let sync = crate::chat::thread_list::SyncThreadLink {
+            channel_id: "CSYNC".into(),
+            parent_ts: "1700.0001".into(),
+            permalink: "https://slack.com/archives/CSYNC/p17000001".into(),
+            studio_url: format!("https://foundry.tryhamster.com/threads/{thread_id}"),
+        };
+        let receipt = decision::format_receipt(
+            "Cloud delivery queued on this thread.",
+            Some(&sync),
+            Some(&sync.studio_url),
+        );
+        assert!(receipt.contains("[Follow in Slack](https://slack.com/archives/CSYNC/p17000001)"), "{receipt}");
+        assert!(receipt.contains(&format!("[Open in {}]({})", studio_core::PRODUCT_NAME, sync.studio_url)), "{receipt}");
+        assert!(!receipt.contains("&lt;") && !receipt.contains("&gt;"), "{receipt}");
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"markdown_text": receipt})),
+            None
+        );
+
+        // Slack Connect / external suppression passes None for both sync_link and studio_url.
+        let ext_receipt = decision::format_receipt("Cloud delivery queued on this thread.", None, None);
+        assert!(!ext_receipt.contains("Follow in Slack"), "{ext_receipt}");
+        assert!(!ext_receipt.contains("Open in "), "{ext_receipt}");
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"markdown_text": ext_receipt})),
+            None
         );
     }
 

@@ -315,6 +315,11 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
   for this: System starts it after your report and adds a Preview link to the
   thread. Leave `preview` out when
   the change has no web app; a missing preview never blocks the delivery.
+- Keep working through the accepted scope while you can make progress. Send partial
+  progress as a comment. If the member said to finish the full scope here, continue
+  with the next unfinished part and its checks. Do not ask whether to continue,
+  split the work or ship a partial change. That answer does not grant new access or
+  approve a new costly choice.
 - When you cannot deliver (the scope is unclear or contradicts itself, access is
   missing, a host is unreachable, or a costly choice needs the member's answer),
   write the question as "Writing on a thread" says and end your turn:

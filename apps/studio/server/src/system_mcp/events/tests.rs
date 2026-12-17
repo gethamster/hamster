@@ -3478,11 +3478,11 @@ fn a_missing_connection_profile_is_all() {
     assert_eq!(super::updates::DEFAULT_CONNECTION_PROFILE, "all");
 }
 
-/// An agent connection with no saved row stays All. Slack with no saved row is Balanced,
-/// including when Slack is where updates go. Direct messages off is None.
+/// An agent connection with no saved row stays All. Slack with no saved row is Home only, and
+/// choosing Slack as where updates go is the member's yes to Balanced direct messages.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_missing_profiles_default_to_all_for_a_connection_and_balanced_for_slack()
+async fn postgres_missing_profiles_default_to_all_for_a_connection_and_home_only_for_slack()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_profile_defaults", |pool| async move {
         let state = state_for(pool.clone()).await?;
@@ -3493,20 +3493,15 @@ async fn postgres_missing_profiles_default_to_all_for_a_connection_and_balanced_
             "a connection with no saved row is All"
         );
         assert_eq!(
-            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id, true).await?,
-            "balanced",
-            "Slack with no saved row and direct messages on is Balanced"
+            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id).await?,
+            "none",
+            "Slack with no saved row is Home only"
         );
         super::updates::choose(&pool, owner.org_id, owner.actor_id, "slack").await?;
         assert_eq!(
-            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id, true).await?,
+            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id).await?,
             "balanced",
-            "choosing Slack as where updates go does not raise a missing profile to All"
-        );
-        assert_eq!(
-            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id, false).await?,
-            "none",
-            "Slack direct messages off is None"
+            "choosing Slack opts in to Balanced, not All"
         );
         Ok(())
     })

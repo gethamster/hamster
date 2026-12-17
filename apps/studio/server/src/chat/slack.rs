@@ -1836,6 +1836,26 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         if id.len() > 128 {
             return None;
         }
+        let source_channel = click
+            .channel_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let source_thread_ts = click
+            .raw
+            .get("message")
+            .and_then(|m| m.get("thread_ts").or_else(|| m.get("ts")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                click
+                    .message_ts
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let source = source_channel.zip(source_thread_ts);
         return Some((
             id,
             super::decision_view::OpenDecisionClick::to_envelope(
@@ -1843,6 +1863,7 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 trigger_id,
                 &target,
                 team,
+                source,
             ),
         ));
     }
@@ -1871,6 +1892,13 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
+        let source = super::decision_view::parse_modal_source_metadata(
+            click
+                .raw
+                .get("view")
+                .and_then(|v| v.get("private_metadata"))
+                .and_then(Value::as_str),
+        );
         let (project_id, doc_id, revision, thread_id) =
             super::decision_view::parse_modal_action_value(action.value.as_deref()?)?;
         let id = format!("decision_view:{doc_id}:{clicked_at}:{}", click.user_id);
@@ -1888,6 +1916,7 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
                 revision,
                 thread_id,
                 team,
+                source.as_ref().map(|(c, t)| (c.as_str(), t.as_str())),
             ),
         ));
     }
@@ -3397,7 +3426,29 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             .as_str()
             .map(|s| format!(" · {}", escaped(s)))
             .unwrap_or_default();
-        format!("{mark}*{done}*{who}{when}{reason}{build}{open}")
+        let sync_url = outcome["syncLink"]["url"]
+            .as_str()
+            .map(str::trim)
+            .filter(|u| !u.is_empty());
+        let sync_studio_url = outcome["syncLink"]["studioUrl"]
+            .as_str()
+            .map(str::trim)
+            .filter(|u| !u.is_empty());
+        let (sync_links, trailing_open) = match sync_url {
+            Some(url) => {
+                let mut part = format!(" · <{url}|Follow in Slack>");
+                let open_target = match sync_studio_url {
+                    Some(studio_url) => {
+                        part.push_str(&format!(" · <{studio_url}|Open in {PRODUCT_NAME}>"));
+                        String::new()
+                    }
+                    None => open,
+                };
+                (part, open_target)
+            }
+            None => (String::new(), open),
+        };
+        format!("{mark}*{done}*{who}{when}{reason}{build}{sync_links}{trailing_open}")
     } else if detail["card"]["kind"] == "approval" {
         let done = said.unwrap_or("Settled");
         let mark = if done.starts_with("Approved") {
@@ -5816,6 +5867,9 @@ mod tests {
                 build_thread: None,
                 canonical_url: "https://foundry.tryhamster.com/projects/p/knowledge/d".into(),
                 status_note: Some("> Settled".into()),
+                sync_link: None,
+                source_channel: None,
+                source_thread_ts: None,
             },
         );
         assert_eq!(markdown::find_quote_indent(&json!({"view": modal})), None);
@@ -6139,6 +6193,70 @@ mod tests {
         assert_eq!(click_btn.action_id, CHIEF_CARD_DECISION_ACCEPT_ACTION_ID);
         assert_eq!(click_btn.acted_row, Some(1));
         assert_eq!(click_btn.message_blocks.len(), 2);
+    }
+
+    #[test]
+    fn prompt_outcome_renders_sync_link_without_escaping_duplication_or_quote_indents() {
+        let thread_url =
+            "https://foundry.tryhamster.com/threads/00000000-0000-0000-0000-000000000123";
+        let sync_url = "https://slack.com/archives/CSYNC/p1700000001000100";
+        let detail = json!({
+            "decide": true,
+            "link": thread_url,
+            "card": {
+                "kind": "decision",
+                "title": "Ship synced Slack thread link"
+            },
+            "outcome": {
+                "answer": "Accept",
+                "name": "Edwin Chow",
+                "at": 1700000000,
+                "buildStatus": "Cloud delivery queued on this thread.",
+                "syncLink": {
+                    "url": sync_url,
+                    "channel": "CSYNC",
+                    "studioUrl": thread_url
+                }
+            }
+        });
+        let (_fallback, blocks) = outcome_blocks("Ship synced Slack thread link", &detail);
+        let serialized = json!({"blocks": blocks}).to_string();
+        assert!(
+            serialized.contains(&format!("<{sync_url}|Follow in Slack>")),
+            "{serialized}"
+        );
+        assert_eq!(
+            serialized
+                .matches(&format!("<{thread_url}|Open in "))
+                .count(),
+            1,
+            "Studio thread link must not be duplicated: {serialized}"
+        );
+        assert!(
+            !serialized.contains("&lt;") && !serialized.contains("&gt;"),
+            "must not HTML-escape link angle brackets: {serialized}"
+        );
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"blocks": blocks})),
+            None
+        );
+
+        // Without syncLink (e.g. Slack Connect external channel suppression), Follow in Slack is omitted.
+        let mut external_detail = detail.clone();
+        external_detail["outcome"]
+            .as_object_mut()
+            .unwrap()
+            .remove("syncLink");
+        let (_, ext_blocks) = outcome_blocks("Ship synced Slack thread link", &external_detail);
+        let ext_serialized = json!({"blocks": ext_blocks}).to_string();
+        assert!(
+            !ext_serialized.contains("Follow in Slack"),
+            "{ext_serialized}"
+        );
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"blocks": ext_blocks})),
+            None
+        );
     }
 
     #[test]

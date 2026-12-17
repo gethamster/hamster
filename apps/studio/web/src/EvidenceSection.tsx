@@ -40,7 +40,7 @@ async function addEvidence(orgId: string, projectId: string, target: string, fil
  * A change's or a Releases build's Evidence, loaded for `target`. Shows nothing to a member who cannot read the
  * target, and nothing at all when there is no evidence and they cannot add any.
  */
-export function EvidenceSection({ orgId, projectId, target, headSha, of = 'change', onAdded }: { orgId: string; projectId: string; target: string; headSha?: string; of?: 'change' | 'build'; onAdded?: () => void }) {
+export function EvidenceSection({ orgId, projectId, target, headSha, of = 'change', onAdded, onScreenshots }: { orgId: string; projectId: string; target: string; headSha?: string; of?: 'change' | 'build'; onAdded?: () => void; onScreenshots?: (count: number) => void }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState('');
   const [cycle, setCycle] = useState(0);
@@ -56,8 +56,12 @@ export function EvidenceSection({ orgId, projectId, target, headSha, of = 'chang
       });
     return () => controller.abort();
   }, [orgId, projectId, target, cycle]);
+  useEffect(() => {
+    onScreenshots?.(listing?.media?.filter(item => item.media.kind === 'image' && !takenAt(item.attachment, headSha)).length ?? 0);
+    return () => onScreenshots?.(0);
+  }, [listing, onScreenshots, headSha]);
   if (!listing && !error) return null;
-  return <EvidenceView listing={listing ?? { media: [], canAdd: false }} error={error} headSha={headSha} of={of} onAdd={async (file, caption, side) => {
+  return <EvidenceView screenshots={!!onScreenshots && !!listing?.media?.length && listing.media.every(item => item.media.kind === 'image')} listing={listing ?? { media: [], canAdd: false }} error={error} headSha={headSha} of={of} onAdd={async (file, caption, side) => {
     await addEvidence(orgId, projectId, target, file, caption, side);
     setCycle(value => value + 1);
     onAdded?.();
@@ -70,9 +74,9 @@ export function EvidenceSection({ orgId, projectId, target, headSha, of = 'chang
  * at" when it was attached at an older head than `headSha`, and Add evidence for a member who may add.
  * `linksFor` names each item's file and still (the session routes by default).
  */
-export function EvidenceView({ listing, error = '', headSha, of = 'change', onAdd, adding: startAdding = false, linksFor = mediaLinks }: {
+export function EvidenceView({ listing, error = '', headSha, of = 'change', onAdd, screenshots, adding: startAdding = false, linksFor = mediaLinks }: {
   listing: Listing; error?: string; headSha?: string; of?: 'change' | 'build'; onAdd: (file: File, caption: string, side: string) => Promise<void>;
-  adding?: boolean; linksFor?: (media: Evidence['media']) => { src: string; still: string | null };
+  screenshots?: boolean; adding?: boolean; linksFor?: (media: Evidence['media']) => { src: string; still: string | null };
 }) {
   const [adding, setAdding] = useState(startAdding);
   const [open, setOpen] = useState<{ src: string; name: string; kind?: 'image' | 'html' } | null>(null);
@@ -80,7 +84,7 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
   const rows = evidenceRows(listing.media);
   return <section aria-label="Evidence" className="grid min-w-0 gap-3">
     <header className="flex flex-wrap items-center justify-between gap-3">
-      <SectionTitle>Evidence</SectionTitle>
+      <SectionTitle>{screenshots ? 'Screenshots' : 'Evidence'}</SectionTitle>
       {listing.canAdd && !adding && <Button variant="outline" size="sm" onClick={() => setAdding(true)}><ImagePlus />Add evidence</Button>}
     </header>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

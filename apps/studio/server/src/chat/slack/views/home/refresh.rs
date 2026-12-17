@@ -136,6 +136,15 @@ pub(crate) async fn changed(state: &AppState, connection: Uuid) {
     }
 }
 
+/// Whether [`changed`] has scheduled a redraw that has not run yet.
+#[cfg(test)]
+pub(super) fn redraw_pending(install: Uuid, user: &str) -> bool {
+    SEEN.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&(install, user.to_owned()))
+        .is_some_and(|seen| seen.pending)
+}
+
 fn redraw(team: &str, user: &str, metadata: &str, hash: Option<&str>) -> Value {
     let mut view = json!({"type":"home","private_metadata":metadata});
     if let Some(hash) = hash {

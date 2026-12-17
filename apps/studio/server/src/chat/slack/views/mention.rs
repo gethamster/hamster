@@ -86,26 +86,6 @@ pub(super) async fn form(
     )
 }
 
-async fn record_and_send_receipt(
-    state: &AppState,
-    install: &Install,
-    event_id: &str,
-    user: &str,
-    message: &str,
-) -> AppResult<()> {
-    sqlx::query(
-        "UPDATE chat_events SET envelope=jsonb_set(envelope,'{receipt}',to_jsonb($3::text)) \
-         WHERE install_id=$1 AND event_id=$2",
-    )
-    .bind(install.id)
-    .bind(event_id)
-    .bind(message)
-    .execute(&state.pool)
-    .await?;
-    super::super::post_direct(&install.token, user, message).await?;
-    Ok(())
-}
-
 pub(super) async fn submit(
     state: &AppState,
     install: &Install,
@@ -119,7 +99,7 @@ pub(super) async fn submit(
     if !worker::slack_member_proven(state, install, grant).await? {
         let message =
             "Slack couldn't verify your workspace membership. Open the thread in Hamster to reply.";
-        record_and_send_receipt(state, install, event_id, user, message).await?;
+        receipt(state, install, event_id, grant, user, message, false).await?;
         return Ok(true);
     }
     let Some(prompt) = prompts::load_prompt(&state.pool, install.id, prompt_id).await? else {
@@ -130,7 +110,7 @@ pub(super) async fn submit(
     }
     if prompt.state != "open" {
         let message = prompts::already(&prompt.detail);
-        record_and_send_receipt(state, install, event_id, user, &message).await?;
+        receipt(state, install, event_id, grant, user, &message, false).await?;
         return Ok(true);
     }
     let Some((org_id, project_id)): Option<(Uuid, Uuid)> = sqlx::query_as(
@@ -141,7 +121,7 @@ pub(super) async fn submit(
     .await?
     else {
         let message = "This thread is no longer available.";
-        record_and_send_receipt(state, install, event_id, user, message).await?;
+        receipt(state, install, event_id, grant, user, message, false).await?;
         return Ok(true);
     };
     if org_id != grant.org_id || project_id != grant.project_id {
@@ -156,7 +136,7 @@ pub(super) async fn submit(
         Err(AppError::Forbidden | AppError::NotFound) => {
             let message =
                 "Hamster couldn't post your comment. Check your access to this thread.";
-            record_and_send_receipt(state, install, event_id, user, message).await?;
+            receipt(state, install, event_id, grant, user, message, false).await?;
             return Ok(true);
         }
         Err(error) => return Err(error),
@@ -170,6 +150,7 @@ pub(super) async fn submit(
     )
     .await?;
     let _ = prompts::show_prompt_outcome(state, install, prompt.id).await;
-    record_and_send_receipt(state, install, event_id, user, &message).await?;
+    let posted = message == prompts::comment_mention_confirmation(&prompt.detail);
+    receipt(state, install, event_id, grant, user, &message, posted).await?;
     Ok(true)
 }

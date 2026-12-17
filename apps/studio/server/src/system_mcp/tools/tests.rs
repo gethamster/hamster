@@ -331,7 +331,8 @@ enum Effect {
 /// Every operation a route may run, classified. A new operation fails here until it is.
 fn effect(operation: &str) -> Effect {
     match operation {
-        "collaboration.decisions"
+        super::super::decision_documents::READ
+        | "collaboration.decisions"
         | "collaboration.feature"
         | "threads.list"
         | "team.get"
@@ -386,6 +387,8 @@ fn effect(operation: &str) -> Effect {
         | "incidents.get"
         | "members.list"
         | "variables.list"
+        | "settings.search"
+        | "settings.read"
         | "delivery.get"
         | "models.settings"
         | "models.catalog"
@@ -461,6 +464,7 @@ fn effect(operation: &str) -> Effect {
         | "providers.subscription.code"
         | "projects.create"
         // Settings → Personal → Inference (Models tab) under the member's own role.
+        | "settings.update"
         | "models.save"
         | "models.clear"
         // A message word for word to teammates: it starts no agent turn and steers no thread.
@@ -543,6 +547,7 @@ fn search_and_read_split_queries_from_lookups() {
     assert_eq!(
         routes(Verb::Search),
         [
+            "settings.search",
             "threads.overlaps",
             "knowledge.search",
             "knowledge.context",
@@ -610,6 +615,7 @@ fn search_and_read_split_queries_from_lookups() {
         [
             "invitations.revoke",
             "invitations.update",
+            "settings.update",
             "grants.remove",
             "members.suspend",
             "members.restore",
@@ -1323,6 +1329,27 @@ fn invitations_refuse_other_verbs_and_unknown_people_paths_teach_members() {
 fn each_path_and_verb_runs_its_studio_operation() {
     let cases: Vec<(Verb, String, Option<&str>, &str, Value)> = vec![
         (
+            Verb::Search,
+            "settings/personal?q=my%20name".into(),
+            None,
+            "settings.search",
+            json!({"scope":"personal","q":"my name"}),
+        ),
+        (
+            Verb::Read,
+            "settings/personal/profile/display-name".into(),
+            None,
+            "settings.read",
+            json!({"scope":"personal","setting":"profile/display-name"}),
+        ),
+        (
+            Verb::Update,
+            "settings/instance/web-search/provider?expectedValue=auto".into(),
+            Some("off"),
+            "settings.update",
+            json!({"scope":"instance","setting":"web-search/provider","expectedValue":"auto","value":"off"}),
+        ),
+        (
             Verb::Read,
             format!("threads/{D}/conversation?limit=5"),
             None,
@@ -1475,6 +1502,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "collaboration.decisions",
             json!({"group":"mine","limit":2}),
+        ),
+        (
+            Verb::Read,
+            format!("decisions/documents?offset=30&snapshot={}", "0".repeat(64)),
+            None,
+            super::super::decision_documents::READ,
+            json!({"offset":30,"snapshot":"0".repeat(64)}),
         ),
         (
             Verb::Read,
@@ -1840,10 +1874,10 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Update,
-            format!("models/defaults/delivery?scope=personal&connection={I}"),
+            format!("models/defaults/discovery?scope=personal&connection={I}"),
             Some("anthropic/claude-sonnet-5-5"),
             "models.save",
-            json!({"job":"delivery","scope":"personal","connectionId":I,"body":"anthropic/claude-sonnet-5-5"}),
+            json!({"job":"discovery","scope":"personal","connectionId":I,"body":"anthropic/claude-sonnet-5-5"}),
         ),
         (
             Verb::Update,

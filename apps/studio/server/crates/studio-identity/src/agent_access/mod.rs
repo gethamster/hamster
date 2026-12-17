@@ -399,8 +399,34 @@ pub const COVERED_PROJECTS_MAX: usize = 50;
 /// connection whose home project is archived is not live: its client signs in again and the
 /// consent page offers only active projects.
 async fn connection(state: &AppState, id: Uuid) -> AppResult<Grant> {
-    sqlx::query_as::<_, Grant>("SELECT c.id,c.actor_id,c.org_id,c.project_id,c.client_id FROM agent_connections c JOIN users u ON u.id=c.actor_id JOIN projects p ON p.id=c.project_id AND p.archived_at IS NULL WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active AND (u.google_subject IS NULL OR u.google_subject NOT LIKE 'smoke:%' OR $2)")
-        .bind(id).bind(state.config.smoke_token.is_some()).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)
+    connection_on(
+        state,
+        &state.pool,
+        id,
+        crate::auth::identity::AdministratorCheck::Read,
+    )
+    .await
+}
+
+async fn connection_on<'e>(
+    state: &AppState,
+    db: impl sqlx::PgExecutor<'e>,
+    id: Uuid,
+    check: crate::auth::identity::AdministratorCheck,
+) -> AppResult<Grant> {
+    const SQL: &str = "SELECT c.id,c.actor_id,c.org_id,c.project_id,c.client_id FROM agent_connections c JOIN users u ON u.id=c.actor_id JOIN projects p ON p.id=c.project_id AND p.archived_at IS NULL WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>statement_timestamp() AND c.token_hash IS NOT NULL AND u.active AND (u.google_subject IS NULL OR u.google_subject NOT LIKE 'smoke:%' OR $2)";
+    let sql = match check {
+        crate::auth::identity::AdministratorCheck::Read => std::borrow::Cow::Borrowed(SQL),
+        crate::auth::identity::AdministratorCheck::Write => {
+            format!("{SQL} FOR SHARE OF c,u,p").into()
+        }
+    };
+    sqlx::query_as::<_, Grant>(&sql)
+        .bind(id)
+        .bind(state.config.smoke_token.is_some())
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::Unauthorized)
 }
 
 /// Checks the captured member connection without synchronizing its hosted role.
@@ -589,6 +615,15 @@ pub async fn rechecked_grant(
     rechecked: &RoleRechecked,
     project: Uuid,
 ) -> AppResult<Grant> {
+    rechecked_grant_on(state, rechecked, project, None).await
+}
+
+pub async fn rechecked_grant_on(
+    state: &AppState,
+    rechecked: &RoleRechecked,
+    project: Uuid,
+    mut db: Option<&mut sqlx::PgConnection>,
+) -> AppResult<Grant> {
     if rechecked
         .at
         .is_some_and(|at| at.elapsed() >= crate::auth::tenant_roles::AGENT_RECHECK)
@@ -597,14 +632,39 @@ pub async fn rechecked_grant(
             "Tenant role check is unavailable.".into(),
         ));
     }
-    let grant = covered(state, rechecked.grant, project).await?;
+    let grant = match db.as_deref_mut() {
+        None => covered(state, rechecked.grant, project).await?,
+        Some(db) => {
+            let grant = connection_on(
+                state,
+                &mut *db,
+                rechecked.grant,
+                crate::auth::identity::AdministratorCheck::Write,
+            )
+            .await?;
+            if grant.project_id != project && !covers(&mut *db, grant.id, project).await? {
+                return Err(AppError::Forbidden);
+            }
+            Grant {
+                project_id: project,
+                ..grant
+            }
+        }
+    };
     if grant.actor_id != rechecked.actor {
         return Err(AppError::Forbidden);
     }
-    state
-        .authz
-        .check(grant.actor_id, grant.org_id, project, "read")
-        .await?;
+    if let Some(db) = db {
+        state
+            .authz
+            .check_in_tx(db, grant.actor_id, grant.org_id, project, "read")
+            .await?;
+    } else {
+        state
+            .authz
+            .check(grant.actor_id, grant.org_id, project, "read")
+            .await?;
+    }
     Ok(grant)
 }
 
@@ -814,6 +874,17 @@ pub async fn audit_operation_on(
     grant: &Grant,
     operation: &str,
     arguments: &serde_json::Value,
+    subject: serde_json::Map<String, serde_json::Value>,
+    succeeded: bool,
+) -> AppResult<()> {
+    audit_operation_in(&state.pool, grant, operation, arguments, subject, succeeded).await
+}
+
+pub async fn audit_operation_in<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    grant: &Grant,
+    operation: &str,
+    arguments: &serde_json::Value,
     mut subject: serde_json::Map<String, serde_json::Value>,
     succeeded: bool,
 ) -> AppResult<()> {
@@ -832,7 +903,7 @@ pub async fn audit_operation_on(
     sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'agent.operation',$4)")
         .bind(grant.org_id).bind(grant.actor_id).bind(grant.project_id)
         .bind(serde_json::Value::Object(subject))
-        .execute(&state.pool).await?;
+        .execute(db).await?;
     Ok(())
 }
 
