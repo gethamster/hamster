@@ -175,6 +175,25 @@ class SystemBuild:
         return agent.release(source, source_inputs, source_identity, platform, variables, artifact_inputs)
 
     @function
+    async def test_sandbox_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                                 source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}',
+                                 artifact_inputs: dagger.Directory | None = None) -> str:
+        entries = await self.build_sandbox_agent(platform, source_inputs, source_identity, source, variables,
+                                                 artifact_inputs).entries()
+        if sorted(entries) != ['agent.json', 'agent.tar.gz']:
+            raise ValueError('Mac sandbox agent bundle is incomplete')
+        return json.dumps({'sandbox_agent_bundle_verified': True})
+
+    @function
+    def build_sandbox_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                            source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}',
+                            artifact_inputs: dagger.Directory | None = None) -> dagger.Directory:
+        # The bundle runs in a Mac installation's Linux arm64 sandboxes whatever the worker runs.
+        if platform != 'linux/arm64':
+            raise ValueError('The Mac sandbox agent is a linux/arm64 build')
+        return agent.sandbox_bundle(source, source_inputs, source_identity, variables, artifact_inputs)
+
+    @function
     async def publish_agent(self, platform: str, artifacts: dagger.Directory, execution: str,
                             registry_token: dagger.Secret, secret_versions: str, variables: str = '{}') -> str:
         return await services.publish_tenant_image(platform, artifacts, execution, registry_token, secret_versions, variables)
