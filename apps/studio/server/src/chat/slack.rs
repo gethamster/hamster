@@ -1100,7 +1100,7 @@ fn bound_image_label(text: &str) -> String {
     out
 }
 
-fn image_block(image: &super::media::Image) -> Value {
+pub(super) fn image_block(image: &super::media::Image) -> Value {
     let caption = bound_image_label(&image.caption);
     // Slack rejects an image block whose alt text or title text is empty.
     let alt_text = if caption.is_empty() {
