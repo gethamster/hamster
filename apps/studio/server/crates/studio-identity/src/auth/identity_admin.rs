@@ -2,8 +2,8 @@
 use super::identity::{IdentityConfig, ZitadelClient, member_profile, segment};
 use super::*;
 use crate::settings::{
-    Authority, Caller, Definition, InputValue, Resolution, SafeValue, Scope, Target, ValueKind,
-    Visibility,
+    Authority, Caller, Definition, Entries, InputValue, Resolution, SafeValue, Scope, Target,
+    ValueKind, Visibility,
 };
 use axum::extract::Path;
 use axum::routing::patch;
@@ -1068,62 +1068,67 @@ pub(crate) fn zitadel_profile_for_update(name: &str) -> Value {
 
 pub const SETTINGS: &[Definition] = &[
     Definition {
-        visibility: Visibility::Hidden,
         key: "profile/display-name",
         scope: Scope::Personal,
         page: "profile",
         label: "Display name",
         search_words: &["my name", "profile name"],
-        kind: ValueKind::Text {
-            max_chars: Some(MAX_DISPLAY_NAME_CHARS),
-        },
-        resolve: |state, caller| {
-            Box::pin(async move {
-                let (name, _) = match super::profile(&state.pool, caller.actor(), false).await {
-                    Ok(profile) => profile,
-                    Err(AppError::Unauthorized) => return Ok(Resolution::Refused),
-                    Err(error) => return Err(error),
-                };
-                let value = SafeValue::Text(name);
-                Ok(if caller.is_browser() {
-                    Resolution::Changeable { value }
-                } else {
-                    Resolution::Readable { value }
+        entries: Entries::One {
+            visibility: Visibility::Hidden,
+            kind: ValueKind::Text {
+                max_chars: Some(MAX_DISPLAY_NAME_CHARS),
+            },
+            resolve: |state, caller| {
+                Box::pin(async move {
+                    let (name, _) = match super::profile(&state.pool, caller.actor(), false).await {
+                        Ok(profile) => profile,
+                        Err(AppError::Unauthorized) => return Ok(Resolution::Refused),
+                        Err(error) => return Err(error),
+                    };
+                    let value = SafeValue::Text(name);
+                    Ok(if caller.is_browser() {
+                        Resolution::Changeable { value }
+                    } else {
+                        Resolution::Readable { value }
+                    })
                 })
-            })
+            },
+            change: Some(|state, caller, value, expected| {
+                Box::pin(async move {
+                    let (InputValue::Text(value), InputValue::Text(expected)) = (value, expected)
+                    else {
+                        return Err(AppError::Invalid("Enter a display name as text.".into()));
+                    };
+                    let name = change_display_name(state, caller, &value, Some(&expected)).await?;
+                    Ok(SafeValue::Text(name))
+                })
+            }),
         },
-        change: Some(|state, caller, value, expected| {
-            Box::pin(async move {
-                let (InputValue::Text(value), InputValue::Text(expected)) = (value, expected)
-                else {
-                    return Err(AppError::Invalid("Enter a display name as text.".into()));
-                };
-                let name = change_display_name(state, caller, &value, Some(&expected)).await?;
-                Ok(SafeValue::Text(name))
-            })
-        }),
     },
     Definition {
-        visibility: Visibility::Hidden,
         key: "profile/email",
         scope: Scope::Personal,
         page: "profile",
         label: "Email",
         search_words: &["email address"],
-        kind: ValueKind::Text { max_chars: None },
-        resolve: |state, caller| {
-            Box::pin(async move {
-                let (_, email) = match super::profile(&state.pool, caller.actor(), false).await {
-                    Ok(profile) => profile,
-                    Err(AppError::Unauthorized) => return Ok(Resolution::Refused),
-                    Err(error) => return Err(error),
-                };
-                Ok(Resolution::Readable {
-                    value: email.map_or(SafeValue::Absent, SafeValue::Text),
+        entries: Entries::One {
+            visibility: Visibility::Hidden,
+            kind: ValueKind::Text { max_chars: None },
+            resolve: |state, caller| {
+                Box::pin(async move {
+                    let (_, email) = match super::profile(&state.pool, caller.actor(), false).await
+                    {
+                        Ok(profile) => profile,
+                        Err(AppError::Unauthorized) => return Ok(Resolution::Refused),
+                        Err(error) => return Err(error),
+                    };
+                    Ok(Resolution::Readable {
+                        value: email.map_or(SafeValue::Absent, SafeValue::Text),
+                    })
                 })
-            })
+            },
+            change: None,
         },
-        change: None,
     },
 ];
 

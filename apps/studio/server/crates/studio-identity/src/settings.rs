@@ -3,8 +3,8 @@ use crate::agent_access::{self, Grant};
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
 use serde::Serialize;
-use std::future::Future;
 use std::pin::Pin;
+use std::{borrow::Cow, collections::BTreeMap, future::Future};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -97,12 +97,46 @@ pub struct Definition {
     pub page: &'static str,
     pub label: &'static str,
     pub search_words: &'static [&'static str],
+    pub entries: Entries,
+}
+
+pub enum Entries {
+    One {
+        kind: ValueKind,
+        visibility: Visibility,
+        resolve: for<'a> fn(&'a AppState, Caller<'a>) -> Operation<'a, Resolution>,
+        change: Option<
+            for<'a> fn(
+                &'a AppState,
+                Caller<'a>,
+                InputValue,
+                InputValue,
+            ) -> Operation<'a, SafeValue>,
+        >,
+    },
+    Rows(Rows),
+}
+
+pub struct Row {
+    pub id: String,
+    pub label: String,
     pub kind: ValueKind,
-    pub visibility: Visibility,
-    pub resolve: for<'a> fn(&'a AppState, Caller<'a>) -> Operation<'a, Resolution>,
-    pub change: Option<
-        for<'a> fn(&'a AppState, Caller<'a>, InputValue, InputValue) -> Operation<'a, SafeValue>,
-    >,
+    pub revision: i64,
+    pub availability: Availability,
+}
+
+pub type Form = BTreeMap<&'static str, InputValue>;
+
+pub struct Rows {
+    pub list: for<'a> fn(&'a AppState, Caller<'a>) -> Operation<'a, Vec<Row>>,
+    pub change: for<'a> fn(&'a AppState, Caller<'a>, &'a str, i64, Form) -> Operation<'a, Row>,
+    pub end: Option<for<'a> fn(&'a AppState, Caller<'a>, &'a str, i64) -> Operation<'a, ()>>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct Field {
+    pub name: &'static str,
+    pub kind: ValueKind,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -119,10 +153,22 @@ pub enum ValueKind {
     Choice {
         options: &'static [&'static str],
     },
+    Choices {
+        options: &'static [&'static str],
+        min: usize,
+        max: usize,
+    },
+    Integer {
+        min: i64,
+        max: i64,
+    },
     Boolean,
     Secret,
     Address {
         max_bytes: usize,
+    },
+    Fields {
+        fields: &'static [Field],
     },
 }
 
@@ -131,6 +177,9 @@ pub enum ValueKind {
 pub enum InputValue {
     Text(String),
     Boolean(bool),
+    Integer(i64),
+    Many(Vec<String>),
+    Fields(BTreeMap<String, InputValue>),
 }
 
 #[derive(Serialize)]
@@ -139,7 +188,10 @@ pub enum SafeValue {
     Absent,
     Text(String),
     Boolean(bool),
+    Integer(i64),
+    Many(Vec<String>),
     SecretPresence { present: bool },
+    Fields(BTreeMap<&'static str, SafeValue>),
 }
 
 pub enum Resolution {
@@ -179,10 +231,12 @@ pub enum Availability {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
-    pub key: &'static str,
+    pub key: Cow<'static, str>,
     pub scope: Scope,
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     pub valid_values: ValueKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
     #[serde(flatten)]
     pub availability: Availability,
 }
@@ -192,17 +246,28 @@ impl Definition {
         if self.scope != caller.target.scope() {
             return Ok(None);
         }
-        self.entry_for((self.resolve)(state, caller).await?)
+        let Entries::One { resolve, .. } = self.entries else {
+            return Ok(None);
+        };
+        self.entry_for(resolve(state, caller).await?)
     }
 
     pub fn entry_for(&self, resolution: Resolution) -> AppResult<Option<Entry>> {
-        let valid_values = self.kind;
+        let Entries::One {
+            kind,
+            visibility,
+            change,
+            ..
+        } = self.entries
+        else {
+            return Ok(None);
+        };
         let availability = match resolution {
-            Resolution::Refused => match self.visibility {
+            Resolution::Refused => match visibility {
                 Visibility::Hidden => return Ok(None),
                 Visibility::NameAndReason(reason) => Availability::NameOnly { reason },
             },
-            Resolution::Changeable { value } if self.change.is_none() => {
+            Resolution::Changeable { value } if change.is_none() => {
                 Availability::Readable { value }
             }
             Resolution::Readable { value } => Availability::Readable { value },
@@ -217,7 +282,7 @@ impl Definition {
             | Availability::NeedsPerson { value, .. } => Some(value),
             _ => None,
         };
-        if matches!(valid_values, ValueKind::Secret)
+        if matches!(kind, ValueKind::Secret)
             && value.is_some_and(|value| !matches!(value, SafeValue::SecretPresence { .. }))
         {
             return Err(AppError::Internal(anyhow::anyhow!(
@@ -225,10 +290,11 @@ impl Definition {
             )));
         }
         Ok(Some(Entry {
-            key: self.key,
+            key: self.key.into(),
             scope: self.scope,
-            label: self.label,
-            valid_values,
+            label: self.label.into(),
+            valid_values: kind,
+            revision: None,
             availability,
         }))
     }

@@ -5931,3 +5931,119 @@ async fn web_search_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
     }
     anyhow::Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_variable_rows_match_the_variables_route() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_variable_rows", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Variables owner").await?;
+        let stranger = member(&state, "Variables stranger").await?;
+        let call = |grant: &Grant, verb: &'static str, path: &str, body: Option<&str>| {
+            let (state, grant) = (state.clone(), grant.clone());
+            let mut arguments = json!({"path": path});
+            if let Some(body) = body {
+                arguments["body"] = json!(body);
+            }
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let response = call_as(state, grant, Some(guard), verb, arguments).await?;
+                anyhow::Ok(response["result"]["structuredContent"].clone())
+            }
+        };
+
+        let variable = uuid::Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO project_variables(id,project_id,name,kind,value,consumers) \
+             VALUES($1,$2,'API_ORIGIN','variable','https://example.test',ARRAY['build'])",
+        )
+        .bind(variable)
+        .bind(owner.project_id)
+        .execute(&pool)
+        .await?;
+        let row = format!("settings/project/variables/{variable}");
+        let revision = |n: i64| format!("variables/{variable}?revision={n}");
+
+        // Both routes answer a stale write with the page's own conflict, word for word.
+        let variables_stale = call(&owner, "update", &revision(2), Some("stale")).await?;
+        let settings_stale = call(
+            &owner,
+            "update",
+            &format!("{row}?expectedValue=2"),
+            Some(r#"{"value":"stale","consumers":["build"]}"#),
+        )
+        .await?;
+        assert_eq!(
+            variables_stale["error"]["code"], "conflict",
+            "{variables_stale}"
+        );
+        assert_eq!(
+            settings_stale["error"]["code"], "conflict",
+            "{settings_stale}"
+        );
+        assert_eq!(
+            variables_stale["error"]["message"], settings_stale["error"]["message"],
+            "both routes word a stale write the same way"
+        );
+
+        // One save on each route; the row and the audit trail are the writer's own.
+        let first = call(&owner, "update", &revision(1), Some("https://first.test")).await?;
+        assert_eq!(first["variable"]["revision"], json!(2), "{first}");
+        let read = call(&owner, "read", &row, None).await?;
+        assert_eq!(read["revision"], json!(2), "{read}");
+        assert_eq!(read["value"]["value"], "https://first.test", "{read}");
+        let second = call(
+            &owner,
+            "update",
+            &format!("{row}?expectedValue=2"),
+            Some(r#"{"value":"https://second.test","consumers":["build"]}"#),
+        )
+        .await?;
+        assert_eq!(second["revision"], json!(3), "{second}");
+        assert_eq!(second["value"]["value"], "https://second.test", "{second}");
+        let saved: Vec<Value> = sqlx::query_scalar(
+            "SELECT data FROM audit_events WHERE org_id=$1 AND resource_id=$2 \
+             AND action='project.variable.save' ORDER BY id",
+        )
+        .bind(owner.org_id)
+        .bind(owner.project_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(saved.len(), 2, "one save writes one audit event: {saved:?}");
+        let (from_variables, from_settings) = (&saved[0], &saved[1]);
+        assert_eq!(from_variables["revision"], json!(2), "{from_variables}");
+        assert_eq!(from_settings["revision"], json!(3), "{from_settings}");
+        assert_eq!(from_variables["name"], from_settings["name"]);
+        assert_eq!(from_variables["environment"], from_settings["environment"]);
+        assert_eq!(from_variables["consumers"], from_settings["consumers"]);
+        assert_eq!(
+            from_variables
+                .as_object()
+                .map(|data| data.keys().cloned().collect::<Vec<_>>()),
+            from_settings
+                .as_object()
+                .map(|data| data.keys().cloned().collect::<Vec<_>>()),
+            "one writer, one audit shape"
+        );
+
+        // A caller outside the project is refused by both routes, and neither writes.
+        let stranger_read = call(&stranger, "read", &row, None).await?;
+        let stranger_update = call(&stranger, "update", &revision(3), Some("nope")).await?;
+        assert_eq!(
+            stranger_read["error"]["code"], "not_found",
+            "{stranger_read}"
+        );
+        assert_eq!(
+            stranger_update["error"]["code"], "not_found",
+            "{stranger_update}"
+        );
+        let stored: String = sqlx::query_scalar("SELECT value FROM project_variables WHERE id=$1")
+            .bind(variable)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(stored, "https://second.test");
+        anyhow::Ok(())
+    })
+    .await
+}

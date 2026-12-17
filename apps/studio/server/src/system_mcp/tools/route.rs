@@ -429,7 +429,7 @@ pub(super) static ROUTES: [Route; 161] = [
     base(SETTINGS_PATH, crate::settings::READ),
     Route {
         verb: Verb::Update,
-        body: Body::Required("value"),
+        body: Body::Optional("value"),
         query: &[Query::Text("expectedValue", "expectedValue")],
         requires: Some("expectedValue"),
         ..base(SETTINGS_PATH, crate::settings::UPDATE)

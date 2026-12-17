@@ -11,8 +11,8 @@ use axum::{Json, Router, extract::State, routing::get};
 use serde::Deserialize;
 use sqlx::{PgConnection, Row};
 use studio_identity::settings::{
-    Authority, Caller, Definition, InputValue, Resolution, SafeValue, Scope, Target, ValueKind,
-    Visibility,
+    Authority, Caller, Definition, Entries, InputValue, Resolution, SafeValue, Scope, Target,
+    ValueKind, Visibility,
 };
 
 const PROVIDERS: &[&str] = &["auto", "off", "brave", "tavily", "exa", "searxng"];
@@ -140,27 +140,30 @@ const PROVIDER: Definition = Definition {
         "turn off web search",
         "enable web search",
     ],
-    kind: ValueKind::Choice {
-        options: AGENT_PROVIDERS,
+    entries: Entries::One {
+        kind: ValueKind::Choice {
+            options: AGENT_PROVIDERS,
+        },
+        visibility: Visibility::Hidden,
+        resolve: |state, caller| {
+            Box::pin(async move {
+                let Some(settings) = visible(state, caller).await? else {
+                    return Ok(Resolution::Refused);
+                };
+                Ok(provider_decision(state, &settings))
+            })
+        },
+        change: Some(|state, caller, value, expected| {
+            Box::pin(async move {
+                let (InputValue::Text(provider), InputValue::Text(expected)) = (value, expected)
+                else {
+                    return Err(invalid("Choose a Web search provider."));
+                };
+                let saved = change(state, caller, Change::Agent { provider, expected }).await?;
+                Ok(SafeValue::Text(saved.provider))
+            })
+        }),
     },
-    visibility: Visibility::Hidden,
-    resolve: |state, caller| {
-        Box::pin(async move {
-            let Some(settings) = visible(state, caller).await? else {
-                return Ok(Resolution::Refused);
-            };
-            Ok(provider_decision(state, &settings))
-        })
-    },
-    change: Some(|state, caller, value, expected| {
-        Box::pin(async move {
-            let (InputValue::Text(provider), InputValue::Text(expected)) = (value, expected) else {
-                return Err(invalid("Choose a Web search provider."));
-            };
-            let saved = change(state, caller, Change::Agent { provider, expected }).await?;
-            Ok(SafeValue::Text(saved.provider))
-        })
-    }),
 };
 
 static CONTROLS: &[Definition] = &[
@@ -171,17 +174,19 @@ static CONTROLS: &[Definition] = &[
         page: "web-search",
         label: "Web search server address",
         search_words: &["web search", "searxng", "server address"],
-        kind: ADDRESS_KIND,
-        visibility: Visibility::Hidden,
-        resolve: |state, caller| {
-            Box::pin(async move {
-                let Some(settings) = visible(state, caller).await? else {
-                    return Ok(Resolution::Refused);
-                };
-                Ok(address_decision(state, &settings))
-            })
+        entries: Entries::One {
+            kind: ADDRESS_KIND,
+            visibility: Visibility::Hidden,
+            resolve: |state, caller| {
+                Box::pin(async move {
+                    let Some(settings) = visible(state, caller).await? else {
+                        return Ok(Resolution::Refused);
+                    };
+                    Ok(address_decision(state, &settings))
+                })
+            },
+            change: None,
         },
-        change: None,
     },
     Definition {
         key: "web-search/api-key",
@@ -189,17 +194,19 @@ static CONTROLS: &[Definition] = &[
         page: "web-search",
         label: "Web search API key",
         search_words: &["web search", "search key", "api key"],
-        kind: ValueKind::Secret,
-        visibility: Visibility::Hidden,
-        resolve: |state, caller| {
-            Box::pin(async move {
-                let Some(settings) = visible(state, caller).await? else {
-                    return Ok(Resolution::Refused);
-                };
-                Ok(key_decision(state, &settings))
-            })
+        entries: Entries::One {
+            kind: ValueKind::Secret,
+            visibility: Visibility::Hidden,
+            resolve: |state, caller| {
+                Box::pin(async move {
+                    let Some(settings) = visible(state, caller).await? else {
+                        return Ok(Resolution::Refused);
+                    };
+                    Ok(key_decision(state, &settings))
+                })
+            },
+            change: None,
         },
-        change: None,
     },
 ];
 const ADDRESS_KIND: ValueKind = ValueKind::Address {

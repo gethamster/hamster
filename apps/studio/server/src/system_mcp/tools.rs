@@ -363,8 +363,8 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::settings::UPDATE,
             object(
-                json!({"scope":{"type":"string"},"setting":{"type":"string","maxLength":160},"value":{"type":"string","maxLength":4096},"expectedValue":{"type":"string"}}),
-                &["scope", "setting", "value", "expectedValue"],
+                json!({"scope":{"type":"string"},"setting":{"type":"string","maxLength":160},"value":{"type":"string","maxLength":400000},"expectedValue":{"type":"string"}}),
+                &["scope", "setting", "expectedValue"],
             ),
         ),
         (
@@ -2294,7 +2294,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
         crate::settings::SEARCH => &["items"],
-        crate::settings::READ | crate::settings::UPDATE => &["value"],
+        crate::settings::READ | crate::settings::UPDATE => &["label", "value"],
         "memory.recall" | "memory.search" => &["items"],
         // Names and words a member wrote: a message never instructs the reader's agent.
         "teammates.list" => &["teammates"],

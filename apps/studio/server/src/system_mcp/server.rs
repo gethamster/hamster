@@ -1945,6 +1945,7 @@ impl SystemMcp {
         let target = match call.arguments["scope"].as_str() {
             Some("personal") => Target::Personal,
             Some("instance") => Target::Instance,
+            Some("project") => Target::Project(grant.project_id),
             _ => return Err(AppError::NotFound),
         };
         let caller = Caller {
@@ -1959,25 +1960,31 @@ impl SystemMcp {
             }
             settings::READ => Ok(json!(settings::read(&self.state, caller, key).await?)),
             settings::UPDATE => {
-                let value = InputValue::Text(
-                    call.arguments["value"]
-                        .as_str()
-                        .ok_or_else(|| {
-                            AppError::Invalid("Provide the new setting value as the body.".into())
-                        })?
-                        .to_owned(),
-                );
-                let expected = InputValue::Text(
-                    call.arguments["expectedValue"]
-                        .as_str()
-                        .ok_or_else(|| {
-                            AppError::Invalid("Provide expectedValue from the last read.".into())
-                        })?
-                        .to_owned(),
-                );
-                Ok(json!(
-                    settings::update(&self.state, caller, key, value, expected).await?
-                ))
+                let expected = call.arguments["expectedValue"].as_str().ok_or_else(|| {
+                    AppError::Invalid("Provide expectedValue from the last read.".into())
+                })?;
+                let value = call.arguments["value"].as_str();
+                let (value, expected) = if matches!(target, Target::Project(_)) {
+                    let revision = expected.parse().map_err(|_| {
+                        AppError::Invalid("Use the row revision you last read.".into())
+                    })?;
+                    let value = value.map(serde_json::from_str).transpose().map_err(|_| {
+                        AppError::Invalid("Provide the whole row form as JSON.".into())
+                    })?;
+                    (value, InputValue::Integer(revision))
+                } else {
+                    let value = value.ok_or_else(|| {
+                        AppError::Invalid("Provide the new setting value as the body.".into())
+                    })?;
+                    if value.chars().count() > 4096 {
+                        return Err(AppError::Invalid("The setting value is too long.".into()));
+                    }
+                    (
+                        Some(InputValue::Text(value.to_owned())),
+                        InputValue::Text(expected.to_owned()),
+                    )
+                };
+                settings::update(&self.state, caller, key, value, expected).await
             }
             _ => Err(AppError::NotFound),
         }

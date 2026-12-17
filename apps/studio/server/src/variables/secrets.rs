@@ -61,7 +61,16 @@ pub(super) async fn remove(
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
     Query(expected): Query<Revision>,
 ) -> AppResult<StatusCode> {
-    remove_in(&state, user.user_id, org, project, id, expected.revision).await?;
+    remove_in(
+        &state,
+        user.user_id,
+        org,
+        project,
+        id,
+        expected.revision,
+        None,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -73,13 +82,12 @@ pub(super) async fn remove_in(
     project: Uuid,
     id: Uuid,
     revision: i64,
+    grant: Option<&crate::agent_access::Grant>,
 ) -> AppResult<()> {
     authorize(state, actor, org, project).await?;
+    let rechecked = recheck_variable_grant(state, grant).await?;
     let mut tx = state.pool.begin().await?;
-    state
-        .authz
-        .check_in_tx(&mut tx, actor, org, org, "manage_org")
-        .await?;
+    check_write_authority(state, &mut tx, actor, org, project, rechecked.as_ref()).await?;
     let row = sqlx::query("SELECT secret_reference FROM project_variables WHERE id=$1 AND project_id=$2 AND revision=$3 AND kind='secret' FOR UPDATE")
         .bind(id).bind(project).bind(revision).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Conflict("The secret changed or no longer exists; reload it.".into()))?;

@@ -1,5 +1,8 @@
 use super::*;
 use std::sync::Arc;
+use studio_identity::settings::{
+    Authority, Availability, Caller, Form, InputValue, SafeValue, Target, ValueKind,
+};
 
 #[test]
 fn validates_variable_names_environments_and_consumer_bindings() {
@@ -352,5 +355,261 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
             .get("STEP_TOKEN")
             .is_none()
     );
+    Ok(())
+}
+
+fn row_form(value: &str, consumers: &[&str]) -> Form {
+    let mut form = Form::new();
+    form.insert("value", InputValue::Text(value.into()));
+    form.insert(
+        "consumers",
+        InputValue::Many(consumers.iter().map(|name| (*name).to_owned()).collect()),
+    );
+    form
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_variable_rows_answer_one_owner_per_row() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let scratch = studio_db::test_util::TestSchema::create("variable_rows", 4).await?;
+    let pool = scratch.pool();
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: std::env::var("TEST_DATABASE_URL")?,
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "variable-rows-test".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+    };
+    let outcome = exercise_rows(&state).await;
+    scratch.drop().await?;
+    outcome
+}
+
+async fn exercise_rows(state: &AppState) -> anyhow::Result<()> {
+    use crate::variables::rows;
+
+    let manager = Uuid::new_v4();
+    let outsider = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let mut tx = state.pool.begin().await?;
+    for user in [manager, outsider] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Variable rows')")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, manager).await?;
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'rows','rows')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    let caller = |user: Uuid| Caller {
+        authority: Authority::Browser(CurrentUser {
+            user_id: user,
+            session_id: Uuid::new_v4(),
+        }),
+        target: Target::Project(project),
+    };
+    let (as_manager, as_outsider) = (caller(manager), caller(outsider));
+
+    let variable = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO project_variables(id,project_id,environment,name,kind,value,consumers) \
+         VALUES($1,$2,'production','API_ORIGIN','variable','https://example.test',ARRAY['build'])",
+    )
+    .bind(variable)
+    .bind(project)
+    .execute(&state.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO project_variables(project_id,name,kind,secret_reference) \
+         VALUES($1,'DEPLOY_KEY','secret','opaque-credential-reference')",
+    )
+    .bind(project)
+    .execute(&state.pool)
+    .await?;
+
+    let listed = rows::list_rows(state, as_manager).await?;
+    assert_eq!(listed.len(), 2);
+    let variable_row = listed
+        .iter()
+        .find(|row| row.label == "API_ORIGIN (production)")
+        .expect("the variable row");
+    assert_eq!(variable_row.id, variable.to_string());
+    assert_eq!(variable_row.revision, 1);
+    assert!(matches!(variable_row.kind, ValueKind::Fields { .. }));
+    match &variable_row.availability {
+        Availability::Changeable {
+            value: SafeValue::Fields(fields),
+        } => {
+            assert!(matches!(
+                fields.get("value"),
+                Some(SafeValue::Text(value)) if value == "https://example.test"
+            ));
+            assert!(
+                matches!(fields.get("consumers"), Some(SafeValue::Many(names)) if names == &vec!["build".to_owned()])
+            );
+        }
+        _ => panic!("a plain variable's row is changeable"),
+    }
+    let secret_row = listed
+        .iter()
+        .find(|row| row.label == "DEPLOY_KEY")
+        .expect("the secret row");
+    assert!(matches!(secret_row.kind, ValueKind::Secret));
+    assert!(matches!(
+        &secret_row.availability,
+        Availability::NeedsPerson {
+            value: SafeValue::SecretPresence { present: true },
+            ..
+        }
+    ));
+
+    // The row path and the page's own route answer the same caller the same way.
+    assert!(
+        rows::list_rows(state, as_outsider).await?.is_empty(),
+        "the row path shows nothing to someone the page refuses"
+    );
+    assert!(matches!(
+        list(
+            State(state.clone()),
+            CurrentUser {
+                user_id: outsider,
+                session_id: Uuid::new_v4(),
+            },
+            Path((org, project))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        rows::change_row(
+            state,
+            as_outsider,
+            &variable.to_string(),
+            1,
+            row_form("stolen", &["build"])
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+
+    // A stale revision is the page's own conflict, and it changes nothing.
+    assert!(matches!(
+        rows::change_row(
+            state,
+            as_manager,
+            &variable.to_string(),
+            2,
+            row_form("stale", &["build"])
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    let stored: String = sqlx::query_scalar("SELECT value FROM project_variables WHERE id=$1")
+        .bind(variable)
+        .fetch_one(&state.pool)
+        .await?;
+    assert_eq!(stored, "https://example.test");
+
+    // An unknown consumer is refused before the write, as the page's validation refuses it.
+    assert!(matches!(
+        rows::change_row(
+            state,
+            as_manager,
+            &variable.to_string(),
+            1,
+            row_form("nonsense", &["nonsense"])
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+
+    let saved = rows::change_row(
+        state,
+        as_manager,
+        &variable.to_string(),
+        1,
+        row_form("https://next.test", &["delivery", "build"]),
+    )
+    .await?;
+    assert_eq!(saved.revision, 2);
+    assert_eq!(saved.label, "API_ORIGIN (production)");
+    match &saved.availability {
+        Availability::Changeable {
+            value: SafeValue::Fields(fields),
+        } => {
+            assert!(matches!(
+                fields.get("value"),
+                Some(SafeValue::Text(value)) if value == "https://next.test"
+            ));
+            assert!(matches!(
+                fields.get("consumers"),
+                Some(SafeValue::Many(names))
+                    if names == &vec!["delivery".to_owned(), "build".to_owned()]
+            ));
+        }
+        _ => panic!("the committed row is changeable"),
+    }
+    let saves: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE org_id=$1 AND resource_id=$2 \
+         AND action='project.variable.save'",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_one(&state.pool)
+    .await?;
+    assert_eq!(saves, 1, "the row write leaves the page's own audit trail");
+
+    rows::end_row(state, as_manager, &variable.to_string(), 2).await?;
+    let left: Option<String> = sqlx::query_scalar("SELECT name FROM project_variables WHERE id=$1")
+        .bind(variable)
+        .fetch_optional(&state.pool)
+        .await?;
+    assert!(left.is_none());
+    assert!(matches!(
+        rows::end_row(state, as_manager, &variable.to_string(), 2).await,
+        Err(AppError::Conflict(_))
+    ));
+
+    // A secret ends through its own revoke and delete, at its revision.
+    let secret = Uuid::parse_str(&secret_row.id)?;
+    assert!(matches!(
+        rows::end_row(state, as_manager, &secret_row.id, secret_row.revision + 1).await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(
+        rows::row_on(state, project, secret).await?.is_some(),
+        "a stale end leaves the secret in place"
+    );
+    if secret_store::available() {
+        rows::end_row(state, as_manager, &secret_row.id, secret_row.revision).await?;
+        assert!(rows::row_on(state, project, secret).await?.is_none());
+    } else {
+        assert!(
+            rows::end_row(state, as_manager, &secret_row.id, secret_row.revision)
+                .await
+                .is_err(),
+            "without a credential store the secret cannot be revoked, so the row stays"
+        );
+        assert!(rows::row_on(state, project, secret).await?.is_some());
+    }
     Ok(())
 }
