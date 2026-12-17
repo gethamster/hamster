@@ -1,4 +1,4 @@
-import { useId, useState, type RefObject, type ReactNode } from "react";
+import { useId, useState, type Ref, type RefObject, type ReactNode } from "react";
 import { Select } from "@base-ui/react/select";
 import { Combobox } from "@base-ui/react/combobox";
 import { Check, ChevronDown } from "lucide-react";
@@ -28,11 +28,13 @@ export type PillPickerProps = {
   compactIcon?: ReactNode;
   portalContainer?: HTMLElement | RefObject<HTMLElement | null> | null;
   footerAction?: { label: string; icon?: ReactNode; onAction: () => void };
+  /** The trigger, for a page that focuses the control a link names. */
+  triggerRef?: Ref<HTMLButtonElement>;
 };
 
 const FOOTER_ACTION_VALUE = "__pill_picker_footer_action__";
 
-export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, disabled = false, autoFocus, portalContainer,
+export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, disabled = false, autoFocus, portalContainer, triggerRef,
   name, form, id, required, placeholder, variant = "compact", searchable = false, compactIcon, footerAction }: PillPickerProps) {
   const field = variant === "field";
   const glyphs = options.some(option => option.icon);
@@ -60,7 +62,7 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
         }
         onChange?.(next);
       }}>
-      <Select.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon-only" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : options.find(option => option.value === value)?.label} autoFocus={autoFocus}
+      <Select.Trigger ref={triggerRef} className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon-only" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : options.find(option => option.value === value)?.label} autoFocus={autoFocus}
         render={<Button size="sm" variant={field ? "outline" : variant === "ghost" ? "ghost" : "secondary"} />}>
         <Select.Value placeholder={placeholder} className={compactIcon ? "sr-only" : glyphs ? "pill-picker-glyph-value" : "pill-picker-value"}>
           {glyphs || grouped ? (selected: string | null) => { const option = options.find(item => item.value === selected); return <>{option?.icon}<span className="pill-picker-value">{option?.group ? `${option.group} · ${option.label}` : option?.label ?? placeholder}</span></>; } : undefined}

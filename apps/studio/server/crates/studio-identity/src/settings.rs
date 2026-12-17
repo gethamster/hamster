@@ -1,5 +1,5 @@
 use crate::AppState;
-use crate::agent_access::Grant;
+use crate::agent_access::{self, Grant};
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
 use serde::Serialize;
@@ -14,6 +14,17 @@ pub enum Scope {
     Instance,
     Organization,
     Project,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Personal => "personal",
+            Self::Instance => "instance",
+            Self::Organization => "organization",
+            Self::Project => "project",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -58,6 +69,18 @@ impl Caller<'_> {
             Authority::Agent(grant) => grant.actor_id,
         }
     }
+
+    pub async fn recheck(self, state: &AppState) -> AppResult<()> {
+        let grant = match self.authority {
+            Authority::Agent(grant) => grant,
+            Authority::Browser(_) => return Ok(()),
+        };
+        let live = agent_access::active_grant(state, grant.id, grant.project_id).await?;
+        if live.actor_id != grant.actor_id || live.org_id != grant.org_id {
+            return Err(AppError::Forbidden);
+        }
+        Ok(())
+    }
 }
 
 type Operation<'a, T> = Pin<Box<dyn Future<Output = AppResult<T>> + Send + 'a>>;
@@ -77,8 +100,9 @@ pub struct Definition {
     pub kind: ValueKind,
     pub visibility: Visibility,
     pub resolve: for<'a> fn(&'a AppState, Caller<'a>) -> Operation<'a, Resolution>,
-    pub change:
-        Option<for<'a> fn(&'a AppState, Caller<'a>, InputValue, InputValue) -> Operation<'a, ()>>,
+    pub change: Option<
+        for<'a> fn(&'a AppState, Caller<'a>, InputValue, InputValue) -> Operation<'a, SafeValue>,
+    >,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -97,6 +121,9 @@ pub enum ValueKind {
     },
     Boolean,
     Secret,
+    Address {
+        max_bytes: usize,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
@@ -165,7 +192,12 @@ impl Definition {
         if self.scope != caller.target.scope() {
             return Ok(None);
         }
-        let availability = match (self.resolve)(state, caller).await? {
+        self.entry_for((self.resolve)(state, caller).await?)
+    }
+
+    pub fn entry_for(&self, resolution: Resolution) -> AppResult<Option<Entry>> {
+        let valid_values = self.kind;
+        let availability = match resolution {
             Resolution::Refused => match self.visibility {
                 Visibility::Hidden => return Ok(None),
                 Visibility::NameAndReason(reason) => Availability::NameOnly { reason },
@@ -185,7 +217,7 @@ impl Definition {
             | Availability::NeedsPerson { value, .. } => Some(value),
             _ => None,
         };
-        if matches!(self.kind, ValueKind::Secret)
+        if matches!(valid_values, ValueKind::Secret)
             && value.is_some_and(|value| !matches!(value, SafeValue::SecretPresence { .. }))
         {
             return Err(AppError::Internal(anyhow::anyhow!(
@@ -196,7 +228,7 @@ impl Definition {
             key: self.key,
             scope: self.scope,
             label: self.label,
-            valid_values: self.kind,
+            valid_values,
             availability,
         }))
     }
