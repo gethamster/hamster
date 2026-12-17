@@ -42,8 +42,9 @@ into requests to Anthropic, so the sandbox only ever sees a placeholder.
   credential. The gateway holds refresh material (gcloud ADC or a service-account
   key) and mints short-lived tokens itself; only the access token is injected, as
   a bearer header to the `aiplatform` hosts, for `/usr/local/bin/system-agent`.
-  The operator creates the provider (cargo dev: `vertex-local`) and lists it in
-  sandbox access's `owner_installation_providers` so the owner may attach it.
+  The operator creates the provider and lists it in sandbox access's
+  `owner_installation_providers` so the owner may attach it. Hosted installs use
+  it; cargo dev does not (it calls Bedrock or OpenRouter through the model broker).
 - **`anthropic`** (`anthropic.profile.yaml`): an installation API key, injected
   as an `x-api-key` header to `api.anthropic.com`. Same installation pattern.
 - **Codex is the counter-example.** Codex refreshes its own ChatGPT tokens and
