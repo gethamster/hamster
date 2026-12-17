@@ -57,6 +57,11 @@ export type DocumentView = {
   threads?: DocumentThread[];
   /** The thread this document belongs to, when attached to one the viewer can read. */
   thread?: { id: string; title: string } | null;
+  /** Verified obligations on recent changes the viewer can read. */
+  contractUses?: {
+    title: string; obligation: string; revision?: string | null; url: string;
+    status: "failed" | "fixing" | "needs_evidence" | "not_run" | "running" | "passed";
+  }[];
   /** A lesson's counts: threads served, opened and cited, how that work ended, and why it is worth a look. */
   measure?: LessonMeasure;
 };

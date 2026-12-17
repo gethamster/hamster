@@ -151,6 +151,51 @@ fn call(verb: Verb, path: &str, body: Option<&str>) -> Call {
     }
 }
 
+#[test]
+fn verdict_reads_keep_structured_json_first_and_describe_each_change_once() {
+    use crate::system_mcp::links;
+    let project = uuid::Uuid::new_v4();
+    let origin = "https://studio.example";
+    let id = format!("submission:{D}");
+    let path = format!("/projects/{project}/changes/{id}?tab=evidence&obligation=build%26check");
+    let change = json!({"id":id, "title":"Cart", "verdict":{
+        "verdict":"failed", "next":"needs_you", "summary":"1 of 2 obligations failed.",
+        "mode":{"setting":"report_only"}, "counts":{"failed":1,"passed":1},
+        "obligations":[
+            {"name":"Build", "status":"failed", "value":"Exit 1", "evidence_url":path,
+                "source":{"url":format!("/projects/{project}/knowledge/{D}")}},
+            {"name":"Format", "status":"passed", "source":{"url":"//other.example"}}
+        ]
+    }});
+    let mut thread =
+        json!({"threadId":T, "title":"Cart", "sourceChange":change, "sourceChanges":[change]});
+    links::annotate("team.get", &mut thread, origin, project);
+    let row = &thread["sourceChange"]["verdict"]["obligations"];
+    assert_eq!(row[0]["evidence_url"], format!("{origin}{path}"));
+    assert_eq!(row[0]["source"]["url"], links::document(origin, project, D));
+    assert!(row[1]["source"]["url"].is_null());
+    let mut read = outcome(&call(Verb::Read, &format!("threads/{T}"), None), Ok(thread));
+    with_verdict_text(&mut read);
+    let detail = outcome(
+        &call(Verb::Read, &format!("changes/{id}"), None),
+        Ok(change),
+    );
+    assert!(
+        detail["structuredContent"]["untrusted"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("verdict"))
+    );
+    for result in [detail, read] {
+        let blocks = result["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["text"], result["structuredContent"].to_string());
+        let text = blocks[1]["text"].as_str().unwrap();
+        assert!(text.contains("Cart\nNeeds you") && text.contains("Build    Exit 1"));
+        assert!(text.contains("PASSED (1)") && text.contains("report-only"));
+    }
+}
+
 fn refused(verb: Verb, path: &str, body: Option<&str>) -> Value {
     match route(verb, &args(path, body)) {
         Err(refused) => {
@@ -3727,6 +3772,18 @@ fn a_thread_reads_as_its_next_step_in_words() {
             "mergeSha":"0123456789abcdef0123","blockers":["Source changed. Reconcile the thread."]})
     };
     let links = format!(" Pull request: {pull}. Preview: {preview}.");
+    for merge in [
+        json!({"allowed":false}),
+        json!({"allowed":true,"fixes_running":1}),
+    ] {
+        let mut pending = change("pending", true, true);
+        pending["verdict"] = json!({"merge":merge});
+        let line = thread_next_step(&status("completed", pending));
+        assert!(
+            line.contains(review) && !line.contains("/approval"),
+            "{line}"
+        );
+    }
     for (status, line) in [
         (
             status("running", Value::Null),

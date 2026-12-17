@@ -3,7 +3,7 @@ import { FileCheck2, FileClock, FileText, FileX2, Maximize2 } from "lucide-react
 import { Button } from "@/components/ui/button";
 import { EmptyList } from "@/components/EmptyList";
 import { ListRow } from "@/components/ListRow";
-import { StatusPill } from "@/components/StatusPill";
+import { StatusPill, type StatusTone } from "@/components/StatusPill";
 import { standingLabel } from "../../knowledge.mjs";
 import { PersonAvatar } from "@/components/PersonAvatar";
 import { INLINE_ROWS, MORE_ROWS, rowMeta, type ActionOutcome, type DecisionRow, type ErrorCard } from "../../mcp-apps-cards.mjs";
@@ -94,12 +94,12 @@ export function ExpandButton({ then }: { then?: () => void }) {
 /** A card's title with its status beside it, and `trailing` controls at its end on the title's first line. With
  * `href`, the title opens that Studio page; linked or not, the title's box is the same height. The pill sits in a slot
  * one title line tall, so it centres on the title's first line, after its last word or on a line of its own. */
-export function Heading({ title, pill, as: Tag = "h2", href, trailing }: { title: string; pill?: ReactNode; as?: "h1" | "h2"; href?: string; trailing?: ReactNode }) {
+export function Heading({ title, pill, tone, as: Tag = "h2", href, trailing }: { title: string; pill?: ReactNode; tone?: StatusTone; as?: "h1" | "h2"; href?: string; trailing?: ReactNode }) {
   const heading = <div className="mcp-apps-heading">
     <Tag className="mcp-apps-title" dir="auto">
       {href ? <a href={href} className="mcp-apps-title-link" onClick={event => { event.preventDefault(); void bridge.open(href); }}>{title}</a> : title}
     </Tag>
-    {pill && <span className="mcp-apps-pill-slot"><StatusPill>{pill}</StatusPill></span>}
+    {pill && <span className="mcp-apps-pill-slot"><StatusPill tone={tone}>{pill}</StatusPill></span>}
   </div>;
   if (!trailing) return heading;
   return <div className="mcp-apps-heading-row">{heading}<div className="mcp-apps-heading-end">{trailing}</div></div>;

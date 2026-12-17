@@ -949,12 +949,11 @@ impl Provider {
         install: &Install,
         conversation: &str,
         thread: Option<&str>,
-        card: &adam_channel_slack::card::CardElement,
+        blocks: Vec<Value>,
         text: &str,
     ) -> AppResult<String> {
         match self {
             Provider::Slack => {
-                let blocks = slack::card_blocks(card, install.app_version);
                 slack::api::post_blocks(&install.token, conversation, thread, text, blocks)
                     .await
                     .map(|(_, ts)| ts)
@@ -968,12 +967,11 @@ impl Provider {
         install: &Install,
         conversation: &str,
         message_id: &str,
-        card: &adam_channel_slack::card::CardElement,
+        blocks: Vec<Value>,
         text: &str,
     ) -> AppResult<bool> {
         match self {
             Provider::Slack => {
-                let blocks = slack::card_blocks(card, install.app_version);
                 slack::api::update_blocks(&install.token, conversation, message_id, text, blocks)
                     .await
             }

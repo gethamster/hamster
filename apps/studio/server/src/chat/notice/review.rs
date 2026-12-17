@@ -48,6 +48,7 @@ pub(super) struct Review {
     pub version: Version,
     summary: Option<String>,
     image: Option<(String, String)>,
+    pub(super) verdict: Option<crate::chat::card_render::verdict::Message>,
     approve: bool,
     pub notify: bool,
 }
@@ -87,22 +88,19 @@ fn summary(detail: &Value) -> Option<String> {
         .map(|line| cut(&line, 280))
 }
 
-async fn readers(
+pub(in crate::chat) async fn readers(
     state: &AppState,
     install: &Install,
-    origin: &Origin,
+    conversation: &str,
     user: &str,
     grant: &Grant,
     thread: Uuid,
     change: &str,
 ) -> AppResult<bool> {
-    let actors = match slack::classify_unfurl_channel(&install.token, &origin.conversation, user)
-        .await?
-    {
+    let actors = match slack::classify_unfurl_channel(&install.token, conversation, user).await? {
         slack::UnfurlChannel::DirectIm => Some(vec![grant.actor_id]),
         slack::UnfurlChannel::ClosedPrivate => {
-            audience::private_linked_actors_verified_closed(state, install, &origin.conversation)
-                .await?
+            audience::private_linked_actors_verified_closed(state, install, conversation).await?
         }
         _ => None,
     };
@@ -120,19 +118,22 @@ async fn readers(
     Ok(true)
 }
 
-async fn screenshot(
+pub(in crate::chat) async fn screenshot(
     state: &AppState,
     grant: &Grant,
-    version: &Version,
+    change: &str,
+    head: &str,
+    show_after: bool,
 ) -> AppResult<Option<(String, String)>> {
-    // A previous head, a before/after pair or another round's thread photo is not
-    // evidence for this version. Delivery labels its working image on upload.
+    // Only this head's delivery image or its after screenshot. Never show a
+    // before shot or an image from a different revision as evidence.
     let row: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT m.id,m.caption FROM media_attachments a JOIN media m ON m.id=a.media_id
-         WHERE a.target_kind='change' AND a.target_id=$1 AND a.head_sha=$2 AND a.side IS NULL AND a.removed_at IS NULL
-           AND m.project_id=$3 AND m.kind='image' AND m.state='ready' AND m.caption LIKE 'Work in progress · %'
-         ORDER BY a.attached_at DESC LIMIT 1")
-        .bind(&version.change).bind(&version.head).bind(grant.project_id).fetch_optional(&state.pool).await?;
+         WHERE a.target_kind='change' AND a.target_id=$1 AND a.head_sha=$2 AND a.removed_at IS NULL
+           AND m.project_id=$3 AND m.kind='image' AND m.state='ready'
+           AND ((a.side IS NULL AND m.caption LIKE 'Work in progress · %') OR ($4 AND a.side='after'))
+         ORDER BY a.side DESC NULLS LAST, a.attached_at DESC LIMIT 1")
+        .bind(change).bind(head).bind(grant.project_id).bind(show_after).fetch_optional(&state.pool).await?;
     let Some((id, caption)) = row else {
         return Ok(None);
     };
@@ -188,13 +189,27 @@ pub(super) async fn load(
     if !version.matches(&detail, thread) {
         return Ok(None);
     }
-    let show_content = readers(state, install, origin, user, &grant, thread, id)
-        .await
-        .unwrap_or(false);
+    let show_content = readers(
+        state,
+        install,
+        &origin.conversation,
+        user,
+        &grant,
+        thread,
+        id,
+    )
+    .await
+    .unwrap_or(false);
     let image = if show_content {
-        screenshot(state, &grant, &version)
-            .await
-            .unwrap_or_default()
+        screenshot(
+            state,
+            &grant,
+            id,
+            head,
+            detail["verdict"]["verdict"] == "failed",
+        )
+        .await
+        .unwrap_or_default()
     } else {
         None
     };
@@ -206,8 +221,20 @@ pub(super) async fn load(
         )
         .await?
         .is_empty();
+    let verdict = if show_content && install.app_version >= slack::MANIFEST_VERSION_ACTIONS {
+        crate::chat::card_render::verdict::message(
+            &crate::chat::public_origin(state),
+            project,
+            thread,
+            &detail,
+            image.as_ref(),
+        )
+    } else {
+        None
+    };
     Ok(Some(Review {
         version,
+        verdict,
         summary: show_content.then(|| summary(&detail)).flatten(),
         image,
         approve: super::notice_change(data) == "submitted" && ready(&detail),
@@ -224,7 +251,9 @@ impl Review {
                 style: TextStyle::Plain,
             });
         }
-        if let Some((url, caption)) = &self.image {
+        if self.verdict.is_none()
+            && let Some((url, caption)) = &self.image
+        {
             body.push(CardChild::Image {
                 url: url.clone(),
                 alt: caption.clone(),
@@ -726,6 +755,7 @@ fn modal(request: &Interaction, detail: &Value, url: &str) -> AppResult<Value> {
     if let Some(text) = summary(detail) {
         blocks.push(json!({"type":"section","text":plain(&text)}));
     }
+    blocks.extend(crate::chat::card_render::verdict::review_blocks(detail));
     if request.approve {
         let repo = words(&detail["repository"]).ok_or(AppError::NotFound)?;
         let target = words(&detail["baseBranch"]).ok_or(AppError::NotFound)?;
@@ -1296,6 +1326,7 @@ pub(in crate::chat) async fn handle(
 #[cfg(test)]
 pub(super) fn fixture() -> Review {
     Review {
+        verdict: None,
         version: Version {
             token: Uuid::new_v4(),
             change: "chg-1".into(),

@@ -3877,9 +3877,9 @@ async fn answer_link(
     state: &AppState,
     install: Uuid,
     link: Uuid,
-) -> AppResult<Option<(Uuid, Uuid)>> {
+) -> AppResult<Option<(Uuid, Uuid, String)>> {
     Ok(sqlx::query_as(
-        "SELECT c.id, c.org_id FROM chat_links l \
+        "SELECT c.id, c.org_id, l.external_user_id FROM chat_links l \
          JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id \
          JOIN chat_installs i ON i.id=l.install_id AND i.org_id=c.org_id \
          WHERE l.id=$1 AND l.install_id=$2 AND l.revoked_at IS NULL \
@@ -3954,7 +3954,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
     let mut refused_project_id = None;
     let mut refused_actor_id = None;
     let read = match link_row {
-        Some((connection, org_id)) => {
+        Some((connection, org_id, user)) => {
             refused_connection = Some(connection);
             refused_org_id = Some(org_id);
             match agent_access::conversation_grant(state, connection, org_id, invocation).await {
@@ -3968,7 +3968,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                         json!({"invocationId": invocation}),
                     )
                     .await
-                    .map(|result| (grant, result))
+                    .map(|result| (grant, result, user))
                     .map_err(|error| ("chief.get", error))
                 }
                 Err(error) => Err(("conversation_grant", error)),
@@ -3976,7 +3976,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         }
         None => Err(("answer_link", AppError::Unauthorized)),
     };
-    let (grant, result) = match read {
+    let (grant, result, user) = match read {
         Ok(read) => read,
         Err((
             stage,
@@ -4056,10 +4056,26 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 } else {
                     None
                 };
-            let chief_card = if buttons(&install) && picker.is_none() {
-                card_for_reply.and_then(|card| {
-                    super::card_render::chief_reply_card_blocks(card, Some(grant.project_id))
-                })
+            let chief_card = if buttons(&install)
+                && picker.is_none()
+                && let Some(card) = card_for_reply
+            {
+                let status =
+                    verdict_reply(state, &install, &grant, &ask.conversation, &user, card).await;
+                status
+                    .map(|message| (message.text, message.blocks))
+                    .or_else(|| {
+                        let blocks = super::card_render::chief_reply_card_blocks(
+                            card,
+                            Some(grant.project_id),
+                        )?;
+                        let text = card["summary"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Open in Hamster");
+                        Some((text.to_owned(), blocks))
+                    })
             } else {
                 None
             };
@@ -4111,13 +4127,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 {
                     tracing::warn!(%error, install = %install.id, "slack inline source picker not posted");
                 }
-            } else if let Some(blocks) = chief_card {
-                let fallback_text = card_for_reply
-                    .and_then(|c| c["summary"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Open in Hamster")
-                    .to_owned();
+            } else if let Some((fallback_text, blocks)) = chief_card {
                 if let Err(error) = super::slack::api::post_in_thread(
                     &install.token,
                     &ask.conversation,
@@ -4401,6 +4411,64 @@ pub(crate) fn reply_card(result: &Value, multi_project: bool) -> Option<&Value> 
         return None;
     }
     Some(card)
+}
+
+/// A thread can have several changes. Only quote a verdict when Studio identifies
+/// one change and every reader can see both it and the thread at posting time.
+async fn verdict_reply(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    user: &str,
+    card: &Value,
+) -> Option<super::card_render::verdict::Message> {
+    if card["kind"] != "thread" {
+        return None;
+    }
+    let thread = card["data"]["id"].as_str()?.parse().ok()?;
+    let project = grant.project_id;
+    if !super::audience::reads_all(state, grant.actor_id, grant.org_id, project, &[thread])
+        .await
+        .ok()?
+    {
+        return None;
+    }
+    let mut status = json!({});
+    crate::team_work::add_source_changes(
+        state,
+        grant.actor_id,
+        grant.org_id,
+        project,
+        thread,
+        &mut status,
+    )
+    .await;
+    let change = &status["sourceChange"];
+    let id = change["id"].as_str()?;
+    if !change["verdict"].is_object()
+        || !super::notice::review::readers(state, install, conversation, user, grant, thread, id)
+            .await
+            .ok()?
+    {
+        return None;
+    }
+    let image = if change["verdict"]["verdict"] == "failed"
+        && let Some(head) = change["headSha"].as_str()
+    {
+        super::notice::review::screenshot(state, grant, id, head, true)
+            .await
+            .unwrap_or_default()
+    } else {
+        None
+    };
+    super::card_render::verdict::message(
+        &super::public_origin(state),
+        project,
+        thread,
+        change,
+        image.as_ref(),
+    )
 }
 
 /// Media IDs already attached to `conversation:<invocation>` before `turn_started_at`,

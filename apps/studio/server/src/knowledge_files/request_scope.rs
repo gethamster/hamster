@@ -151,6 +151,12 @@ pub(crate) async fn accepted(
 /// Reject incomplete handoffs before using the member's approval. Verdict itself
 /// validates the full contract and hashes any referenced files in the checkout.
 pub(crate) fn contract_project(document: &str) -> AppResult<String> {
+    contract_summary(document).map(|(name, _)| name)
+}
+
+/// Keep the displayable obligations beside the pin so an unrun contract
+/// doesn't need to be read from the latest, potentially different revision.
+pub(super) fn contract_summary(document: &str) -> AppResult<(String, Vec<serde_json::Value>)> {
     const MISSING: &str = "Code delivery requires one complete ```toml oss-verdict-contract block in the scope. Include a falsifiable check for the requested outcome in message, or use a scopeId whose approved revision contains the contract.";
     let invalid = || AppError::Invalid(MISSING.into());
     let mut lines = document.lines();
@@ -197,14 +203,19 @@ pub(crate) fn contract_project(document: &str) -> AppResult<String> {
                 return Err(invalid());
             }
         }
-        project = Some(
+        let obligations=contract["obligation"].as_array().into_iter().flatten().map(|row| {
+            let field=|key:&str|row.get(key).and_then(toml::Value::as_str);
+            serde_json::json!({"id":field("id"),"claim":field("claim"),"falsifier":field("falsifier"),"decisionRef":field("decision_ref")})
+        }).collect();
+        project = Some((
             contract
                 .get("project")
                 .and_then(toml::Value::as_str)
                 .filter(|name| !name.trim().is_empty())
                 .ok_or_else(invalid)?
                 .to_owned(),
-        );
+            obligations,
+        ));
     }
     project.ok_or_else(invalid)
 }
@@ -299,6 +310,9 @@ check = "total"
 ```"#;
         let drafted = draft("Totals", &format!("Add prices.\n\n{block}")).unwrap();
         assert_eq!(contract_project(&drafted).unwrap(), "shop");
+        let rows = contract_summary(&drafted).unwrap().1;
+        assert_eq!(rows[0]["claim"], "adds two prices");
+        assert!(rows[0].get("run").is_none());
         for invalid in [
             String::new(),
             format!("{block}\n{block}"),

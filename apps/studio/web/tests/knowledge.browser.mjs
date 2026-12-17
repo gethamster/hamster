@@ -65,6 +65,7 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
     {entryId:'ordinary',at:'2026-11-11T02:00:00Z',kind:'comment',body:'Ordinary comment.',data:{}},
   ]:[];
   if(row)return reply(route,{revision,head:revision,historyComplete:true,discussion,
+    contractUses:row.id===id(1)?[{title:'Restrict the deployment endpoint',obligation:'Check private access',status:'needs_evidence',revision:previousRevision,url:`/projects/${project}/changes/submission:${id(20)}?tab=evidence&obligation=check%2Faccess`}]:[],
     build:row.standing==='proposed'||row.id===id(4)?{threadId:id(8),local:row.id===id(3)}:undefined,
     canEdit:row.standing==='reference'||row.standing==='proposed',canDecide:row.id!==id(1),document:{...row,content:row.id===id(1)&&url.searchParams.get('revision')===previousRevision?'Previous guidance.':row.content??`${row.snippet}\n\n## What this means\n\nKeep authoritative data with its owning component. Preserve project and principal identities.\n\n- Use existing authorization for each read and change.\n- Verify the affected user journey before delivery.`},pending:row.id===id(4)?{id:id(40),revision,content:'Proposed updated ownership.'}:undefined,links:{outgoing:[],backlinks:[],unresolved:[]},history:[{revision,path:row.path,actor:'Project owner',actorId:'user-1',at:'2026-11-11T00:00:00Z'},...([id(1),id(4)].includes(row.id)?[{revision:previousRevision,path:row.path,actor:'Contributor',actorId:'user-2',at:'2026-11-10T00:00:00Z'}]:[])],receipts:[]});
   if(moreStatus!==200&&Number(url.searchParams.get('offset')||0))return reply(route,{},moreStatus);
@@ -166,6 +167,10 @@ try{
   await open.focus();await open.click();
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
   await documentStatus('readonly','Accepted',[]);
+  const contracts=page.getByRole('region',{name:'Used in contracts'});
+  await contracts.getByText('Needs evidence',{exact:true}).waitFor();
+  assert.equal(await contracts.getByRole('link',{name:/Check private access/}).getAttribute('href'),`/projects/${project}/changes/submission:${id(20)}?tab=evidence&obligation=check%2Faccess`);
+  assert.match(await contracts.getByRole('link',{name:'v1'}).getAttribute('href'),new RegExp(`version=${previousRevision}$`));
   const reviewNote=page.getByRole('button',{name:/A rule may be out of date/});
   assert.equal(await reviewNote.count(),1,'only review notes on the current wording prompt the reader');
   await reviewNote.click();
@@ -187,6 +192,9 @@ try{
     await page.setViewportSize(viewport);
     for(const dark of [false,true]) {
       await page.locator('html').evaluate((el,dark)=>el.classList.toggle('dark',dark),dark);
+      await page.getByRole('group',{name:'Knowledge document views'}).getByRole('button',{name:'Document',exact:true}).click();
+      assert.ok(await contracts.isVisible());
+      if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-contracts-${viewport.width}-${dark?'dark':'light'}.png`,animations:'disabled'});
       // The pane drops its own close once it is stacked, a render after the resize.
       await page.locator('.knowledge-document-toolbar button[aria-label="Close knowledge"]').waitFor({state:viewport.width<=700?'detached':'attached'});
       const toolbarActions = await page.locator('.knowledge-document-toolbar').evaluate(root => {
@@ -256,6 +264,7 @@ try{
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.getByRole('button',{name:'Knowledge review and acceptance',exact:true}).click();
   await documentStatus('reference','Reference',[]);
+  assert.equal(await contracts.count(),0,'an unrelated document has no contract list');
   assert.equal(await page.locator('.knowledge-document [data-testid=document-byline]').count(),0,'a Reference document with no proposer or waiting line shows no byline');
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.getByRole('combobox',{name:'Filter knowledge type'}).click();
@@ -356,6 +365,7 @@ try{
   // A decision whose list and document reloads both fail shows the one warning, and no document failure beside it.
   await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));
   await documentStatus('accepted','Accepted',['Add reason','Archive']);
+  await page.getByText('Proposal accepted as guidance',{exact:true}).waitFor();
   for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
     await page.setViewportSize(viewport);await painted();
     const footer=await review.boundingBox();
