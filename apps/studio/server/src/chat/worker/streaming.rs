@@ -7,13 +7,13 @@ use crate::integrations::conversations::{
     transcripts::{Live, Read},
 };
 use crate::system_mcp::links;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use tokio::time::Instant;
 
+mod feed;
 mod steps;
 
-const FLUSH: Duration = Duration::from_millis(500);
 const MAX_DRAFT: usize = 10_000;
 // Slack can stream more text than it accepts on an edit with a fallback and
 // action blocks (a 4,547-character answer returned msg_too_long in a live thread).
@@ -58,13 +58,11 @@ impl Mode {
     }
 }
 
-/// What `streaming::stop` needs to close a reply's cards: its mode, each unfinished card, and
-/// whether the reply carries this app's own Stop button.
+/// What `streaming::stop` needs to close a reply's cards: its mode and each unfinished card.
 #[derive(Debug, Clone)]
 struct Closing {
     mode: Mode,
     open: Vec<Step>,
-    stop_button: bool,
 }
 
 static STREAM_STATE: LazyLock<Mutex<HashMap<String, Closing>>> =
@@ -94,6 +92,9 @@ fn task(title: &str, status: &str) -> Value {
 /// The block that holds this app's own Stop button; the closing chunk reuses it to replace it.
 const CONTROLS: &str = "chief_live_controls";
 
+/// Streams that carry this app's own Stop button, so `stop` replaces it.
+static STOP_BUTTONS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
 fn stop_button(thread: &str) -> Value {
     json!({"type":"blocks","blocks":[{
         "type":"actions","block_id":CONTROLS,"elements":[{
@@ -105,20 +106,26 @@ fn stop_button(thread: &str) -> Value {
 
 /// Slack shows its own Stop control while an agent session is processing, in channels and DMs
 /// alike. Only an app declared as an agent has sessions: manifest 17 turned Agents & AI Apps off,
-/// so Slack refuses the call there and the reply carries a Stop button instead, which the same
-/// cancel path handles. Called once this turn has a durable owner, so even an immediate click
-/// can be honored. Returns whether the reply now carries the button.
-async fn controls(install: &Install, ask: &Ask, ts: &str) -> bool {
-    if session(install, &ask.conversation, &ask.thread, "processing").await {
-        return false;
+/// so Slack refuses the call there (`not_authorized`) and the reply carries a Stop button
+/// instead, which the same cancel path handles. Called once this turn has a durable owner, so
+/// even an immediate click can be honored. The live reply queues it
+/// (`feed::Status::Processing`).
+async fn controls(install: &Install, channel: &str, thread: &str, ts: &str) {
+    if session(install, channel, thread, "processing").await {
+        return;
     }
-    let body = json!({"channel":ask.conversation,"ts":ts,"chunks":[stop_button(&ask.thread)]});
+    let body = json!({"channel":channel,"ts":ts,"chunks":[stop_button(thread)]});
     match api::post_stream_once(&install.token, "chat.appendStream", body).await {
-        Ok(_) => true,
-        Err(error) => {
-            tracing::warn!(%error, "Slack could not add the Stop button");
-            false
+        Ok(_) => {
+            let mut buttons = STOP_BUTTONS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if buttons.len() >= STREAM_STATE_MAX_ENTRIES {
+                buttons.clear();
+            }
+            buttons.insert(ts.to_owned());
         }
+        Err(error) => tracing::warn!(%error, "Slack could not add the Stop button"),
     }
 }
 
@@ -235,11 +242,7 @@ pub(super) async fn stop(
         "error"
     };
     match take_stream(ts) {
-        Some(Closing {
-            mode,
-            open,
-            stop_button,
-        }) => {
+        Some(Closing { mode, open }) => {
             for step in open {
                 chunks.push(step.chunk(unfinished));
             }
@@ -249,23 +252,27 @@ pub(super) async fn stop(
                 Mode::Timeline if status != "complete" => chunks.push(task(title, status)),
                 Mode::Timeline => {}
             }
-            if stop_button {
-                // Reusing the block ID replaces the button even when the turn needs input and
-                // the next card is a separate message.
-                chunks.push(json!({"type":"blocks","blocks":[{
-                    "type":"context","block_id":CONTROLS,
-                    "elements":[{"type":"plain_text","text":title}]
-                }]}));
-            }
         }
         // A stream from before a restart: a card shows in either mode.
         None => chunks.push(task(title, status)),
+    }
+    let had_button = STOP_BUTTONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(ts);
+    if had_button {
+        // Reusing the block ID replaces the button even when the turn needs input and the next
+        // card is a separate message.
+        chunks.push(json!({"type":"blocks","blocks":[{
+            "type":"context","block_id":CONTROLS,
+            "elements":[{"type":"plain_text","text":title}]
+        }]}));
     }
     let body = json!({"channel":channel,"ts":ts,"chunks":chunks,"session_status":"active"});
     if let Err(error) = api::call(&install.token, "chat.stopStream", body).await {
         // Slack itself ends the stream on Stop. Always release the session as well.
         tracing::debug!(%error, "Slack stream already closed or unavailable");
-        session(install, channel, thread, "active").await;
+        let _ = session(install, channel, thread, "active").await;
     }
     clear_working_status(install, channel, thread).await;
 }
@@ -593,8 +600,8 @@ struct Draft {
     origin: String,
     project_id: Uuid,
     sources: Vec<SourceChip>,
-    /// The reply carries this app's own Stop button (`controls`).
-    stop_button: bool,
+    /// Chunks of a call Slack turned away with a rate limit, sent again with the next one.
+    unsent: Vec<Value>,
 }
 
 impl Draft {
@@ -1141,7 +1148,6 @@ impl Draft {
                 .filter(|step| step.status == "in_progress")
                 .cloned()
                 .collect(),
-            stop_button: self.stop_button,
         })
     }
 
@@ -1186,7 +1192,7 @@ pub(super) async fn follow(
     let mut ts: Option<String> = row.get("slack_stream_ts");
     let scoped = external_agents::scoped_state(state, grant);
     let conversation = conversations::load(&scoped, grant.actor_id, invocation, "read").await?;
-    let Some(mut live) = Live::open(&scoped, &conversation, grant.actor_id).await? else {
+    let Some(live) = Live::open(&scoped, &conversation, grant.actor_id).await? else {
         // Still starting. Dispatch or the next transcript copy wakes the durable ask.
         return Ok(());
     };
@@ -1196,6 +1202,7 @@ pub(super) async fn follow(
     // The reply starts here, once Chief has a step or answer to show. A restarted worker
     // never starts a second one, and never replays text into an append-only stream.
     let mut may_open = ts.is_none() && install.app_version >= MANIFEST_VERSION_STREAMS;
+    let statuses = feed::Statuses::new(install, ask);
     if ts.is_some() {
         // A reply started before this version: keep its timestamp for the final edit, and
         // resume live delivery only on first attachment.
@@ -1212,165 +1219,211 @@ pub(super) async fn follow(
         .await?;
         if attached.rows_affected() == 1 {
             if let Some(stream) = ts.as_deref() {
-                draft.stop_button = controls(install, ask, stream).await;
+                statuses.send(feed::Status::Processing(stream.to_owned()));
             }
             draft.mode = Some(Mode::Plan);
         } else {
             ts = None;
         }
     }
-    let mut flush = Instant::now();
-    let mut renew = Instant::now() + Duration::from_secs(10);
-    let mut pending = false;
+    // Model text reaches Slack with nothing awaited in between: the session is read on its own
+    // task, the ask is checked on another, and one Slack call is in flight at a time. What
+    // arrives while a call is out goes in the next one.
+    let mut reads = feed::read(live);
+    let (_guard, mut halt) = feed::guard(
+        state,
+        feed::Watched {
+            install: install.id,
+            invocation,
+            event: event.clone(),
+            link,
+            connection: grant.id,
+        },
+    );
+    let mut sending: Option<Sending> = None;
     let mut status_cleared = false;
-    loop {
-        let waiting = pending || (may_open && draft.first_step.is_some());
-        let deadline = if waiting { renew.min(flush) } else { renew };
-        match live.next(deadline).await? {
-            Read::Events(events) => {
-                for evt in events {
-                    if matches!(
-                        evt["type"].as_str(),
-                        Some(
-                            "turn.completed"
-                                | "turn.cancelled"
-                                | "turn.failed"
-                                | "input.requested"
-                                | "session.waiting"
-                                | "session.failed"
-                                | "session.completed"
-                        )
-                    ) {
-                        // Transcript storage wakes terminal reads, including ones copied by a
-                        // different reader. The complete answer always uses chief.get.
-                        if let Some(stream) = ts.as_deref()
-                            && let Some(closing) = draft.closing()
-                        {
-                            remember_stream(stream, closing);
-                        }
-                        notify_invocation_updated(&state.pool, invocation).await;
-                        return Ok(());
-                    }
-                    if ts.is_some() || may_open {
-                        draft.observe(&evt);
-                        pending = true;
-                    }
-                }
-            }
-            Read::Quiet => {}
-            Read::Lost => {
+    let outcome = async {
+        loop {
+            let now = Instant::now();
+            // Periodically run the ordinary Chief read for liveness and workspace replacement,
+            // even if a harness keeps sending heartbeats but no new events.
+            let live_reply = ts.is_some() || may_open;
+            let life = started + Duration::from_secs(if live_reply { 600 } else { 20 });
+            if now >= life {
+                settle(sending.take()).await;
                 notify_invocation_updated(&state.pool, invocation).await;
                 return Ok(());
             }
-        }
-        let now = Instant::now();
-        // Periodically run the ordinary Chief read for liveness and workspace replacement,
-        // even if a harness keeps sending heartbeats but no new events.
-        let live_reply = ts.is_some() || may_open;
-        if now.duration_since(started) >= Duration::from_secs(if live_reply { 600 } else { 20 }) {
-            notify_invocation_updated(&state.pool, invocation).await;
-            return Ok(());
-        }
-        if now >= renew || now >= flush {
-            // Guard each visible batch with a single lightweight PK-indexed query for ask state,
-            // install revocation, and link revocation. Full connection/conversation authz
-            // re-verification runs on the 10s renew cadence to avoid heavy DB/authz churn every
-            // 500ms flush tick while preserving mid-stream revocation safety.
-            let link_active: Option<bool> = sqlx::query_scalar(
-                "SELECT l.revoked_at IS NULL
-                 FROM chat_asks a
-                 JOIN chat_installs i ON i.id=a.install_id
-                 JOIN chat_links l ON l.id=a.link_id
-                 WHERE a.install_id=$1 AND a.invocation_id=$2 AND a.last_event_id=$3 AND a.link_id=$4
-                   AND a.state='working' AND a.next_check_at>now() AND i.revoked_at IS NULL",
-            )
-            .bind(install.id)
-            .bind(invocation)
-            .bind(&event)
-            .bind(link)
-            .fetch_optional(&state.pool)
-            .await?;
-            match link_active {
-                None => return Ok(()),
-                Some(false) => {
-                    notify_invocation_updated(&state.pool, invocation).await;
-                    return Ok(());
+            if sending.is_none() {
+                if live_reply {
+                    show_progress(&statuses, &mut draft, now, &mut status_cleared);
                 }
-                Some(true) => {}
-            }
-            if now >= renew {
-                let Some((connection, org, _)) = answer_link(state, install.id, link).await? else {
-                    notify_invocation_updated(&state.pool, invocation).await;
-                    return Ok(());
-                };
-                if connection != grant.id
-                    || agent_access::conversation_grant(state, connection, org, invocation)
-                        .await
-                        .is_err()
-                {
-                    notify_invocation_updated(&state.pool, invocation).await;
-                    return Ok(());
-                }
-                let renewed = sqlx::query("UPDATE chat_asks SET next_check_at=now()+interval '30 seconds'
-                    WHERE install_id=$1 AND invocation_id=$2 AND last_event_id=$3 AND state='working'
-                    AND started_at>now()-interval '24 hours' AND next_check_at>now()")
-                    .bind(install.id).bind(invocation).bind(&event).execute(&state.pool).await?;
-                if renewed.rows_affected() == 0 {
-                    return Ok(());
-                }
-                renew = now + Duration::from_secs(10);
-            }
-            if live_reply {
-                show_progress(install, ask, &mut draft, now, &mut status_cleared).await;
-            }
-            if now >= flush && (pending || (may_open && draft.first_step.is_some())) {
-                pending = false;
-                flush = now + FLUSH;
                 if may_open && let Some(mode) = draft.wanted_mode(now) {
                     may_open = false;
                     ts = start(
-                        state, install, ask, &event, invocation, link, &mut draft, mode,
+                        state, install, ask, &event, invocation, link, &mut draft, mode, &statuses,
                     )
                     .await?;
-                } else if let Some(stream) = ts.as_deref() {
-                    let chunks = draft.chunks();
+                } else if let Some(stream) = ts.as_deref()
+                    && feed::wait(install.id, now).is_none()
+                {
+                    let mut chunks = std::mem::take(&mut draft.unsent);
+                    chunks.extend(draft.chunks());
                     if let Some(closing) = draft.closing() {
                         remember_stream(stream, closing);
                     }
                     if !chunks.is_empty() {
-                        let body = json!({"channel":ask.conversation,"ts":stream,"chunks":chunks});
-                        if let Err(error) =
-                            api::post_stream_once(&install.token, "chat.appendStream", body).await
-                        {
+                        feed::spend(install.id, now);
+                        sending = Some(Sending::new(install, ask, stream, chunks));
+                    }
+                }
+            }
+            let mut wake = life;
+            if sending.is_none() {
+                if ts.is_some()
+                    && let Some(at) = feed::wait(install.id, now)
+                {
+                    wake = wake.min(at);
+                }
+                if may_open && let Some(at) = draft.first_step {
+                    wake = wake.min(at + OPEN_AFTER);
+                }
+                if !draft.answering
+                    && let Some((_, at)) = &draft.status_shown
+                {
+                    wake = wake.min(*at + STATUS_REFRESH);
+                }
+            }
+            tokio::select! {
+                read = reads.recv() => match read {
+                    Some(Ok(Read::Events(events))) => {
+                        for evt in events {
+                            if matches!(
+                                evt["type"].as_str(),
+                                Some(
+                                    "turn.completed"
+                                        | "turn.cancelled"
+                                        | "turn.failed"
+                                        | "input.requested"
+                                        | "session.waiting"
+                                        | "session.failed"
+                                        | "session.completed"
+                                )
+                            ) {
+                                // Transcript storage wakes terminal reads, including ones copied
+                                // by a different reader. The complete answer always uses chief.get.
+                                settle(sending.take()).await;
+                                if let Some(stream) = ts.as_deref()
+                                    && let Some(closing) = draft.closing()
+                                {
+                                    remember_stream(stream, closing);
+                                }
+                                notify_invocation_updated(&state.pool, invocation).await;
+                                return Ok(());
+                            }
+                            if ts.is_some() || may_open {
+                                draft.observe(&evt);
+                            }
+                        }
+                    }
+                    Some(Ok(Read::Quiet)) => {}
+                    Some(Ok(Read::Lost)) | None => {
+                        settle(sending.take()).await;
+                        notify_invocation_updated(&state.pool, invocation).await;
+                        return Ok(());
+                    }
+                    Some(Err(error)) => {
+                        settle(sending.take()).await;
+                        return Err(error);
+                    }
+                },
+                sent = async { sending.as_mut().expect("guarded by the branch").result().await },
+                    if sending.is_some() =>
+                {
+                    let chunks = sending.take().map(|s| s.chunks).unwrap_or_default();
+                    match sent {
+                        Ok(()) => {}
+                        Err(AppError::SlackRateLimited { seconds, .. }) => {
+                            // Slack kept nothing from this call: send it again with what follows.
+                            feed::hold(install.id, Instant::now(), seconds);
+                            draft.unsent = chunks;
+                        }
+                        Err(error) => {
                             tracing::debug!(%error, "Slack draft paused until final reply");
                             ts = None;
                         }
                     }
                 }
+                stop = &mut halt => {
+                    // Dropping the call in flight cancels it.
+                    drop(sending.take());
+                    return match stop {
+                        Ok(feed::Halt::Quiet) => Ok(()),
+                        Ok(feed::Halt::Notify) | Err(_) => {
+                            notify_invocation_updated(&state.pool, invocation).await;
+                            Ok(())
+                        }
+                        Ok(feed::Halt::Failed(error)) => Err(error),
+                    };
+                }
+                () = tokio::time::sleep_until(wake) => {}
             }
+        }
+    }
+    .await;
+    // A status still queued lands before the final reply, never after it.
+    statuses.finish().await;
+    outcome
+}
+
+/// One `chat.appendStream` call in flight, and the chunks it carries.
+struct Sending {
+    task: feed::Owned<AppResult<Value>>,
+    chunks: Vec<Value>,
+}
+
+impl Sending {
+    fn new(install: &Install, ask: &Ask, stream: &str, chunks: Vec<Value>) -> Self {
+        let body = json!({"channel":ask.conversation,"ts":stream,"chunks":chunks});
+        let token = install.token.clone();
+        let task =
+            tokio::spawn(
+                async move { api::post_stream_once(&token, "chat.appendStream", body).await },
+            );
+        Self {
+            task: feed::Owned(task),
+            chunks,
+        }
+    }
+
+    async fn result(&mut self) -> AppResult<()> {
+        match (&mut self.task.0).await {
+            Ok(sent) => sent.map(drop),
+            Err(_) => Err(AppError::Unavailable(
+                "Hamster could not reach Slack. Try again in a moment.".into(),
+            )),
         }
     }
 }
 
-/// Slack's working status names the current step until the answer starts, then clears.
-async fn show_progress(
-    install: &Install,
-    ask: &Ask,
-    draft: &mut Draft,
-    now: Instant,
-    cleared: &mut bool,
-) {
+/// Lets the call in flight finish before the reply ends, so it reaches Slack ahead of the
+/// final edit.
+async fn settle(sending: Option<Sending>) {
+    if let Some(mut sending) = sending
+        && let Err(error) = sending.result().await
+    {
+        tracing::debug!(%error, "Slack draft ended before its last piece");
+    }
+}
+
+/// Slack's working status names the current step until the answer starts, then clears. The
+/// change is queued, so it never holds up the reply's text.
+fn show_progress(statuses: &feed::Statuses, draft: &mut Draft, now: Instant, cleared: &mut bool) {
     if let Some(status) = draft.status_due(now) {
-        if let Err(error) = install
-            .provider
-            .show_working(install, &ask.conversation, &ask.thread, &status)
-            .await
-        {
-            tracing::debug!(%error, "chat working status not refreshed");
-        }
+        statuses.send(feed::Status::Working(status));
     } else if draft.answering && !*cleared {
         *cleared = true;
-        clear_working_status(install, &ask.conversation, &ask.thread).await;
+        statuses.send(feed::Status::Clear);
     }
 }
 
@@ -1386,6 +1439,7 @@ async fn start(
     link: Uuid,
     draft: &mut Draft,
     mode: Mode,
+    statuses: &feed::Statuses,
 ) -> AppResult<Option<String>> {
     let Some(recipient) = audience(state, install, &ask.conversation, link).await? else {
         return Ok(None);
@@ -1415,7 +1469,7 @@ async fn start(
         discard(install, &ask.conversation, &stream).await;
         return Ok(None);
     }
-    draft.stop_button = controls(install, ask, &stream).await;
+    statuses.send(feed::Status::Processing(stream.clone()));
     if let Some(closing) = draft.closing() {
         remember_stream(&stream, closing);
     }
@@ -1549,14 +1603,7 @@ mod tests {
         with_mock_slack_api(router, || async {
             let install = test_slack_install();
             for conversation in ["C_TEST", "D_TEST"] {
-                let ask = Ask {
-                    event_id: "a".into(),
-                    install: install.id,
-                    conversation: conversation.into(),
-                    thread: "1700.1".into(),
-                    state: "working",
-                };
-                assert!(!controls(&install, &ask, "1700.2").await);
+                controls(&install, conversation, "1700.1", "1700.2").await;
             }
         })
         .await;
@@ -1602,26 +1649,18 @@ mod tests {
         with_mock_slack_api(router, || async {
             let install = test_slack_install();
             for conversation in ["C_TEST", "D_TEST"] {
-                let ask = Ask {
-                    event_id: "a".into(),
-                    install: install.id,
-                    conversation: conversation.into(),
-                    thread: "1700.1".into(),
-                    state: "working",
-                };
-                assert!(controls(&install, &ask, "1700.2").await);
+                controls(&install, conversation, "1700.1", "1700.9").await;
             }
             let draft = Draft {
                 mode: Some(Mode::Plan),
-                stop_button: true,
                 ..Draft::default()
             };
-            remember_stream("1700.2", draft.closing().unwrap());
+            remember_stream("1700.9", draft.closing().unwrap());
             stop(
                 &install,
                 "D_TEST",
                 "1700.1",
-                "1700.2",
+                "1700.9",
                 "Answer ready",
                 "complete",
             )
@@ -1643,7 +1682,7 @@ mod tests {
         );
         for (append, conversation) in [(&calls[1].1, "C_TEST"), (&calls[3].1, "D_TEST")] {
             assert_eq!(append["channel"], conversation);
-            assert_eq!(append["ts"], "1700.2");
+            assert_eq!(append["ts"], "1700.9");
             assert!(append["chunks"].contains(crate::chat::slack::STOP_ANSWER_ACTION_ID));
             assert!(append["chunks"].contains(CONTROLS));
         }
@@ -2102,6 +2141,22 @@ mod tests {
             }) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
+            // Each later piece goes to Slack as it arrives, not on a timer.
+            let emitted = Instant::now();
+            harness.emit(
+                &session,
+                json!({"type":"message.appended","data":{"turnId":"t","stepIndex":1,"messageDelta":"Both are live. "}}),
+            );
+            while !calls.lock().unwrap().iter().any(|(method, fields)| {
+                method == "/chat.appendStream" && fields["chunks"].contains("Both are live.")
+            }) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(
+                emitted.elapsed() < Duration::from_millis(250),
+                "a piece reaches Slack as it arrives: {:?}",
+                emitted.elapsed()
+            );
             harness.emit(
                 &session,
                 json!({"type":"message.completed","data":{"message":"Two changes shipped."}}),
@@ -2125,7 +2180,12 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(
                 methods,
-                ["/chat.startStream", "/chat.stopStream", "/chat.update"]
+                [
+                    "/chat.startStream",
+                    "/chat.appendStream",
+                    "/chat.stopStream",
+                    "/chat.update"
+                ]
             );
             let started = &calls
                 .iter()
@@ -2390,6 +2450,7 @@ mod tests {
             state: "working",
         };
         let mut draft = Draft::new(state.config.origin(), Uuid::nil());
+        let statuses = feed::Statuses::new(install, &ask);
         let ts = start(
             state,
             install,
@@ -2399,9 +2460,11 @@ mod tests {
             link,
             &mut draft,
             Mode::Plan,
+            &statuses,
         )
         .await?
         .expect("channel stream opens");
+        statuses.finish().await;
         stop(install, "C_TEST", "1700.1", &ts, "Answer ready", "complete").await;
         sqlx::query("UPDATE chat_asks SET state='answered' WHERE last_event_id='a'")
             .execute(&state.pool)

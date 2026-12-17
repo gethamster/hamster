@@ -4,32 +4,40 @@
 
 ## Local development
 
-`cargo dev` needs two settings for the cloud you develop against: the Vertex AI
-project for Chief and delivery sandboxes (`GOOGLE_CLOUD_PROJECT`) and a role-less
-service account that enrolls the local workspace (`SUPABUILD_SANDBOX_PROVISIONER`).
-It pulls the pinned Zitadel image from the public `ghcr.io/gethamster/zitadel`;
-`SYSTEM_DEV_ZITADEL_REPOSITORY` names another repository that serves the same digest.
-Put them in `~/.config/supabuild/dev.env`, which
-every checkout reads, or in a checkout's `.env`; `.env.example` lists them. A
-missing setting stops `cargo dev` before it builds anything and names the setting.
-Hamster team members copy the team's ready file from the private operations
-repository (`dev/dev.env`) and join the developer group it names.
-
-Your account needs Vertex AI access in that project, permission to impersonate the
-provisioner. Then sign in:
+`cargo dev` needs no Google account. Chief and delivery sandboxes reason on AWS
+Bedrock with your own AWS sign-in, through a model broker the stack runs on this
+machine, as hosted installs do. Name the AWS profile you sign in with in
+`~/.config/supabuild/dev.env` (every checkout reads it) or a checkout's `.env`, and
+sign in before you start:
 
 ```sh
-gcloud auth login
-gcloud auth application-default login
+# ~/.config/supabuild/dev.env
+AWS_PROFILE=<your profile>   # `aws configure list-profiles` lists them
 ```
 
-The first lets `cargo dev` mint the provisioner's enrollment token. The second
-writes the Application Default Credentials that the model gateway uses. The
-Zitadel image is public and needs no registry sign-in; only a private
-`SYSTEM_DEV_ZITADEL_REPOSITORY` needs one (for example `gcloud auth
-configure-docker <registry host>`). When Docker cannot pull the image,
-`cargo dev` stops with `the identity service did not start: docker run failed
-(exit 125)`.
+```sh
+aws sso login --profile <your profile>
+```
+
+The profile needs `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`
+on the model (by default `us.anthropic.claude-sonnet-4-6` in `us-west-2`;
+`DEV_BEDROCK_MODEL_ID` and `DEV_BEDROCK_REGION` choose others). Only the broker
+process gets the credential: the AWS CLI hands it the profile's short-lived keys
+as they are needed, and nothing is copied into the stack's files. Keys exported in
+the shell (`AWS_ACCESS_KEY_ID` and the rest) work instead of a profile. A missing
+or expired sign-in stops `cargo dev` before it builds anything and says which
+command signs in again.
+
+To use OpenRouter instead, set `DEV_MODEL_PROVIDER=openrouter` and your own key in
+`MODEL_BROKER_INSTALL_OPENROUTER_API_KEY`; the stack then serves
+`particle-ai/particle-1`, as hosted OpenRouter installs do. With that key set on a
+Bedrock stack, it serves only Jev chat decisions.
+
+The pinned Zitadel image comes from the public `ghcr.io/gethamster/zitadel` and
+needs no registry sign-in; `SYSTEM_DEV_ZITADEL_REPOSITORY` names another repository
+that serves the same digest, which may need its own `docker login`. When Docker
+cannot pull the image, `cargo dev` stops with `the identity service did not start:
+docker run failed (exit 125)`.
 
 To push, point `origin` at Foundry and sign Git in with your own Git credential:
 
@@ -86,8 +94,7 @@ instead of rebuilt. A change to any input rebuilds it.
 
 `cargo dev up --no-sandboxes` is the quick start for checks that need no sandbox:
 Studio, Postgres, sign-in, RustFS, Chief and the System MCP start, and sandbox
-images, the OpenShell gateway, sandbox access, the lifecycle owner and the
-`gcloud` provisioner sign-in are skipped. Setup and source paths over the MCP work.
+images, the OpenShell gateway, sandbox access and the lifecycle owner are skipped. Setup and source paths over the MCP work.
 Anything that places a sandbox (threads, Discovery, Delivery, team workspaces) and
 provider sign-in or GitHub App access held by sandbox access fails until you restart
 without the option.
@@ -131,20 +138,17 @@ copy `.env.example` to start. Variables already set in your shell take precedenc
 then `.env`; sandboxes only ever see placeholders.
 
 The first start enrolls the local tenant (`local-team`) with sandbox access using
-the platform's own provisioner check: a Google service-account ID token. `cargo dev`
-mints it with `gcloud auth print-identity-token --impersonate-service-account`
-for the role-less provisioner that `SUPABUILD_SANDBOX_PROVISIONER` names, as the
-account signed in with `gcloud auth login`. The token never leaves the machine;
-it only proves the enrollment caller to local sandbox access.
+a local provisioner token, as a Standalone install does: a random token made once
+in the stack's state (`access-provisioner-token`, owner-only), which loopback
+sandbox access accepts in its local profile only. It never leaves the machine.
 
 A stack created before sandbox access placed its sandboxes in the old
 `supabuild-dev` workspace without placement authority; run `cargo dev reset` once.
 
-- `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and delivery sandboxes
-  (required; global location, `gemini-4-hydrogen`). It uses
-  the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
-  provider stores the ADC refresh grant in the local gateway and refreshes
-  short-lived tokens automatically. Sandboxes receive only token placeholders.
+- `AWS_PROFILE` (or `DEV_MODEL_PROVIDER=openrouter`): the model path for Chief and
+  delivery sandboxes; see above. Studio meters each call with the stack's finite
+  local budget, and sandboxes reach the model only through the lifecycle owner's
+  relay to the broker, never with the credential.
 Connect Claude, Codex, Cursor, or API credentials in **Settings → Inference → Connections**.
 For an explicitly authorized local Codex import, start the stack with
 `SYSTEM_TEAM_IMPORT_CODEX=/absolute/path/to/auth.json cargo dev up --no-open`.
