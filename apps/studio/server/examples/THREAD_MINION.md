@@ -206,9 +206,10 @@ Images contain `/usr/local/share/system-minion/{source,binary}.sha256`.
 Legacy `credentials/<member>/` files are migration inputs, not the storage path
 for new provider connections.
 
-Under `cargo dev` the authored agent reaches its model (Bedrock or OpenRouter)
-through the owner's relay to the stack's model broker (`SYSTEM_AGENT_MODEL_BROKER_URL`);
-the workload never receives the provider credential. `policy.yaml` permits the configured model route and denies direct System
+Under `cargo dev` with an installation model (Bedrock or OpenRouter) the authored agent
+reaches it through the owner's relay to the stack's model broker
+(`SYSTEM_AGENT_MODEL_BROKER_URL`); the workload never receives the provider credential.
+Without one, it uses the provider connected in Studio, as on a Standalone install. `policy.yaml` permits the configured model route and denies direct System
 egress. The guest uses its loopback callback relay.
 
 ## Provider connections

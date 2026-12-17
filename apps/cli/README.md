@@ -4,11 +4,16 @@
 
 ## Local development
 
-`cargo dev` needs no Google account. Chief and delivery sandboxes reason on AWS
-Bedrock with your own AWS sign-in, through a model broker the stack runs on this
-machine, as hosted installs do. Name the AWS profile you sign in with in
-`~/.config/supabuild/dev.env` (every checkout reads it) or a checkout's `.env`, and
-sign in before you start:
+`cargo dev` needs no cloud account. With no model setting it starts with no
+installation model, and Studio asks you to connect a provider and choose Chief's
+model on first sign-in, as a Standalone install does (an API key, a Claude or
+ChatGPT subscription, or a local model).
+
+To run Chief and delivery sandboxes on AWS Bedrock with your own AWS sign-in
+instead, through a model broker the stack runs on this machine as hosted installs
+do, name the AWS profile you sign in with in `~/.config/supabuild/dev.env` (every
+checkout reads it) or a checkout's `.env`, and sign in before you start. Bedrock is
+the default whenever an AWS sign-in is configured:
 
 ```sh
 # ~/.config/supabuild/dev.env
@@ -25,8 +30,10 @@ on the model (by default `us.anthropic.claude-sonnet-4-6` in `us-west-2`;
 process gets the credential: the AWS CLI hands it the profile's short-lived keys
 as they are needed, and nothing is copied into the stack's files. Keys exported in
 the shell (`AWS_ACCESS_KEY_ID` and the rest) work instead of a profile. A missing
-or expired sign-in stops `cargo dev` before it builds anything and says which
-command signs in again.
+or expired sign-in stops a Bedrock `cargo dev` before it builds anything and says
+which command signs in again. `DEV_MODEL_PROVIDER=bedrock` asks for Bedrock
+explicitly; `DEV_MODEL_PROVIDER=none` asks for the first-run choice even with AWS
+configured.
 
 To use OpenRouter instead, set `DEV_MODEL_PROVIDER=openrouter` and your own key in
 `MODEL_BROKER_INSTALL_OPENROUTER_API_KEY`; the stack then serves
@@ -145,8 +152,9 @@ sandbox access accepts in its local profile only. It never leaves the machine.
 A stack created before sandbox access placed its sandboxes in the old
 `supabuild-dev` workspace without placement authority; run `cargo dev reset` once.
 
-- `AWS_PROFILE` (or `DEV_MODEL_PROVIDER=openrouter`): the model path for Chief and
-  delivery sandboxes; see above. Studio meters each call with the stack's finite
+- `AWS_PROFILE` (or `DEV_MODEL_PROVIDER=openrouter`): the optional installation model
+  for Chief and delivery sandboxes; see above. Without one, the provider connected in
+  Studio serves them. Studio meters each call with the stack's finite
   local budget, and sandboxes reach the model only through the lifecycle owner's
   relay to the broker, never with the credential.
 Connect Claude, Codex, Cursor, or API credentials in **Settings → Inference → Connections**.
