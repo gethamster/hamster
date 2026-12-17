@@ -146,3 +146,63 @@ async fn postgres_a_reply_under_a_card_decided_elsewhere_goes_to_chief_not_alrea
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_words_under_an_open_proposal_that_are_not_a_decision_go_to_chief_with_the_card()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_open_words", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let install = app(&pool, &bob).await?;
+        let document = events::propose(&state, &olga, "one-queue", "Use one queue").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let revision = read["revision"].as_str().unwrap().to_owned();
+        let event = json!({"name": "decision.requested", "data": {"change": "requested", "documentId": document,
+            "revision": revision, "awaited": true, "summary": "Olga proposes: use one queue.", "decideWith": {"tool": "update"}}});
+        insert(&pool, install, "UBOB", &items(&event).remove(0)).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='D'||external_user_id,message_ts='1.0'")
+            .execute(&pool)
+            .await?;
+        let installed = installed(install);
+        let open = || async {
+            sqlx::query_scalar::<_, String>("SELECT state FROM chat_prompts WHERE external_user_id='UBOB'")
+                .fetch_one(&pool)
+                .await
+        };
+        // Words that are not a clear decision: never a canned "Reply with accept or reject" hint,
+        // never a decision read from a leading "no". They go to Chief with the open card.
+        for (n, words) in [
+            "no it wasn't. I'd like to have a think about the delivery agent first. Honest opinion",
+            "What does one queue change for the importer?",
+            "reject? what happens to the old queue then",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let typed_words = typed("UBOB", "1.0", words);
+            assert_eq!(
+                reply(&state, &installed, &typed_words, &bob, &format!("ev-{n}")).await?,
+                None,
+                "{words}"
+            );
+            assert_eq!(open().await?, "open", "{words}");
+            let context = message_context(&state, &installed, &typed_words, &bob)
+                .await?
+                .expect("the open card is context");
+            assert!(context.contains("still open"), "{context}");
+            assert!(context.contains("not a clear answer"), "{context}");
+            assert!(context.contains("Decision for you"), "{context}");
+        }
+        let standing = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        assert_eq!(standing["document"]["standing"], "proposed");
+        // A clear decision is still recorded from the card.
+        let decided = typed("UBOB", "1.0", "accept: one queue is simpler");
+        assert_eq!(
+            reply(&state, &installed, &decided, &bob, "ev-accept").await?.as_deref(),
+            Some(RECORDED)
+        );
+        Ok(())
+    })
+    .await
+}
