@@ -102,7 +102,7 @@ export function DependencyPreparations({ orgId, projectId, tabs }: { orgId: stri
 }
 
 /** A cache whose build is running now: it moves only while the page's reads answer (`fresh`). */
-const building = (item: Preparation, fresh: boolean) => fresh && item.status.build?.state === "running";
+const building = (item: Preparation, fresh: boolean) => fresh && preparationState(item) === "preparing" && item.status.build?.state === "running";
 
 /** One repository's caches, with what needs a look counted on its row. */
 function RepositoryGroup({ group, openByDefault, fresh }: { group: PreparationGroup; openByDefault: boolean; fresh: boolean }) {

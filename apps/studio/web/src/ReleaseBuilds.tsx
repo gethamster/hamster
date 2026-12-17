@@ -343,7 +343,7 @@ function BuildResult({ detail, orgId, projectId, repository, fresh }: { detail: 
       <a className={fileLink} href={download(log.sha256)} download={log.name.split('/').pop()}>{log.name}</a></p>)}</BuildSection>}
     {!!(detail.actions?.length || detail.publications.length) && <BuildSection label="Publication and deployment" title="Publication and deployment">
       {detail.actions?.map(action => <p key={action.id}><Shimmer active={fresh && action.state === 'running'}>{action.phase === 'publication' ? 'Publication' : 'Deployment'} {action.state}</Shimmer> · attempt {action.attempt}{action.failure_code ? ` · ${action.failure_code.replaceAll('_', ' ')}` : ''}{action.logs?.map(log => <span key={log.sha256}> · <a className={fileLink} href={download(log.sha256)} download={log.name.split('/').pop()}>{log.name}</a></span>)}</p>)}
-      {detail.publications.map(publication => <p key={publication.id}>Publication {publication.state}{publication.failure_code ? ` · ${publication.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
+      {detail.publications.map(publication => <p key={publication.id}><Shimmer active={fresh && publication.state === 'running'}>Publication {publication.state}</Shimmer>{publication.failure_code ? ` · ${publication.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
     </BuildSection>}
   </div>;
 }
