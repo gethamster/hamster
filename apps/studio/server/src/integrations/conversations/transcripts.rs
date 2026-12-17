@@ -569,6 +569,7 @@ fn log_failed_turns(
             effect = failure.effect.as_deref().unwrap_or("unstated"),
             retryable = failure.retryable,
             error_id = failure.error_id.as_deref().unwrap_or_default(),
+            upstream_status = crate::failure_records::http_status(&event["data"]["failure"]["upstreamStatus"]),
             "agent turn failed"
         );
     }
