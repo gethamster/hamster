@@ -824,9 +824,9 @@ fn build_message(capability: &str, result: &Value, origin: &str) -> Option<Descr
         ),
     };
 
+    // A tool's `guidance` tells the agent what to do next; it is never shown to people.
     let body = non_empty_str(&result["body"])
         .or_else(|| non_empty_str(&result["message"]))
-        .or_else(|| non_empty_str(&result["guidance"]))
         .or_else(|| non_empty_str(&result["summary"]));
     let summary = body
         .map(|text| truncate_text(text, MAX_SUMMARY_CHARS))

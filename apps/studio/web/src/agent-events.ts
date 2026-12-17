@@ -69,9 +69,9 @@ export function toolProgressLabel(tool:unknown,input?:unknown):string|null {
     case "delivery_run": return "Running delivery work…";
     case "coding_session": return "Checking the coding session…";
     case "team_complete": return "Completing thread delivery…";
-    case "message_thread":
-    case "comment_thread":
-    case "stop_thread":
+    case "message_thread": return "Messaging the thread…";
+    case "comment_thread": return "Commenting on the thread…";
+    case "stop_thread": return "Stopping the thread…";
     case "team_status":
     case "pickup_comment": return "Checking thread status…";
     case "clock": return "Checking the current time…";
