@@ -41,6 +41,7 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
             &crate::system_updates::SETTING,
             &PERSONAL_AGENTS,
             &crate::dependency_preparations::settings::SETTING,
+            &crate::knowledge_files::DREAMING_SETTING,
         ])
 }
 

@@ -71,6 +71,13 @@ pub(super) async fn active_and_cooldown(
     project: Uuid,
 ) -> AppResult<(Option<RunRecord>, Option<chrono::DateTime<chrono::Utc>>)> {
     expire_stale_runs(state, Some(project)).await?;
+    review_status(state, project).await
+}
+
+pub(super) async fn review_status(
+    state: &AppState,
+    project: Uuid,
+) -> AppResult<(Option<RunRecord>, Option<chrono::DateTime<chrono::Utc>>)> {
     let active = sqlx::query_as::<_, RunRecord>(
         "SELECT id, state, trigger, started_at, error
          FROM knowledge_maintenance_runs

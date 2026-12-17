@@ -1,5 +1,146 @@
 //! Project maintenance authority, settings and reversible repair receipts.
 use super::*;
+use std::collections::BTreeMap;
+use studio_identity::settings::{
+    Authority as SettingsAuthority, Caller, Definition, Entries, Field, Resolution, SafeValue,
+    Scope, Target, ValueKind, Visibility,
+};
+
+const MANUAL_REVIEW_STATES: &[&str] =
+    &["queued", "running", "cooldown", "available", "unavailable"];
+
+pub(crate) const DREAMING_SETTING: Definition = Definition {
+    key: "knowledge/dreaming",
+    scope: Scope::Project,
+    page: "knowledge",
+    label: "Knowledge dreaming",
+    search_words: &[
+        "knowledge maintenance",
+        "comparisons",
+        "manual review",
+        "background review",
+    ],
+    entries: Entries::One {
+        kind: ValueKind::Fields {
+            fields: &[
+                Field {
+                    name: "enabled",
+                    kind: ValueKind::Boolean,
+                },
+                Field {
+                    name: "comparisons",
+                    kind: ValueKind::Text { max_chars: Some(2) },
+                },
+                Field {
+                    name: "manualReview",
+                    kind: ValueKind::Choice {
+                        options: MANUAL_REVIEW_STATES,
+                    },
+                },
+                Field {
+                    name: "cooldownUntil",
+                    kind: ValueKind::Text { max_chars: None },
+                },
+                Field {
+                    name: "lastReview",
+                    kind: ValueKind::Text { max_chars: None },
+                },
+            ],
+        },
+        visibility: Visibility::Hidden,
+        resolve: |state, caller| Box::pin(dreaming_setting(state, caller)),
+        change: None,
+    },
+};
+
+async fn dreaming_setting(state: &AppState, caller: Caller<'_>) -> AppResult<Resolution> {
+    let Target::Project(project) = caller.target else {
+        return Ok(Resolution::Refused);
+    };
+    if let SettingsAuthority::Agent(grant) = caller.authority
+        && grant.project_id != project
+    {
+        return Ok(Resolution::Refused);
+    }
+    let view = match settings_view(state, caller.actor(), project).await {
+        Ok(view) => view,
+        Err(AppError::Forbidden | AppError::NotFound) => return Ok(Resolution::Refused),
+        Err(error) => return Err(error),
+    };
+    let mut fields = BTreeMap::from([("enabled", SafeValue::Boolean(view.enabled))]);
+    if view.enabled {
+        let (active, cooldown_until) =
+            super::super::maintenance::review_status(state, project).await?;
+        let manual = match (&active, cooldown_until) {
+            (Some(run), _) => run.state.as_str(),
+            (None, Some(_)) => "cooldown",
+            (None, None) if view.can_change => "available",
+            (None, None) => "unavailable",
+        };
+        fields.extend([
+            ("comparisons", SafeValue::Text(view.comparisons.to_string())),
+            ("manualReview", SafeValue::Text(manual.to_owned())),
+        ]);
+        if let Some(until) = cooldown_until.filter(|_| active.is_none()) {
+            fields.insert("cooldownUntil", SafeValue::Text(until.to_rfc3339()));
+        }
+        if let Some(last) = view
+            .last_review
+            .filter(|_| active.is_none() && cooldown_until.is_none())
+        {
+            fields.insert("lastReview", SafeValue::Text(last.to_rfc3339()));
+        }
+    }
+    Ok(Resolution::NeedsPerson {
+        value: SafeValue::Fields(fields),
+        reason: "Change dreaming, set comparisons, or run a review in signed-in Studio.",
+        url: crate::system_mcp::links::ProjectSettingsPage::Knowledge
+            .url(state.config.origin(), project),
+    })
+}
+
+#[derive(sqlx::FromRow)]
+struct SettingsView {
+    org: Uuid,
+    enabled: bool,
+    comparisons: i64,
+    next_review: Option<chrono::DateTime<chrono::Utc>>,
+    last_review: Option<chrono::DateTime<chrono::Utc>>,
+    model_calls: i64,
+    can_change: bool,
+}
+
+async fn settings_view(state: &AppState, actor: Uuid, project: Uuid) -> AppResult<SettingsView> {
+    let org = actor_authority(state, actor, project).await?;
+    state
+        .authz
+        .check(actor, org, project, "manage_access")
+        .await?;
+    let can_change = state.authz.check(actor, org, project, "edit").await.is_ok()
+        && state
+            .authz
+            .check(actor, org, project, "approve")
+            .await
+            .is_ok();
+    let settings = sqlx::query_as::<_, SettingsView>(
+        "SELECT enabled,comparisons,next_review,last_review,model_calls,$2 AS can_change,$3 AS org
+         FROM knowledge_maintenance_projects WHERE project_id=$1",
+    )
+    .bind(project)
+    .bind(can_change)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(settings.unwrap_or(SettingsView {
+        org,
+        enabled: false,
+        comparisons: 3,
+        next_review: None,
+        last_review: None,
+        model_calls: 0,
+        can_change,
+    }))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -23,29 +164,17 @@ pub(super) async fn settings(
     Path(project): Path<Uuid>,
     Query(view): Query<MaintenanceView>,
 ) -> AppResult<Json<Value>> {
-    let org = authority(&state, &user, project).await?;
-    state
-        .authz
-        .check(user.user_id, org, project, "manage_access")
-        .await?;
-    let row=sqlx::query("SELECT enabled,comparisons,next_review,last_review,model_calls FROM knowledge_maintenance_projects WHERE project_id=$1")
-        .bind(project).fetch_optional(&state.pool).await?;
-    let mut status=row.map_or_else(|| json!({"enabled":false,"comparisons":3,"modelCalls":0}), |r| json!({
-        "modelCalls":r.get::<i64,_>("model_calls"),"enabled":r.get::<bool,_>("enabled"), "comparisons":r.get::<i64,_>("comparisons"),
-        "nextReview":r.get::<chrono::DateTime<chrono::Utc>,_>("next_review"), "lastReview":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("last_review")
-    }));
-    status["canChange"] = json!(
-        state
-            .authz
-            .check(user.user_id, org, project, "edit")
-            .await
-            .is_ok()
-            && state
-                .authz
-                .check(user.user_id, org, project, "approve")
-                .await
-                .is_ok()
-    );
+    let settings = settings_view(&state, user.user_id, project).await?;
+    let mut status = json!({
+        "enabled": settings.enabled,
+        "comparisons": settings.comparisons,
+        "modelCalls": settings.model_calls,
+        "canChange": settings.can_change,
+    });
+    if let Some(next_review) = settings.next_review {
+        status["nextReview"] = json!(next_review);
+        status["lastReview"] = json!(settings.last_review);
+    }
     let (active_run, cooldown_until) =
         super::super::maintenance::active_and_cooldown(&state, project).await?;
     status["activeRun"] = json!(active_run);
@@ -67,7 +196,7 @@ pub(super) async fn settings(
         .bind(project).bind(view.document).bind(view.revision).fetch_all(&state.pool).await?;
     let viewer = Authority {
         actor_id: user.user_id,
-        org_id: org,
+        org_id: settings.org,
         project_id: project,
         grant: None,
         native: None,
