@@ -5952,6 +5952,111 @@ async fn postgres_organization_settings_bind_the_connections_organization() -> a
     }).await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_organization_usage_settings_summarize_the_usage_page() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_organization_usage", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token =
+            Some("usage-browser-fixture".into());
+        let owner = member(&state, "Usage owner").await?;
+        let other = member(&state, "Other organization").await?;
+        let key = "settings/organization/usage/this-month";
+        let endpoint = format!("/api/v1/admin/organizations/{}/usage", owner.org_id);
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let connection = WebSearchAgent::new(&state, &owner);
+
+        let (status, browser) =
+            browser_get(&crate::router(state.clone()), &endpoint, &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{browser}");
+        assert_eq!(browser["billed"], false);
+        let entry = connection.call("read", key, None).await?;
+        assert_eq!(entry["state"], "needs_person", "{entry}");
+        assert_eq!(
+            entry["url"],
+            format!(
+                "{}/#settings/usage",
+                state.config.origin().trim_end_matches('/')
+            )
+        );
+        assert_eq!(
+            entry["value"],
+            json!({"billed": false, "month": browser["month"]})
+        );
+        for query in ["usage", "cost", "billing", "spend"] {
+            let found = connection
+                .call("search", &format!("settings/organization?q={query}"), None)
+                .await?;
+            assert_eq!(
+                found["items"][0]["key"], "usage/this-month",
+                "{query}: {found}"
+            );
+        }
+
+        std::sync::Arc::make_mut(&mut state.config).federation.mode =
+            studio_identity::auth::federation::config::Mode::Tenant;
+        let app = crate::router(state.clone());
+        let (_, browser) = browser_get(&app, &endpoint, &cookie).await?;
+        assert_eq!(browser["billed"], true, "{browser}");
+        let connection = WebSearchAgent::new(&state, &owner);
+        let entry = connection.call("read", key, None).await?;
+        let value = &entry["value"];
+        assert_eq!(value["billed"], true, "{entry}");
+        assert_eq!(value["month"], browser["month"]);
+        let dollars = |amount: &Value| format!("{:.2}", amount.as_f64().unwrap());
+        assert_eq!(value["totalUsd"], dollars(&browser["total"]["billedUsd"]));
+        assert_eq!(value["modelUsd"], dollars(&browser["total"]["modelUsd"]));
+        assert_eq!(
+            value["environmentUsd"],
+            dollars(&browser["total"]["sandboxUsd"])
+        );
+        assert_eq!(value["environmentCharged"], browser["sandboxCharging"]);
+        for hidden in ["projects", "members", "threads", "decisions", "Usage owner"] {
+            assert!(!entry.to_string().contains(hidden), "{hidden}: {entry}");
+        }
+        let update = connection
+            .call("update", &format!("{key}?expectedValue=0"), Some("1"))
+            .await?;
+        assert_eq!(update["error"]["code"], "forbidden", "{update}");
+
+        let foreign = WebSearchAgent::new(&state, &other);
+        let own = foreign.call("read", key, None).await?;
+        assert_eq!(own["state"], "needs_person", "{own}");
+        let other_cookie = smoke_browser_session(&state, other.actor_id).await?;
+        assert_ne!(
+            browser_get(&app, &endpoint, &other_cookie)
+                .await?
+                .0
+                .as_u16(),
+            200
+        );
+        let viewer = viewer(&state, &owner, "Usage viewer").await?;
+        let viewer_cookie = smoke_browser_session(&state, viewer.actor_id).await?;
+        assert_ne!(
+            browser_get(&app, &endpoint, &viewer_cookie)
+                .await?
+                .0
+                .as_u16(),
+            200
+        );
+        let reader = WebSearchAgent::new(&state, &viewer);
+        assert_eq!(
+            reader
+                .call("search", "settings/organization?q=usage", None)
+                .await?["items"],
+            json!([])
+        );
+        assert_eq!(
+            reader.call("read", key, None).await?["error"]["code"],
+            "not_found"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// One person's agent connection, calling the real routes as that connection does.
 struct WebSearchAgent {
     state: AppState,

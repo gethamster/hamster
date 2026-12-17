@@ -11,6 +11,119 @@ use axum::{
 };
 use chrono::{DateTime, Months, NaiveDate, Utc};
 use std::collections::BTreeMap;
+use studio_identity::settings::{
+    Authority, Caller, Definition, Entries, Field, Resolution, SafeValue, Scope, Target, ValueKind,
+    Visibility,
+};
+
+/// This month's estimated bill for Settings search: the totals and month-end projection the
+/// Usage page leads with. The breakdown by project, member and thread stays on the page.
+pub(crate) const SETTING: Definition = Definition {
+    key: "usage/this-month",
+    scope: Scope::Organization,
+    page: "usage",
+    label: "Usage this month",
+    search_words: &[
+        "usage", "cost", "costs", "bill", "billing", "spend", "spending",
+    ],
+    entries: Entries::One {
+        kind: ValueKind::Fields {
+            fields: &[
+                Field {
+                    name: "billed",
+                    kind: ValueKind::Boolean,
+                },
+                Field {
+                    name: "month",
+                    kind: ValueKind::Text { max_chars: Some(7) },
+                },
+                Field {
+                    name: "totalUsd",
+                    kind: ValueKind::Text { max_chars: None },
+                },
+                Field {
+                    name: "modelUsd",
+                    kind: ValueKind::Text { max_chars: None },
+                },
+                Field {
+                    name: "environmentUsd",
+                    kind: ValueKind::Text { max_chars: None },
+                },
+                Field {
+                    name: "environmentCharged",
+                    kind: ValueKind::Boolean,
+                },
+                Field {
+                    name: "projectedUsd",
+                    kind: ValueKind::Text { max_chars: None },
+                },
+            ],
+        },
+        visibility: Visibility::Hidden,
+        resolve: |state, caller| Box::pin(this_month(state, caller)),
+        change: None,
+    },
+};
+
+async fn this_month(state: &AppState, caller: Caller<'_>) -> AppResult<Resolution> {
+    let Target::Organization(org) = caller.target else {
+        return Ok(Resolution::Refused);
+    };
+    if let Authority::Agent(grant) = caller.authority
+        && grant.org_id != org
+    {
+        return Ok(Resolution::Refused);
+    }
+    let report = match usage(state, caller.actor(), org, None).await {
+        Ok(report) => report,
+        Err(AppError::Forbidden | AppError::NotFound) => return Ok(Resolution::Refused),
+        Err(error) => return Err(error),
+    };
+    let month = report["month"].as_str().unwrap_or_default().to_owned();
+    let mut fields = BTreeMap::from([
+        ("billed", SafeValue::Boolean(report["billed"] == true)),
+        ("month", SafeValue::Text(month.clone())),
+    ]);
+    if report["billed"] == true {
+        let total = &report["total"];
+        let billed = total["billedUsd"].as_f64().unwrap_or_default();
+        let dollars = |amount: f64| SafeValue::Text(format!("{amount:.2}"));
+        fields.extend([
+            ("totalUsd", dollars(billed)),
+            (
+                "modelUsd",
+                dollars(total["modelUsd"].as_f64().unwrap_or_default()),
+            ),
+            (
+                "environmentUsd",
+                dollars(total["sandboxUsd"].as_f64().unwrap_or_default()),
+            ),
+            (
+                "environmentCharged",
+                SafeValue::Boolean(report["sandboxCharging"] != false),
+            ),
+        ]);
+        if let Some(projected) = projected(billed, &month, Utc::now()) {
+            fields.insert("projectedUsd", dollars(projected));
+        }
+    }
+    Ok(Resolution::NeedsPerson {
+        value: SafeValue::Fields(fields),
+        reason: "The breakdown by project, member and thread is in signed-in Studio.",
+        url: crate::system_mcp::links::SettingsPage::OrganizationUsage.url(state.config.origin()),
+    })
+}
+
+/// The month-end total at this month's rate, as the Usage page projects it: none in the
+/// month's first day or once the month has ended.
+fn projected(total: f64, month: &str, now: DateTime<Utc>) -> Option<f64> {
+    let (start, end, _) = window(Some(month), now).ok()?;
+    let elapsed = (now - start).num_milliseconds();
+    if elapsed < 86_400_000 || now >= end {
+        return None;
+    }
+    Some(total * (end - start).num_milliseconds() as f64 / elapsed as f64)
+}
 
 /// The most expensive threads the report lists.
 const TOP_THREADS: usize = 20;
@@ -220,17 +333,18 @@ async fn handler(
     Path(org): Path<Uuid>,
     Query(params): Query<Params>,
 ) -> AppResult<Json<Value>> {
-    usage(&state, &user, org, params.month.as_deref())
+    usage(&state, user.user_id, org, params.month.as_deref())
         .await
+        .map(Json)
         .map_err(crate::authz::listing_failure)
 }
 
 async fn usage(
     state: &AppState,
-    user: &CurrentUser,
+    actor: Uuid,
     org: Uuid,
     month_param: Option<&str>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Value> {
     let (start, end, month) = window(month_param, Utc::now())?;
     let billed = spend::billed(state);
     // Run every usage read inside one REPEATABLE READ READ ONLY snapshot with statement_timeout
@@ -239,7 +353,7 @@ async fn usage(
         let mut tx = crate::authz::listing_snapshot(&state.pool).await?;
         state
             .authz
-            .check_read_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+            .check_read_in_tx(&mut tx, actor, org, org, "manage_org")
             .await?;
         let decisions = decisions(&mut tx, org, start, end).await?;
         let loaded = if billed {
@@ -251,9 +365,7 @@ async fn usage(
         (decisions, loaded)
     };
     let Some(UsageRows { rows, allocated }) = loaded else {
-        return Ok(Json(
-            json!({"billed": false, "month": month, "decisions": decisions}),
-        ));
+        return Ok(json!({"billed": false, "month": month, "decisions": decisions}));
     };
     let rates = super::sandbox_prices::current(state).await;
     let mut sandbox: BTreeMap<Uuid, Vec<spend::Allocated>> = BTreeMap::new();
@@ -288,7 +400,7 @@ async fn usage(
     if let Some(page) = spend::billing_page(state) {
         report["accountSite"] = json!(page);
     }
-    Ok(Json(report))
+    Ok(report)
 }
 
 /// The chat bot's decision calls in the month (features/slack-and-teams-team-bots.md §11): the
@@ -371,6 +483,20 @@ fn decision_report(rows: &[Decisions]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projection_matches_the_usage_page() {
+        let at = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        assert_eq!(projected(10.0, "2026-12", at("2026-12-01T12:00:00Z")), None);
+        assert_eq!(projected(10.0, "2026-11", at("2026-12-02T00:00:00Z")), None);
+        assert_eq!(projected(10.0, "2026-12", at("2027-01-01T00:00:00Z")), None);
+        let mid = projected(10.0, "2026-12", at("2026-12-16T12:00:00Z")).unwrap();
+        assert!((mid - 20.0).abs() < 1e-9, "{mid}");
+    }
 
     #[test]
     fn decisions_roll_up_per_project_most_expensive_first() {
