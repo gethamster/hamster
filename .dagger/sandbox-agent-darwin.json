@@ -3,7 +3,7 @@
   "module": ".",
   "build": "build-sandbox-agent",
   "checks": {
-    "bundle": "test-sandbox-agent"
+    "p384-session": "test-sandbox-agent"
   },
   "source_argument": "source-identity",
   "inputs_argument": "source-inputs",
