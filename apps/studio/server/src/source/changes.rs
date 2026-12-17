@@ -22,9 +22,9 @@ mod accepted;
 pub(crate) mod cache;
 pub(crate) mod external;
 mod github;
+mod verdict_list;
 #[allow(dead_code)] // Wired to the review worker in the next implementation step.
 mod verdict_refresh;
-mod verdict_list;
 mod verdict_sources;
 pub(crate) mod verdict_usage;
 pub(crate) use github::thread_merge as github_thread_merge;
@@ -1380,6 +1380,55 @@ pub(super) async fn review(
     let result = review_as(&state, user.user_id, org, project, &id, input).await;
     cache::invalidate_project(project);
     result.map(Json)
+}
+
+/// Request checks on the current review head without restarting the coding session.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RefreshInput {
+    head_sha: String,
+}
+
+pub(super) async fn refresh_verdict(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, raw_id)): Path<(Uuid, Uuid, String)>,
+    Json(input): Json<RefreshInput>,
+) -> AppResult<Json<Value>> {
+    let change = ChangeId::parse(&raw_id)?;
+    let access = require_change(&state, user.user_id, org, project, &change).await?;
+    if access.archived {
+        return Err(AppError::Forbidden);
+    }
+    let ChangeId::Submission(submission) = change else {
+        return Err(AppError::Conflict(
+            "Only a pending review can be checked again.".into(),
+        ));
+    };
+    let mut tx = state.pool.begin().await?;
+    let row: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT thread_id,head_sha,state FROM source_submissions WHERE id=$1 AND project_id=$2 FOR UPDATE",
+    ).bind(submission).bind(project).fetch_optional(&mut *tx).await?;
+    let (thread, head, status) = row.ok_or(AppError::NotFound)?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, thread, "execute")
+        .await?;
+    if status != "pending" {
+        return Err(AppError::Conflict(
+            "This change is no longer in review.".into(),
+        ));
+    }
+    if head != input.head_sha {
+        return Err(AppError::Conflict(
+            "The change has a newer revision. Refresh and try again.".into(),
+        ));
+    }
+    if !verdict_refresh::queue_current(&mut tx, submission).await? {
+        return Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into()));
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"headSha":head,"queued":true})))
 }
 
 /// Review one change at its exact revision as `actor`. A live thread change is submitted
