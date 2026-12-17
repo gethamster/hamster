@@ -10,7 +10,7 @@ use super::{
     layout::{Layout, Ports, ports, slot},
     secrets::{private_dir, private_file, token},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -87,10 +87,22 @@ pub fn openrouter_key_present() -> bool {
 
 /// Whether `.env` or the shell names an AWS sign-in (a profile or exported keys).
 fn aws_configured() -> bool {
-    ["AWS_PROFILE", "AWS_ACCESS_KEY_ID"]
-        .into_iter()
-        .any(|name| env::var(name).is_ok_and(|value| !value.trim().is_empty()))
+    aws_configured_from(
+        env::var("AWS_PROFILE").ok().as_deref(),
+        env::var("AWS_ACCESS_KEY_ID").ok().as_deref(),
+    )
 }
+
+/// A blank value (`AWS_PROFILE=` in `.env`) names nothing.
+fn aws_configured_from(profile: Option<&str>, access_key: Option<&str>) -> bool {
+    [profile, access_key]
+        .into_iter()
+        .any(|value| value.is_some_and(|value| !value.trim().is_empty()))
+}
+
+/// Ends each Bedrock sign-in error: the way to start without Bedrock.
+const WITHOUT_BEDROCK: &str = "To start without Bedrock and choose a provider in Studio's \
+     first-run setup instead, set DEV_MODEL_PROVIDER=none";
 
 /// The stack's installation model, from `.env` and the shell: `DEV_MODEL_PROVIDER` when
 /// set, otherwise Bedrock when AWS is configured. `None` leaves the choice to the person in
@@ -190,10 +202,10 @@ fn aws_sign_in() -> Result<AwsSignIn> {
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
     if let Some(profile) = profile {
-        validate_aws_profile(&profile)?;
+        validate_aws_profile(&profile).map_err(|error| anyhow!("{error}. {WITHOUT_BEDROCK}"))?;
         return Ok(AwsSignIn::Profile(profile));
     }
-    if env::var_os("AWS_ACCESS_KEY_ID").is_some_and(|value| !value.is_empty()) {
+    if aws_configured_from(None, env::var("AWS_ACCESS_KEY_ID").ok().as_deref()) {
         return Ok(AwsSignIn::Environment);
     }
     bail!(
@@ -273,13 +285,14 @@ fn check_sign_in(mut command: Command, sign_in: &AwsSignIn, region: &str) -> Res
     match sign_in {
         AwsSignIn::Profile(profile) => bail!(
             "AWS profile `{profile}` has no live sign-in ({reason}). Run `aws sso login \
-             --profile {profile}` (or sign in to that profile your usual way) and start again"
+             --profile {profile}` (or sign in to that profile your usual way) and start again. \
+             {WITHOUT_BEDROCK}"
         ),
         AwsSignIn::Environment => bail!(
             "The AWS CLI could not use the keys exported in your shell (AWS_ACCESS_KEY_ID; \
              {reason}). \
              Session keys expire: export fresh ones, or set AWS_PROFILE to a profile you sign \
-             in to, and start again"
+             in to, and start again. {WITHOUT_BEDROCK}"
         ),
     }
 }
@@ -619,6 +632,7 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("ExpiredToken"), "{error}");
+        assert!(error.contains("DEV_MODEL_PROVIDER=none"), "{error}");
 
         let (live, _) = fake_aws(
             dir.path(),
@@ -642,6 +656,7 @@ mod tests {
             "configure export-credentials --profile dev-sso --format process keys=none"
         );
         assert!(error.contains("aws sso login --profile dev-sso"), "{error}");
+        assert!(error.contains("DEV_MODEL_PROVIDER=none"), "{error}");
     }
 
     #[test]
@@ -723,6 +738,46 @@ mod tests {
                 "expected invalid region `{bad}`"
             );
         }
+    }
+
+    #[test]
+    fn aws_is_configured_by_a_profile_or_shell_keys_never_by_blanks() {
+        assert!(aws_configured_from(Some("dev-sso"), None));
+        assert!(aws_configured_from(None, Some("ASIATESTKEY")));
+        assert!(aws_configured_from(Some(""), Some("ASIATESTKEY")));
+        for (profile, key) in [(None, None), (Some(""), None), (Some("  "), Some(""))] {
+            assert!(!aws_configured_from(profile, key), "{profile:?} {key:?}");
+        }
+        // An invalid profile still counts, so its start error names it.
+        assert!(aws_configured_from(Some("-bad"), None));
+        let error = validate_aws_profile("-bad")
+            .map_err(|error| anyhow!("{error}. {WITHOUT_BEDROCK}"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("DEV_MODEL_PROVIDER=none"), "{error}");
+    }
+
+    /// The fallback is the model the Standalone agent starts with: the smoke check that
+    /// qualifies a Standalone Mac release requires `chatgpt`, and the agent's own default
+    /// for `chatgpt` names the model. A change to either shows up here.
+    #[test]
+    fn the_fallback_agent_model_is_the_standalone_one() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let smoke = fs::read_to_string(root.join("scripts/native-local-darwin-smoke.py")).unwrap();
+        let (provider, model) = STANDALONE_AGENT_MODEL;
+        assert!(
+            smoke.contains(&format!(
+                "execution.get(\"modelProvider\") != \"{provider}\""
+            )),
+            "the Standalone smoke check no longer requires `{provider}`"
+        );
+        let execution = fs::read_to_string(root.join("apps/agent/src/execution.rs")).unwrap();
+        assert!(
+            execution.contains(&format!(
+                "\"{provider}\" => (ModelProvider::ChatGpt, \"{model}\")"
+            )),
+            "the agent's default `{provider}` model is no longer `{model}`"
+        );
     }
 
     #[test]

@@ -762,6 +762,13 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
              model on first sign-in. To run on Bedrock or OpenRouter instead, see \
              apps/cli/README.md.\n"
         );
+        if model_broker::openrouter_key_present() {
+            eprintln!(
+                "{} is set but unused: add {}=openrouter to run on it.\n",
+                model_broker::KEY,
+                model_broker::DEV_MODEL_PROVIDER
+            );
+        }
     }
     eprintln!(
         "Ready in {:.0}s: builds {:.0}s, then startup {:.0}s.\n",
