@@ -74,36 +74,28 @@ async fn this_month(state: &AppState, caller: Caller<'_>) -> AppResult<Resolutio
     {
         return Ok(Resolution::Refused);
     }
-    let report = match usage(state, caller.actor(), org, None).await {
-        Ok(report) => report,
+    let month = match load_month(state, caller.actor(), org, None)
+        .await
+        .map_err(crate::authz::listing_failure)
+    {
+        Ok(month) => month,
         Err(AppError::Forbidden | AppError::NotFound) => return Ok(Resolution::Refused),
         Err(error) => return Err(error),
     };
-    let month = report["month"].as_str().unwrap_or_default().to_owned();
     let mut fields = BTreeMap::from([
-        ("billed", SafeValue::Boolean(report["billed"] == true)),
-        ("month", SafeValue::Text(month.clone())),
+        ("billed", SafeValue::Boolean(month.billed.is_some())),
+        ("month", SafeValue::Text(month.label)),
     ]);
-    if report["billed"] == true {
-        let total = &report["total"];
-        let billed = total["billedUsd"].as_f64().unwrap_or_default();
+    if let Some((uses, rates)) = &month.billed {
+        let total = total(uses, rates.charging);
         let dollars = |amount: f64| SafeValue::Text(format!("{amount:.2}"));
         fields.extend([
-            ("totalUsd", dollars(billed)),
-            (
-                "modelUsd",
-                dollars(total["modelUsd"].as_f64().unwrap_or_default()),
-            ),
-            (
-                "environmentUsd",
-                dollars(total["sandboxUsd"].as_f64().unwrap_or_default()),
-            ),
-            (
-                "environmentCharged",
-                SafeValue::Boolean(report["sandboxCharging"] != false),
-            ),
+            ("totalUsd", dollars(total.billed)),
+            ("modelUsd", dollars(total.models)),
+            ("environmentUsd", dollars(total.sandbox)),
+            ("environmentCharged", SafeValue::Boolean(rates.charging)),
         ]);
-        if let Some(projected) = projected(billed, &month, Utc::now()) {
+        if let Some(projected) = projected(total.billed, month.start, month.end, Utc::now()) {
             fields.insert("projectedUsd", dollars(projected));
         }
     }
@@ -116,8 +108,12 @@ async fn this_month(state: &AppState, caller: Caller<'_>) -> AppResult<Resolutio
 
 /// The month-end total at this month's rate, as the Usage page projects it: none in the
 /// month's first day or once the month has ended.
-fn projected(total: f64, month: &str, now: DateTime<Utc>) -> Option<f64> {
-    let (start, end, _) = window(Some(month), now).ok()?;
+fn projected(
+    total: f64,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Option<f64> {
     let elapsed = (now - start).num_milliseconds();
     if elapsed < 86_400_000 || now >= end {
         return None;
@@ -175,14 +171,49 @@ struct Use {
 
 /// One row's amounts; sandbox time is on the bill only once the account site charges it.
 fn amounts(tokens: i64, seconds: f64, sandbox: f64, charging: bool) -> Value {
-    let models = spend::model_price(tokens);
-    json!({
-        "billedUsd": models + if charging { sandbox } else { 0.0 },
-        "modelUsd": models,
-        "sandboxUsd": sandbox,
-        "tokens": tokens,
-        "sandboxSeconds": seconds.round() as i64,
-    })
+    Amounts::new(tokens, seconds, sandbox, charging).json()
+}
+
+/// Billed amounts in dollars, with the usage they price.
+struct Amounts {
+    billed: f64,
+    models: f64,
+    sandbox: f64,
+    tokens: i64,
+    seconds: f64,
+}
+
+impl Amounts {
+    fn new(tokens: i64, seconds: f64, sandbox: f64, charging: bool) -> Self {
+        let models = spend::model_price(tokens);
+        Self {
+            billed: models + if charging { sandbox } else { 0.0 },
+            models,
+            sandbox,
+            tokens,
+            seconds,
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "billedUsd": self.billed,
+            "modelUsd": self.models,
+            "sandboxUsd": self.sandbox,
+            "tokens": self.tokens,
+            "sandboxSeconds": self.seconds.round() as i64,
+        })
+    }
+}
+
+/// The month's total over every thread.
+fn total(uses: &[Use], charging: bool) -> Amounts {
+    Amounts::new(
+        uses.iter().map(|u| u.tokens).sum(),
+        uses.iter().map(|u| u.seconds).sum(),
+        uses.iter().map(|u| u.sandbox_usd).sum(),
+        charging,
+    )
 }
 
 /// Sums `uses` into totals, per project and per member (most expensive first), and the
@@ -221,12 +252,7 @@ fn report(month: &str, uses: &[Use], rates: &super::sandbox_prices::Rates) -> Va
         "sandboxCharging": charging,
         "sandboxPricesCurrent": rates.current,
         "threadCount": uses.len(),
-        "total": amounts(
-            uses.iter().map(|u| u.tokens).sum(),
-            uses.iter().map(|u| u.seconds).sum(),
-            uses.iter().map(|u| u.sandbox_usd).sum(),
-            charging,
-        ),
+        "total": total(uses, charging).json(),
         "projects": group(|u| &u.project),
         "members": group(|u| &u.member),
         "threads": threads.into_iter().take(TOP_THREADS).map(|u| {
@@ -339,13 +365,41 @@ async fn handler(
         .map_err(crate::authz::listing_failure)
 }
 
+/// One month's usage as the administrator report reads it: the decisions, and on a billed
+/// instance each thread's use with the prices it was charged at.
+struct Month {
+    label: String,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    decisions: Value,
+    billed: Option<(Vec<Use>, super::sandbox_prices::Rates)>,
+}
+
 async fn usage(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     month_param: Option<&str>,
 ) -> AppResult<Value> {
-    let (start, end, month) = window(month_param, Utc::now())?;
+    let month = load_month(state, actor, org, month_param).await?;
+    let Some((uses, rates)) = month.billed else {
+        return Ok(json!({"billed": false, "month": month.label, "decisions": month.decisions}));
+    };
+    let mut report = report(&month.label, &uses, &rates);
+    report["decisions"] = month.decisions;
+    if let Some(page) = spend::billing_page(state) {
+        report["accountSite"] = json!(page);
+    }
+    Ok(report)
+}
+
+async fn load_month(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    month_param: Option<&str>,
+) -> AppResult<Month> {
+    let (start, end, label) = window(month_param, Utc::now())?;
     let billed = spend::billed(state);
     // Run every usage read inside one REPEATABLE READ READ ONLY snapshot with statement_timeout
     // so a heavy usage query can never pin a DB pool connection indefinitely.
@@ -364,8 +418,15 @@ async fn usage(
         tx.commit().await?;
         (decisions, loaded)
     };
+    let mut month = Month {
+        label,
+        start,
+        end,
+        decisions,
+        billed: None,
+    };
     let Some(UsageRows { rows, allocated }) = loaded else {
-        return Ok(json!({"billed": false, "month": month, "decisions": decisions}));
+        return Ok(month);
     };
     let rates = super::sandbox_prices::current(state).await;
     let mut sandbox: BTreeMap<Uuid, Vec<spend::Allocated>> = BTreeMap::new();
@@ -395,12 +456,8 @@ async fn usage(
             }
         })
         .collect();
-    let mut report = report(&month, &uses, &rates);
-    report["decisions"] = decisions;
-    if let Some(page) = spend::billing_page(state) {
-        report["accountSite"] = json!(page);
-    }
-    Ok(report)
+    month.billed = Some((uses, rates));
+    Ok(month)
 }
 
 /// The chat bot's decision calls in the month (features/slack-and-teams-team-bots.md §11): the
@@ -491,10 +548,16 @@ mod tests {
                 .unwrap()
                 .with_timezone(&Utc)
         };
-        assert_eq!(projected(10.0, "2026-12", at("2026-12-01T12:00:00Z")), None);
-        assert_eq!(projected(10.0, "2026-11", at("2026-12-02T00:00:00Z")), None);
-        assert_eq!(projected(10.0, "2026-12", at("2027-01-01T00:00:00Z")), None);
-        let mid = projected(10.0, "2026-12", at("2026-12-16T12:00:00Z")).unwrap();
+        let (start, end) = (at("2026-12-01T00:00:00Z"), at("2027-01-01T00:00:00Z"));
+        assert_eq!(
+            projected(10.0, start, end, at("2026-12-01T12:00:00Z")),
+            None
+        );
+        assert_eq!(
+            projected(10.0, start, end, at("2027-01-01T00:00:00Z")),
+            None
+        );
+        let mid = projected(10.0, start, end, at("2026-12-16T12:00:00Z")).unwrap();
         assert!((mid - 20.0).abs() < 1e-9, "{mid}");
     }
 

@@ -5995,6 +5995,17 @@ async fn postgres_organization_usage_settings_summarize_the_usage_page() -> anyh
             );
         }
 
+        // Environment time in each organization, an hour here and two there, so amounts differ.
+        for (grant, hours) in [(&owner, 1), (&other, 2)] {
+            let (thread, _) = events::tests::work(&pool, grant).await?;
+            sqlx::query("UPDATE workspace_threads SET title='Distinct usage thread' WHERE id=$1")
+                .bind(thread).execute(&pool).await?;
+            let mut tx = pool.begin().await?;
+            crate::team_work::minion::place_in_tx(&mut tx, thread).await?;
+            tx.commit().await?;
+            sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,sandbox_size,sandbox_docker,created_at) VALUES($1,$2,1,$3,'usage-test','http://127.0.0.1:1/','medium',false,now() - make_interval(hours => $4))")
+                .bind(uuid::Uuid::new_v4()).bind(thread).bind(format!("sbx-usage-{hours}")).bind(hours).execute(&pool).await?;
+        }
         std::sync::Arc::make_mut(&mut state.config).federation.mode =
             studio_identity::auth::federation::config::Mode::Tenant;
         let app = crate::router(state.clone());
@@ -6013,7 +6024,11 @@ async fn postgres_organization_usage_settings_summarize_the_usage_page() -> anyh
             dollars(&browser["total"]["sandboxUsd"])
         );
         assert_eq!(value["environmentCharged"], browser["sandboxCharging"]);
-        for hidden in ["projects", "members", "threads", "decisions", "Usage owner"] {
+        assert_ne!(value["environmentUsd"], "0.00", "{browser}");
+        assert_eq!(value["environmentCharged"], false);
+        assert_eq!(value["totalUsd"], "0.00", "environment time is not on the bill yet");
+        assert!(browser.to_string().contains("Distinct usage thread"));
+        for hidden in ["projects", "members", "threads", "decisions", "Usage owner", "Distinct usage thread"] {
             assert!(!entry.to_string().contains(hidden), "{hidden}: {entry}");
         }
         let update = connection
@@ -6025,6 +6040,10 @@ async fn postgres_organization_usage_settings_summarize_the_usage_page() -> anyh
         let own = foreign.call("read", key, None).await?;
         assert_eq!(own["state"], "needs_person", "{own}");
         let other_cookie = smoke_browser_session(&state, other.actor_id).await?;
+        let other_endpoint = format!("/api/v1/admin/organizations/{}/usage", other.org_id);
+        let (_, other_browser) = browser_get(&app, &other_endpoint, &other_cookie).await?;
+        assert_eq!(own["value"]["environmentUsd"], dollars(&other_browser["total"]["sandboxUsd"]));
+        assert_ne!(own["value"]["environmentUsd"], value["environmentUsd"]);
         assert_ne!(
             browser_get(&app, &endpoint, &other_cookie)
                 .await?
