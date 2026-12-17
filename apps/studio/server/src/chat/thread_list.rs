@@ -6138,6 +6138,64 @@ pub(crate) async fn claim_stop_note(pool: &PgPool, install: Uuid, user: &str) ->
     remember_event(pool, install, Uuid::nil(), &key).await
 }
 
+/// `true` the first time today (UTC) this person posts at the top level of list channel `channel`.
+// ponytail: one `slack_thread_list_events` row per person, channel and day; these rows never
+// expire. Prune old `top-level-hint:` keys if the table grows.
+pub(crate) async fn claim_top_level_hint(
+    pool: &PgPool,
+    install: Uuid,
+    channel: &str,
+    user: &str,
+) -> AppResult<bool> {
+    let day = chrono::Utc::now().format("%Y-%m-%d");
+    let key: String = format!("top-level-hint:{channel}:{user}:{day}")
+        .chars()
+        .take(256)
+        .collect();
+    remember_event(pool, install, Uuid::nil(), &key).await
+}
+
+/// Whether `message` in a list channel earns the hint now: a top-level post, first today.
+async fn claim_hint_for(pool: &PgPool, install: Uuid, message: &super::Message) -> AppResult<bool> {
+    if message.in_thread {
+        return Ok(false);
+    }
+    claim_top_level_hint(pool, install, &message.conversation, &message.user).await
+}
+
+/// A plain top-level post in a list channel goes nowhere. Tells its author once a day, in
+/// private, where comments and questions go. Runs in the background; a failure is logged only.
+pub(crate) fn hint_top_level(state: &AppState, install: Uuid, message: &super::Message) {
+    let (state, message) = (state.clone(), message.clone());
+    tokio::spawn(async move {
+        if let Err(error) = post_top_level_hint(&state, install, &message).await {
+            tracing::warn!(%install, %error, "thread-list top-level hint not posted");
+        }
+    });
+}
+
+async fn post_top_level_hint(
+    state: &AppState,
+    install: Uuid,
+    message: &super::Message,
+) -> AppResult<()> {
+    if !claim_hint_for(&state.pool, install, message).await? {
+        return Ok(());
+    }
+    let Some(install) = super::install(state, install).await? else {
+        return Ok(());
+    };
+    let text = format!(
+        "This channel shows Hamster threads. A post here is not added to a thread. \
+         To comment on a thread, reply under its message. To ask Hamster, mention <@{}>.",
+        install.app_user_id
+    );
+    install
+        .provider
+        .post_private(&install, &message.conversation, &message.user, None, &text)
+        .await
+}
+
 /// The list parent `dead_ts` is gone. Posts the thread's current title as a new parent
 /// and returns its ts. Returns `None` for an unknown parent, a stopped channel, or a missing thread.
 pub(crate) async fn reopen_parent(
@@ -6976,6 +7034,33 @@ pub(crate) mod tests {
             ));
             assert!(claim_stop_note(&pool, install, "U1").await?);
             assert!(!claim_stop_note(&pool, install, "U1").await?);
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn top_level_hint_is_claimed_once_a_day_and_never_in_a_thread() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("slack_thread_list_top_level_hint", |pool| async move {
+            let (_, install) = super::super::worker::tests::install(&pool).await?;
+            let post = |in_thread: bool| super::super::Message {
+                conversation: "CSYNC".to_owned(),
+                thread: "1700.0001".to_owned(),
+                in_thread,
+                user: "U1".to_owned(),
+                text: "where does this go?".to_owned(),
+                mention: false,
+                mentions_other: false,
+                direct: false,
+                files: vec![],
+            };
+            assert!(!claim_hint_for(&pool, install, &post(true)).await?);
+            assert!(claim_hint_for(&pool, install, &post(false)).await?);
+            assert!(!claim_hint_for(&pool, install, &post(false)).await?);
+            assert!(!claim_hint_for(&pool, install, &post(true)).await?);
+            // Another person, or the same person in another channel, is told separately.
+            assert!(claim_top_level_hint(&pool, install, "CSYNC", "U2").await?);
+            assert!(claim_top_level_hint(&pool, install, "COTHER", "U1").await?);
             Ok(())
         })
         .await

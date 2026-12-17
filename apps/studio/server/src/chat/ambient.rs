@@ -103,7 +103,11 @@ pub(crate) async fn buffer(
         return Ok(());
     }
     // The thread-list channel is a projection, not a discussion. Mentions never reach here.
+    // A plain top-level post gets a private hint; a reply under a list parent was acted on.
     if super::thread_list::is_list_channel(&state.pool, install, &message.conversation).await? {
+        if !message.in_thread {
+            super::thread_list::hint_top_level(state, install, &message);
+        }
         return Ok(());
     }
     let text: String = message.text.chars().take(40_000).collect();
