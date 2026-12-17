@@ -605,7 +605,7 @@ pub(super) fn progress(turn: &[Value]) -> Value {
 }
 
 /// What a tool the agent runs is doing, in plain words.
-fn activity_for(tool: &str, input: Option<&Value>) -> String {
+pub(crate) fn activity_for(tool: &str, input: Option<&Value>) -> String {
     let name = tool.trim_start_matches("system_");
     if name == "context" {
         return match input.and_then(|v| v["kind"].as_str()) {
@@ -646,9 +646,10 @@ fn activity_for(tool: &str, input: Option<&Value>) -> String {
         "repositories_list" | "repository_checkout" => "looking at your code".into(),
         "team_question" | "ask_question" => "preparing a question for you".into(),
         "create_thread" => "starting a thread for the work".into(),
-        "message_thread" | "comment_thread" | "stop_thread" | "team_status" | "pickup_comment" => {
-            "checking thread status".into()
-        }
+        "message_thread" => "messaging the thread".into(),
+        "comment_thread" => "commenting on the thread".into(),
+        "stop_thread" => "stopping the thread".into(),
+        "team_status" | "pickup_comment" => "checking thread status".into(),
         "clock" => "checking the current time".into(),
         "bash" => "working in its workspace".into(),
         "signals_inspect" | "signals_investigate" => "checking your project's telemetry".into(),
