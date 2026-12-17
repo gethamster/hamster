@@ -75,12 +75,14 @@ type ChatComposerProps = {
 };
 
 /** The composer pill (shadcn InputGroup): `+` and controls at the start, send at the end, each a 32px circle on the
- * last line of a growing draft; the stroke steps one notch on focus, with no ring. Under the thread's status tab its
- * top corners are square, so tab and pill read as one outline. `chat-composer-bar` is a test hook. */
+ * last line of a growing draft; the stroke steps one notch on focus, with no ring. Under the thread's status tab it takes
+ * the tab's radius, with square top corners where it meets the tab, so tab and pill read as one outline. `chat-composer-bar`
+ * is a test hook. */
 const BAR = cn(
   "chat-composer-bar h-auto min-h-11 items-end gap-2 rounded-3xl border-border bg-surface-control p-1.5 dark:bg-surface-control",
   "has-[[data-slot=input-group-control]:focus-visible]:border-stroke-hover has-[[data-slot=input-group-control]:focus-visible]:ring-0",
-  "in-[.thread-activity-tab+.chat-composer]:rounded-t-none",
+  "in-[.thread-activity-tab+.chat-composer]:rounded-t-none in-[.thread-activity-tab+.chat-composer]:rounded-b-lg",
+  "[.thread-activity-tab+.chat-composer>.composer-attachments~&]:rounded-t-lg",
 );
 
 export function ChatComposer({
