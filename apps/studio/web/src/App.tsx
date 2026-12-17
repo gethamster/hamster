@@ -49,7 +49,7 @@ import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
 import { isSystemHash, systemHash, systemRoute } from "./system-route.mjs";
 import { currentRouteUrl, effectiveHash, hashUrl, navigate, normalizeLegacyHashInPlace, parseCanonicalPath, subscribeNavigation, threadUrl } from "./navigation.mjs";
-import { projectOrganization } from "./project-selection.mjs";
+import { projectOrganization, settingsOrganization } from "./project-selection.mjs";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
@@ -150,7 +150,7 @@ function WorkspaceApp() {
     const hash = effectiveHash();
     const parsedPath = parseCanonicalPath(window.location.pathname, window.location.search);
     const pathProject = parsedPath && "project" in parsedPath ? parsedPath.project : null;
-    return projectOrganization(session.projects, releasesRoute(hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(hash).project || systemRoute(hash).project || pathProject || new URLSearchParams(hash.slice(1)).get("project") || new URLSearchParams(window.location.search).get("project")) || session.organizations[0]?.id || "";
+    return settingsOrganization(session.organizations, hash) || projectOrganization(session.projects, releasesRoute(hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(hash).project || systemRoute(hash).project || pathProject || new URLSearchParams(hash.slice(1)).get("project") || new URLSearchParams(window.location.search).get("project")) || session.organizations[0]?.id || "";
   });
   const organizationGeneration = useRef(0);
   const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [session.projects, orgId]);
@@ -506,7 +506,7 @@ function WorkspaceApp() {
         recordSettingsLinkReturn(effectiveHash(new URL(event.oldURL)));
         const targetProject = settingsProjectFromHash();
         const targetTab = settingsTabFromHash();
-        const targetOrganization = projectOrganization(session.projects, targetProject);
+        const targetOrganization = settingsOrganization(session.organizations, hash) || projectOrganization(session.projects, targetProject);
         if(targetOrganization)setOrgId(targetOrganization);
         setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsInitialTab(targetTab??undefined);setSettingsOpen(true);return;
       }
