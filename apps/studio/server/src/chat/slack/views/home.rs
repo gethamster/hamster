@@ -1455,17 +1455,24 @@ mod tests {
                 None
             );
             assert!(
-                admin_blocks[1]["text"]["text"]
+                admin_blocks[1]["elements"][0]["text"]
                     .as_str()
                     .unwrap_or_default()
-                    .contains("Hamster Slack app update available"),
+                    .starts_with("Hamster Slack app · v"),
+                "{admin_view}"
+            );
+            assert!(
+                admin_blocks[2]["text"]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("*Update available*"),
                 "{admin_view}"
             );
             assert_eq!(
-                admin_blocks[2]["elements"][0]["action_id"],
+                admin_blocks[3]["elements"][0]["action_id"],
                 crate::chat::slack::update_notice::UPDATE_ACTION_ID
             );
-            assert_eq!(admin_blocks[3]["type"], "divider");
+            assert_eq!(admin_blocks[4]["type"], "divider");
             assert!(!admin_view.to_string().contains("Chief"));
 
             // Non-admin sees zero update blocks.

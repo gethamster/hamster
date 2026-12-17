@@ -1182,6 +1182,25 @@ CREATE TABLE public.chat_events (
 );
 
 --
+-- Name: chat_install_update_notices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_install_update_notices (
+    id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    channel_id text NOT NULL,
+    message_ts text NOT NULL,
+    from_version bigint NOT NULL,
+    target_version bigint NOT NULL,
+    settled_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_install_update_notices_channel_id_check CHECK (((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))),
+    CONSTRAINT chat_install_update_notices_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_install_update_notices_message_ts_check CHECK (((char_length(message_ts) >= 1) AND (char_length(message_ts) <= 64)))
+);
+
+--
 -- Name: chat_installs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1373,6 +1392,7 @@ CREATE TABLE public.chat_setups (
     failure text,
     expires_at timestamp with time zone NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    initiated_by uuid,
     CONSTRAINT chat_setups_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
     CONSTRAINT chat_setups_app_version_check CHECK ((app_version >= 1)),
     CONSTRAINT chat_setups_client_id_check CHECK (((char_length(client_id) >= 1) AND (char_length(client_id) <= 256))),
@@ -5476,6 +5496,13 @@ ALTER TABLE ONLY public.chat_events
     ADD CONSTRAINT chat_events_pkey PRIMARY KEY (install_id, event_id);
 
 --
+-- Name: chat_install_update_notices chat_install_update_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_install_update_notices
+    ADD CONSTRAINT chat_install_update_notices_pkey PRIMARY KEY (id);
+
+--
 -- Name: chat_installs chat_installs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7886,6 +7913,12 @@ CREATE INDEX chat_events_due ON public.chat_events USING btree (received_at) WHE
 CREATE INDEX chat_events_finished ON public.chat_events USING btree (updated_at) WHERE (state = ANY (ARRAY['done'::text, 'ignored'::text, 'failed'::text]));
 
 --
+-- Name: chat_install_update_notices_open_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_install_update_notices_open_idx ON public.chat_install_update_notices USING btree (install_id) WHERE (settled_at IS NULL);
+
+--
 -- Name: chat_installs_one_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9451,6 +9484,13 @@ ALTER TABLE ONLY public.chat_decisions
 
 ALTER TABLE ONLY public.chat_events
     ADD CONSTRAINT chat_events_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_install_update_notices chat_install_update_notices_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_install_update_notices
+    ADD CONSTRAINT chat_install_update_notices_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_installs chat_installs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
