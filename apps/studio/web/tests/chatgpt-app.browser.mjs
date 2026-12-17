@@ -807,10 +807,10 @@ function cells({ threadId }) {
     // Proposals first: Tessera has six awaiting a decision, so the inline card shows only proposals.
     { variant: 'decisions', kind: 'decisions', tool: 'open_decisions', args: {}, states: [
       { state: 'inline', expectText: /Hold EU-Frankfurt at the 25% step through Resolve week/ },
-      { state: 'fullscreen', mode: 'fullscreen', expectText: /Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off/ },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /Accepted/ },
       // List to detail: a row opens its decision in place, and the way back sits on the title's edge, never stretched.
       { state: 'detail', mode: 'fullscreen', widths: ['desktop', 'phone'], openRow: /Hold EU-Frankfurt at the 25% step through Resolve week/, expectText: /What it costs/ },
-      { state: 'empty', mcp: 'empty', expectText: /No decisions yet/ },
+      { state: 'empty', mcp: 'empty', expectText: /Nothing waiting on you/ },
       { state: 'error', result: 'refusal-unavailable.shaped', expectText: /Try again in a moment/ },
     ] },
     // The longest title, an accepted decision four documents are constrained by.

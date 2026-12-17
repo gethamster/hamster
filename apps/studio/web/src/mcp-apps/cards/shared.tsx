@@ -147,11 +147,13 @@ export function standingIcon(standing: string) {
  * on the right, unless the row sits under a section already named for it (`grouped`). */
 export function DecisionListRow({ decision, canDecide, grouped, onOpen }: { decision: DecisionRow; canDecide: boolean; grouped?: boolean; onOpen?: (decision: DecisionRow) => void }) {
   const meta = rowMeta(decision, canDecide, bridge.locale());
+  const subtitle = [decision.projectName, meta.text].filter(Boolean).join(" · ");
+  const subtitleName = [decision.projectName, meta.name].filter(Boolean).join(", ");
   return <ListRow
     icon={standingIcon(decision.standing)}
     title={decision.title}
-    subtitle={meta.text || undefined}
-    subtitleName={meta.name !== meta.text ? meta.name : undefined}
+    subtitle={subtitle || undefined}
+    subtitleName={meta.name !== meta.text ? subtitleName : undefined}
     subtitleLead={meta.person && <PersonAvatar name={meta.person.actor} className="mcp-apps-avatar" />}
     trailing={!grouped && <StatusPill>{standingLabel(decision.standing)}</StatusPill>}
     onClick={() => onOpen ? onOpen(decision) : void bridge.open(decision.studioUrl)}

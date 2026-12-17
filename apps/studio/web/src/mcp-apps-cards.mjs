@@ -110,6 +110,9 @@ function decisionRow(item) {
     // Why it holds reads better than the body's first line ("Owner: …"), so the row leads with the rationale.
     snippet: inlineText((text(data.rationale) || text(data.snippet)).split("\n")[0].trim()),
     proposedBy: person(data.proposedBy),
+    waitingOnYou: data.waitingOnYou === true,
+    project: text(object(data.project).slug),
+    projectName: text(object(data.project).name),
     studioUrl: text(data.studioUrl),
   };
 }
@@ -138,16 +141,30 @@ export function rowMeta(row, canDecide, locale = undefined, now = new Date()) {
  * server's limit. */
 export function decisionsCard(data) {
   const source = object(data);
-  const decisions = list(source.decisions).map(decisionRow);
+  const decisions = list(source.decisions ?? source.documents).map(decisionRow);
   return {
     kind: "decisions",
     mode: typeof source.query === "string" ? "find" : "open",
     query: text(source.query),
     decisions,
+    projectName: text(object(source.project).name),
+    refreshPath: `${text(object(source.project).path)}decisions/documents`,
+    nextPath: text(object(object(source.nextRead).arguments).path),
+    waitingComplete: source.waitingComplete === true,
+    waitingTotal: typeof source.waitingTotal === "number" ? source.waitingTotal : null,
     total: typeof source.total === "number" ? source.total : decisions.length,
     canDecide: source.canDecide === true,
     studioUrl: text(source.studioUrl),
   };
+}
+
+export function decisionPage(result) {
+  const data = object(result.structuredContent);
+  const next = object(data.nextRead);
+  const valid = Array.isArray(data.documents) && Number.isInteger(data.total)
+    && Number.isInteger(data.waitingTotal) && typeof data.waitingComplete === "boolean"
+    && (data.nextRead === null || (next.tool === "read" && text(object(next.arguments).path)));
+  return cardModel("decisions", result.isError || valid ? result : hostRefused());
 }
 
 // Typed relations in the order a card shows them (what superseded or is superseded first, then what binds, then
@@ -186,6 +203,7 @@ export function decisionCard(data) {
   };
   return {
     kind: "decision",
+    project: text(object(source.project).slug),
     document: {
       id: text(doc.id),
       title: displayTitle(doc, "Untitled decision"),
@@ -232,6 +250,9 @@ export const CARD_WORDS = {
   appliesTo: "Applies to",
   /** The fullscreen list's way back from a decision it opened. */
   allDecisions: "All decisions",
+  waitingOnYou: "Waiting on you",
+  nothingWaiting: "Nothing waiting on you",
+  waitingIncomplete: "Some decisions couldn’t be checked.",
   /** The inline decisions list's Studio link on a host without fullscreen, when it shows only some. */
   openAll: total => `Open all ${total} in Hamster`,
   why: "Why",
@@ -1167,7 +1188,7 @@ export function cardModel(kind, result, input) {
   const data = result.structuredContent;
   switch (kind) {
     case "decisions": return decisionsCard(data);
-    case "decision": return decisionCard(data);
+    case "decision": return { ...decisionCard(data), project: cardProject(result) };
     case "capture": return captureCard(data, input);
     case "thread": return threadCard(data, result._meta);
     case "message": return messageCard(data);
@@ -1325,7 +1346,7 @@ export function rereadApplies({ started, decides, settling }) {
 /** An open_decisions row brought up to date with the decision the card re-read, so the list shows its new standing. */
 export function refreshedRow(row, card) {
   if (card?.kind !== "decision" || card.document.id !== row.id) return row;
-  return { ...row, title: card.document.title, standing: card.document.standing, proposedBy: card.document.standing === "proposed" ? card.proposedBy : null };
+  return { ...row, title: card.document.title, standing: card.document.standing, waitingOnYou: row.waitingOnYou && card.document.standing === "proposed", proposedBy: card.document.standing === "proposed" ? card.proposedBy : null };
 }
 
 /** A follow-up result from a path tool (a poll or an answer) for the card already shown. Path tools carry no card
