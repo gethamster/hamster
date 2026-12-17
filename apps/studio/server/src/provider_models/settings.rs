@@ -74,7 +74,8 @@ pub(crate) async fn settings_for(
         .collect::<AppResult<_>>()?;
     // Connected providers that cannot serve Studio's agent, so Models can say why they are missing.
     let unusable:Vec<_>=other.iter().filter_map(|row|{let entry=system_provider_library::entry(&row.get::<String,_>("library_id"))?;Some(json!({"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"category":entry.category}))}).collect();
-    let rows=sqlx::query("SELECT role,scope,connection_id,model_id FROM provider_model_defaults WHERE tenant_id=$1 AND (scope='instance' OR owner_user_id=$2)")
+    // A Delivery row saved before the job was removed is never read, so it is not shown.
+    let rows=sqlx::query("SELECT role,scope,connection_id,model_id FROM provider_model_defaults WHERE tenant_id=$1 AND role<>'delivery' AND (scope='instance' OR owner_user_id=$2)")
         .bind(tenant()?).bind(user).fetch_all(&state.pool).await?;
     // A Decisions row with no connection is the platform choice.
     let platform = decisions::platform_id(&tenant()?);
@@ -267,6 +268,9 @@ pub(crate) async fn save_reasoning(
     }
     Ok(())
 }
+/// Why a Delivery choice is refused: the job was removed, and a delivery runs on the
+/// Discovery model.
+pub(crate) const REMOVED_DELIVERY: &str = "Delivery has no model setting of its own: it runs on the Discovery model. Choose the Discovery model instead.";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Save {
@@ -295,7 +299,10 @@ pub(crate) async fn save_default(
     if input.role == decisions::ROLE {
         return decisions::save(state, user, can_manage_instance, input).await;
     }
-    if !matches!(input.role.as_str(), "system" | "discovery" | "delivery")
+    if input.role == "delivery" {
+        return Err(invalid(REMOVED_DELIVERY));
+    }
+    if !matches!(input.role.as_str(), "system" | "discovery")
         || !matches!(input.scope.as_str(), "personal" | "instance")
     {
         return Err(invalid("Choose a model role and access scope."));

@@ -493,6 +493,9 @@ impl Progress {
 pub(crate) trait Effects: Send + Sync {
     async fn status(&self) -> anyhow::Result<Value>;
     async fn repositories(&self) -> anyhow::Result<Vec<Repository>>;
+    /// The repositories the team's decision model (Jev, through Studio and the model broker)
+    /// says `work` changes. `Err` says why it did not decide; the agent then chooses.
+    async fn decided_repositories(&self, work: &str) -> Result<Vec<String>, String>;
     /// Repository checkouts already in the sandbox.
     fn checkouts(&self) -> Vec<PathBuf>;
     async fn checkout(&self, repository_id: &str) -> anyhow::Result<PathBuf>;
@@ -887,6 +890,7 @@ async fn places<E: Effects>(
     effects: &E,
     input: &Input,
     first_turn: bool,
+    work: &str,
 ) -> anyhow::Result<Result<(Vec<PathBuf>, Option<String>, Vec<PathBuf>), Value>> {
     let mut existing = effects.checkouts();
     if !existing.is_empty() {
@@ -949,11 +953,17 @@ async fn places<E: Effects>(
     }
     let chosen: Vec<&Repository> = if input.repositories.is_empty() {
         if offered.len() > AUTO_CHECKOUT {
-            return Ok(Err(json!({"state":"chooseRepositories",
-                "repositories": offered.iter().map(choice).collect::<Vec<_>>(),
-                "next":concat!("Call delivery_run again with the same operationId and message, and repositories set to the repositoryId of each repository this scope changes. ", push_meaning!())})));
+            match decided(effects, &offered, work).await {
+                Some(decided) => decided,
+                None => {
+                    return Ok(Err(json!({"state":"chooseRepositories",
+                        "repositories": offered.iter().map(choice).collect::<Vec<_>>(),
+                        "next":concat!("Call delivery_run again with the same operationId and message, and repositories set to the repositoryId of each repository this scope changes. ", push_meaning!())})));
+                }
+            }
+        } else {
+            offered.iter().collect()
         }
-        offered.iter().collect()
     } else {
         requested(&offered, &input.repositories)?
     };
@@ -974,6 +984,75 @@ async fn places<E: Effects>(
         }
     }
     Ok(Ok((paths, lines, Vec::new())))
+}
+
+/// The repositories the team's decision model chose for `work`, in the project's order. `None`
+/// leaves the choice to the delivery agent: the model did not decide, or named a repository
+/// the thread cannot access. Each outcome is logged, so how often the agent still chooses can
+/// be counted.
+async fn decided<'a, E: Effects>(
+    effects: &E,
+    offered: &'a [Repository],
+    work: &str,
+) -> Option<Vec<&'a Repository>> {
+    match effects.decided_repositories(work).await {
+        Ok(ids) if !ids.is_empty() => match requested(offered, &ids) {
+            Ok(chosen) => {
+                tracing::info!(
+                    judgment = "repository_choice",
+                    by = "decisions",
+                    chosen = chosen.len(),
+                    offered = offered.len(),
+                    "the decision model chose the repositories"
+                );
+                effects
+                    .say(&format!(
+                        "Working in {}, as the team's decision model chose for this scope.",
+                        chosen
+                            .iter()
+                            .map(|repository| repository.full_name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
+                    .await;
+                Some(chosen)
+            }
+            Err(error) => {
+                tracing::warn!(judgment = "repository_choice", by = "agent", error = %format!("{error:#}"), "the decision model named a repository this thread cannot access");
+                None
+            }
+        },
+        Ok(_) => None,
+        Err(reason) => {
+            tracing::info!(judgment = "repository_choice", by = "agent", %reason, offered = offered.len(), "the delivery agent chooses the repositories");
+            None
+        }
+    }
+}
+
+/// What the decision model reads to choose repositories: the request as written and the
+/// thread's accepted scope, read from the knowledge on disk like the verdict check reads it.
+fn work_for_choice(status: &Value, message: Option<&str>) -> String {
+    let scope = &status["scopeBinding"]["scope"];
+    let text = scope["path"].as_str().and_then(|path| {
+        let path = Path::new(path);
+        let safe = !path.is_absolute()
+            && path
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        safe.then(|| std::fs::read_to_string(Path::new(KNOWLEDGE).join(path)).ok())
+            .flatten()
+    });
+    let mut work = String::new();
+    if let Some(message) = message.filter(|message| !message.trim().is_empty()) {
+        work.push_str(message.trim());
+    }
+    match (text, scope["title"].as_str()) {
+        (Some(text), _) => work.push_str(&format!("\n\nAccepted scope:\n{}", text.trim())),
+        (None, Some(title)) => work.push_str(&format!("\n\nAccepted scope: {title}")),
+        (None, None) => {}
+    }
+    work.trim().to_owned()
 }
 
 /// The repositories of `offered` that `ids` names; an error names what the thread can access
@@ -2748,7 +2827,8 @@ pub(crate) async fn run<E: Effects>(
         effects.save(&progress)?;
     }
     let first_turn = progress.turns == 0;
-    let (places, unpushable, added) = match places(effects, input, first_turn).await? {
+    let work = work_for_choice(&status, input.message.as_deref());
+    let (places, unpushable, added) = match places(effects, input, first_turn, &work).await? {
         Ok(places) => places,
         Err(choose) => return Ok(choose),
     };
@@ -2987,6 +3067,33 @@ impl Effects for Sandbox {
                 .cloned()
                 .unwrap_or_else(|| json!([])),
         )?)
+    }
+
+    async fn decided_repositories(&self, work: &str) -> Result<Vec<String>, String> {
+        if work.is_empty() {
+            return Err("no work to decide on".into());
+        }
+        let listed = self
+            .client
+            .execute("team.source.list", json!({"choose": work}))
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        // A Studio from before the decision ignores `choose` and sends no `chosen`.
+        let chosen = &listed["chosen"];
+        if chosen.is_null() {
+            return Err("this Studio does not decide repositories".into());
+        }
+        if let Some(reason) = chosen["unavailable"].as_str() {
+            return Err(reason.to_owned());
+        }
+        Ok(chosen["repositoryIds"]
+            .as_array()
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     fn checkouts(&self) -> Vec<PathBuf> {

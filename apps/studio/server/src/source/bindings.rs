@@ -477,7 +477,18 @@ where
         tx.commit().await?;
         // GitHub is asked only after the organization lock is released.
         let pushes = starter_pushes(state, app, org, project, context.actor_id, &allowed).await;
-        return Ok(json!({"repositories":listed(&allowed, &pushes, &repositories, &paths)}));
+        let listed = listed(&allowed, &pushes, &repositories, &paths);
+        // `choose` (the work, as written) asks the decision model which repositories the work
+        // changes, for a delivery whose project has more than it checks out by itself.
+        if let Some(work) = args["choose"]
+            .as_str()
+            .filter(|work| !work.trim().is_empty())
+        {
+            let chosen =
+                super::repository_choice::choose(state, org, project, thread, work, &listed).await;
+            return Ok(json!({"repositories": listed, "chosen": chosen}));
+        }
+        return Ok(json!({"repositories": listed}));
     };
     let selected = allowed
         .into_iter()

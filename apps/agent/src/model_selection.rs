@@ -452,16 +452,16 @@ impl adam::model::LanguageModel for EndpointResponses {
 /// builds the delivery agent's own.
 pub(crate) fn coding_model(selection: &serde_json::Value) -> anyhow::Result<SharedModel> {
     let selection: Selection = serde_json::from_value(selection.clone())
-        .map_err(|_| anyhow::anyhow!("The Delivery model is not named"))?;
+        .map_err(|_| anyhow::anyhow!("The thread's model is not named"))?;
     anyhow::ensure!(
         !selection.model_id.trim().is_empty()
             && selection.model_id.len() <= 256
             && !selection.model_id.chars().any(char::is_control),
-        "Invalid Delivery model"
+        "Invalid thread model"
     );
     let key = coding_key(&selection.provider).ok_or_else(|| {
         anyhow::anyhow!(
-            "The built-in coding session cannot run on the {} Delivery model",
+            "The built-in coding session cannot run on the {} model chosen for Discovery",
             selection.provider
         )
     })?;

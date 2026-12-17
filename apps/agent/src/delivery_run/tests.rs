@@ -24,6 +24,10 @@ struct Fake {
     verdict_mode: Option<&'static str>,
     scope_contract: bool,
     offered: Vec<Repository>,
+    /// The repositories Studio's decision model chooses; none means it did not decide.
+    decided: Option<Vec<&'static str>>,
+    /// The work each decision was asked about, in order.
+    decisions: Mutex<Vec<String>>,
     /// The list call fails with this error instead of answering `offered`.
     unlisted: Option<&'static str>,
     existing: Vec<PathBuf>,
@@ -231,6 +235,14 @@ impl Effects for Fake {
             );
         }
         Ok(self.offered.clone())
+    }
+
+    async fn decided_repositories(&self, work: &str) -> Result<Vec<String>, String> {
+        self.decisions.lock().unwrap().push(work.to_owned());
+        match &self.decided {
+            Some(ids) => Ok(ids.iter().map(|id| (*id).to_owned()).collect()),
+            None => Err("The decision model is unavailable".into()),
+        }
     }
 
     fn checkouts(&self) -> Vec<PathBuf> {
@@ -1861,6 +1873,101 @@ async fn a_follow_up_whose_list_fails_still_runs_the_work() {
         .unwrap();
     assert_eq!(result["state"], "completed", "{result}");
     assert_eq!(fake.count("start:"), 1, "{:?}", fake.calls());
+}
+
+fn many_repositories() -> Vec<Repository> {
+    ["web", "api", "docs", "infra"]
+        .iter()
+        .map(|name| Repository {
+            repository_id: (*name).into(),
+            full_name: format!("tessera/{name}"),
+            push: None,
+            directory: None,
+            provider: None,
+            base_branch: None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_decision_model_chooses_the_repositories_without_asking_the_agent() {
+    let fake = Fake {
+        offered: many_repositories(),
+        decided: Some(vec!["api", "web"]),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("checkout:"), 2, "{:?}", fake.calls());
+    // Checked out in the project's order, whatever order the decision named them in.
+    let checkouts: Vec<String> = fake
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("checkout:"))
+        .collect();
+    assert_eq!(checkouts, ["checkout:web", "checkout:api"]);
+    let asked = fake.decisions.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].starts_with("Fix the tabs."), "{asked:?}");
+}
+
+#[tokio::test]
+async fn the_agent_chooses_when_the_decision_model_does_not_or_names_another_repository() {
+    for decided in [None, Some(vec![]), Some(vec!["billing"])] {
+        let fake = Fake {
+            offered: many_repositories(),
+            decided: decided.clone(),
+            ..Fake::default()
+        };
+        let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        assert_eq!(
+            result["state"], "chooseRepositories",
+            "{decided:?}: {result}"
+        );
+        assert!(
+            fake.calls().is_empty(),
+            "{decided:?}: nothing was checked out"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_named_choice_or_a_small_project_asks_no_decision() {
+    let fake = Fake {
+        offered: many_repositories(),
+        decided: Some(vec!["api"]),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let named = Input {
+        repositories: vec!["web".into()],
+        ..input("round-1", Some("Fix the tabs."))
+    };
+    run(&fake, &named, LONG).await.unwrap();
+    assert_eq!(fake.count("checkout:web"), 1);
+    assert!(fake.decisions.lock().unwrap().is_empty());
+
+    let small = Fake {
+        offered: one_repository(),
+        decided: Some(vec!["api"]),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    run(&small, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert!(small.decisions.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
