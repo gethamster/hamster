@@ -258,7 +258,7 @@ const SETTINGS_LINK_ROUTES: &[(&str, &str)] = &[
     ),
     (
         r"Instance[ \t]*(?:→|->|>)[ \t]*Updates",
-        "#settings/updates",
+        SettingsPage::InstanceUpdates.hash(),
     ),
     (
         r"Instance[ \t]*(?:→|->|>)[ \t]*Secrets",
@@ -1007,6 +1007,11 @@ mod tests {
                 SettingsPage::InstanceSource,
                 "#settings/instance-source",
                 "Settings → Instance → Source",
+            ),
+            (
+                SettingsPage::InstanceUpdates,
+                "#settings/updates",
+                "Settings → Instance → Updates",
             ),
             (
                 SettingsPage::InstanceWebSearch,

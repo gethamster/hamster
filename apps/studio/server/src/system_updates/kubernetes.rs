@@ -1,5 +1,8 @@
 //! A tenant-scoped inbox; this client cannot select a host or Kubernetes resource.
-use super::wire::{Action, Request, Status};
+use super::{
+    UpdateReport,
+    wire::{Action, Request, Status},
+};
 use crate::error::{AppError, AppResult};
 use reqwest::{Client, StatusCode, Url, redirect::Policy};
 use serde_json::{Value, json};
@@ -100,7 +103,7 @@ impl Inbox {
         Ok(())
     }
 
-    pub async fn status(&self) -> AppResult<Value> {
+    pub(super) async fn status(&self) -> AppResult<UpdateReport> {
         let resource = self.resource().await?;
         let status = record::<Status>(&resource, "status.json")?;
         let pending = record::<Request>(&resource, "request.json")?;
@@ -109,9 +112,11 @@ impl Inbox {
                 .validate()
                 .map_err(|_| unavailable("The hosted updater request is invalid."))?;
         }
-        Ok(
-            json!({"status":status,"pending":pending.map(|request|request.id),"supported_actions":SUPPORTED_ACTIONS}),
-        )
+        Ok(UpdateReport {
+            status,
+            pending: pending.map(|request| request.id),
+            supported_actions: Some(&SUPPORTED_ACTIONS),
+        })
     }
 
     pub async fn submit(&self, request: &Request) -> AppResult<()> {

@@ -10,12 +10,14 @@ use crate::{
     system_mcp::links::SettingsPage,
 };
 use axum::{Json, Router, extract::State, routing::get};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use studio_identity::settings::{
     Authority, Caller, Definition, Entries, Field, Resolution, SafeValue, Scope, ValueKind,
     Visibility,
 };
+use uuid::Uuid;
 
 const TEXT: ValueKind = ValueKind::Text { max_chars: None };
 
@@ -30,6 +32,12 @@ pub(crate) const SETTING: Definition = Definition {
         "nightly",
         "check for updates",
         "release details",
+        "installed release",
+        "available release",
+        "update status",
+        "version",
+        "upgrade",
+        "releases",
     ],
     entries: Entries::One {
         kind: ValueKind::Fields {
@@ -93,7 +101,7 @@ async fn read_setting(state: &AppState, caller: Caller<'_>) -> AppResult<Resolut
     }
     let (snapshot, reason) = match update_report().await {
         Ok(report) => (
-            settings_status(&report)?,
+            settings_status(report),
             "Open Updates in signed-in Studio for release details and any available update actions.",
         ),
         Err(AppError::Unavailable(_)) => (
@@ -109,11 +117,22 @@ async fn read_setting(state: &AppState, caller: Caller<'_>) -> AppResult<Resolut
     })
 }
 
-fn settings_status(report: &Value) -> AppResult<SafeValue> {
-    let status: Option<wire::Status> =
-        serde_json::from_value(report["status"].clone()).map_err(anyhow::Error::from)?;
-    let Some(status) = status else {
-        return Ok(SafeValue::Absent);
+#[derive(Serialize)]
+struct UpdateReport {
+    status: Option<wire::Status>,
+    pending: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supported_actions: Option<&'static [&'static str]>,
+}
+
+fn settings_status(report: UpdateReport) -> SafeValue {
+    let pending = report.pending.is_some();
+    let Some(status) = report.status else {
+        return if pending {
+            SafeValue::Fields([("requestPending", SafeValue::Boolean(true))].into())
+        } else {
+            SafeValue::Absent
+        };
     };
     let policy = if status.automatic_updates {
         "automatic"
@@ -141,7 +160,7 @@ fn settings_status(report: &Value) -> AppResult<SafeValue> {
         .map_or(SafeValue::Absent, |no_change| {
             SafeValue::Boolean(!no_change)
         });
-    Ok(SafeValue::Fields(
+    SafeValue::Fields(
         [
             ("releaseTrack", text(status.track.as_str())),
             (
@@ -156,13 +175,10 @@ fn settings_status(report: &Value) -> AppResult<SafeValue> {
             ("installedRelease", release(status.installed.as_ref())),
             ("availableRelease", release(status.available.as_ref())),
             ("updateAvailable", available),
-            (
-                "requestPending",
-                SafeValue::Boolean(!report["pending"].is_null()),
-            ),
+            ("requestPending", SafeValue::Boolean(pending)),
         ]
         .into(),
-    ))
+    )
 }
 
 pub fn router() -> Router<AppState> {
@@ -245,21 +261,25 @@ async fn release_details(_user: CurrentUser) -> AppResult<Json<Value>> {
     let status = installed_status().await?;
     Ok(Json(features::release_details(status.as_ref())?))
 }
-async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
+async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<UpdateReport>> {
     authorize(&state, &user).await?;
     Ok(Json(update_report().await?))
 }
 
-async fn update_report() -> AppResult<Value> {
+async fn update_report() -> AppResult<UpdateReport> {
     if let Some(inbox) = kubernetes::Inbox::from_env().await? {
         return inbox.status().await;
     }
     let installation = installation()?;
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<UpdateReport> {
         let dir = wire::inbox(&installation)?;
         let status = wire::read::<wire::Status>(&dir, "status.json")?;
         let pending = wire::read::<wire::Request>(&dir, "request.json")?;
-        Ok(json!({"status":status,"pending":pending.map(|r|r.id)}))
+        Ok(UpdateReport {
+            status,
+            pending: pending.map(|request| request.id),
+            supported_actions: None,
+        })
     })
     .await
     .map_err(anyhow::Error::from)??;

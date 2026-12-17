@@ -5630,7 +5630,7 @@ async fn postgres_instance_updates_settings_match_the_update_owner() -> anyhow::
         assert_eq!(status.as_u16(), 200, "{browser}");
         assert_eq!(outsider.call("search", "settings/instance?q=updates", None).await?["items"], json!([]));
         assert_eq!(outsider.call("read", key, None).await?["error"]["code"], "not_found");
-        for query in ["updates", "release%20track", "update%20policy"] {
+        for query in ["updates", "release%20track", "update%20policy", "installed%20release", "available%20release", "update%20status", "version", "upgrade", "releases"] {
             let result = admin.call("search", &format!("settings/instance?q={query}"), None).await?;
             assert_eq!(result["items"][0]["key"], "updates/status");
         }
@@ -5653,6 +5653,11 @@ async fn postgres_instance_updates_settings_match_the_update_owner() -> anyhow::
         let empty = admin.call("read", key, None).await?;
         assert_eq!(empty["state"], "needs_person");
         assert!(empty["value"].is_null());
+        let queued = uuid::Uuid::new_v4();
+        std::fs::write(path.join("request.json"), json!({"id": queued, "action": {"action": "check"}}).to_string())?;
+        let pending = admin.call("read", key, None).await?;
+        assert_eq!(pending["value"], json!({"requestPending":true}));
+        assert!(!pending.to_string().contains(&queued.to_string()));
         Ok(())
     }).await
 }
