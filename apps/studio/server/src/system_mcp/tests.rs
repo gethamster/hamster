@@ -5820,6 +5820,76 @@ async fn postgres_delivery_dependencies_settings_follow_project_source_authority
     }).await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_project_knowledge_settings", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("knowledge-browser-fixture".into());
+        let owner = member(&state, "Knowledge owner").await?;
+        let connection = WebSearchAgent::new(&state, &owner);
+        let project = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Second project','second')")
+            .bind(project).bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO knowledge_maintenance_projects(project_id,granted_by,enabled,comparisons) VALUES($1,$2,true,7)")
+            .bind(project).bind(owner.actor_id).execute(&pool).await?;
+        let key = "settings/project/knowledge/dreaming";
+        let prefixed = format!("projects/second/{key}");
+        let search = "projects/second/settings/project?q=manual%20review";
+        let endpoint = format!("/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true");
+        let app = crate::router(state.clone());
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let (status, browser) = browser_get(&app, &endpoint, &cookie).await?;
+        assert_eq!(status.as_u16(), 200);
+        assert_eq!(browser["enabled"], true);
+        assert_eq!(browser["canChange"], true);
+        assert_eq!(browser["comparisons"], 7);
+        assert_eq!(connection.call("read", key, None).await?["value"], json!({"enabled": false}));
+        assert_eq!(connection.call("read", &prefixed, None).await?["error"]["code"], "not_found");
+        assert_eq!(connection.call("search", search, None).await?["error"]["code"], "not_found");
+
+        let reader = viewer(&state, &owner, "Knowledge reader").await?;
+        for grant in [&owner, &reader] {
+            sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+                .bind(grant.id).bind(owner.org_id).bind(project).execute(&pool).await?;
+        }
+        let entry = connection.call("read", &prefixed, None).await?;
+        assert_eq!(entry["project"]["slug"], "second");
+        assert_eq!(entry["state"], "needs_person");
+        assert_eq!(entry["url"], format!("{}/#settings/projects/{project}/knowledge", state.config.origin().trim_end_matches('/')));
+        assert_eq!(entry["value"], json!({"enabled": true, "comparisons": "7", "manualReview": "available"}));
+        assert_eq!(connection.call("search", search, None).await?["items"][0]["key"], "knowledge/dreaming");
+        let update = connection.call("update", &format!("{prefixed}?expectedValue=true"), Some("false")).await?;
+        assert_eq!(update["error"]["code"], "forbidden");
+        let enabled: bool = sqlx::query_scalar("SELECT enabled FROM knowledge_maintenance_projects WHERE project_id=$1")
+            .bind(project).fetch_one(&pool).await?;
+        assert!(enabled);
+
+        let run = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO knowledge_maintenance_runs(id,project_id,state,trigger,error) \
+                     VALUES($1,$2,'queued','manual','fixture-only diagnostics')")
+            .bind(run).bind(project).execute(&pool).await?;
+        let (_, browser) = browser_get(&app, &endpoint, &cookie).await?;
+        assert_eq!(browser["activeRun"]["state"], "queued");
+        let queued = connection.call("read", &prefixed, None).await?;
+        assert_eq!(queued["value"]["manualReview"], browser["activeRun"]["state"]);
+        assert!(!queued.to_string().contains("fixture-only diagnostics"));
+        assert!(!queued.to_string().contains(&run.to_string()));
+
+        state.authz.check(reader.actor_id, owner.org_id, project, "read").await?;
+        let reader_cookie = smoke_browser_session(&state, reader.actor_id).await?;
+        assert_eq!(browser_get(&app, &endpoint, &reader_cookie).await?.0.as_u16(), 403);
+        let reader_connection = WebSearchAgent::new(&state, &reader);
+        assert_eq!(reader_connection.call("search", search, None).await?["items"], json!([]));
+        assert_eq!(reader_connection.call("read", &prefixed, None).await?["error"]["code"], "not_found");
+        Ok(())
+    }).await
+}
+
 /// One person's agent connection, calling the real routes as that connection does.
 struct WebSearchAgent {
     state: AppState,
