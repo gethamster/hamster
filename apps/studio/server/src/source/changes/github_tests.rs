@@ -198,9 +198,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // GitHub merged it, but Studio has not recorded the merge yet: the work goes on.
     assert_eq!(work_of(&pool, actor, thread).await?["state"], "running");
     fixture.lock().unwrap().checks_forbidden = true;
-    let row = read_pr(&app, &repo, 7, "fixture-token").await?;
+    let row = read_pr(&pool, &app, &repo, 7, "fixture-token").await?;
     let mut missing_checks = project(&row, &repo, true);
-    attach_details(&app, &repo, 7, "fixture-token", &mut missing_checks).await?;
+    attach_details(&pool, &app, &repo, 7, "fixture-token", &mut missing_checks).await?;
     assert!(missing_checks.files.is_some());
     assert!(!missing_checks.can_approve);
     assert!(
@@ -520,7 +520,8 @@ async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
         fixture.lock().unwrap().pulls = pulls;
         super::super::cache::invalidate_project(project);
         assert_eq!(
-            thread_repository_pull_requests(project, &app, &repo, "fixture-token", thread).await?,
+            thread_repository_pull_requests(&pool, project, &app, &repo, "fixture-token", thread)
+                .await?,
             [address],
             "merged: {merged}"
         );
@@ -528,7 +529,7 @@ async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
     fixture.lock().unwrap().pulls = others.to_vec();
     super::super::cache::invalidate_project(project);
     assert!(
-        thread_repository_pull_requests(project, &app, &repo, "fixture-token", thread)
+        thread_repository_pull_requests(&pool, project, &app, &repo, "fixture-token", thread)
             .await?
             .is_empty()
     );
@@ -2343,3 +2344,6 @@ async fn postgres_submit_thread_head_github_defer_open_and_adopt() -> anyhow::Re
     })
     .await
 }
+
+#[path = "github_rename_tests.rs"]
+mod rename_tests;

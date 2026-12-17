@@ -24,6 +24,7 @@ use crate::{
     github::{
         app::GitHub,
         jwks::{JwksCache, JwksError},
+        repositories::{sync_renamed_repository, valid_repository_name},
     },
     signal_discovery::github::{self as findings, Delivery, Details, Event},
     source::changes::{
@@ -99,6 +100,7 @@ pub(crate) enum EventTokenError {
     UnsupportedEventType,
     UnsupportedAction,
     InvalidHeadSha,
+    InvalidRepositoryName,
 }
 
 /// Validated hosted webhook verification configuration (Dashboard origin + tenant id).
@@ -231,6 +233,18 @@ struct EventInstallation {
 #[derive(Deserialize)]
 struct EventRepository {
     id: i64,
+    #[serde(default)]
+    full_name: Option<String>,
+    #[serde(default)]
+    default_branch: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RepositoryEvent {
+    action: String,
+    #[serde(default)]
+    installation: Option<EventInstallation>,
+    repository: EventRepository,
 }
 
 #[derive(Deserialize)]
@@ -296,11 +310,23 @@ struct HostedEvent {
     merged_at: Option<DateTime<Utc>>,
     #[serde(default)]
     closed_at: Option<DateTime<Utc>>,
+    /// GitHub's current name, on a `repository` event.
+    #[serde(default)]
+    full_name: Option<String>,
+    #[serde(default)]
+    default_branch: Option<String>,
+}
+
+/// GitHub's current name for the repository a `repository` event is about.
+struct Renamed {
+    full_name: String,
+    default_branch: Option<String>,
 }
 
 /// The PR synchronization fields stay separate from opt-in finding metadata.
 struct VerifiedEvent {
     sync: bool,
+    renamed: Option<Renamed>,
     delivery: Option<Delivery>,
     action: String,
     installation_id: i64,
@@ -420,8 +446,24 @@ async fn verify_event_token(
     {
         return Err(EventTokenError::InvalidHeadSha);
     }
+    let renamed = if claims.event.kind == "repository" {
+        if !matches!(claims.event.action.as_str(), "renamed" | "transferred") {
+            return Err(EventTokenError::UnsupportedAction);
+        }
+        let full_name = claims
+            .event
+            .full_name
+            .filter(|name| valid_repository_name(name))
+            .ok_or(EventTokenError::InvalidRepositoryName)?;
+        Some(Renamed {
+            full_name,
+            default_branch: claims.event.default_branch,
+        })
+    } else {
+        None
+    };
     let delivery = match (claims.event.finding, claims.event.delivery_id) {
-        (None, None) if sync => None,
+        (None, None) if sync || renamed.is_some() => None,
         (Some(details), Some(id)) => {
             let event = Event::parse(&claims.event.kind, &claims.event.action)
                 .ok_or(EventTokenError::UnsupportedAction)?;
@@ -441,6 +483,7 @@ async fn verify_event_token(
 
     let sync = VerifiedEvent {
         sync,
+        renamed,
         delivery,
         action: claims.event.action,
         installation_id: claims.event.installation_id,
@@ -500,6 +543,16 @@ pub(crate) async fn handle_hosted(
     };
 
     let result: AppResult<()> = async {
+        if let Some(renamed) = &sync.renamed {
+            sync_renamed_repository(
+                &state.pool,
+                sync.installation_id,
+                sync.repository_id,
+                &renamed.full_name,
+                renamed.default_branch.as_deref(),
+            )
+            .await?;
+        }
         if sync.sync {
             sync_pull_request(state, &sync).await?;
         }
@@ -545,14 +598,21 @@ pub(crate) async fn handle_with_secret(
         .get("x-github-event")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
+    if event == "repository" {
+        return handle_repository(state, body).await;
+    }
     if event == "push" {
         if let Ok(payload) = serde_json::from_slice::<PushEvent>(body)
             && let Some(installation_id) = payload.installation.as_ref().map(|i| i.id)
-            && let Err(error) = invalidate_projects_for_repository(
-                &state.pool,
-                installation_id,
-                payload.repository.id,
-            )
+            && let Err(error) = async {
+                adopt_event_name(&state.pool, installation_id, &payload.repository).await?;
+                invalidate_projects_for_repository(
+                    &state.pool,
+                    installation_id,
+                    payload.repository.id,
+                )
+                .await
+            }
             .await
         {
             tracing::warn!(
@@ -584,6 +644,61 @@ pub(crate) async fn handle_with_secret(
     StatusCode::OK.into_response()
 }
 
+/// GitHub renamed, transferred or edited a repository. One no project selects under this
+/// installation, or with a name Studio does not accept, changes nothing.
+async fn handle_repository(state: &AppState, body: &[u8]) -> Response {
+    let Ok(payload) = serde_json::from_slice::<RepositoryEvent>(body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let RepositoryEvent {
+        action,
+        installation: Some(EventInstallation { id: installation }),
+        repository,
+    } = payload
+    else {
+        return StatusCode::OK.into_response();
+    };
+    if !matches!(action.as_str(), "renamed" | "transferred" | "edited") {
+        return StatusCode::OK.into_response();
+    }
+    let Some(full_name) = repository.full_name.as_deref() else {
+        return StatusCode::OK.into_response();
+    };
+    match sync_renamed_repository(
+        &state.pool,
+        installation,
+        repository.id,
+        full_name,
+        repository.default_branch.as_deref(),
+    )
+    .await
+    {
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(error) => {
+            tracing::warn!(
+                %action,
+                repository = repository.id,
+                %error,
+                "failed to store a repository's new name from webhook"
+            );
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+/// Every event carries the repository's current name, so one after a `repository` event that
+/// never arrived brings the stored name up to date.
+async fn adopt_event_name(
+    pool: &sqlx::PgPool,
+    installation: i64,
+    repository: &EventRepository,
+) -> AppResult<()> {
+    if let Some(full_name) = repository.full_name.as_deref() {
+        sync_renamed_repository(pool, installation, repository.id, full_name, None).await?;
+    }
+    Ok(())
+}
+
 async fn handle_pull_request(state: &AppState, body: &[u8]) -> Response {
     let payload: PullRequestEvent = match serde_json::from_slice(body) {
         Ok(payload) => payload,
@@ -596,6 +711,14 @@ async fn handle_pull_request(state: &AppState, body: &[u8]) -> Response {
         return StatusCode::OK.into_response();
     };
     let repo_id = payload.repository.id;
+    if let Err(error) = adopt_event_name(&state.pool, installation_id, &payload.repository).await {
+        tracing::warn!(
+            repository = repo_id,
+            %error,
+            "failed to store a repository's current name from pull_request webhook"
+        );
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     // Reject fork PRs (including deleted-fork `head.repo: null`) and cross-repository bases.
     if !matches_repo(payload.pull_request.head.repo.as_ref(), repo_id)
         || !matches_repo(
@@ -635,6 +758,7 @@ async fn handle_pull_request(state: &AppState, body: &[u8]) -> Response {
         (!payload.pull_request.title.trim().is_empty()).then_some(payload.pull_request.title);
     let sync = VerifiedEvent {
         sync: true,
+        renamed: None,
         delivery: None,
         action: payload.action,
         installation_id,

@@ -10,6 +10,7 @@
 use super::{
     GitHubApp,
     authority::{BinderRow, Grant, binder_columns, binder_join},
+    repositories::{renamed, valid_repository_name},
 };
 use crate::{
     AppState,
@@ -476,7 +477,8 @@ pub(crate) async fn rotate(
         Err(error) => return Err(error),
     };
     if let Some(token) = &decided.token
-        && let Err(error) = adopt_current_names(pool, org, project, &token.repositories).await
+        && let Err(error) =
+            adopt_current_names(pool, org, project, installation as i64, &token.repositories).await
     {
         tracing::warn!(%project, %error, "GitHub's current repository names wait for the next rotation");
     }
@@ -512,30 +514,33 @@ pub(crate) async fn rotate(
 /// GitHub's current name for each repository a token covers, where it differs
 /// from the stored one: a renamed or transferred repository keeps working under
 /// the name GitHub gives it now. An older sandbox access sends no names, and then
-/// nothing changes.
+/// nothing changes. Answers the projects that took a new name.
 async fn adopt_current_names(
     pool: &sqlx::PgPool,
     org: Uuid,
     project: Uuid,
+    installation: i64,
     repositories: &[authority::Repository],
-) -> sqlx::Result<()> {
+) -> sqlx::Result<Vec<Uuid>> {
     let (ids, names): (Vec<i64>, Vec<String>) = repositories
         .iter()
-        .filter(|repository| authority::valid_full_name(&repository.full_name))
+        .filter(|repository| valid_repository_name(&repository.full_name))
         .map(|repository| (repository.id as i64, repository.full_name.clone()))
         .unzip();
-    sqlx::query(
+    let projects: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE project_repositories p SET full_name=n.full_name
          FROM UNNEST($3::bigint[], $4::text[]) AS n(repository_id, full_name)
-         WHERE p.org_id=$1 AND p.project_id=$2 AND p.repository_id=n.repository_id AND p.full_name<>n.full_name",
+         WHERE p.org_id=$1 AND p.project_id=$2 AND p.repository_id=n.repository_id AND p.full_name<>n.full_name
+         RETURNING p.project_id",
     )
     .bind(org)
     .bind(project)
     .bind(&ids)
     .bind(&names)
-    .execute(pool)
+    .fetch_all(pool)
     .await?;
-    Ok(())
+    renamed(installation, &projects);
+    Ok(projects)
 }
 
 /// Every repository `member` bound, removed because they unlinked GitHub, each

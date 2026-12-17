@@ -48,6 +48,109 @@ pub(crate) async fn installations(
     .await?)
 }
 
+/// Whether `full_name` is `owner/repo` and safe in a URL path: `.` and `..` would name
+/// another path.
+pub(crate) fn valid_repository_name(full_name: &str) -> bool {
+    system_github_authority::valid_full_name(full_name)
+        && full_name.split('/').all(|part| !matches!(part, "." | ".."))
+}
+
+/// A default branch the database accepts; anything else leaves the stored one.
+fn valid_default_branch(branch: Option<&str>) -> Option<&str> {
+    branch.filter(|branch| !branch.is_empty() && branch.len() <= 255)
+}
+
+/// Store GitHub's current name (and default branch, when known) for a repository it renamed
+/// or transferred, in every project that selects it under this installation, and drop what
+/// was cached under the old name. GitHub's repository id does not change. Answers the
+/// projects that changed; an invalid name changes none.
+pub(crate) async fn sync_renamed_repository(
+    pool: &sqlx::PgPool,
+    installation_id: i64,
+    repository_id: i64,
+    full_name: &str,
+    default_branch: Option<&str>,
+) -> AppResult<Vec<Uuid>> {
+    if !valid_repository_name(full_name) {
+        return Ok(Vec::new());
+    }
+    let projects: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE project_repositories r
+         SET full_name=$3, default_branch=COALESCE($4::text, r.default_branch)
+         FROM github_installations i
+         JOIN projects p ON p.org_id=i.org_id
+         WHERE r.org_id=i.org_id
+           AND r.installation_id=i.installation_id
+           AND r.project_id=p.id
+           AND r.installation_id=$1
+           AND r.repository_id=$2
+           AND (r.full_name<>$3 OR ($4::text IS NOT NULL AND r.default_branch<>$4::text))
+         RETURNING r.project_id",
+    )
+    .bind(installation_id)
+    .bind(repository_id)
+    .bind(full_name)
+    .bind(valid_default_branch(default_branch))
+    .fetch_all(pool)
+    .await?;
+    renamed(installation_id, &projects);
+    Ok(projects)
+}
+
+/// Drop what is cached for `projects` whose repositories of `installation` have new names.
+pub(super) fn renamed(installation: i64, projects: &[Uuid]) {
+    if projects.is_empty() {
+        return;
+    }
+    for project in projects {
+        crate::source::changes::cache::invalidate_project(*project);
+    }
+    cache::invalidate_installation(installation as u64);
+    tracing::info!(%installation, projects = projects.len(), "took GitHub's current repository name");
+}
+
+/// What `member` reaches in `installation` as GitHub answers now. Selected repositories take
+/// the names it gives; a failure to store them waits for the next listing. Only a live answer
+/// may do this: a cached one can be older than the stored name.
+pub(crate) async fn list_live(
+    authority: &authority::Authority,
+    pool: &sqlx::PgPool,
+    installation: i64,
+    member: Uuid,
+) -> AppResult<Vec<Repository>> {
+    let listed = authority
+        .repositories(pool, installation as u64, member)
+        .await?;
+    if let Err(error) = reconcile(pool, installation, &listed).await {
+        tracing::warn!(%installation, %error, "GitHub's current repository names wait for the next listing");
+    }
+    Ok(listed)
+}
+
+async fn reconcile(pool: &sqlx::PgPool, installation: i64, listed: &[Repository]) -> AppResult<()> {
+    let stored: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT DISTINCT repository_id,full_name,default_branch FROM project_repositories WHERE installation_id=$1",
+    )
+    .bind(installation)
+    .fetch_all(pool)
+    .await?;
+    for (id, full_name, default_branch) in stored {
+        if let Some(live) = listed.iter().find(|live| live.id as i64 == id)
+            && (live.full_name != full_name || live.default_branch != default_branch)
+        {
+            sync_renamed_repository(
+                pool,
+                installation,
+                id,
+                &live.full_name,
+                Some(&live.default_branch),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 /// Why a selected repository gets no token yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Waiting {
@@ -476,11 +579,7 @@ async fn resolve_reachable(
             let result = cache::repositories(key, force_refresh, move || {
                 let authority = authority.clone();
                 let pool = pool.clone();
-                async move {
-                    authority
-                        .repositories(&pool, installation as u64, member)
-                        .await
-                }
+                async move { list_live(&authority, &pool, installation, member).await }
             })
             .await;
             (installation, account, result)
@@ -734,9 +833,29 @@ async fn overview_scoped(
     let projects = projects?;
     let waiting_authorizations = waiting_authorizations?;
     let SelectedRepositories {
-        repositories: selected,
+        repositories: mut selected,
         mut unavailable,
     } = selected_result;
+    // The selection was read before GitHub listed: show the names that listing just stored.
+    let outdated = |row: &Selected| {
+        reached.all.iter().any(|(installation, _, live)| {
+            *installation == row.installation_id
+                && live.id as i64 == row.repository_id
+                && (live.full_name != row.full_name || live.default_branch != row.default_branch)
+        })
+    };
+    if selected.iter().any(outdated) {
+        for stored in fetch_selected_rows(&state.pool, org, project).await? {
+            if let Some(row) = selected.iter_mut().find(|row| {
+                row.project_id == stored.project_id
+                    && row.repository_id == stored.binder.repository_id
+            }) {
+                row.full_name = stored.binder.full_name;
+                row.default_branch = stored.default_branch;
+                row.base_branch = stored.base_branch;
+            }
+        }
+    }
     unavailable |= reached.repositories_unavailable();
     let repositories: Vec<Value> = reached
         .all
@@ -1024,6 +1143,72 @@ mod tests {
                 member_reach(&pool, &app, broken, &repo).await.is_err(),
                 "upstream failure must fail closed"
             );
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_the_overview_and_a_save_take_the_names_github_lists() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("github_overview_renamed", |pool| async move {
+            let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+            let app = GitHubApp::fixture(&api);
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let member: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Names','names')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project).bind(org).bind(member).execute(&pool).await?;
+            sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,'writer','{\"7\":[2,3]}')")
+                .bind(member).bind(system_github_authority::fake::USER_ID as i64).execute(&pool).await?;
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'acme','Organization')")
+                .bind(org).execute(&pool).await?;
+            // GitHub has 2 as `acme/two` on `main`.
+            sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,7,2,'old-owner/old-two','master',$3)")
+                .bind(project).bind(org).bind(member).execute(&pool).await?;
+            let stored = || async {
+                sqlx::query_as::<_, (String, String)>("SELECT full_name,default_branch FROM project_repositories WHERE project_id=$1 AND repository_id=2")
+                    .bind(project).fetch_one(&pool).await
+            };
+            let stale = || async {
+                sqlx::query("UPDATE project_repositories SET full_name='old-owner/old-two',default_branch='master' WHERE repository_id=2")
+                    .execute(&pool).await
+            };
+            let current = ("acme/two".to_owned(), "main".to_owned());
+            let user = CurrentUser { user_id: member, session_id: Uuid::new_v4() };
+
+            let overview = overview_with(&state, &user, org, Some(&app), None).await?.0;
+            let row = &overview["projectRepositories"][0];
+            assert_eq!(row["fullName"], "acme/two", "{overview}");
+            assert_eq!(row["defaultBranch"], "main", "{overview}");
+            assert_eq!(row["baseBranch"], "main", "{overview}");
+            assert_eq!(stored().await?, current);
+
+            // A name stored since a listing was cached stays: the cached one may be older.
+            let _ = overview_with(&state, &user, org, Some(&app), None).await?;
+            sqlx::query("UPDATE project_repositories SET full_name='acme/newer' WHERE repository_id=2")
+                .execute(&pool).await?;
+            let listings = github.calls("GET", "installation/repositories").len();
+            let overview = overview_with(&state, &user, org, Some(&app), None).await?.0;
+            assert_eq!(github.calls("GET", "installation/repositories").len(), listings, "cached");
+            assert_eq!(overview["projectRepositories"][0]["fullName"], "acme/newer", "{overview}");
+
+            // Saving a new choice beside the stale one brings that one's name up to date too.
+            stale().await?;
+            let pick = |repository_id| crate::source::github::Selected {
+                installation_id: 7,
+                repository_id,
+                base_branch: None,
+            };
+            let saved = crate::source::github::save_with(
+                &state, &app, member, org, project, vec![pick(2), pick(3)],
+            )
+            .await?;
+            assert_eq!(saved["repositories"], json!(["acme/two", "acme/three"]));
+            assert_eq!(stored().await?, current);
             Ok(())
         })
         .await

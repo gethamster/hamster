@@ -229,7 +229,8 @@ Delivery sandbox or changes Incident hand-off or Start work.
 
 1. For a public HTTPS origin the GitHub App manifest subscribes to
    `issues`, `issue_comment`, `pull_request`, `pull_request_review`,
-   `workflow_run` and `check_run`. It adds read access for Issues and
+   `workflow_run`, `check_run` and `repository`. Studio uses `repository`
+   to follow a renamed or transferred repository. It adds read access for Issues and
    Actions. **Existing installations require operator re-approval of the
    changed permissions.** Update the App subscriptions and permissions and
    approve the change for each installation. The manifest alone does not
