@@ -81,7 +81,7 @@ async fn collect(state: &AppState, grant: &Grant, project_only: bool) -> AppResu
     } else {
         agent_access::covered_projects(state, grant).await?
     };
-    let mut listings = stream::iter(projects.map(|project| async move {
+    let mut listings = stream::iter(projects.into_iter().map(|project| async move {
         let scoped = Grant {
             project_id: project.id,
             ..grant.clone()

@@ -26,7 +26,7 @@ function rowKey(project: string, id: string) {
 }
 
 function List({ card, rows, acceptedCount, onOpen }: { card: DecisionsCard; rows: DecisionRow[]; acceptedCount: number; onOpen?: (decision: DecisionRow) => void }) {
-  const row = (decision: DecisionRow, grouped = false) => <DecisionListRow key={rowKey(decision.project, decision.id)} decision={decision} canDecide={false} grouped={grouped} onOpen={onOpen} />;
+  const row = (decision: DecisionRow, grouped = false) => <DecisionListRow key={rowKey(decision.project, decision.id)} decision={decision} canDecide={card.mode === "find" && card.canDecide} grouped={grouped} onOpen={onOpen} />;
   if (card.mode === "find") return rows.length
     ? <Rows>{rows.map(decision => row(decision))}</Rows>
     : <EmptyList message={`No decisions mention "${card.query}".`} />;
