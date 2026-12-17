@@ -730,7 +730,8 @@ pub(super) async fn reads_all(
 
 #[cfg(test)]
 mod tests {
-    use super::{ConversationAudience, InlineBlocked, slack::ChannelInfo};
+    use super::{ConversationAudience, InlineBlocked};
+    use crate::chat::slack::ChannelInfo;
 
     fn audience(
         external: bool,
