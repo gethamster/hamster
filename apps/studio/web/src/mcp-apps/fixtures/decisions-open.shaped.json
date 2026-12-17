@@ -1,6 +1,8 @@
 {
   "structuredContent": {
     "revision": "r1",
+    "waitingComplete": true,
+    "waitingTotal": 1,
     "total": 6,
     "canDecide": true,
     "studioUrl": "{origin}/#knowledge&project={project}",
@@ -14,6 +16,7 @@
         "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
         "type": "Decision",
         "standing": "proposed",
+        "waitingOnYou": true,
         "snippet": "",
         "rationale": "The 100% step would land on the week we expect the most traffic of the year with Marcus out two days. Moving after Resolve seems safer to me.",
         "proposedBy": {

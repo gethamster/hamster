@@ -384,7 +384,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 160] = [
+pub(super) static ROUTES: [Route; 161] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1230,6 +1230,16 @@ pub(super) static ROUTES: [Route; 160] = [
             Query::Text("snapshot", "snapshot"),
         ],
         ..base(&[Seg::Lit("decisions")], "collaboration.decisions")
+    },
+    Route {
+        query: &[
+            Query::Int("offset", "offset"),
+            Query::Text("snapshot", "snapshot"),
+        ],
+        ..base(
+            &[Seg::Lit("decisions"), Seg::Lit("documents")],
+            super::super::decision_documents::READ,
+        )
     },
     // The project's Source changes. Any connection holding the member's grant reads them and,
     // at the exact head it read, submits, approves or rejects one under the member's own Git

@@ -20,9 +20,9 @@ function mainStudioUrl(card: Card): string {
 }
 
 /** `kind` is the card the view is loading, so its skeleton takes that card's shape. */
-function Content({ card, kind, full }: { card: Card; kind: string; full: boolean }) {
+function Content({ card, kind, full, toolResultVersion }: { card: Card; kind: string; full: boolean; toolResultVersion: number }) {
   switch (card.kind) {
-    case "decisions": return <Decisions card={card} full={full} />;
+    case "decisions": return <Decisions key={toolResultVersion} card={card} full={full} />;
     case "decision": return <Decision card={card} full={full} />;
     case "capture": return <Capture card={card} full={full} />;
     case "message": return <Message card={card} full={full} />;
@@ -58,5 +58,5 @@ export function View() {
   useEffect(() => { bridge.setOpenInAppUrl(studioUrl); }, [studioUrl]);
   useEffect(() => { if (context !== null) void bridge.updateModelContext(context); }, [context]);
 
-  return <Content card={card} kind={kind} full={isFullLayout(state.hostContext, state.entrypoint, bridge.isChatGPT())} />;
+  return <Content card={card} kind={kind} toolResultVersion={state.toolResultVersion} full={isFullLayout(state.hostContext, state.entrypoint, bridge.isChatGPT())} />;
 }

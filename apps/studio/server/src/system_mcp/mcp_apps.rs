@@ -798,6 +798,8 @@ impl Kind {
                 "rationale": nullable("string"),
                 "proposedBy": {"type":["object","null"],"description":"Only on proposals from open_decisions: who published the current content"},
                 "studioUrl": string(),
+                "waitingOnYou": {"type":"boolean"},
+                "project": {"type":"object","description":"For open_decisions, the row’s owning project (id, slug, name, home, path), even when the list covers all connected projects. Pass its slug when opening the decision."},
             });
             if extra.contains(&"score") {
                 properties["score"] = json!({"type":"number"});
@@ -819,6 +821,9 @@ impl Kind {
                 json!({
                     "revision": nullable("string"),
                     "total": {"type":"integer","description":"Only from open_decisions: decisions before the card's limit"},
+                    "waitingComplete": {"type":"boolean"},
+                    "waitingTotal": {"type":"integer"},
+                    "nextRead": {"type":["object","null"]},
                     "decisions": {"type":"array","items":summary(&[]),"description":"Sorted for display"},
                     "studioUrl": page(),
                     "untrusted": strings(),
@@ -1232,7 +1237,7 @@ impl Card {
     fn description(self) -> &'static str {
         match self {
             Card::OpenDecisions => {
-                "Returns your team's decisions: proposals and captures waiting for a person first, then accepted decisions, each with its standing. Use this when the person opens the app or asks to see or review the team's decisions. Card hosts show them as a card."
+                "Returns decisions waiting on the person across the projects their connection can read or in the named project, with other decisions below. waitingComplete shows whether all in-scope projects were checked; nextRead means more rows are available. An incomplete read is not an all-clear. Open a row with show_decision using its ID and project. Use this when the person opens the app or asks to see or review the team's decisions. Card hosts show them as a card."
             }
             Card::FindDecisions => {
                 concat!(
@@ -1328,7 +1333,10 @@ impl Card {
             )
         };
         match self {
-            Card::OpenDecisions => object(json!({}), &[]),
+            Card::OpenDecisions => with_project(
+                json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+                json!({"type":"string","minLength":1,"maxLength":200,"description":"Limit decisions to this project by slug or id. Omit to read all projects covered by this connection."}),
+            ),
             Card::FindDecisions => object(
                 json!({"query": text(2000, "Words about the topic, for example checkout retries")}),
                 &["query"],
@@ -1477,7 +1485,7 @@ impl Card {
                 let NoInput {} = self.input(arguments)?;
                 (
                     Verb::Read,
-                    json!({"path": "knowledge?type=decision&proposed=any&limit=500"}),
+                    json!({"path": "decisions/documents"}),
                     Shape::Open,
                 )
             }
@@ -1589,22 +1597,17 @@ impl Translated {
         let kind = self.shape.kind();
         let mut content = match self.shape {
             Shape::Open => {
-                let mut decisions = list(content["documents"].take());
-                decisions.sort_by_cached_key(|decision| {
-                    let group = match decision["standing"].as_str() {
-                        Some("proposed") => 0,
-                        Some("accepted") => 1,
-                        _ => 2,
-                    };
-                    let title = decision["title"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_lowercase();
-                    (group, title)
-                });
-                let total = decisions.len();
-                decisions.truncate(OPEN_LIMIT);
-                json!({"revision": content["revision"], "total": total, "decisions": decisions, "studioUrl": page, "untrusted": ["decisions"], "canDecide": can_decide})
+                let decisions = list(content["documents"].take());
+                let total = content["total"]
+                    .as_u64()
+                    .map_or(decisions.len(), |total| total as usize);
+                let mut result = json!({"revision": content["revision"], "total": total, "decisions": decisions, "studioUrl": page, "untrusted": ["decisions"], "canDecide": can_decide});
+                if let Some(complete) = content.get("waitingComplete") {
+                    result["waitingComplete"] = complete.clone();
+                    result["waitingTotal"] = content["waitingTotal"].clone();
+                    result["nextRead"] = content["nextRead"].clone();
+                }
+                result
             }
             Shape::Find { query } => {
                 json!({"revision": content["revision"], "query": query, "decisions": list(content["results"].take()), "studioUrl": page, "untrusted": ["decisions"], "canDecide": can_decide})
@@ -1653,7 +1656,11 @@ impl Translated {
             Shape::Incident => incident_card(content, origin, project),
             Shape::Thread | Shape::Message => content,
         };
-        if content.get("canDecide").is_some() {
+        if card == Card::OpenDecisions {
+            content["decisionGuidance"] = json!(
+                "The list does not offer decision buttons. Open a decision with show_decision using its ID and project to see the available actions."
+            );
+        } else if content.get("canDecide").is_some() {
             content["decisionGuidance"] = json!(
                 "canDecide describes whether this connection can offer decision buttons on cards. False can mean the host does not support trusted card actions, not that the person lacks approval permission or is not a named decider. Read decisions for the person's available choices. They may explicitly ask their client to record a decision through update knowledge/<documentId>/decision under their current permissions; never decide just because a notification arrived."
             );
@@ -1932,8 +1939,6 @@ pub fn sign_in_for_card(mut result: Value) -> Value {
     card
 }
 
-/// `open_decisions` shows at most this many: the card lists the top ones and links to Studio.
-const OPEN_LIMIT: usize = 30;
 /// `show_thread` without a thread lists at most this many, the ones that need the person first: each
 /// row carries what the card draws and who started it, and `total` says how many the read returned (the project's most
 /// recently updated threads, at most a page).

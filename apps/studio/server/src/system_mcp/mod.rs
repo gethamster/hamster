@@ -31,6 +31,7 @@ macro_rules! people_decide {
 
 mod access;
 mod capabilities;
+pub(crate) mod decision_documents;
 mod delivery;
 /// `update delivery` as an agent's call runs it, without the MCP transport.
 #[cfg(test)]
