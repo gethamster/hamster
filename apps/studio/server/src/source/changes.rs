@@ -23,6 +23,7 @@ pub(crate) mod cache;
 pub(crate) mod external;
 mod github;
 mod verdict_sources;
+pub(crate) mod verdict_usage;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
 mod merge_fixtures;
@@ -967,10 +968,26 @@ async fn attach_verdict(
     let task = verdict_check(&tasks, checkout, &change.head_sha, scope);
     let suite = verdict_check(&suites, checkout, &change.head_sha, scope);
     let has_task = task.get("verdictStatus").is_some();
+    if !has_task && bound["verdictContract"]["obligations"].is_array() && !checkout.is_empty() {
+        let freeze: Option<Value> = sqlx::query_scalar(
+            "SELECT environment FROM team_validation_runs
+              WHERE thread_id=$1 AND operation_id=$2 AND command->>1='freeze'
+                AND exit_code=0 AND environment->'verdictTrusted'='true'::jsonb",
+        )
+        .bind(thread)
+        .bind(format!("scope-freeze:{}", scope.unwrap_or_default()))
+        .fetch_optional(&state.pool)
+        .await?;
+        if let Some(receipt) = freeze {
+            change
+                .checks
+                .extend(verdict_sources::pending(&bound, &receipt, checkout, mode));
+        }
+    }
     if has_task {
         append_verdict(org, project, thread, change, mode, task);
     }
-    if !has_task
+    if change.checks.len() == first
         || (suite.get("verdictStatus").is_some() && suite["verdictStatus"] != "no_contract")
     {
         append_verdict(org, project, thread, change, mode, suite);
@@ -1014,7 +1031,13 @@ fn append_verdict(
             obligation["threadId"] = json!(thread);
             obligation["verdictMode"] = json!(mode);
             obligation["checkedAt"] = check["checkedAt"].clone();
-            if obligation["state"] == "pending" && obligation["decision"] == "gather_evidence" {
+            if obligation["state"] == "pending"
+                && obligation["evidence"].as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|e| e["observation"]["reason_code"] == "evidence_unavailable")
+                })
+            {
                 obligation["verdictStatus"] = json!("insufficient_evidence");
             }
         }

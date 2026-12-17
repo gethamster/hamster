@@ -3,8 +3,33 @@
 use super::*;
 use std::collections::BTreeSet;
 
+/// A task contract has been frozen but has not yet been judged. Its pre-coding
+/// checkout is allowed to precede the head. No result is borrowed from that checkout.
+pub(super) fn pending(binding: &Value, receipt: &Value, checkout: &str, mode: &str) -> Vec<Value> {
+    let Some(pin) = binding["scope"]["contentSha256"].as_str() else {
+        return vec![];
+    };
+    if receipt["verdictTrusted"] != true
+        || receipt["verdictScope"] != pin
+        || receipt["verdictRevision"] != binding["revision"]
+        || receipt["workingDirectory"]
+            .as_str()
+            .and_then(|d| d.rsplit('/').next())
+            != Some(checkout)
+    {
+        return vec![];
+    }
+    binding["verdictContract"]["obligations"].as_array().into_iter().flatten().map(|row|json!({
+        "name":row["id"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],
+        "decisionRef":row["decisionRef"],"verdictMode":mode,"verdictSource":receipt["verdictSource"],
+        "verdictScope":pin,"verdictRevision":binding["revision"],"verdictFreeze":format!("scope-freeze:{pin}")
+    })).collect()
+}
+
 fn citation<'a>(check: &Value, binding: &'a Value) -> Option<(&'static str, &'a Value)> {
-    if check["reportOnly"] != true || !check["contractHash"].is_string() {
+    if check["reportOnly"] != true
+        || (!check["contractHash"].is_string() && !check["verdictFreeze"].is_string())
+    {
         return None;
     }
     let scope = &binding["scope"];
@@ -138,6 +163,18 @@ pub(super) async fn project_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pending_needs_a_matching_pre_coding_receipt_and_never_has_a_result() {
+        let binding = json!({"revision":"rev","scope":{"contentSha256":"abc"},"verdictContract":{"obligations":[{"id":"model","claim":"shows model"}]}});
+        let mut receipt = json!({"verdictTrusted":true,"verdictScope":"abc","verdictRevision":"rev","workingDirectory":"/repos/shop","verdictSource":"chief_request"});
+        let rows = pending(&binding, &receipt, "shop", "report");
+        assert_eq!(rows[0]["state"], "pending");
+        assert!(rows[0]["verdictId"].is_null());
+        assert_eq!(citation(&rows[0], &binding).unwrap().0, "ask");
+        assert!(pending(&binding, &receipt, "other", "report").is_empty());
+        receipt["verdictTrusted"] = json!(false);
+        assert!(pending(&binding, &receipt, "shop", "report").is_empty());
+    }
     #[test]
     fn only_pinned_sources_resolve_and_a_stale_request_has_no_link() {
         let binding = json!({"revision":"rev","scope":{"fileId":"one","contentSha256":"pin"},

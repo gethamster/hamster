@@ -151,7 +151,10 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
             change["state"].as_str(),
             Some("merged" | "rejected" | "closed")
         );
-    let retry = matches!(verdict, "error" | "unavailable" | "not_run" | "out_of_date");
+    let retry = matches!(
+        verdict,
+        "error" | "unavailable" | "not_run" | "out_of_date" | "needs_evidence"
+    );
     let editable = can_request && !retry && !matches!(verdict, "running" | "no_contract");
     if can_request && retry {
         actions.push("try_again".to_owned());
