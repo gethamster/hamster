@@ -35,6 +35,11 @@ async fn organization_probe(state: &AppState, caller: Caller<'_>) -> AppResult<R
     let Target::Organization(org) = caller.target else {
         return Ok(Resolution::Refused);
     };
+    if let Authority::Agent(grant) = caller.authority
+        && grant.org_id != org
+    {
+        return Ok(Resolution::Refused);
+    }
     match state
         .authz
         .check(caller.actor(), org, org, "manage_org")

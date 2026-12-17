@@ -31,6 +31,8 @@ impl Scope {
 pub enum Target {
     Personal,
     Instance,
+    /// An agent caller always targets its own grant's organization. A browser caller names any
+    /// organization in the URL, so each organization page checks the caller's authority there.
     Organization(Uuid),
     Project(Uuid),
 }

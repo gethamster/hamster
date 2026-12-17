@@ -5897,89 +5897,59 @@ async fn postgres_organization_settings_bind_the_connections_organization() -> a
         use crate::settings::tests::{browser_get, smoke_browser_session};
         use events::tests::{member, state_for};
         let mut state = state_for(pool.clone()).await?;
-        std::sync::Arc::make_mut(&mut state.config).smoke_token =
-            Some("organization-browser-fixture".into());
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("organization-browser-fixture".into());
         let owner = member(&state, "Organization owner").await?;
-        let outsider = member(&state, "Other organization").await?;
-        assert_ne!(owner.org_id, outsider.org_id);
-        state
-            .authz
-            .check(owner.actor_id, owner.org_id, owner.org_id, "manage_org")
-            .await?;
+        let other = member(&state, "Other organization").await?;
+        assert_ne!(owner.org_id, other.org_id);
+        let (home, elsewhere) = (owner.org_id.to_string(), other.org_id.to_string());
         let key = "settings/organization/probe/organization";
         let search = "settings/organization?q=organization%20probe";
         let app = crate::router(state.clone());
 
+        // The owner also manages the other organization, so only the binding keeps calls home.
+        seed_org_manager(&pool, other.org_id).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(other.org_id).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Organization manager'")
+            .bind(uuid::Uuid::new_v4()).bind(other.org_id).bind(owner.actor_id).execute(&pool).await?;
+        for org in [owner.org_id, other.org_id] {
+            state.authz.check(owner.actor_id, org, org, "manage_org").await?;
+        }
+
         let connection = WebSearchAgent::new(&state, &owner);
         let entry = connection.call("read", key, None).await?;
         assert_eq!(entry["state"], "readable", "{entry}");
-        assert_eq!(entry["value"], owner.org_id.to_string());
-        assert_eq!(
-            connection.call("search", search, None).await?["items"][0]["key"],
-            "probe/organization"
-        );
-        let page = format!("/api/v1/settings/organization/{}/probe", owner.org_id);
+        assert_eq!(entry["value"], home);
+        let found = connection.call("search", search, None).await?;
+        assert_eq!(found["items"][0]["key"], "probe/organization");
+        assert_eq!(found["items"][0]["value"], home);
+        assert!(!found.to_string().contains(&elsewhere), "{found}");
+        let named = connection.call("read", &format!("{key}?organization={elsewhere}"), None).await?;
+        assert_eq!(named["error"]["code"], "invalid_input", "{named}");
         let cookie = smoke_browser_session(&state, owner.actor_id).await?;
-        let (status, browser) = browser_get(&app, &page, &cookie).await?;
+        let page = |org: &str| format!("/api/v1/settings/organization/{org}/probe");
+        let (status, browser) = browser_get(&app, &page(&home), &cookie).await?;
         assert_eq!(status.as_u16(), 200, "{browser}");
         assert_eq!(browser["entries"][0]["value"], entry["value"]);
 
-        let foreign = WebSearchAgent::new(&state, &outsider);
-        let own = foreign.call("read", key, None).await?;
-        assert_eq!(own["value"], outsider.org_id.to_string(), "{own}");
-        let named = foreign
-            .call(
-                "read",
-                &format!("{key}?organization={}", owner.org_id),
-                None,
-            )
-            .await?;
-        assert!(
-            !named.to_string().contains(&owner.org_id.to_string()),
-            "{named}"
-        );
-        let outsider_cookie = smoke_browser_session(&state, outsider.actor_id).await?;
-        let (_, crossed) = browser_get(&app, &page, &outsider_cookie).await?;
-        assert!(
-            !crossed.to_string().contains(&owner.org_id.to_string()),
-            "{crossed}"
-        );
+        let other_connection = WebSearchAgent::new(&state, &other);
+        assert_eq!(other_connection.call("read", key, None).await?["value"], elsewhere);
+        let other_cookie = smoke_browser_session(&state, other.actor_id).await?;
+        assert_eq!(browser_get(&app, &page(&home), &other_cookie).await?.1["entries"], json!([]));
 
         let viewer = viewer(&state, &owner, "Organization viewer").await?;
-        assert!(
-            state
-                .authz
-                .check(viewer.actor_id, owner.org_id, owner.org_id, "manage_org")
-                .await
-                .is_err()
-        );
+        assert!(state.authz.check(viewer.actor_id, owner.org_id, owner.org_id, "manage_org").await.is_err());
         let reader = WebSearchAgent::new(&state, &viewer);
-        assert_eq!(
-            reader.call("search", search, None).await?["items"],
-            json!([])
-        );
-        assert_eq!(
-            reader.call("read", key, None).await?["error"]["code"],
-            "not_found"
-        );
+        assert_eq!(reader.call("search", search, None).await?["items"], json!([]));
+        assert_eq!(reader.call("read", key, None).await?["error"]["code"], "not_found");
         let viewer_cookie = smoke_browser_session(&state, viewer.actor_id).await?;
-        assert_eq!(
-            browser_get(&app, &page, &viewer_cookie).await?.1["entries"],
-            json!([])
-        );
+        assert_eq!(browser_get(&app, &page(&home), &viewer_cookie).await?.1["entries"], json!([]));
 
-        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
-            .bind(owner.id)
-            .execute(&pool)
-            .await?;
+        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1").bind(owner.id).execute(&pool).await?;
         let revoked = connection.call("read", key, None).await?;
-        assert!(
         assert_eq!(revoked["error"]["code"], "unauthorized", "{revoked}");
-            "{revoked}"
-        );
         Ok(())
-    })
-    .await
+    }).await
 }
 
 /// One person's agent connection, calling the real routes as that connection does.

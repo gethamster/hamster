@@ -788,7 +788,7 @@ above it.
 
 ## settings
 
-Search, read or update a setting as the person behind this connection. `scope` is `personal`, `instance`, `organization` (the connection’s own organization), or `project` (the connection’s current project). Personal Profile's display name and email are read-only here. Reading email passes it to your model provider.
+Search, read or update a setting as the person behind this connection. `scope` is `personal`, `instance`, `organization` (Settings > Organization for this instance, never another), or `project` (the connection’s current project). Personal Profile's display name and email are read-only here. Reading email passes it to your model provider.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
