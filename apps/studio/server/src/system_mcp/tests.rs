@@ -5572,6 +5572,91 @@ async fn instance_source_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_instance_updates_settings_match_the_update_owner() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_INSTANCE_UPDATES_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let fixture = tempfile::tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "system_mcp::tests::postgres_instance_updates_settings_match_the_update_owner",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, fixture.path())
+            .env("RUST_MIN_STACK", "33554432")
+            .env("STUDIO_OIDC_ISSUER", "https://identity.example.test")
+            .env("STUDIO_ZITADEL_API_URL", "https://identity.example.test")
+            .env("STUDIO_OIDC_CLIENT_ID", "studio")
+            .env("STUDIO_ZITADEL_ORG_ID", "installation")
+            .env("STUDIO_IDENTITY_ROLE_SYNC", "false")
+            .env("STUDIO_SYSTEM_UPDATE_STATE", fixture.path())
+            .env_remove("SYSTEM_UPDATE_CONFIGMAP")
+            .status()?;
+        anyhow::ensure!(
+            status.success(),
+            "Instance Updates fixture failed: {status}"
+        );
+        return Ok(());
+    }
+    let path =
+        std::path::PathBuf::from(std::env::var_os(CHILD).unwrap()).join("data/system-update");
+    std::fs::create_dir_all(&path)?;
+    let fixture = json!({
+        "request_id": null, "phase": "checked", "error": "Internal fixture diagnostics",
+        "installed": {"release_id": "installed-1"},
+        "available": {"release_id": "available-2", "no_change": false},
+        "schedule": {"enabled": true, "minute_utc": 195}, "services": [], "updated_at": 1,
+        "track": "early-release", "installed_track": "general-release",
+    });
+    std::fs::write(path.join("status.json"), fixture.to_string())?;
+    studio_db::test_util::isolated("mcp_instance_updates", |pool| async move {
+        use crate::settings::tests::{browser_get, web_search_browser_session};
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let admin_grant = member(&state, "Installation administrator").await?;
+        let issuer = "https://identity.example.test";
+        installation_administrator(&pool, &admin_grant, issuer).await?;
+        let identity = sqlx::query_scalar("SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2")
+            .bind(admin_grant.actor_id).bind(issuer).fetch_one(&pool).await?;
+        let (cookie, _) = web_search_browser_session(&pool, &state, admin_grant.actor_id, identity).await?;
+        let app = crate::router(state.clone());
+        let admin = WebSearchAgent::new(&state, &admin_grant);
+        let outsider = WebSearchAgent::new(&state, &member(&state, "Project owner only").await?);
+        let key = "settings/instance/updates/status";
+        let (status, browser) = browser_get(&app, "/api/v1/system/updates", &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{browser}");
+        assert_eq!(outsider.call("search", "settings/instance?q=updates", None).await?["items"], json!([]));
+        assert_eq!(outsider.call("read", key, None).await?["error"]["code"], "not_found");
+        for query in ["updates", "release%20track", "update%20policy"] {
+            let result = admin.call("search", &format!("settings/instance?q={query}"), None).await?;
+            assert_eq!(result["items"][0]["key"], "updates/status");
+        }
+        let entry = admin.call("read", key, None).await?;
+        assert_eq!(entry["state"], "needs_person");
+        assert_eq!(entry["url"], crate::system_mcp::links::SettingsPage::InstanceUpdates.url(state.config.origin()));
+        assert_eq!(entry["value"], json!({
+            "releaseTrack": browser["status"]["track"], "installedTrack": browser["status"]["installed_track"],
+            "updatePolicy": "nightly", "nightlyTimeUtc": "03:15", "phase": browser["status"]["phase"],
+            "installedRelease": browser["status"]["installed"]["release_id"],
+            "availableRelease": browser["status"]["available"]["release_id"], "updateAvailable": true,
+            "requestPending": false,
+        }));
+        assert!(!entry.to_string().contains("Internal fixture diagnostics"));
+        let update = admin.call("update", &format!("{key}?expectedValue=nightly"), Some("automatic")).await?;
+        assert_eq!(update["error"]["code"], "forbidden");
+        assert!(!path.join("request.json").exists());
+        assert_eq!(admin.call("read", key, None).await?["value"], entry["value"]);
+        std::fs::remove_file(path.join("status.json"))?;
+        let empty = admin.call("read", key, None).await?;
+        assert_eq!(empty["state"], "needs_person");
+        assert!(empty["value"].is_null());
+        Ok(())
+    }).await
+}
+
 /// One person's agent connection, calling the real routes as that connection does.
 struct WebSearchAgent {
     state: AppState,
