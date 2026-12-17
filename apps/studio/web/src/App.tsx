@@ -49,7 +49,7 @@ import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
 import { isSystemHash, systemHash, systemRoute } from "./system-route.mjs";
 import { currentRouteUrl, effectiveHash, hashUrl, navigate, normalizeLegacyHashInPlace, parseCanonicalPath, subscribeNavigation, threadUrl } from "./navigation.mjs";
-import { projectOrganization, settingsOrganization } from "./project-selection.mjs";
+import { projectOrganization, settingsLinkPage, settingsOrganization } from "./project-selection.mjs";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
@@ -138,7 +138,7 @@ function WorkspaceApp() {
   const [settingsOpen, setSettingsOpen] = useState(() => !releasesRoute(effectiveHash()) && (gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null));
   const [settingsMounted, setSettingsMounted] = useState(settingsOpen);
   useEffect(() => { if (settingsOpen) setSettingsMounted(true); }, [settingsOpen]);
-  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : settingsPageFromHash() || undefined);
+  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : settingsLinkPage(session.organizations, effectiveHash(), settingsPageFromHash()) || undefined);
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(() => settingsTabFromHash() ?? undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(() => {
@@ -508,7 +508,7 @@ function WorkspaceApp() {
         const targetTab = settingsTabFromHash();
         const targetOrganization = settingsOrganization(session.organizations, hash) || projectOrganization(session.projects, targetProject);
         if(targetOrganization)setOrgId(targetOrganization);
-        setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsInitialTab(targetTab??undefined);setSettingsOpen(true);return;
+        setSettingsInitialPage(settingsLinkPage(session.organizations, hash, settings)||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsInitialTab(targetTab??undefined);setSettingsOpen(true);return;
       }
       if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);setSettingsInitialTab(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
@@ -521,7 +521,7 @@ function WorkspaceApp() {
       setChiefConversationId(isSystemHash(hash) ? system.conversation : null);
       setSection(isSignalsHash(hash)?"Signals":(!hash || hash === "#" || isSystemHash(hash))?"System":isKnowledgeHash(hash)?"Knowledge":"Threads");};
     return subscribeNavigation(route);
-  },[session.projects]);
+  },[session.projects, session.organizations]);
   // Rows, navigation and pins read the summaries only, so a row is the same whether or not its thread is open.
   const conversations = useMemo(()=>{
     const graph=reconcileConversations([],items);

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { availableProject, projectOrganization, projectSelectionKey, settingsOrganization } from "./project-selection.mjs";
+import { availableProject, projectOrganization, projectSelectionKey, settingsLinkPage, settingsOrganization } from "./project-selection.mjs";
 import { knowledgeHash, knowledgeRoute } from "./knowledge.mjs";
 
 test("project selection is isolated by user and organization", () => {
@@ -30,4 +30,12 @@ test("a Settings link naming an organization selects it only for a member", () =
   assert.equal(settingsOrganization(organizations, "#settings/usage?organization=elsewhere"), undefined);
   assert.equal(settingsOrganization(organizations, "#settings/usage"), undefined);
   assert.equal(settingsOrganization(organizations, "#threads?organization=second"), undefined);
+  assert.equal(settingsOrganization(organizations, "#settings-other?organization=second"), undefined);
+});
+test("a Settings link naming an organization the session does not belong to opens Appearance", () => {
+  const organizations = [{ id: "first" }];
+  assert.equal(settingsLinkPage(organizations, "#settings/usage?organization=elsewhere", "usage"), "appearance");
+  assert.equal(settingsLinkPage(organizations, "#settings/usage?organization=first", "usage"), "usage");
+  assert.equal(settingsLinkPage(organizations, "#settings/usage", "usage"), "usage");
+  assert.equal(settingsLinkPage(organizations, "#settings", ""), "");
 });

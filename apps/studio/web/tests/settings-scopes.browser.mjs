@@ -99,6 +99,7 @@ await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route
 await page.route('**/api/v1/admin/organizations/org-1/{,projects/*/}github', route => reply(route, {
   configured: true, appSlug: 'fixture', installations: [], repositories: [], projects, projectRepositories: [],
 }));
+await page.route('**/api/v1/admin/organizations/*/usage*', route => reply(route, { billed: false, month: '2026-12', decisions: null }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases', route => {
   reads.push(new URL(route.request().url()).pathname);
   return reply(route, { available: false, configuration: null, builds: [] });
@@ -580,6 +581,18 @@ try {
   await switcher.filter({ hasText: 'First project' }).waitFor();
   await read;
   await page.getByText('No variables or secrets configured', { exact: true }).waitFor();
+  // An organization page's link opens the organization it names, and a link naming one this session does not belong to opens Appearance.
+  const usageRead = org => page.waitForRequest(request => new URL(request.url()).pathname === `/api/v1/admin/organizations/${org}/usage`);
+  read = usageRead('org-2');
+  await page.goto(`${server.resolvedUrls.local[0]}#settings/usage?organization=org-2`);
+  await read;
+  const usageReads = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/v1/admin/organizations/org-1/usage') usageReads.push(request.url()); });
+  await page.goto(`${server.resolvedUrls.local[0]}#settings/usage?organization=elsewhere`);
+  await page.reload();
+  await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
+  await page.waitForURL(/#settings\/appearance$/);
+  assert.deepEqual(usageReads, []);
   assert.deepEqual(errors, []);
   console.log('Project section switcher, scoped links, selected-project Access, member and owner pages, empty state and narrow layout passed.');
 } finally {
