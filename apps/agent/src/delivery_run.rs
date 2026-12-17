@@ -18,7 +18,7 @@
 //! again continues the wait.
 use crate::client::StudioClient;
 use crate::coding::{Harness, Input as Session};
-use crate::validation::Run;
+use crate::validation::{Run, scope};
 use anyhow::{Context, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -2497,6 +2497,25 @@ async fn after<E: Effects>(
         Err(step) => return Ok(step),
     };
     let status = effects.status().await?;
+    if scope::required(&status) {
+        let directories = report
+            .checks
+            .iter()
+            .map(|c| c.directory.clone())
+            .collect::<Vec<_>>();
+        let id = format!("{}:scope:{}", input.operation_id, progress.turns);
+        let judgment = scope::command(&status, &directories, Some(id))?;
+        let verdict = effects.validate(judgment).await?;
+        if status["verdictMode"] == "enforce" && verdict["passed"] != true {
+            return Ok(Step::Done(failed(
+                format!(
+                    "The accepted task contract did not pass. {}",
+                    verdict["outputTail"].as_str().unwrap_or_default()
+                ),
+                "Record the failed verdict and do not complete.",
+            )));
+        }
+    }
     if status["verdictMode"] == "report" {
         // Report-only verdicts never participate in completion's required runs.
         let mut directories = std::collections::BTreeSet::new();
@@ -2524,7 +2543,7 @@ async fn after<E: Effects>(
             }
         }
     }
-    if status["verdictMode"] == "enforce" {
+    if !scope::required(&status) && status["verdictMode"] == "enforce" {
         let scope = status["scopeBinding"]["scope"]["path"].as_str();
         let scope_text = scope.and_then(|path| {
             let path = Path::new(path);
@@ -2813,6 +2832,19 @@ pub(crate) async fn run<E: Effects>(
         Ok(places) => places,
         Err(choose) => return Ok(choose),
     };
+    if scope::required(&status) {
+        let freeze = scope::command(&status, &places, None)?;
+        let result = effects.validate(freeze).await?;
+        if result["passed"] != true {
+            return Ok(failed(
+                format!(
+                    "The accepted scope could not be frozen before coding. {}",
+                    result["outputTail"].as_str().unwrap_or_default()
+                ),
+                "Restore the pinned scope and Verdict toolchain or request a corrected scope from Chief.",
+            ));
+        }
+    }
     let task = task(
         &status,
         &places,

@@ -5,9 +5,10 @@ import { StatusRegion } from "./StatusRegion";
 import { liftToastsAbove } from "./toast-lift";
 
 /** Review once from the fixed footer, with an optional reason beside the actions. */
-export function DocumentReviewActions({ status, canDecide = true, disabled, pending, accepted = false, reason, error, onDecide, actions, extra, label }: {
+export function DocumentReviewActions({ status, separateStatus = false, canDecide = true, disabled, pending, accepted = false, reason, error, onDecide, actions, extra, label }: {
   disabled: boolean; pending: boolean; reason: ReactNode; error: string;
   status: ReactNode;
+  separateStatus?: boolean;
   canDecide?: boolean;
   /** An accepted version can be archived, after a confirm in the reason area; proposed versions keep both decisions. */
   accepted?: boolean;
@@ -39,8 +40,9 @@ export function DocumentReviewActions({ status, canDecide = true, disabled, pend
       </CollapsibleContent>}
       <div className="flex min-h-8 flex-wrap items-center justify-end gap-2">
         {canDecide && !archiving && <CollapsibleTrigger render={<Button variant="ghost" size="sm" disabled={pending} className="mr-auto" />}>{reasonOpen ? "Hide reason" : "Add reason"}</CollapsibleTrigger>}
+        {separateStatus && <StatusRegion inline>{status}</StatusRegion>}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-          <StatusRegion inline>{status}</StatusRegion>
+          {!separateStatus && <StatusRegion inline>{status}</StatusRegion>}
           {actions ?? (canDecide && decisions)}
         </div>
       </div>

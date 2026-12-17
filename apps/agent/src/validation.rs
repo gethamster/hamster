@@ -6,6 +6,7 @@
 //! running anything, so it surfaces before completion instead of being described
 //! as a pass. Studio accepts a completion only when it cites passing records.
 use crate::client::StudioClient;
+pub(crate) mod scope;
 use anyhow::{Context, bail, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,7 @@ pub struct Run {
     #[serde(default)]
     pub directory: Option<PathBuf>,
     /// System-provided frozen verdict contract, when this command judges a delivery.
-    #[serde(default)]
+    #[serde(skip)]
     pub frozen_contract_path: Option<PathBuf>,
 }
 
@@ -708,6 +709,17 @@ pub async fn run(
     trace: &[(String, String)],
     input: &Run,
 ) -> anyhow::Result<Record> {
+    run_with_scope(root, workspace, path, trace, input, None).await
+}
+
+async fn run_with_scope(
+    root: &Path,
+    workspace: &Path,
+    path: &str,
+    trace: &[(String, String)],
+    input: &Run,
+    scope_status: Option<&Value>,
+) -> anyhow::Result<Record> {
     valid(input)?;
     let directory = input.directory.as_deref().unwrap_or(workspace);
     ensure!(
@@ -727,6 +739,9 @@ pub async fn run(
             "This operation ID already names a different validation command or directory"
         );
         return Ok(prior);
+    }
+    if let Some(status) = scope_status {
+        return scope::execute(root, workspace, directory, trace, input, status).await;
     }
     if input.command.len() == 3
         && verdict_binary(&input.command)
@@ -802,6 +817,27 @@ fn report_tail(text: &str) -> String {
     tail.chars.iter().collect()
 }
 
+async fn read_reports(database: &Path) -> Option<Value> {
+    let mut reader = tokio::process::Command::new("/usr/bin/python3");
+    reader
+        .arg("-I")
+        .arg("-c")
+        .arg(include_str!("validation/verdict_sqlite.py"))
+        .arg(database)
+        .env_clear();
+
+    match capture(&mut reader, VERSION_TIMEOUT, Purpose::Verdict).await {
+        Ok(Some(out)) if out.status.success() => match out.stdout {
+            Stream::Verdict {
+                text,
+                truncated: false,
+            } => serde_json::from_str::<Value>(&text).ok(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Run a report against a disposable local store. The recorded argv remains stable.
 async fn run_report(
     root: &Path,
@@ -812,16 +848,9 @@ async fn run_report(
     input: &Run,
 ) -> anyhow::Result<Record> {
     let started_at = now();
-    let mut before = revisions(workspace);
+    let before = scope::observed(workspace, directory);
     let checkout = directory.display().to_string();
-    if let Some(revision) = before.get_mut(&checkout) {
-        revision.dirty |= git(
-            directory,
-            &["status", "--porcelain", "--untracked-files=normal"],
-        )
-        .is_none_or(|status| !status.trim().is_empty());
-    }
-    let environment =
+    let mut environment =
         json!({"os":os(), "workingDirectory":directory.display().to_string(), "path":path});
     let mut exit_code = None;
     let mut missing_toolchain = None;
@@ -908,24 +937,7 @@ async fn run_report(
                                 _ => offset = start + 1,
                             }
                         }
-                        let mut reader = tokio::process::Command::new("/usr/bin/python3");
-                        reader
-                            .arg("-I")
-                            .arg("-c")
-                            .arg(include_str!("validation/verdict_sqlite.py"))
-                            .arg(temp.path().join("verdict.db"))
-                            .env_clear();
-                        let reports =
-                            match capture(&mut reader, VERSION_TIMEOUT, Purpose::Verdict).await {
-                                Ok(Some(out)) if out.status.success() => match out.stdout {
-                                    Stream::Verdict {
-                                        text,
-                                        truncated: false,
-                                    } => serde_json::from_str::<Value>(&text).ok(),
-                                    _ => None,
-                                },
-                                _ => None,
-                            };
+                        let reports = read_reports(&temp.path().join("verdict.db")).await;
                         output_tail = report_tail(&stderr);
                         let consistent =
                             reports
@@ -959,6 +971,14 @@ async fn run_report(
                     unreachable!()
                 };
                 output_tail = report_tail(&stderr);
+                if exit_code == Some(3)
+                    && matches!(
+                        directory.join(".oss-verdict/contract.toml").try_exists(),
+                        Ok(false)
+                    )
+                {
+                    environment["verdictStatus"] = json!("no_contract");
+                }
             }
             Err(e) => {
                 output_tail = format!("Verdict freeze could not run: {e}");
@@ -970,14 +990,7 @@ async fn run_report(
     } else {
         missing_toolchain = Some("oss-verdict".into());
     }
-    let mut after = revisions(workspace);
-    if let Some(revision) = after.get_mut(&checkout) {
-        revision.dirty |= git(
-            directory,
-            &["status", "--porcelain", "--untracked-files=normal"],
-        )
-        .is_none_or(|status| !status.trim().is_empty());
-    }
+    let after = scope::observed(workspace, directory);
     let revisions = if before == after {
         before
     } else {
@@ -1082,7 +1095,7 @@ fn missing_contract_record(input: &Run, workspace: &Path) -> Record {
         exit_code: None,
         missing_toolchain: None,
         revisions: revisions(workspace),
-        environment: json!({"workingDirectory":input.directory.as_deref().unwrap_or(workspace).display().to_string(),"verdictTrusted":false,"outcome":"untrusted"}),
+        environment: json!({"workingDirectory":input.directory.as_deref().unwrap_or(workspace).display().to_string(),"verdictTrusted":false,"outcome":"untrusted","verdictStatus":"no_contract"}),
         verdict_payload: None,
         output_tail: "no frozen contract supplied".into(),
         started_at: started,
@@ -1097,6 +1110,7 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
         .context("Validation runs only inside a thread environment")?;
     let mut input = input;
     valid(&input)?;
+    let mut scope_status = None;
     let mut verdict_pin = None;
     let mut verdict_context = None;
     if verdict_binary(&input.command) {
@@ -1108,7 +1122,23 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
                 json!({"skipped":true,"passed":false,"note":"Verdict is off for this project."}),
             );
         }
-        if verdict_command(&input.command)
+        if scope::required(&status) && verdict_command(&input.command) {
+            if input.frozen_contract_path.is_some() {
+                if input.command[1] == "freeze"
+                    && let Ok(saved) = scope::receipt(&status)
+                {
+                    let (root, _) = crate::coding::sandbox_dirs();
+                    scope::snapshot(&root, &status, &saved["environment"])?;
+                    return Ok(json!({"passed":true,"operationId":saved["operationId"]}));
+                }
+                scope_status = Some(status);
+            } else {
+                ensure!(
+                    input.command[1..] == ["run", "--all"] && status["verdictMode"] == "report",
+                    "Only delivery_run can validate the accepted task contract"
+                );
+            }
+        } else if verdict_command(&input.command)
             && status["verdictMode"] == "enforce"
             && input.command.get(1).is_some_and(|s| s == "run")
         {
@@ -1145,13 +1175,24 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
     }
     let (root, workspace) = crate::coding::sandbox_dirs();
     let trace = crate::coding::validation_trace(binding.thread_id, std::env::vars());
-    let mut record = run(&root, &workspace, SANDBOX_PATH, &trace, &input).await?;
+    let mut record = run_with_scope(
+        &root,
+        &workspace,
+        SANDBOX_PATH,
+        &trace,
+        &input,
+        scope_status.as_ref(),
+    )
+    .await?;
     if let Some(context) = verdict_context {
         record.environment["model"] = context["model"].clone();
         record.environment["harness"] = context["harness"].clone();
         store(&root, &record)?;
     }
-    if input.frozen_contract_path.is_some() && verdict_command(&input.command) {
+    if scope_status.is_none()
+        && input.frozen_contract_path.is_some()
+        && verdict_command(&input.command)
+    {
         let trusted = verdict_hash_matches(&record.output_tail, verdict_pin.as_deref());
         record.environment["verdictTrusted"] = json!(trusted);
         if !trusted {
@@ -1164,6 +1205,15 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
     let mut report = serde_json::to_value(&record)?;
     report["generation"] = json!(binding.generation);
     client.execute("team.validation", report).await?;
+    if scope_status.is_some() && record.command[1] == "freeze" && record.passed() {
+        // Studio must have attributed the receipt to this scope before Start.
+        let status = client.execute("team.get", json!({})).await?;
+        let saved = scope::receipt(&status)?;
+        ensure!(
+            saved["environment"]["verdictStoreSha256"] == record.environment["verdictStoreSha256"],
+            "The recorded freeze differs from this sandbox's snapshot"
+        );
+    }
     let mut result = serde_json::to_value(&record)?;
     result["passed"] = json!(record.passed());
     result["note"] = json!(match &record.missing_toolchain {

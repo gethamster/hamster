@@ -785,6 +785,16 @@ above it.
 | create | `grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]` | none | Give exactly one of `member` and `group`. Grants the role on the resource to that member or group, as Settings > Access does. `resource` is this project when not given; `organizationId` from `read members` grants it across this instance. The person must manage access there and be able to delegate each of the role's actions. A tier (`tiers`) is granted only across this instance or on a project, never denied, and replaces the subject's earlier tier there. A guest receives roles on work items only. The same grant again returns the one that exists (`created` false). Returns `grantId`. |
 | update | `grants/<grantId>/removal` | none | Removes the grant, as Settings > Access does. The member loses what only that grant gave them at once. Confirm with the person first. |
 
+## settings
+
+Search, read or update a setting as the person behind this connection. `scope` is `personal` or `instance`. Personal Profile's display name and email are read-only here. Reading email passes it to your model provider.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| search | `settings/<scope>?q=<words>` | none | Finds settings this connection can discover. |
+| read | `settings/<scope>/<setting>` | none | Reads one setting using its key from search. |
+| update | `settings/<scope>/<setting>?expectedValue=<last value>` | required: new value as plain text | Changes one writable setting. If the saved value changed, read it again. |
+
 ## variables
 
 Project variables and secrets. Settings > Variables and secrets shows the same rows. Only

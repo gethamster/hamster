@@ -360,6 +360,16 @@ const PATH_PREFIX: Query = Query::Text("path", "path");
 const VARIABLE_REVISION: Query = Query::Int("revision", "revision");
 const CONSUMERS: Query = Query::List("consumers", "consumers");
 
+const SETTINGS_SCOPE: Seg = Seg::Name {
+    name: "scope",
+    arg: "scope",
+};
+const SETTING: Seg = Seg::Rest {
+    name: "setting",
+    arg: "setting",
+};
+const SETTINGS_PATH: &[Seg] = &[Seg::Lit("settings"), SETTINGS_SCOPE, SETTING];
+
 /// A `read` route with no key, body or query: the base every route overrides.
 const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     Route {
@@ -374,7 +384,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 157] = [
+pub(super) static ROUTES: [Route; 160] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -407,6 +417,22 @@ pub(super) static ROUTES: [Route; 157] = [
             &[Seg::Lit("invitations"), INVITATION],
             people::EDIT_INVITATION,
         )
+    },
+    Route {
+        verb: Verb::Search,
+        query: &[Q],
+        ..base(
+            &[Seg::Lit("settings"), SETTINGS_SCOPE],
+            crate::settings::SEARCH,
+        )
+    },
+    base(SETTINGS_PATH, crate::settings::READ),
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("value"),
+        query: &[Query::Text("expectedValue", "expectedValue")],
+        requires: Some("expectedValue"),
+        ..base(SETTINGS_PATH, crate::settings::UPDATE)
     },
     base(&[Seg::Lit("members")], people::MEMBERS),
     Route {

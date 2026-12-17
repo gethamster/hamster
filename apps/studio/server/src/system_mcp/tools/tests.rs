@@ -386,6 +386,8 @@ fn effect(operation: &str) -> Effect {
         | "incidents.get"
         | "members.list"
         | "variables.list"
+        | "settings.search"
+        | "settings.read"
         | "delivery.get"
         | "models.settings"
         | "models.catalog"
@@ -461,6 +463,7 @@ fn effect(operation: &str) -> Effect {
         | "providers.subscription.code"
         | "projects.create"
         // Settings → Personal → Inference (Models tab) under the member's own role.
+        | "settings.update"
         | "models.save"
         | "models.clear"
         // A message word for word to teammates: it starts no agent turn and steers no thread.
@@ -543,6 +546,7 @@ fn search_and_read_split_queries_from_lookups() {
     assert_eq!(
         routes(Verb::Search),
         [
+            "settings.search",
             "threads.overlaps",
             "knowledge.search",
             "knowledge.context",

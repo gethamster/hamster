@@ -40,9 +40,16 @@ try {
   const errors = [], writes = [];
   page.on('pageerror', error => errors.push(error.message));
   const reply = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
-  await page.route('**/auth/session', route => reply(route, { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', organizations: [], projects: [], canManageInstance: true }));
+  await page.route('**/api/**', route => reply(route, []));
+  let administrator = true;
+  await page.route('**/auth/session', route => reply(route, { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', organizations: [], projects: [], canManageInstance: administrator }));
   let saved = { provider: 'auto', serverUrl: null, hasApiKey: false };
   let saveFailure = null;
+  await page.route('**/api/v1/settings/instance/current/web-search', route => reply(route, { entries: administrator ? [
+    { key: 'web-search/provider', state: 'readable', value: saved.provider },
+    { key: 'web-search/server-address', state: 'needs_person', value: saved.serverUrl },
+    { key: 'web-search/api-key', state: 'needs_person', value: { present: saved.hasApiKey } },
+  ] : [] }));
   await page.route('**/api/v1/web-search', route => {
     if (route.request().method() === 'PUT') {
       const input = route.request().postDataJSON(); writes.push(input);
@@ -90,6 +97,28 @@ try {
   if (output) await page.screenshot({ path: join(output, 'web-search-invalid-server.png'), fullPage: true, animations: 'disabled' });
   await page.reload();
   await provider.filter({ hasText: 'Automatic' }).waitFor();
+  await page.evaluate(() => history.pushState({}, '', '#settings/web-search?control=provider'));
+  await page.reload();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Provider');
+  const openLink = control => page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/web-search?control=${control}`);
+  for (const [provider, control, field] of [['searxng', 'server-address', 'Server address'], ['brave', 'api-key', 'API key']]) {
+    saved = { ...saved, provider, serverUrl: provider === 'searxng' ? 'https://search.example.test' : null, hasApiKey: provider === 'brave' };
+    await openLink(control);
+    const input = page.getByLabel(field, { exact: true });
+    await input.waitFor();
+    assert.equal(await input.evaluate(element => element === document.activeElement), true);
+    const controls = await page.getByRole('region', { name: 'Web search' }).locator('form :is(input, select, textarea, button, a[href]):visible:not([aria-hidden="true"])').evaluateAll(elements =>
+      elements.map(element => element.getAttribute('aria-label') || element.labels?.[0]?.textContent.trim() || element.textContent.trim()));
+    assert.deepEqual(controls, ['Provider', field, 'Save'], 'Save is the existing browser form action, not a settings key');
+    administrator = false;
+    await page.reload();
+    await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
+    assert.equal(await input.count(), 0);
+    await page.goto(`${server.resolvedUrls.local[0]}tests/web-search.html`);
+    await page.getByRole('alert').filter({ hasText: 'You do not have access to this action.' }).waitFor();
+    assert.equal(await page.locator('form').count(), 0);
+    administrator = true;
+  }
   assert.deepEqual(errors, []);
   console.log('PASS: one Automatic option; Off/Automatic save and reload; native-search explanation; light/dark/390px without overflow; blocked-address validation message and previous setting retained');
 } finally {

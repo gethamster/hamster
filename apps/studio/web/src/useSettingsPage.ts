@@ -7,6 +7,7 @@ type Scope = "personal" | "instance" | "organization" | "project";
 type SafeValue = null | string | boolean | { present: boolean };
 type ValueKind =
   | { type: "text"; maxChars?: number }
+  | { type: "address"; maxBytes: number }
   | { type: "choice"; options: string[] }
   | { type: "boolean" | "secret" };
 

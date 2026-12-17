@@ -5418,3 +5418,516 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 /// Teammate messages count as delivered once they reach a client of the member.
 mod message_delivery;
+
+/// The instance's Web search settings as every caller and every connection state meets them
+/// through the agent route: an installation administrator reads and changes them, Studio's own
+/// grant follows the agent rules, and nothing a refusal is asked to change is left changed.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_agent_web_search_settings_follow_instance_authority() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_WEB_SEARCH_SETTINGS_TEST_CHILD";
+    const TEST: &str =
+        "system_mcp::tests::postgres_agent_web_search_settings_follow_instance_authority";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--ignored", "--nocapture"])
+            .env(CHILD, "1")
+            .env("RUST_MIN_STACK", "16777216")
+            .env("STUDIO_OIDC_ISSUER", "https://identity.example.test")
+            .env("STUDIO_ZITADEL_API_URL", "https://identity.example.test")
+            .env("STUDIO_OIDC_CLIENT_ID", "studio")
+            .env("STUDIO_ZITADEL_ORG_ID", "installation")
+            .env("STUDIO_IDENTITY_ROLE_SYNC", "false")
+            .status()?;
+        anyhow::ensure!(
+            status.success(),
+            "Web search settings fixture failed: {status}"
+        );
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_web_search_settings", web_search_authority).await
+}
+
+/// One person's agent connection, calling the real routes as that connection does.
+struct WebSearchAgent {
+    state: AppState,
+    grant: Grant,
+}
+
+impl WebSearchAgent {
+    fn new(state: &AppState, grant: &Grant) -> Self {
+        Self {
+            state: state.clone(),
+            grant: grant.clone(),
+        }
+    }
+
+    /// A call carrying the grant's admission guard, as an admitted request arrives. Admission
+    /// takes only the grant's lock, so a connection that died since still reaches the handler,
+    /// and the handler's own re-read is what has to refuse it.
+    async fn call(&self, verb: &str, path: &str, body: Option<&str>) -> anyhow::Result<Value> {
+        let mut arguments = json!({"path": path});
+        if let Some(body) = body {
+            arguments["body"] = json!(body);
+        }
+        let guard = agent_access::operation_guard(&self.state, self.grant.id)
+            .await
+            .ok();
+        let response = call_as(
+            self.state.clone(),
+            self.grant.clone(),
+            guard,
+            verb,
+            arguments,
+        )
+        .await?;
+        Ok(response["result"]["structuredContent"].clone())
+    }
+
+    async fn search(&self) -> anyhow::Result<Value> {
+        Ok(self
+            .call("search", "settings/instance?q=web%20search", None)
+            .await?["items"]
+            .clone())
+    }
+
+    async fn read(&self, key: &str) -> anyhow::Result<Value> {
+        self.call("read", &format!("settings/instance/{key}"), None)
+            .await
+    }
+
+    async fn update(&self, key: &str, change: &Value) -> anyhow::Result<Value> {
+        let expected = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("expectedValue", change["expectedValue"].as_str().unwrap())
+            .finish();
+        let path = format!("settings/instance/{key}?{expected}");
+        self.call("update", &path, change["value"].as_str()).await
+    }
+}
+
+/// A refusal's stable code. A refusal carries no entry, so nothing about the setting leaks.
+fn refusal(label: &str, response: &Value) -> String {
+    for field in ["key", "label", "state", "value", "validValues"] {
+        assert!(
+            response.get(field).is_none(),
+            "{label}: a refusal carries no {field}: {response}"
+        );
+    }
+    response["error"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{label}: the refusal names no code: {response}"))
+        .to_owned()
+}
+
+/// A member of `admin`'s organization whose agent works in another team's project.
+async fn teammate_elsewhere(state: &AppState, admin: &Grant, name: &str) -> anyhow::Result<Grant> {
+    let teammate = viewer(state, admin, name).await?;
+    let project = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,$3,$4,'tenant-teams','project-teams')")
+        .bind(project)
+        .bind(admin.org_id)
+        .bind(name)
+        .bind(name.to_lowercase().replace(' ', "-"))
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project)
+        .bind(admin.org_id)
+        .bind(teammate.actor_id)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("UPDATE agent_connections SET project_id=$2 WHERE id=$1")
+        .bind(teammate.id)
+        .bind(project)
+        .execute(&state.pool)
+        .await?;
+    Ok(Grant {
+        project_id: project,
+        ..teammate
+    })
+}
+
+async fn web_search_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for};
+    let state = state_for(pool.clone()).await?;
+    let admin_grant = member(&state, "Administrator").await?;
+    let issuer = "https://identity.example.test";
+    installation_administrator(&pool, &admin_grant, issuer).await?;
+    let admin_identity: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2")
+            .bind(admin_grant.actor_id)
+            .bind(issuer)
+            .fetch_one(&pool)
+            .await?;
+    let admin = WebSearchAgent::new(&state, &admin_grant);
+    let internal = WebSearchAgent::new(
+        &state,
+        &connect(&state, &admin_grant, agent_access::WEB_CLIENT, "w").await?,
+    );
+    let member = WebSearchAgent::new(&state, &viewer(&state, &admin_grant, "Member").await?);
+    let teammate = WebSearchAgent::new(
+        &state,
+        &teammate_elsewhere(&state, &admin_grant, "Other Team").await?,
+    );
+    let outsider = WebSearchAgent::new(&state, &events::tests::member(&state, "Outsider").await?);
+
+    // 1. The administrator sees a choice and two browser handoffs, never a stored secret.
+    let items = admin.search().await?;
+    assert_eq!(
+        items.as_array().map(Vec::len),
+        Some(crate::web_research::settings::definitions().count()),
+        "{items}"
+    );
+    let provider = admin.read("web-search/provider").await?;
+    assert_eq!(provider["state"], "changeable", "{provider}");
+    assert_eq!(provider["value"], "auto", "{provider}");
+    assert_eq!(
+        provider["validValues"],
+        json!({"type": "choice", "options": ["auto", "off"]}),
+        "{provider}"
+    );
+    let address = admin.read("web-search/server-address").await?;
+    assert_eq!(address["state"], "needs_person", "{address}");
+    assert!(address["value"].is_null(), "{address}");
+    assert_eq!(
+        address["validValues"],
+        json!({"type": "address", "maxBytes": 2048}),
+        "{address}"
+    );
+    let key = admin.read("web-search/api-key").await?;
+    assert_eq!(key["state"], "needs_person", "{key}");
+    assert_eq!(key["value"], json!({"present": false}), "{key}");
+
+    use crate::settings::tests::{browser_get, web_search_browser_session};
+    let (cookie, _) =
+        web_search_browser_session(&pool, &state, admin_grant.actor_id, admin_identity).await?;
+    let app = crate::router(state.clone());
+    let (status, browser) = browser_get(&app, "/api/v1/web-search", &cookie).await?;
+    assert_eq!(status.as_u16(), 200, "{browser}");
+    assert_eq!(browser["provider"], provider["value"]);
+    assert_eq!(browser["serverUrl"], address["value"]);
+    assert_eq!(browser["hasApiKey"], key["value"]["present"]);
+    let (status, shared) = browser_get(
+        &app,
+        "/api/v1/settings/instance/current/web-search",
+        &cookie,
+    )
+    .await?;
+    assert_eq!(status.as_u16(), 200, "{shared}");
+    let entries = shared["entries"].as_array().unwrap();
+    assert_eq!(
+        entries.len(),
+        crate::web_research::settings::definitions().count()
+    );
+    for agent_entry in [&provider, &address, &key] {
+        let browser_entry = entries
+            .iter()
+            .find(|entry| entry["key"] == agent_entry["key"])
+            .unwrap();
+        assert_eq!(browser_entry["value"], agent_entry["value"]);
+    }
+    println!("SEARCH {items}\nREAD {provider}");
+    let personal = admin
+        .call("search", "settings/personal?q=my%20name", None)
+        .await?;
+    let name = personal["items"][0]["key"].as_str().unwrap();
+    assert_eq!(name, "profile/display-name");
+    let read_name = admin
+        .call("read", &format!("settings/personal/{name}"), None)
+        .await?;
+    assert_eq!(read_name["value"], personal["items"][0]["value"]);
+    assert_eq!(read_name["state"], "readable");
+    assert!(
+        address["url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with("?control=provider"))
+    );
+    assert!(
+        key["url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with("?control=provider"))
+    );
+    let unknown = admin
+        .call("read", "settings/project/web-search/provider", None)
+        .await?;
+    assert_eq!(refusal("unknown scope", &unknown), "not_found");
+
+    // 2. The administrator changes the provider, and a stale change is refused.
+    let change = json!({"value": "off", "expectedValue": "auto"});
+    assert_eq!(
+        admin.update("web-search/provider", &change).await?["value"],
+        "off"
+    );
+    assert_eq!(admin.read("web-search/provider").await?["value"], "off");
+    let stale = json!({"value": "auto", "expectedValue": "auto"});
+    assert_eq!(
+        refusal(
+            "stale change",
+            &admin.update("web-search/provider", &stale).await?
+        ),
+        "conflict"
+    );
+    assert_eq!(
+        crate::settings::tests::stored_search(&pool).await?,
+        ("off".to_owned(), None, None),
+        "a refused change changed what is stored"
+    );
+
+    sqlx::query("ALTER TABLE audit_events ADD CONSTRAINT web_search_fixture_rejects_success CHECK (action <> 'agent.operation' OR data->>'operation' <> 'settings.update' OR data->>'succeeded' <> 'true') NOT VALID").execute(&pool).await?;
+    let change = json!({"value": "auto", "expectedValue": "off"});
+    let audit_refusal = admin.update("web-search/provider", &change).await?;
+    assert!(audit_refusal.get("error").is_some(), "{audit_refusal}");
+    assert_eq!(
+        crate::settings::tests::stored_search(&pool).await?,
+        ("off".to_owned(), None, None)
+    );
+    sqlx::query("ALTER TABLE audit_events DROP CONSTRAINT web_search_fixture_rejects_success")
+        .execute(&pool)
+        .await?;
+
+    // 3. Studio's own grant follows the agent rules: it may switch the provider and never
+    //    write the address or the key, which belong to the signed-in page.
+    let studio_provider = internal.read("web-search/provider").await?;
+    assert_eq!(studio_provider["state"], "changeable", "{studio_provider}");
+    let change = json!({"value": "auto", "expectedValue": "off"});
+    assert_eq!(
+        internal.update("web-search/provider", &change).await?["value"],
+        "auto"
+    );
+    for key_path in ["web-search/server-address", "web-search/api-key"] {
+        let entry = internal.read(key_path).await?;
+        assert_eq!(entry["state"], "needs_person", "{key_path}: {entry}");
+        let change = json!({"value": "https://search.example.test", "expectedValue": "absent"});
+        assert_eq!(
+            refusal(key_path, &internal.update(key_path, &change).await?),
+            "forbidden",
+            "{key_path}"
+        );
+    }
+
+    // 4. Every other caller is refused, and the stored settings stay as the administrator left
+    //    them.
+    for (label, agent) in [
+        ("member", &member),
+        ("other team", &teammate),
+        ("outsider", &outsider),
+    ] {
+        let identity = uuid::Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)",
+        )
+        .bind(identity)
+        .bind(agent.grant.actor_id)
+        .bind(issuer)
+        .bind(format!("fixture-{identity}"))
+        .execute(&pool)
+        .await?;
+        let (cookie, _) =
+            web_search_browser_session(&pool, &state, agent.grant.actor_id, identity).await?;
+        let (status, body) = browser_get(&app, "/api/v1/web-search", &cookie).await?;
+        assert_eq!(status.as_u16(), 403, "{label}: {body}");
+        assert_eq!(agent.search().await?, json!([]), "{label}");
+        for key_path in
+            crate::web_research::settings::definitions().map(|definition| definition.key)
+        {
+            assert_eq!(
+                refusal(label, &agent.read(key_path).await?),
+                "not_found",
+                "{label}: {key_path}"
+            );
+        }
+        let change = json!({"value": "off", "expectedValue": "auto"});
+        assert_eq!(
+            refusal(label, &agent.update("web-search/provider", &change).await?),
+            "not_found",
+            "{label}"
+        );
+        assert_eq!(
+            crate::settings::tests::stored_search(&pool).await?,
+            ("auto".to_owned(), None, None),
+            "{label}"
+        );
+    }
+
+    // 5. A configured provider no agent may choose is read-only to agents, and its key stays a
+    //    sealed reference: an entry carries presence, never the reference itself.
+    let address = "https://search.example.test";
+    for provider in ["brave", "tavily", "exa", "searxng"] {
+        let server = (provider == "searxng").then_some(address);
+        let reference = (provider != "searxng").then_some("fixture-key-reference");
+        sqlx::query("UPDATE web_search_settings SET provider=$1,server_url=$2,secret_ref=$3 WHERE singleton")
+            .bind(provider)
+            .bind(server)
+            .bind(reference)
+            .execute(&pool)
+            .await?;
+        let configured = admin.read("web-search/provider").await?;
+        assert_eq!(
+            configured["state"], "needs_person",
+            "{provider}: {configured}"
+        );
+        assert_eq!(configured["value"], provider, "{provider}: {configured}");
+        let (field, value) = if provider == "searxng" {
+            ("server-address", json!(address))
+        } else {
+            ("api-key", json!({"present": true}))
+        };
+        let handoff = admin.read(&format!("web-search/{field}")).await?;
+        assert_eq!(handoff["value"], value);
+        assert!(handoff["url"].as_str().is_some_and(|url| url.ends_with(&format!("/#settings/web-search?control={field}"))));
+        let change = json!({"value": "off", "expectedValue": provider});
+        assert_eq!(
+            refusal(
+                provider,
+                &admin.update("web-search/provider", &change).await?
+            ),
+            "forbidden",
+            "{provider}"
+        );
+        assert_eq!(
+            crate::settings::tests::stored_search(&pool).await?,
+            (
+                provider.to_owned(),
+                server.map(str::to_owned),
+                reference.map(str::to_owned)
+            ),
+            "{provider}"
+        );
+        let key = admin.read("web-search/api-key").await?;
+        assert_eq!(
+            key["value"],
+            json!({"present": reference.is_some()}),
+            "{provider}: {key}"
+        );
+        assert!(
+            !key.to_string().contains("fixture-key-reference"),
+            "{provider}: the sealed reference reached the agent: {key}"
+        );
+    }
+
+    // 6. The configured SearXNG address is a browser handoff too: a direct write is refused and
+    //    leaves the address exactly as it was.
+    let address_path = "web-search/server-address";
+    let configured = admin.read(address_path).await?;
+    assert_eq!(configured["state"], "needs_person", "{configured}");
+    assert_eq!(configured["value"], address, "{configured}");
+    let change = json!({"value": "https://other.example.test", "expectedValue": address});
+    assert_eq!(
+        refusal("address", &admin.update(address_path, &change).await?),
+        "forbidden"
+    );
+    assert_eq!(
+        crate::settings::tests::stored_search(&pool).await?,
+        ("searxng".to_owned(), Some(address.to_owned()), None),
+        "a refused address write changed what is stored"
+    );
+    sqlx::query("UPDATE web_search_settings SET provider='auto',server_url=NULL,secret_ref=NULL WHERE singleton")
+        .execute(&pool)
+        .await?;
+
+    // 7. A live connection whose authority was narrowed is refused at the handler.
+    sqlx::query("DELETE FROM identity_administrators WHERE identity_id=$1")
+        .bind(admin_identity)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        admin.search().await?,
+        json!([]),
+        "a narrowed administrator sees no entries"
+    );
+    let change = json!({"value": "off", "expectedValue": "auto"});
+    let (status, browser) = browser_get(&app, "/api/v1/web-search", &cookie).await?;
+    assert_eq!(
+        status.as_u16(),
+        403,
+        "role narrowing also affects the browser: {browser}"
+    );
+    assert_eq!(
+        refusal("narrowed read", &admin.read("web-search/provider").await?),
+        "not_found"
+    );
+    assert_eq!(
+        refusal(
+            "narrowed change",
+            &admin.update("web-search/provider", &change).await?
+        ),
+        "not_found"
+    );
+    assert_eq!(
+        crate::settings::tests::stored_search(&pool).await?,
+        ("auto".to_owned(), None, None),
+        "a narrowed administrator changed what is stored"
+    );
+    sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)")
+        .bind(admin_identity)
+        .execute(&pool)
+        .await?;
+
+    let (status, browser) = browser_get(&app, "/api/v1/web-search", &cookie).await?;
+    assert_eq!(
+        status.as_u16(),
+        200,
+        "browser access after restoring installation authority: {browser}"
+    );
+
+    // 8. Revoked, expired and archived connections are refused at the handler, and none of them
+    //    changes what is stored.
+    let states = [
+        (
+            "revoked",
+            "UPDATE agent_connections SET revoked_at=now() WHERE id=$1",
+            "UPDATE agent_connections SET revoked_at=NULL WHERE id=$1",
+        ),
+        (
+            "expired",
+            "UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1",
+            "UPDATE agent_connections SET expires_at=now()+interval '1 hour' WHERE id=$1",
+        ),
+        (
+            "archived",
+            "UPDATE projects SET archived_at=now() WHERE id=$1",
+            "UPDATE projects SET archived_at=NULL WHERE id=$1",
+        ),
+    ];
+    for (case, remove, restore) in states {
+        let target = if case == "archived" {
+            admin_grant.project_id
+        } else {
+            admin_grant.id
+        };
+        sqlx::query(remove).bind(target).execute(&pool).await?;
+        let (status, browser) = browser_get(&app, "/api/v1/web-search", &cookie).await?;
+        assert_eq!(
+            status.as_u16(),
+            200,
+            "{case} affects the connection, not the browser: {browser}"
+        );
+        assert_eq!(
+            refusal(case, &admin.read("web-search/provider").await?),
+            "unauthorized",
+            "{case}"
+        );
+        assert_eq!(
+            refusal(
+                case,
+                &admin
+                    .call("search", "settings/instance?q=web%20search", None)
+                    .await?
+            ),
+            "unauthorized",
+            "{case}"
+        );
+        assert_eq!(
+            refusal(case, &admin.update("web-search/provider", &change).await?),
+            "unauthorized",
+            "{case}"
+        );
+        assert_eq!(
+            crate::settings::tests::stored_search(&pool).await?,
+            ("auto".to_owned(), None, None),
+            "{case}: a refused call changed what is stored"
+        );
+        sqlx::query(restore).bind(target).execute(&pool).await?;
+    }
+    anyhow::Ok(())
+}
