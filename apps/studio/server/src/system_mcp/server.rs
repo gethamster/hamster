@@ -708,7 +708,7 @@ impl SystemMcp {
             {
                 call.arguments["projectOnly"] = serde_json::json!(project_only);
                 let outcome = self.perform(&call, access, context, None).await?;
-                tools::outcome(&call, outcome)
+                tools::outcome_recorded(&self.state.pool, &access.grant, &call, outcome).await
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::READ => {
                 tools::outcome(&call, crate::agent_kit::read(&self.state, &call.arguments))

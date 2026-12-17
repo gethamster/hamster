@@ -331,7 +331,8 @@ enum Effect {
 /// Every operation a route may run, classified. A new operation fails here until it is.
 fn effect(operation: &str) -> Effect {
     match operation {
-        "collaboration.decisions"
+        super::super::decision_documents::READ
+        | "collaboration.decisions"
         | "collaboration.feature"
         | "threads.list"
         | "team.get"
@@ -1479,6 +1480,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "collaboration.decisions",
             json!({"group":"mine","limit":2}),
+        ),
+        (
+            Verb::Read,
+            "decisions/documents?offset=30&snapshot=example".into(),
+            None,
+            super::super::decision_documents::READ,
+            json!({"offset":30,"snapshot":"example"}),
         ),
         (
             Verb::Read,

@@ -81,6 +81,9 @@ async fn collect(state: &AppState, grant: &Grant, project_only: bool) -> AppResu
     } else {
         agent_access::covered_projects(state, grant).await?
     };
+    if projects.is_empty() {
+        return Err(AppError::Forbidden);
+    }
     let mut listings = stream::iter(projects.into_iter().map(|project| async move {
         let scoped = Grant {
             project_id: project.id,

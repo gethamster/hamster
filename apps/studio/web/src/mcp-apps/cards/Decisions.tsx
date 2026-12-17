@@ -141,8 +141,9 @@ export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }
   const more = nextPath && {
     label: "Load more", busy: loading, disabled: loading, busyLabel: "Loading…", onClick: () => void load(),
   };
-  const paging = <>{failure && <ErrorState card={failure} />}{!find && !first.waitingComplete && refresh}{more && <Actions actions={[more]} />}</>;
-  if (full && !find) return <DecisionsHome card={displayed} paging={paging} onBack={() => {
+  const recovery = <>{failure && <ErrorState card={failure} />}{!find && !first.waitingComplete && refresh}</>;
+  const paging = more && <Actions actions={[more]} />;
+  if (full && !find) return <DecisionsHome card={displayed} paging={<>{recovery}{paging}</>} onBack={() => {
     setStale(true);
     void load(true);
   }} />;
@@ -152,6 +153,7 @@ export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }
     {find && <h2 className="mcp-apps-title" dir="auto">Decisions about "{card.query}"</h2>}
     <List card={displayed} rows={rows} acceptedCount={rows.filter(row => row.standing === "accepted").length} />
     {expanded && <Remainder shown={decisions.length} total={first.total} />}
+    {recovery}
     {expanded && paging}
     {!full && <Actions actions={[studioAction(card.studioUrl, rest && card.projectName && !nextPath ? CARD_WORDS.openAll(first.total) : undefined), expand]} />}
   </CardFrame>;

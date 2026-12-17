@@ -74,7 +74,7 @@ fn card_tools_are_complete_and_explicit() {
     let wordless: Vec<Card> = Card::ALL.into_iter().filter(|card| !card.draws()).collect();
     assert!(wordless.is_empty(), "all cards draw natively: {wordless:?}");
     let returns = [
-        "Returns your team's decisions",
+        "Returns decisions waiting on the person",
         "Returns the decision records that match",
         "Returns one decision record in full",
         "Saves a decision or intent from this conversation",
