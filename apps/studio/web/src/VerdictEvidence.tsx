@@ -99,7 +99,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
 }) {
   const query = new URLSearchParams(deepLink ? window.location.search : '');
   const focus = query.get('obligation');
-  const { first, label, obligations, enforce, fixes } = verdictDisplay(change, stale);
+  const { first, label, obligations, enforce, fixes, history } = verdictDisplay(change, stale);
   const selected = obligations.find(c => c.name === focus);
   const [all, setAll] = useState(!!selected);
   const [showLock, setShowLock] = useState(false);
@@ -152,13 +152,16 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
     {request && editable && <VerdictRequest change={change} {...request} close={() => setRequest(null)} />}
     {description && <p className="text-xs text-muted-foreground">{description}</p>}
     {!!obligations.length && !stale && <>
-      <Dots checks={obligations} />
+      <div className={history ? 'opacity-60' : undefined}><Dots checks={obligations} /></div>
       <div className="min-w-0">
-        {visible.map((c, i) => <Obligation key={`${c.contractHash}:${c.verdictId}:${c.name}`} check={c} project={project}
+        {visible.map((c, i) => history ? <div key={i} className="flex min-h-9 items-center gap-2 border-t py-2 opacity-60">
+          <span className={`inline-flex items-center gap-1.5 text-xs ${color(result(c))}`}><ResultIcon label={result(c)} />{result(c)}</span>
+          <span className="min-w-0 flex-1 text-sm wrap-anywhere">{c.displayName || c.name}</span>
+        </div> : <Obligation key={`${c.contractHash}:${c.verdictId}:${c.name}`} check={c} project={project}
           focus={c === selected} suffix={visible.slice(0, i).some(prev => prev.verdictId === c.verdictId && !!prev.verdictFreeze === !!c.verdictFreeze) ? '-' + i : ''}
           ask={editable && !request && !retry ? () => setRequest({ kind: 'request_evidence', obligation: c.name }) : undefined} />)}
         {(all || visible.length < obligations.length) && <button type="button" className="min-h-11 w-full cursor-pointer border-t text-left text-xs text-muted-foreground hover:text-foreground sm:min-h-9" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${obligations.length}`}</button>}
-        {checkedAt && Number.isFinite(checkedAt.getTime()) && !description && label !== 'Running' && <p className="border-t pt-2.5 text-xs text-muted-foreground">Checked {change.headSha.slice(0, 7)} at {checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>}
+        {checkedAt && Number.isFinite(checkedAt.getTime()) && !description && <p className="border-t pt-2.5 text-xs text-muted-foreground">{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} at {checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>}
       </div>
     </>}
     {!stale && !obligations.length && first.output && <details className="min-w-0 text-xs"><summary className="cursor-pointer">Open evidence</summary><Findings check={first} suffix="" /></details>}

@@ -22,6 +22,7 @@ mod accepted;
 pub(crate) mod cache;
 pub(crate) mod external;
 mod github;
+mod verdict_list;
 mod verdict_sources;
 pub(crate) mod verdict_usage;
 pub(crate) use github::thread_merge as github_thread_merge;
@@ -486,8 +487,10 @@ async fn list_serialized(
 
     let watermark = cache::list_watermark(&state.pool, org, project).await?;
     let has_github_repos = watermark.has_github_repos();
-    let cacheable =
-        recorded || (watermark.thread_bindings == 0 && !permissions.github && !has_github_repos);
+    let mode = project_verdict_mode(state, project).await?;
+    let cacheable = mode == "off"
+        && (recorded
+            || (watermark.thread_bindings == 0 && !permissions.github && !has_github_repos));
 
     if cacheable
         && let Some(hit) = cache::get_list(&cache_key)
@@ -514,7 +517,7 @@ async fn list_serialized(
         }
     }
 
-    let (changes, errors, repo_permissions) = list_as_with_permissions(
+    let (mut changes, errors, repo_permissions) = list_as_with_permissions(
         state,
         actor,
         org,
@@ -525,6 +528,9 @@ async fn list_serialized(
         &watermark,
     )
     .await?;
+    if mode != "off" {
+        verdict_list::attach(state, &mut changes, mode).await?;
+    }
     let payload = json!({"changes": changes, "errors": errors});
     let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &payload)?;
 
@@ -855,9 +861,10 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>
             continue;
         }
         let payload = &env["verdictPayload"];
-        let has_verdict = payload["verdicts"]
-            .as_array()
-            .is_some_and(|v| !v.is_empty());
+        let has_verdict = run["hasVerdict"] == true
+            || payload["verdicts"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty());
         let code = run["exitCode"].as_i64();
         let changed_scope = env
             .get("verdictScope")
@@ -909,10 +916,38 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>
         return check;
     }
     if let Some(commit) = older {
+        // Re-check just that revision before using its *labels* for a dimmed history.
+        // Never carry its verdict, outputs or links forward onto this revision.
+        let prior = verdict_check(runs, checkout, commit, scope);
+        if let Some(reports) = prior["verdictPayload"]["reports"].as_array() {
+            let labels = studio_core::verdict::checks(reports)
+                .into_iter()
+                .filter(|c| c["explanation"].is_string())
+                .map(|c| {
+                    json!({
+                        "name":c["name"], "displayName":c["explanation"],
+                        "state":c["state"], "obligationState":c["obligationState"]
+                    })
+                })
+                .collect();
+            check["previousObligations"] = Value::Array(labels);
+        }
         check["verdictStatus"] = json!("stale_head");
         check["previousHead"] = json!(commit);
     }
     check
+}
+
+fn checkout<'a>(change: &'a Change, repositories: &Value, paths: &'a Value) -> Option<&'a str> {
+    paths
+        .get(&change.repository_id)
+        .and_then(Value::as_str)
+        .or_else(|| {
+            // Older single-repository bindings predate recorded checkout paths.
+            (repositories.as_array()?.len() == 1)
+                .then(|| change.repository.rsplit('/').next())
+                .flatten()
+        })
 }
 
 async fn attach_verdict(
@@ -938,17 +973,9 @@ async fn attach_verdict(
     .bind(thread)
     .fetch_optional(&state.pool)
     .await?;
-    let checkout = binding.as_ref().and_then(|(repositories, paths)| {
-        paths
-            .get(&change.repository_id)
-            .and_then(Value::as_str)
-            .or_else(|| {
-                // Older single-repository bindings predate recorded checkout paths.
-                (repositories.as_array()?.len() == 1)
-                    .then(|| change.repository.rsplit('/').next())
-                    .flatten()
-            })
-    });
+    let checkout = binding
+        .as_ref()
+        .and_then(|(repositories, paths)| checkout(change, repositories, paths));
     let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'missingToolchain',missing_toolchain,'revisions',revisions,'environment',environment,'outputTail',output_tail,'finishedAt',finished_at) FROM team_validation_runs WHERE thread_id=$1 AND command->>1='run' AND command->>2 IN ('--all','--contract') ORDER BY recorded_at DESC,operation_id DESC")
         .bind(thread).fetch_all(&state.pool).await?;
     let bound: Option<Value> =
@@ -1026,6 +1053,7 @@ fn append_verdict(
                     obligation[key] = value.clone();
                 }
             }
+            obligation["displayName"] = obligation["explanation"].clone();
             obligation["model"] = check["model"].clone();
             obligation["harness"] = check["harness"].clone();
             obligation["threadId"] = json!(thread);
@@ -2733,6 +2761,23 @@ mod verdict_tests {
         assert!(error["verdictPayload"].is_null());
         run["environment"]["verdictStatus"] = json!("no_contract");
         assert_eq!(read(&run, "abc", "old")["verdictStatus"], "no_contract");
+    }
+
+    #[test]
+    fn prior_obligations_are_only_labels_and_never_evidence_for_another_head() {
+        let run = json!({"command":["oss-verdict","run","--all"],"exitCode":0,
+            "revisions":{"/repo":{"commit":"old","dirty":false}},
+            "environment":{"workingDirectory":"/repo","verdictScope":"pin","verdictPayload":{
+                "verdicts":[{"decision":"accept"}],
+                "reports":[{"contract":{"obligations":[{"id":"one","claim":"One test"}]},
+                  "verdict":{"obligations":[{"obligation_id":"one","state":"supported","evidence_ids":[1]}]},
+                  "evidence":[{"id":1,"observation":{"output_tail":"sensitive"}}]}]}}});
+        let read = |scope| verdict_check(std::slice::from_ref(&run), "repo", "latest", Some(scope));
+        let stale = read("pin");
+        assert_eq!(stale["state"], "pending");
+        assert_eq!(stale["previousObligations"][0]["displayName"], "One test");
+        assert!(!stale.to_string().contains("sensitive"));
+        assert!(read("other")["previousObligations"].is_null());
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub(super) fn pending(binding: &Value, receipt: &Value, checkout: &str, mode: &s
         return vec![];
     }
     binding["verdictContract"]["obligations"].as_array().into_iter().flatten().map(|row|json!({
-        "name":row["id"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],
+        "name":row["id"],"displayName":row["claim"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],
         "decisionRef":row["decisionRef"],"verdictMode":mode,"verdictSource":receipt["verdictSource"],
         "verdictScope":pin,"verdictRevision":binding["revision"],"verdictFreeze":format!("scope-freeze:{pin}")
     })).collect()

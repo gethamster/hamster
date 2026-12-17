@@ -29,6 +29,7 @@ export function verdictDisplay(change: ReleaseChange, stale: boolean) {
     : status;
   const footer = label === 'Failed' ? fixes ? 'In progress' : 'Needs you' : label;
   const blocked = enforce && label !== 'Passed';
-  const obligations = checks.filter(c => c.verdictId != null || c.explanation || c.evidence?.length);
-  return { first, label, enforce, obligations, fixes, failed, footer, blocked };
+  const history = !stale && first?.verdictStatus === 'stale_head' ? first.previousObligations : undefined;
+  const obligations = history?.length ? history : checks.filter(c => c.verdictId != null || c.explanation || c.evidence?.length);
+  return { first, label, history: !!history?.length, enforce, obligations, fixes, failed, footer, blocked };
 }

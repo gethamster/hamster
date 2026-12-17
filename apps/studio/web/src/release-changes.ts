@@ -20,6 +20,7 @@ export type VerdictCheck = {
   verdictMode?: 'report' | 'enforce';
   checkedAt?: string;
   previousHead?: string;
+  previousObligations?: VerdictCheck[];
   verdictStatus?: 'stale_contract' | 'stale_head' | 'no_contract' | 'running' | 'insufficient_evidence' | 'error' | 'unavailable' | 'not_installed' | null;
   explanation?: string;
   falsifier?: string;
