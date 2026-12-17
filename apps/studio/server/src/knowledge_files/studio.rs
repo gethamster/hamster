@@ -506,6 +506,30 @@ async fn document(
     {
         found["build"] = build::choices(&state, user.user_id, org, project, thread).await?;
     }
+    // Version previews read the document text only. An unavailable Source
+    // record must not prevent the reader from opening their document.
+    if revision.is_none()
+        && (found["document"]["standing"] == "accepted"
+            || found["document"]["type"]
+                .as_str()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("decision")))
+    {
+        match crate::source::changes::verdict_usage::for_document(
+            &state,
+            user.user_id,
+            org,
+            project,
+            id,
+        )
+        .await
+        {
+            Ok(uses) if !uses.is_empty() => found["contractUses"] = Value::Array(uses),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, %id, "Could not read the document's contract citations")
+            }
+        }
+    }
     let (bytes, etag) = crate::http_etag::serialize_and_etag(user.user_id, &found)?;
     Ok(crate::http_etag::conditional_bytes_response(
         &headers, bytes, etag,
