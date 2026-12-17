@@ -1793,14 +1793,19 @@ async fn history_from(
         });
     }
     let page = transcripts::events(&state.pool, id, before).await?;
-    // The stored title, so a reader (who has no list entry for it) sees the same title.
-    let title: Option<String> =
-        sqlx::query_scalar("SELECT title FROM agent_conversations WHERE id=$1")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?
-            .flatten();
+    // The stored title, so a reader (who has no list entry for it) sees the same title, and
+    // for a reader the starter's name, whose messages are theirs and not the reader's.
+    let (title, starter): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT c.title,u.name FROM agent_conversations c LEFT JOIN users u ON u.id=c.creator_id WHERE c.id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or_default();
     projection["title"] = json!(title);
+    if conversation.reader {
+        projection["starterName"] = json!(starter.filter(|n| !n.trim().is_empty()));
+    }
     projection["events"] = json!(page.events);
     projection["pendingMessages"] = json!(admission::pending(state, conversation, actor).await?);
     // Older stored events remain; fetch them with `?before=` (never from the harness).

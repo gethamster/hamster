@@ -54,7 +54,7 @@ import { PRODUCT_NAME } from "./product-name.mjs";
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
 // `access` "read": a member who did not start it opens it from a shared Slack conversation, or was added.
-type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;access?:"owner"|"read";agentSessionId?:string|null;title?:string;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
+type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;access?:"owner"|"read";agentSessionId?:string|null;title?:string;starterName?:string|null;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
 export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowserOnly,browserOnlyBusy,active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onOpenSearch,routeConversationId,onConversationChange,onConversationLoaded}:{firstRun?:FirstRunStatus;connectData:AgentConnectionsData|null;onSourceSaved:()=>void;onBrowserOnly:()=>void;browserOnlyBusy:boolean;active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onOpenSearch:()=>void;routeConversationId?:string|null;onConversationChange?:(id:string|null)=>void;onConversationLoaded?:(conversation:{orgId?:string;projectId?:string|null})=>void}) {
   const { session } = useAuth();
   const guideHiddenKey = `studio:first-run:${session.user.id}:${orgId}:hidden`;
@@ -92,6 +92,8 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const [projection,setProjection]=useState(()=>projectAgentConversation(initialSnapshot?.events||[]));
   const [loadingSnapshot,setLoadingSnapshot]=useState(()=>Boolean(routeConversationId&&!initialSnapshot));
   const [readOnly,setReadOnly]=useState(()=>initialSnapshot?.access==="read");
+  // A reader reads someone else's conversation: its messages are the starter's, not "You".
+  const [starterName,setStarterName]=useState(()=>initialSnapshot?.starterName||"");
   const [cachedTitle,setCachedTitle]=useState(()=>initialSnapshot?.title||"");
   const {messages,threadAnchors,orphanThreadAnchors,mediaAnchors,orphanMediaAnchors,inlineCard,previousInlineCards}=projection;
   const chiefMedia=(items:ChiefMedia[]|undefined)=>{
@@ -299,7 +301,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     const conversation=await request<Conversation>(`/api/v1/conversations/${encodeURIComponent(id)}`,{signal});
     if(!canApplyConversationResponse({signal,expectedGeneration:current,currentGeneration:generation.current,expectedConversationId:id,currentConversationId:conversationIdRef.current}))return;
     onConversationLoaded?.(conversation);
-    setReadOnly(conversation.access==="read");
+    setReadOnly(conversation.access==="read");setStarterName(conversation.starterName||"");
     const merged=mergeAgentHistory(events.current,conversation.events||[]);
     ownResponse.current=observeChiefResponse(merged,ownResponse.current,conversation.agentSessionId??null);
     updateOwnContact({receivedAt:Date.now(),accessStatus:null});setAccessError("");setStalled("");
@@ -514,7 +516,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
     select(null);
-    setReadOnly(false);
+    setReadOnly(false);setStarterName("");
     onConversationChange?.(null);
   }
   function remember(conversation:Conversation){
@@ -832,7 +834,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
                 </>
               : <>
                   <ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/>
-                  <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} linkifySettings content={message.text}/>{chiefMedia(mediaAnchors.get(message.id))}{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
+                  <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):readOnly?starterName||"Started by a teammate":"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} linkifySettings content={message.text}/>{chiefMedia(mediaAnchors.get(message.id))}{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
                   {threadReferences(orphanThreadAnchors.get(message.id))}
                   {chiefMedia(orphanMediaAnchors.get(message.id))}
                   {placedCard("after",message.id)}
