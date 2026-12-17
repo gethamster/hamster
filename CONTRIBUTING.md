@@ -43,15 +43,13 @@ names each setting it needs (`TEST_DATABASE_URL` and the others) when one is mis
 PostgreSQL, the identity service, OpenShell, Studio, Chief and delivery
 sandboxes. It is described in [the CLI guide](apps/cli/README.md#local-development).
 
-> [!IMPORTANT]
-> Today `cargo dev` still needs three things an outside contributor does not have:
-> a Google Cloud project for model calls (`GOOGLE_CLOUD_PROJECT`), a service account
-> that enrolls the local workspace, and a registry that serves our build of the
-> Zitadel identity service. `.env.example` lists them.
->
-> Until that changes, use the component checks above, or install a released
-> Hamster with the [quickstart](README.md#any-cloud) to try a change in the
-> product.
+Model calls go to AWS Bedrock with your own AWS sign-in: set `AWS_PROFILE` in
+`.env` to the profile you sign in with (for example an SSO profile after
+`aws sso login`). To use OpenRouter instead, set `DEV_MODEL_PROVIDER=openrouter`
+with an OpenRouter key in `MODEL_BROKER_INSTALL_OPENROUTER_API_KEY`. Nothing else
+needs an account: the stack enrolls its own workspace with a local token, and the
+identity service image is public.
+`.env.example` lists the settings.
 
 ## Making a change
 
