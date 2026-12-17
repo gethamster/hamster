@@ -85,6 +85,7 @@ pub(super) async fn pending(
 struct Start {
     /// The provider's one-time token for making apps (Slack: an app configuration token).
     provider_token: String,
+    /// Optional default project, kept for older clients; Studio no longer asks for one.
     project_id: Option<Uuid>,
 }
 

@@ -121,16 +121,6 @@ pub(crate) async fn multi_project_org(pool: &PgPool, org_id: Uuid) -> AppResult<
     Ok(count >= 2)
 }
 
-/// Name of `project_id` if it exists.
-pub(crate) async fn project_name(pool: &PgPool, project_id: Uuid) -> AppResult<Option<String>> {
-    Ok(
-        sqlx::query_scalar("SELECT name FROM projects WHERE id = $1")
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await?,
-    )
-}
-
 /// Returns every non-archived org project whose effective thread-list channel on `install_id` is
 /// `conversation_id` (explicit per-project override to `conversation_id`, or no override row and
 /// inherited `chat_installs.thread_list_channel = conversation_id`).
@@ -782,13 +772,9 @@ pub(crate) async fn resolve_for_message(
 }
 
 /// Formats the subtle Slack reply footer from the projects cited during a turn (home project first,
-/// then alphabetically by name, at most [`FOOTER_MAX_PROJECTS`] names then `+N`). Falls back to
-/// `home_name` when no resources were cited in `intelligence_context_sources`.
-pub(crate) fn format_project_cue(
-    home_project_id: Uuid,
-    cited: &[(Uuid, String)],
-    home_name: Option<&str>,
-) -> Option<String> {
+/// then alphabetically by name, at most [`FOOTER_MAX_PROJECTS`] names then `+N`). No cited project
+/// means the reply used no project data (small talk, a greeting), so it gets no footer.
+pub(crate) fn format_project_cue(home_project_id: Uuid, cited: &[(Uuid, String)]) -> Option<String> {
     let mut unique: Vec<(Uuid, String)> = Vec::new();
     for (id, name) in cited {
         let trimmed = name.trim();
@@ -798,10 +784,7 @@ pub(crate) fn format_project_cue(
         unique.push((*id, trimmed.to_owned()));
     }
     if unique.is_empty() {
-        return home_name
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|name| format!("Project: {name}"));
+        return None;
     }
     unique.sort_by(|a, b| {
         let a_home = a.0 == home_project_id;
@@ -949,16 +932,7 @@ pub(crate) async fn cited_project_cue(
         .into_iter()
         .map(|r| (r.get("id"), r.get("name")))
         .collect();
-    let home_name = if cited.is_empty() {
-        project_name(pool, home_project_id).await?
-    } else {
-        None
-    };
-    Ok(format_project_cue(
-        home_project_id,
-        &cited,
-        home_name.as_deref(),
-    ))
+    Ok(format_project_cue(home_project_id, &cited))
 }
 
 /// Computes the Slack reply footer cue for a completed Chief reply in a multi-project organization,
@@ -1067,13 +1041,8 @@ pub(crate) async fn cited_project_cue_for_reply(
         }
     }
 
-    let home_name = if cited.is_empty() {
-        readable_map.get(&home_project_id).cloned()
-    } else {
-        None
-    };
     let multi_project = cited.len() > 1;
-    let label = format_project_cue(home_project_id, &cited, home_name.as_deref());
+    let label = format_project_cue(home_project_id, &cited);
     Ok(ProjectCue {
         label,
         multi_project,
@@ -1489,16 +1458,12 @@ mod tests {
         let infra = Uuid::new_v4();
         let mobile = Uuid::new_v4();
 
-        // Empty cited falls back to home_name, or None when absent.
-        assert_eq!(format_project_cue(system, &[], None), None);
-        assert_eq!(
-            format_project_cue(system, &[], Some("System")),
-            Some("Project: System".into())
-        );
+        // Nothing cited: the reply used no project data, so no footer.
+        assert_eq!(format_project_cue(system, &[]), None);
 
         // Single cited project (even if not home).
         assert_eq!(
-            format_project_cue(system, &[(platform, "Platform".into())], Some("System")),
+            format_project_cue(system, &[(platform, "Platform".into())]),
             Some("Project: Platform".into())
         );
 
@@ -1512,7 +1477,6 @@ mod tests {
                     (system, "System".into()),
                     (platform, "Platform".into()),
                 ],
-                Some("System"),
             ),
             Some("Projects: System, Billing, Platform".into())
         );
@@ -1529,7 +1493,6 @@ mod tests {
                     (billing, "Billing".into()),
                     (system, "System".into()),
                 ],
-                Some("System"),
             ),
             Some("Projects: System, Billing, Docs, Infra +2".into())
         );
@@ -1610,6 +1573,21 @@ mod tests {
         assert!(state.contains(
             "[p1] Platform — Description: Cloud infra — Repositories: gethamster/oss-sre"
         ));
+    }
+
+    #[test]
+    fn small_talk_reply_has_no_project_footer() {
+        // A turn that cited no project data ("what's up") gets no "Project: <home>" footer.
+        let cue = format_project_cue(Uuid::new_v4(), &[]);
+        let blocks = crate::chat::slack::ask_reply_blocks(
+            "Not much! What can I help with?",
+            &[],
+            None,
+            cue.as_deref(),
+            None,
+        )
+        .expect("small-talk reply renders");
+        assert!(blocks.iter().all(|block| block["type"] != "context"));
     }
 
     #[test]
@@ -1849,10 +1827,10 @@ mod tests {
             .execute(&pool)
             .await?;
             let turn_start = Utc::now();
-            // No sources yet -> falls back to home project.
+            // No sources yet: no project data used, so no footer.
             assert_eq!(
                 cited_project_cue(&pool, org, conv_id, system, turn_start).await?,
-                Some("Project: System".into())
+                None
             );
 
             // Insert one older source (before turn_start) in Secret and two current sources in Platform & System.

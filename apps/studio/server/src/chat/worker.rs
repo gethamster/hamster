@@ -9266,7 +9266,6 @@ pub(in crate::chat) mod tests {
         let cue = super::super::project_routing::format_project_cue(
             sys_id,
             &[(plat_id, "Platform".into()), (sys_id, "System".into())],
-            Some("System"),
         );
         assert_eq!(cue.as_deref(), Some("Projects: System, Platform"));
 

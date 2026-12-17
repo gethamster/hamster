@@ -134,12 +134,13 @@ async function run(theme) {
     await slack.getByRole('button', { name: 'Cancel' }).click();
     await slack.getByRole('button', { name: 'Connect' }).click();
     await slack.locator('#slack-config-token').fill('xoxe.xoxp-1-fixture');
+    assert.equal(await slack.getByRole('form', { name: 'Make the Slack app', exact: true }).getByText('Project', { exact: true }).count(), 0, 'The app reaches every project, so connecting asks for none');
     const [slackPopup] = await Promise.all([
       page.waitForEvent('popup'),
       slack.getByRole('button', { name: 'Continue to Slack' }).click(),
     ]);
     await slackPopup.waitForURL(/slack\.com\/oauth\/v2\/authorize/);
-    assert.deepEqual(writes.at(-1), { path: `${settingsPath}/app`, method: 'PUT', body: { providerToken: 'xoxe.xoxp-1-fixture', projectId: 'project-1' } }, 'the token goes to Studio once, under the provider-neutral name');
+    assert.deepEqual(writes.at(-1), { path: `${settingsPath}/app`, method: 'PUT', body: { providerToken: 'xoxe.xoxp-1-fixture' } }, 'the token goes to Studio once, under the provider-neutral name');
 
     // Waiting for consent: why the last try failed, and the way back to Slack.
     pending = { appId: 'A1', failure: 'The app was not allowed in Slack. Choose Continue in Slack to try again.', createdAt: '2026-11-20T00:00:00Z' };

@@ -255,7 +255,9 @@ pub(super) struct Swap<'a> {
     pub verification_ref: Option<String>,
     pub connected: &'a Connected,
     pub app: Option<MadeApp<'a>>,
-    /// The project chosen while connecting; otherwise the replaced install's project is kept.
+    /// The default project for asks that name none (a default, not an access limit; see
+    /// `project_routing`). `None` keeps the replaced install's project, else takes the
+    /// organization's first active project by name, the first one the connecting admin sees.
     pub project: Option<Uuid>,
 }
 
@@ -282,7 +284,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .await?;
     let earlier: Vec<Uuid> = replaced.iter().map(|(id, _)| *id).collect();
     sqlx::query(
-        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,project_id,app_version,client_id,client_reference,update_notified_version) SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$10,COALESCE($11,(SELECT project_id FROM chat_installs WHERE id=ANY($8) LIMIT 1)),$12,$13,$14,$15",
+        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,project_id,app_version,client_id,client_reference,update_notified_version) SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$10,COALESCE($11,(SELECT project_id FROM chat_installs WHERE id=ANY($8) LIMIT 1),(SELECT id FROM projects WHERE org_id=$2 AND archived_at IS NULL ORDER BY name,id LIMIT 1)),$12,$13,$14,$15",
     )
     .bind(install)
     .bind(org)
@@ -871,6 +873,53 @@ mod tests {
             .fetch_one(&pool)
             .await?;
             assert_eq!(subs2, 2);
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_swap_defaults_the_project_without_a_picker() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_swap_default_project", |pool| async move {
+            // `listed` makes project "P" and an install with no project.
+            let first = listed(&pool, "T1").await?;
+            let mut alpha = Uuid::nil();
+            for (name, archived) in [("Alpha", false), ("Aardvark", true)] {
+                let id = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug,archived_at) VALUES($1,$2,$3,$4,CASE WHEN $5 THEN now() END)")
+                    .bind(id)
+                    .bind(first.org)
+                    .bind(name)
+                    .bind(format!("p-{id}"))
+                    .bind(archived)
+                    .execute(&pool)
+                    .await?;
+                if !archived {
+                    alpha = id;
+                }
+            }
+            let project_of = |install: Uuid| {
+                sqlx::query_scalar::<_, Option<Uuid>>("SELECT project_id FROM chat_installs WHERE id=$1")
+                    .bind(install)
+                    .fetch_one(&pool)
+            };
+            // No choice and nothing to keep: the first active project by name.
+            let second = swap_workspace(&pool, first.org, "T1").await?;
+            assert_eq!(project_of(second).await?, Some(alpha));
+            // A later default switch, as `choose_project` makes it.
+            let p: Uuid = sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND name='P'")
+                .bind(first.org)
+                .fetch_one(&pool)
+                .await?;
+            sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                .bind(second)
+                .bind(p)
+                .execute(&pool)
+                .await?;
+            // A reconnect keeps it instead of falling back to the first project.
+            let third = swap_workspace(&pool, first.org, "T1").await?;
+            assert_eq!(project_of(third).await?, Some(p));
             Ok(())
         })
         .await

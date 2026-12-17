@@ -14,7 +14,6 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { sendOnboardingEvent } from './onboarding-beacon';
 import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { cachedSettings, rememberSettings, settingsKey } from './settings-cache';
-import { ProjectPicker } from './components/ProjectPicker';
 import { StatusPill } from './components/StatusPill';
 import { CopyValue } from './components/CopyValue';
 import { EvidenceDialog } from './components/EvidenceDialog';
@@ -23,6 +22,7 @@ import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
 import { apiSession } from './api';
+import { PRODUCT_NAME } from "./product-name.mjs";
 import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatAlignmentChannel, loadChatThreadList, resumeChatApp, saveChatAlignmentChannel, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ChatThreadList, type ProjectThreadListMode } from './chat';
 import { SetupGuideLink } from './components/SetupGuideLink';
 import { settingsQueryKey } from './workspace-query-keys.mjs';
@@ -248,8 +248,8 @@ function ChannelRoutingSection({
             : 'Sync threads with a private channel. Slack replies post as comments.')}
       {projects.length === 0 && <span className="mt-1 block">
         {isAlignment
-          ? 'Create a project in Hamster before turning on an alignment channel.'
-          : 'Create a project in Hamster before turning on two-way sync.'}
+          ? `Create a project in ${PRODUCT_NAME} before turning on an alignment channel.`
+          : `Create a project in ${PRODUCT_NAME} before turning on two-way sync.`}
       </span>}
       {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
       {saveError?.field === 'default' && <span role="alert" className="mt-1 block text-destructive">{saveError.message}</span>}
@@ -472,7 +472,6 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const [updateConsent, setUpdateConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? '');
   const mounted = useRef(true);
   useEffect(() => { rememberSettings(cacheKey, settings); }, [cacheKey, settings]);
 
@@ -525,7 +524,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     event.preventDefault();
     const token = String(new FormData(event.currentTarget).get('configToken') ?? '').trim();
     const flow = authorizeInPopup(
-      startChatApp(orgId, 'slack', token, projectId || projects[0]?.id || undefined).then(({ authorizeUrl }) => authorizeUrl),
+      startChatApp(orgId, 'slack', token).then(({ authorizeUrl }) => authorizeUrl),
       () => { void load(); },
     );
     void act(async () => { await flow; });
@@ -617,16 +616,15 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   // The two steps that get an app config token; the guided form adds the Slack step after them.
   const tokenSteps = <>
     <li>On <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>, find <b>Your App Configuration Tokens</b>. Choose <b>Generate Token</b>.</li>
-    <li>Copy the <b>Access Token</b>, not the Refresh Token. Paste it below. Hamster uses it once and keeps nothing.</li>
+    <li>Copy the <b>Access Token</b>, not the Refresh Token. Paste it below. {PRODUCT_NAME} uses it once and keeps nothing.</li>
   </>;
   const tokenField = <Field label="Access Token"><Input id="slack-config-token" name="configToken" type="password" required autoComplete="off" placeholder="xoxe.xoxp-…" disabled={busy || !settings.available} /></Field>;
 
   const guided = !settings.available ? <div className="grid gap-3">{unavailable}</div> : <div className="grid gap-4">
-    <p className="m-0 text-sm">Hamster makes the Slack app for you. You need an app config token.</p>
+    <p className="m-0 text-sm">{PRODUCT_NAME} makes the Slack app for you. You need an app config token.</p>
     <ol className={stepsClass}>{tokenSteps}<li>Choose <b>Continue to Slack</b>, then <b>Allow</b>.</li></ol>
     <form className={formClass} aria-label="Make the Slack app" aria-describedby={error ? formErrorId : undefined} onSubmit={start}>
       {tokenField}
-      {projects.length > 1 && <Field label="Project"><ProjectPicker variant="field" projects={projects} value={projectId} onChange={setProjectId} /></Field>}
       {formError}
       <SettingsActions busy={busy} disabled={!settings.available} busyLabel="Making the app…" submitLabel="Continue to Slack" onCancel={() => open(null)} />
     </form>
@@ -642,7 +640,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
 
   if (!install) return section(<DividedList card>
     {pendingRow || <DetailRow icon={<SlackGlyph size={16} />} title="Not connected"
-      meta={settings.available ? 'People ask Hamster from Slack and answer its questions there.' : unavailable}
+      meta={settings.available ? `People ask ${PRODUCT_NAME} from Slack and answer its questions there.` : unavailable}
       actions={!mode && settings.available && <Button size="sm" onClick={() => open('setup')}>Connect</Button>}
       panel={mode === 'setup' ? guided : mode === 'manual' ? <div className="grid gap-4">{settings.available ? manual : unavailable}</div> : null} />}
   </DividedList>);
@@ -656,12 +654,12 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const updateNotes = install.updateAvailable && install.updateNotes.length > 0
     ? <ul className="m-0 list-disc pl-5 text-sm text-muted-foreground">{install.updateNotes.map(note => <li key={note}>{note}</li>)}</ul>
     : install.updateAvailable
-      ? <p className="m-0 text-sm text-muted-foreground">Slack scopes and event settings stay in sync with Hamster.</p>
+      ? <p className="m-0 text-sm text-muted-foreground">Slack scopes and event settings stay in sync with {PRODUCT_NAME}.</p>
       : null;
   const updateVersion = install.updateAvailable
     ? <p className="m-0 text-sm">App version {install.appVersion} → {install.manifestVersion}.</p>
     : null;
-  const manageForm = mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span>{updateVersion}{updateNotes}<p className="m-0 text-sm text-muted-foreground">Hamster needs a short-lived Slack app configuration token to push the new manifest. Your thread list channel and linked people stay as they are.</p><ol className={stepsClass}>{tokenSteps}<li>Choose <b>Update</b>. Slack may ask you to allow the app again.</li></ol>
+  const manageForm = mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span>{updateVersion}{updateNotes}<p className="m-0 text-sm text-muted-foreground">{PRODUCT_NAME} needs a short-lived Slack app configuration token to push the new manifest. Your thread list channel and linked people stay as they are.</p><ol className={stepsClass}>{tokenSteps}<li>Choose <b>Update</b>. Slack may ask you to allow the app again.</li></ol>
       <form className={formClass} aria-label="Update the Slack app" aria-describedby={error ? formErrorId : undefined} onSubmit={update}>{tokenField}{formError}
         <SettingsActions busy={busy} busyLabel="Updating…" submitLabel="Update" onCancel={() => open('manage')} />
       </form></div>
