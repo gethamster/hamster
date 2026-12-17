@@ -324,10 +324,11 @@ mod tests {
             let failure = TurnFailure::from_event(&turn_failed(json!({
                 "code":"MODEL_CALL_FAILED",
                 "message":"The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.",
+                // The agent keeps it from the harness's retries; the reader may try again.
                 "details":{"errorId":"20384375-17d9-4942-819e-a9d0dd8b9db8",
-                    "personFacingReason":reason,"retryable":true},
+                    "personFacingReason":reason,"retryable":false},
                 "failure":{"success":false,"code":"model_access_refused",
-                    "reason":"The model call was refused.","effect":"none","retryable":true,
+                    "reason":"The model call was refused.","effect":"none","retryable":false,
                     "next":"Send a message to continue."}
             })))
             .unwrap();
