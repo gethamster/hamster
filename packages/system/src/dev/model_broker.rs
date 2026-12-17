@@ -1,7 +1,8 @@
-//! The model broker for Studio's decision calls (Jev through OpenRouter) and local
-//! AWS Bedrock routing (`DEV_MODEL_PROVIDER=bedrock`). It runs only when `.env` names an
-//! install OpenRouter key or enables Bedrock dev mode; without either, `cargo dev` builds
-//! and starts nothing more. Only the broker process receives provider or AWS credentials,
+//! The model broker every `cargo dev` stack runs: it holds the stack's model credential,
+//! as the hosted broker does. Chief, the lifecycle owner and the sandboxes reach models only
+//! through it, with Studio's budget on each call. The model path is AWS Bedrock with the
+//! developer's own AWS sign-in by default, or OpenRouter (`DEV_MODEL_PROVIDER=openrouter`)
+//! with the OpenRouter key `.env` names. Only the broker process receives that credential,
 //! because every child starts from a cleared environment (`stack::command`).
 use super::{
     layout::{Layout, Ports, ports, slot},
@@ -14,22 +15,55 @@ use std::{
     env, fs,
     io::Read,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 use uuid::Uuid;
 
+/// The developer's own OpenRouter key: Jev decisions on any stack, and the model path when
+/// `DEV_MODEL_PROVIDER=openrouter`.
 pub const KEY: &str = "MODEL_BROKER_INSTALL_OPENROUTER_API_KEY";
 pub const DEV_MODEL_PROVIDER: &str = "DEV_MODEL_PROVIDER";
 pub const DEV_BEDROCK_REGION: &str = "DEV_BEDROCK_REGION";
 pub const DEV_BEDROCK_MODEL_ID: &str = "DEV_BEDROCK_MODEL_ID";
 pub const DEFAULT_BEDROCK_REGION: &str = "us-west-2";
 pub const DEFAULT_BEDROCK_MODEL_ID: &str = "us.anthropic.claude-sonnet-4-6";
+/// The one model a platform OpenRouter connection may serve (Studio's `platform.rs` and
+/// the broker's `config.rs` both refuse any other).
+pub const OPENROUTER_MODEL_ID: &str = "particle-ai/particle-1";
 const BEDROCK_PROVIDER: &str = "anthropic.messages";
+const OPENROUTER_PROVIDER: &str = "openrouter.chat";
+/// The broker's platform OpenRouter key. It refuses this beside the install key, so in
+/// OpenRouter mode the developer's key is passed under this name alone.
+const PLATFORM_OPENROUTER_KEY: &str = "MODEL_BROKER_OPENROUTER_API_KEY";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BedrockConfig {
     pub region: String,
     pub model_id: String,
+}
+
+/// Where the stack's model calls go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelPath {
+    Bedrock(BedrockConfig),
+    OpenRouter,
+}
+
+impl ModelPath {
+    /// The agent's `SYSTEM_AGENT_MODEL_PROVIDER` and `SYSTEM_AGENT_MODEL_ID`.
+    pub fn agent_model(&self) -> (&'static str, &str) {
+        match self {
+            Self::Bedrock(cfg) => ("bedrock", &cfg.model_id),
+            Self::OpenRouter => ("openrouter", OPENROUTER_MODEL_ID),
+        }
+    }
+
+    fn connection_provider(&self) -> &'static str {
+        match self {
+            Self::Bedrock(_) => BEDROCK_PROVIDER,
+            Self::OpenRouter => OPENROUTER_PROVIDER,
+        }
+    }
 }
 
 /// Artifacts returned by [`prepare`] for wiring Studio, Chief, and `minion-owner`.
@@ -39,34 +73,35 @@ pub struct Prepared {
     pub ca_file: PathBuf,
 }
 
-/// Whether `.env` names an install OpenRouter key for Jev decision calls.
+/// Whether `.env` names the developer's OpenRouter key.
 pub fn openrouter_key_present() -> bool {
     env::var_os(KEY).is_some_and(|key| !key.is_empty())
 }
 
-/// Parses and validates local Bedrock configuration from the process environment.
-/// Returns `Ok(None)` when `DEV_MODEL_PROVIDER` is unset, empty, or `"vertex"`.
-pub fn bedrock() -> Result<Option<BedrockConfig>> {
-    bedrock_from_vars(
+/// The stack's model path, from `.env` and the shell. Bedrock unless
+/// `DEV_MODEL_PROVIDER=openrouter`.
+pub fn selected() -> Result<ModelPath> {
+    select_from_vars(
         env::var(DEV_MODEL_PROVIDER).ok().as_deref(),
         env::var(DEV_BEDROCK_REGION).ok().as_deref(),
         env::var("AWS_REGION").ok().as_deref(),
         env::var(DEV_BEDROCK_MODEL_ID).ok().as_deref(),
+        openrouter_key_present(),
     )
 }
 
-fn bedrock_from_vars(
+fn select_from_vars(
     provider: Option<&str>,
     dev_region: Option<&str>,
     aws_region: Option<&str>,
     model_id: Option<&str>,
-) -> Result<Option<BedrockConfig>> {
-    let provider = provider.map(str::trim).unwrap_or_default();
-    if provider.is_empty() || provider == "vertex" {
-        return Ok(None);
-    }
-    if provider != "bedrock" {
-        bail!("{DEV_MODEL_PROVIDER} must be `vertex` or `bedrock`, not `{provider}`");
+    openrouter_key: bool,
+) -> Result<ModelPath> {
+    match provider.map(str::trim).unwrap_or_default() {
+        "" | "bedrock" => {}
+        "openrouter" if openrouter_key => return Ok(ModelPath::OpenRouter),
+        "openrouter" => bail!("{DEV_MODEL_PROVIDER}=openrouter needs {KEY} in .env"),
+        other => bail!("{DEV_MODEL_PROVIDER} must be `bedrock` or `openrouter`, not `{other}`"),
     }
     let region = dev_region
         .map(str::trim)
@@ -80,10 +115,10 @@ fn bedrock_from_vars(
         .unwrap_or(DEFAULT_BEDROCK_MODEL_ID)
         .to_owned();
     validate_bedrock(&region, &model_id)?;
-    Ok(Some(BedrockConfig { region, model_id }))
+    Ok(ModelPath::Bedrock(BedrockConfig { region, model_id }))
 }
 
-/// Matches `apps/studio/server/src/model_access/bedrock.rs:15-43`.
+/// Matches `apps/studio/server/src/model_access/platform.rs` (`Binding::validate`).
 pub fn validate_bedrock(region: &str, model_id: &str) -> Result<()> {
     let parts: Vec<_> = region.split('-').collect();
     let valid_region = (3..=4).contains(&parts.len())
@@ -115,24 +150,69 @@ pub fn validate_bedrock(region: &str, model_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether the developer asked for the broker (OpenRouter install key or Bedrock dev mode).
-pub fn wanted() -> bool {
-    openrouter_key_present() || bedrock().ok().flatten().is_some()
+/// The developer's AWS sign-in the broker calls Bedrock with: a profile (`AWS_PROFILE`,
+/// such as an SSO profile), or short-lived keys already exported in the shell.
+enum AwsSignIn {
+    Profile(String),
+    Environment,
 }
 
-/// The active `(provider, model_id)` pair for host compilation and sandbox agent builds.
-pub fn active_model() -> Result<(&'static str, String)> {
-    match bedrock()? {
-        Some(cfg) => Ok(("bedrock", cfg.model_id)),
-        None => Ok(("vertex", super::stack::MODEL.to_owned())),
+fn aws_sign_in() -> Result<AwsSignIn> {
+    let profile = env::var("AWS_PROFILE")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(profile) = profile {
+        validate_aws_profile(&profile)?;
+        return Ok(AwsSignIn::Profile(profile));
     }
+    if env::var_os("AWS_ACCESS_KEY_ID").is_some_and(|value| !value.is_empty()) {
+        return Ok(AwsSignIn::Environment);
+    }
+    bail!(
+        "cargo dev calls AWS Bedrock with your own AWS sign-in: set AWS_PROFILE in .env to \
+         the profile you sign in with (for example an SSO profile; `aws configure \
+         list-profiles` lists them), or set {DEV_MODEL_PROVIDER}=openrouter with {KEY}. \
+         See apps/cli/README.md"
+    )
+}
+
+/// Stops before any build when the stack's model credential cannot work: Bedrock needs a
+/// live AWS sign-in (credentials are checked, never printed).
+pub fn preflight(path: &ModelPath) -> Result<()> {
+    let ModelPath::Bedrock(_) = path else {
+        return Ok(());
+    };
+    let AwsSignIn::Profile(profile) = aws_sign_in()? else {
+        return Ok(());
+    };
+    let output = Command::new("aws")
+        .args(["configure", "export-credentials", "--profile", &profile])
+        .args(["--format", "process"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .context("the AWS CLI (`aws`) is required for Bedrock; install it and sign in")?;
+    if !output.status.success() {
+        bail!(
+            "AWS profile `{profile}` has no live sign-in ({}). Run `aws sso login --profile \
+             {profile}` (or sign in to that profile your usual way) and start again",
+            String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .trim()
+        );
+    }
+    Ok(())
 }
 
 /// Derived platform connection ID matching `apps/studio/server/src/model_access/connections.rs`.
-pub fn platform_connection_id(tenant: &str, org: Uuid) -> Uuid {
+pub fn platform_connection_id(tenant: &str, org: Uuid, provider: &str) -> Uuid {
     Uuid::new_v5(
         &Uuid::NAMESPACE_URL,
-        format!("model-connection/{BEDROCK_PROVIDER}/{tenant}/{org}").as_bytes(),
+        format!("model-connection/{provider}/{tenant}/{org}").as_bytes(),
     )
 }
 
@@ -166,6 +246,8 @@ pub fn validate_aws_profile(profile: &str) -> Result<()> {
 
 /// Renders the private `aws-config` file for `AWS_PROFILE` forwarding, guarding against
 /// recursion into our own generated file while preserving an outer `AWS_CONFIG_FILE` if set.
+/// The broker's AWS SDK has no SSO support, so the AWS CLI hands it the profile's
+/// short-lived credentials (`credential_process`), asked again as they expire.
 pub fn render_aws_config(
     profile: &str,
     region: &str,
@@ -205,7 +287,8 @@ fn shell_quote(value: &str) -> String {
     }
 }
 
-/// Builds the broker's `config.json` value for either OpenRouter-only or Bedrock mode.
+/// The broker's `config.json`: the stack's one tenant with its one platform connection.
+/// The broker reaches Studio's `/internal/models/*` through the loopback TLS proxy.
 fn build_config_json(
     tenant: &str,
     org: Uuid,
@@ -213,41 +296,31 @@ fn build_config_json(
     ingress_sha256: &str,
     studio_ca_pem: &str,
     authority_file: &Path,
-    bedrock: Option<&BedrockConfig>,
+    path: &ModelPath,
 ) -> Value {
-    if let Some(cfg) = bedrock {
-        let connection_id = platform_connection_id(tenant, org);
-        json!({
-            "tenants": [{
-                "tenant_id": tenant,
-                "ingress_token_sha256": ingress_sha256,
-                "studio_url": format!("https://127.0.0.1:{}/", ports.studio_tls),
-                "studio_ca_pem": studio_ca_pem,
-                "studio_authority_file": authority_file,
-                "connections": [{
-                    "id": connection_id,
-                    "revision": 1,
-                    "verified": true,
-                    "bedrock": { "region": cfg.region },
-                    "models": [cfg.model_id],
-                }],
-            }],
-        })
-    } else {
-        json!({
-            "google_subject": "100000000000000000000",
-            "google_email": "supabuild-dev-models@local.iam.gserviceaccount.com",
-            "tenants": [{
-                "tenant_id": tenant,
-                "ingress_token_sha256": ingress_sha256,
-                // Shape only: with no connections the broker never calls Studio.
-                "studio_url": format!("https://127.0.0.1:{}/", ports.studio),
-                "studio_ca_pem": studio_ca_pem,
-                "studio_authority_file": authority_file,
-                "connections": [],
-            }],
-        })
-    }
+    let id = platform_connection_id(tenant, org, path.connection_provider());
+    let connection = match path {
+        ModelPath::Bedrock(cfg) => json!({
+            "id": id, "revision": 1, "verified": true,
+            "bedrock": { "region": cfg.region },
+            "models": [cfg.model_id],
+        }),
+        ModelPath::OpenRouter => json!({
+            "id": id, "revision": 1, "verified": true,
+            "openrouter": true,
+            "models": [OPENROUTER_MODEL_ID],
+        }),
+    };
+    json!({
+        "tenants": [{
+            "tenant_id": tenant,
+            "ingress_token_sha256": ingress_sha256,
+            "studio_url": format!("https://127.0.0.1:{}/", ports.studio_tls),
+            "studio_ca_pem": studio_ca_pem,
+            "studio_authority_file": authority_file,
+            "connections": [connection],
+        }],
+    })
 }
 
 /// Writes the broker's private configuration and returns its process and credentials.
@@ -256,7 +329,7 @@ pub fn prepare(
     layout: &Layout,
     binary: &Path,
     organization: &str,
-    bedrock: Option<&BedrockConfig>,
+    path: &ModelPath,
 ) -> Result<(Command, Prepared)> {
     super::gateway::ensure_pki(layout)?;
     let dir = layout.path("model-broker");
@@ -283,7 +356,7 @@ pub fn prepare(
         &ingress_sha256,
         &studio_ca_pem,
         &authority_file,
-        bedrock,
+        path,
     );
 
     // Made once and kept: the install's anonymous OpenRouter app id stays the same.
@@ -294,17 +367,24 @@ pub fn prepare(
     let salt = fs::read_to_string(&salt_file)?;
     let file = dir.join("config.json");
     private_file(&file, &serde_json::to_vec_pretty(&config)?)?;
+    // Completion receipts for Studio wait here; an OpenRouter connection needs it.
+    let outbox = dir.join("outbox");
+    private_dir(&outbox)?;
 
     let mut broker = super::stack::command(binary);
     broker
         .env("MODEL_BROKER_CONFIG_FILE", &file)
         .env("MODEL_BROKER_BIND_PORT", ports().model_broker.to_string())
+        .env("MODEL_BROKER_OUTBOX_DIR", &outbox)
         .env("MODEL_BROKER_ATTRIBUTION_SALT", salt.trim());
     if let Some(key) = env::var_os(KEY).filter(|value| !value.is_empty()) {
-        broker.env(KEY, key);
+        let name = match path {
+            ModelPath::Bedrock(_) => KEY,
+            ModelPath::OpenRouter => PLATFORM_OPENROUTER_KEY,
+        };
+        broker.env(name, key);
     }
-
-    if let Some(cfg) = bedrock {
+    if let ModelPath::Bedrock(cfg) = path {
         apply_aws_credentials(&mut broker, &dir, &cfg.region)?;
     }
 
@@ -319,58 +399,65 @@ pub fn prepare(
 }
 
 fn apply_aws_credentials(broker: &mut Command, dir: &Path, region: &str) -> Result<()> {
-    let profile = env::var("AWS_PROFILE")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    if let Some(profile) = profile {
-        let aws_config_path = dir.join("aws-config");
-        let outer_config = env::var("AWS_CONFIG_FILE").ok();
-        let contents =
-            render_aws_config(&profile, region, &aws_config_path, outer_config.as_deref())?;
-        private_file(&aws_config_path, contents.as_bytes())?;
-        broker
-            .env("AWS_CONFIG_FILE", &aws_config_path)
-            .env("AWS_PROFILE", "dev-bedrock")
-            .env("AWS_SDK_LOAD_CONFIG", "1")
-            .env("AWS_REGION", region);
-    } else {
-        for key in [
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_SESSION_TOKEN",
-        ] {
-            if let Some(value) = env::var_os(key).filter(|value| !value.is_empty()) {
-                broker.env(key, value);
+    match aws_sign_in()? {
+        AwsSignIn::Profile(profile) => {
+            let aws_config_path = dir.join("aws-config");
+            let outer_config = env::var("AWS_CONFIG_FILE").ok();
+            let contents =
+                render_aws_config(&profile, region, &aws_config_path, outer_config.as_deref())?;
+            private_file(&aws_config_path, contents.as_bytes())?;
+            broker
+                .env("AWS_CONFIG_FILE", &aws_config_path)
+                .env("AWS_PROFILE", "dev-bedrock")
+                .env("AWS_SDK_LOAD_CONFIG", "1");
+        }
+        AwsSignIn::Environment => {
+            for key in [
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+                "AWS_SESSION_TOKEN",
+            ] {
+                if let Some(value) = env::var_os(key).filter(|value| !value.is_empty()) {
+                    broker.env(key, value);
+                }
             }
         }
-        broker.env("AWS_REGION", region);
     }
+    broker.env("AWS_REGION", region);
     Ok(())
 }
 
-/// Renders Studio's `STUDIO_BEDROCK_BINDING_JSON` value.
-pub fn bedrock_binding_json(tenant: &str, cfg: &BedrockConfig) -> String {
-    json!({
+/// Studio's installation (platform) binding: `STUDIO_BEDROCK_BINDING_JSON` or
+/// `STUDIO_OPENROUTER_BINDING_JSON`.
+fn platform_binding(tenant: &str, path: &ModelPath) -> (&'static str, String) {
+    let (name, binding) = match path {
+        ModelPath::Bedrock(cfg) => (
+            "STUDIO_BEDROCK_BINDING_JSON",
+            json!({"region": cfg.region, "model_id": cfg.model_id}),
+        ),
+        ModelPath::OpenRouter => (
+            "STUDIO_OPENROUTER_BINDING_JSON",
+            json!({"model_id": OPENROUTER_MODEL_ID}),
+        ),
+    };
+    let value = json!({
         "tenant_id": tenant,
         "platform_connection": "derived",
-        "binding": {
-            "region": cfg.region,
-            "model_id": cfg.model_id,
-        },
-    })
-    .to_string()
+        "binding": binding,
+    });
+    (name, value.to_string())
 }
 
-/// What Studio needs to call the broker (Bedrock admission and/or OpenRouter Jev).
+/// What Studio needs to admit model calls through the broker, and Jev decisions when
+/// `.env` names an OpenRouter key.
 pub fn studio_environment(
     authority: &str,
-    bedrock: Option<&BedrockConfig>,
+    path: &ModelPath,
     policy_json: &str,
 ) -> Vec<(&'static str, String)> {
     studio_environment_for(
         authority,
-        bedrock,
+        path,
         policy_json,
         openrouter_key_present(),
         &slot().tenant(),
@@ -380,25 +467,21 @@ pub fn studio_environment(
 
 fn studio_environment_for(
     authority: &str,
-    bedrock: Option<&BedrockConfig>,
+    path: &ModelPath,
     policy_json: &str,
     openrouter_present: bool,
     tenant: &str,
     ports: Ports,
 ) -> Vec<(&'static str, String)> {
-    let mut vars = Vec::new();
-    if let Some(cfg) = bedrock {
-        vars.push((
-            "STUDIO_BEDROCK_BINDING_JSON",
-            bedrock_binding_json(tenant, cfg),
-        ));
-        vars.push(("STUDIO_MODEL_TENANT_ID", tenant.to_owned()));
-        vars.push(("STUDIO_MODEL_BROKER_AUTHORITY", authority.to_owned()));
-        vars.push((
+    let mut vars = vec![
+        platform_binding(tenant, path),
+        ("STUDIO_MODEL_TENANT_ID", tenant.to_owned()),
+        ("STUDIO_MODEL_BROKER_AUTHORITY", authority.to_owned()),
+        (
             "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
             policy_json.to_owned(),
-        ));
-    }
+        ),
+    ];
     if openrouter_present {
         vars.push((
             "STUDIO_VERTEX_BROKER_URL",
@@ -414,6 +497,13 @@ mod tests {
     use super::*;
     use crate::dev::layout::Slot;
 
+    fn bedrock(region: &str, model: &str) -> ModelPath {
+        ModelPath::Bedrock(BedrockConfig {
+            region: region.into(),
+            model_id: model.into(),
+        })
+    }
+
     #[test]
     fn hex_token_is_64_lowercase_hex_chars() {
         let a = hex_token_64().unwrap();
@@ -424,37 +514,41 @@ mod tests {
     }
 
     #[test]
-    fn bedrock_env_defaults_and_validation() {
-        assert_eq!(bedrock_from_vars(None, None, None, None).unwrap(), None);
+    fn bedrock_is_the_default_and_openrouter_needs_its_key() {
+        let defaults = bedrock("us-west-2", "us.anthropic.claude-sonnet-4-6");
         assert_eq!(
-            bedrock_from_vars(Some("vertex"), None, None, None).unwrap(),
-            None
+            select_from_vars(None, None, None, None, false).unwrap(),
+            defaults
         );
-        assert!(bedrock_from_vars(Some("openai"), None, None, None).is_err());
+        assert_eq!(
+            select_from_vars(Some("bedrock"), None, None, None, true).unwrap(),
+            defaults
+        );
+        assert_eq!(
+            select_from_vars(Some("openrouter"), None, None, None, true).unwrap(),
+            ModelPath::OpenRouter
+        );
+        assert!(select_from_vars(Some("openrouter"), None, None, None, false).is_err());
+        for retired in ["vertex", "openai"] {
+            assert!(select_from_vars(Some(retired), None, None, None, true).is_err());
+        }
 
-        let defaults = bedrock_from_vars(Some("bedrock"), None, None, None)
-            .unwrap()
-            .unwrap();
-        assert_eq!(defaults.region, "us-west-2");
-        assert_eq!(defaults.model_id, "us.anthropic.claude-sonnet-4-6");
+        assert_eq!(
+            select_from_vars(None, None, Some("us-east-1"), None, false).unwrap(),
+            bedrock("us-east-1", "us.anthropic.claude-sonnet-4-6")
+        );
+        assert_eq!(
+            select_from_vars(
+                None,
+                Some("eu-west-1"),
+                Some("us-east-1"),
+                Some("anthropic.claude-sonnet-4-6"),
+                false
+            )
+            .unwrap(),
+            bedrock("eu-west-1", "anthropic.claude-sonnet-4-6")
+        );
 
-        let from_aws_region = bedrock_from_vars(Some("bedrock"), None, Some("us-east-1"), None)
-            .unwrap()
-            .unwrap();
-        assert_eq!(from_aws_region.region, "us-east-1");
-
-        let dev_region_wins = bedrock_from_vars(
-            Some("bedrock"),
-            Some("eu-west-1"),
-            Some("us-east-1"),
-            Some("anthropic.claude-sonnet-4-6"),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(dev_region_wins.region, "eu-west-1");
-        assert_eq!(dev_region_wins.model_id, "anthropic.claude-sonnet-4-6");
-
-        // Invalid model IDs (including `:0` suffix, wrong prefix, URL injection).
         for bad in [
             "us.anthropic.claude-sonnet-4-6:0",
             "gemini-4-hydrogen",
@@ -463,14 +557,13 @@ mod tests {
             "eu.anthropic.claude-sonnet-4-6",
         ] {
             assert!(
-                bedrock_from_vars(Some("bedrock"), None, None, Some(bad)).is_err(),
+                select_from_vars(None, None, None, Some(bad), false).is_err(),
                 "expected invalid model `{bad}`"
             );
         }
-        // Invalid regions.
         for bad in ["us-west-2.evil.test", "us-west", "US-WEST-2", "us-west-a"] {
             assert!(
-                bedrock_from_vars(Some("bedrock"), Some(bad), None, None).is_err(),
+                select_from_vars(None, Some(bad), None, None, false).is_err(),
                 "expected invalid region `{bad}`"
             );
         }
@@ -483,64 +576,56 @@ mod tests {
             &Uuid::NAMESPACE_URL,
             b"model-connection/anthropic.messages/local-team/11111111-2222-3333-4444-555555555555",
         );
-        assert_eq!(platform_connection_id("local-team", org), expected);
+        assert_eq!(
+            platform_connection_id("local-team", org, BEDROCK_PROVIDER),
+            expected
+        );
     }
 
     #[test]
-    fn config_json_switches_between_openrouter_only_and_bedrock() {
+    fn config_has_one_platform_connection_for_the_selected_path() {
         let org = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
         let ports = Slot::default().ports();
         let digest = sha256_hex(&"a".repeat(64));
         let auth_file = Path::new("/state/model-broker/studio-authority");
-
-        let openrouter_only =
-            build_config_json("local-team", org, ports, &digest, "CA", auth_file, None);
-        assert!(openrouter_only.get("google_subject").is_some());
-        assert!(openrouter_only.get("google_email").is_some());
-        assert_eq!(
-            openrouter_only["tenants"][0]["studio_url"],
-            format!("https://127.0.0.1:{}/", ports.studio)
-        );
-        assert_eq!(
-            openrouter_only["tenants"][0]["connections"]
-                .as_array()
-                .unwrap()
-                .len(),
-            0
-        );
-
-        let cfg = BedrockConfig {
-            region: "us-west-2".into(),
-            model_id: "us.anthropic.claude-sonnet-4-6".into(),
+        let config = |path: &ModelPath| {
+            build_config_json("local-team", org, ports, &digest, "CA", auth_file, path)
         };
-        let bedrock = build_config_json(
-            "local-team",
-            org,
-            ports,
-            &digest,
-            "CA",
-            auth_file,
-            Some(&cfg),
-        );
+
+        let bedrock = config(&bedrock("us-west-2", "us.anthropic.claude-sonnet-4-6"));
         assert!(bedrock.get("google_subject").is_none());
-        assert!(bedrock.get("google_email").is_none());
         assert_eq!(
             bedrock["tenants"][0]["studio_url"],
             format!("https://127.0.0.1:{}/", ports.studio_tls)
         );
         let conn = &bedrock["tenants"][0]["connections"][0];
-        assert_eq!(conn["id"], json!(platform_connection_id("local-team", org)));
-        assert_eq!(conn["revision"], 1);
+        assert_eq!(
+            conn["id"],
+            json!(platform_connection_id("local-team", org, BEDROCK_PROVIDER))
+        );
         assert_eq!(conn["verified"], true);
         assert_eq!(conn["bedrock"]["region"], "us-west-2");
         assert_eq!(conn["models"], json!(["us.anthropic.claude-sonnet-4-6"]));
+
+        let router = config(&ModelPath::OpenRouter);
+        let conn = &router["tenants"][0]["connections"][0];
+        assert_eq!(
+            conn["id"],
+            json!(platform_connection_id(
+                "local-team",
+                org,
+                OPENROUTER_PROVIDER
+            ))
+        );
+        assert_eq!(conn["openrouter"], true);
+        assert!(conn.get("bedrock").is_none());
+        assert_eq!(conn["models"], json!([OPENROUTER_MODEL_ID]));
     }
 
     #[test]
     fn aws_config_validates_profile_and_guards_recursion() {
         let generated = Path::new("/state/model-broker/aws-config");
 
-        // No outer AWS_CONFIG_FILE -> unsets both AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE.
         let text = render_aws_config("dev_sso-1.0", "us-west-2", generated, None).unwrap();
         assert!(text.contains("[profile dev-bedrock]\n"));
         assert!(text.contains("region = us-west-2\n"));
@@ -549,7 +634,6 @@ mod tests {
              aws configure export-credentials --profile dev_sso-1.0 --format process\n"
         ));
 
-        // Outer AWS_CONFIG_FILE preserved when distinct from generated path.
         let text = render_aws_config(
             "my-sso",
             "us-east-1",
@@ -560,7 +644,6 @@ mod tests {
         assert!(text.contains("AWS_CONFIG_FILE='/Users/dev/.aws/custom config'"));
         assert!(text.contains("-u AWS_SHARED_CREDENTIALS_FILE"));
 
-        // Recursion guard: if outer AWS_CONFIG_FILE points at our generated file, unset it.
         let text = render_aws_config(
             "dev-bedrock",
             "us-west-2",
@@ -570,7 +653,6 @@ mod tests {
         .unwrap();
         assert!(text.contains("env -u AWS_CONFIG_FILE -u AWS_SHARED_CREDENTIALS_FILE"));
 
-        // Invalid profiles rejected.
         for bad in ["", "foo bar", "foo;id", "../evil", "-flag", "a\nb"] {
             assert!(
                 render_aws_config(bad, "us-west-2", generated, None).is_err(),
@@ -580,71 +662,53 @@ mod tests {
     }
 
     #[test]
-    fn studio_environment_supports_bedrock_openrouter_and_coexistence() {
+    fn studio_gets_the_platform_binding_and_jev_only_with_a_key() {
         let ports = Slot::default().ports();
-        let cfg = BedrockConfig {
-            region: "us-west-2".into(),
-            model_id: "us.anthropic.claude-sonnet-4-6".into(),
-        };
+        let policy = "{\"max_calls\":100}";
+        let names =
+            |vars: &[(&'static str, String)]| vars.iter().map(|(k, _)| *k).collect::<Vec<_>>();
 
-        let openrouter_only =
-            studio_environment_for("auth-1", None, "{}", true, "local-team", ports);
-        assert_eq!(
-            openrouter_only,
-            vec![
-                (
-                    "STUDIO_VERTEX_BROKER_URL",
-                    format!("http://127.0.0.1:{}", ports.model_broker)
-                ),
-                ("STUDIO_VERTEX_BROKER_AUTHORITY", "auth-1".into()),
-            ]
-        );
-
-        let bedrock_only = studio_environment_for(
-            "auth-2",
-            Some(&cfg),
-            "{\"max_calls\":100}",
+        let bedrock_vars = studio_environment_for(
+            "auth-1",
+            &bedrock("us-west-2", "us.anthropic.claude-sonnet-4-6"),
+            policy,
             false,
             "local-team",
             ports,
         );
-        assert_eq!(bedrock_only.len(), 4);
-        assert!(
-            bedrock_only
-                .iter()
-                .any(|(k, _)| *k == "STUDIO_BEDROCK_BINDING_JSON")
+        assert_eq!(
+            names(&bedrock_vars),
+            [
+                "STUDIO_BEDROCK_BINDING_JSON",
+                "STUDIO_MODEL_TENANT_ID",
+                "STUDIO_MODEL_BROKER_AUTHORITY",
+                "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
+            ]
         );
-        assert!(
-            bedrock_only
-                .iter()
-                .any(|(k, v)| *k == "STUDIO_MODEL_TENANT_ID" && v == "local-team")
-        );
-        assert!(
-            bedrock_only
-                .iter()
-                .any(|(k, v)| *k == "STUDIO_MODEL_BROKER_AUTHORITY" && v == "auth-2")
-        );
-        assert!(
-            !bedrock_only
-                .iter()
-                .any(|(k, _)| *k == "STUDIO_VERTEX_BROKER_URL")
-        );
-        assert!(
-            !bedrock_only
-                .iter()
-                .any(|(k, _)| *k == "STUDIO_VERTEX_BINDING_JSON")
-        );
+        let binding: Value = serde_json::from_str(&bedrock_vars[0].1).unwrap();
+        assert_eq!(binding["platform_connection"], "derived");
+        assert_eq!(binding["binding"]["region"], "us-west-2");
 
-        let both = studio_environment_for("auth-3", Some(&cfg), "{}", true, "local-team", ports);
-        assert_eq!(both.len(), 6);
-        assert!(
-            both.iter()
-                .any(|(k, _)| *k == "STUDIO_BEDROCK_BINDING_JSON")
+        let router_vars = studio_environment_for(
+            "auth-2",
+            &ModelPath::OpenRouter,
+            policy,
+            true,
+            "local-team",
+            ports,
         );
-        assert!(both.iter().any(|(k, _)| *k == "STUDIO_VERTEX_BROKER_URL"));
-        assert!(
-            both.iter()
-                .any(|(k, v)| *k == "STUDIO_VERTEX_BROKER_AUTHORITY" && v == "auth-3")
+        assert_eq!(
+            names(&router_vars),
+            [
+                "STUDIO_OPENROUTER_BINDING_JSON",
+                "STUDIO_MODEL_TENANT_ID",
+                "STUDIO_MODEL_BROKER_AUTHORITY",
+                "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
+                "STUDIO_VERTEX_BROKER_URL",
+                "STUDIO_VERTEX_BROKER_AUTHORITY",
+            ]
         );
+        let binding: Value = serde_json::from_str(&router_vars[0].1).unwrap();
+        assert_eq!(binding["binding"], json!({"model_id": OPENROUTER_MODEL_ID}));
     }
 }

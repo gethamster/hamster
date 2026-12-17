@@ -61,6 +61,9 @@ pub fn ensure_cert(layout: &Layout) -> Result<(PathBuf, PathBuf)> {
         "ecparam",
         "-name",
         "secp384r1",
+        // macOS LibreSSL otherwise writes explicit curve parameters, which rustls refuses.
+        "-param_enc",
+        "named_curve",
         "-genkey",
         "-noout",
         "-out",
@@ -232,6 +235,8 @@ mod tests {
                 "ec",
                 "-pkeyopt",
                 "ec_paramgen_curve:P-384",
+                "-pkeyopt",
+                "ec_param_enc:named_curve",
                 "-nodes",
                 "-sha384",
                 "-days",

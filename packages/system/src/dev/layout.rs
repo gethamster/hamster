@@ -283,8 +283,8 @@ impl Layout {
 
 /// The developer's own settings for every checkout: `SUPABUILD_DEV_ENV`, else
 /// `$XDG_CONFIG_HOME/supabuild/dev.env`, else `~/.config/supabuild/dev.env`. It holds the
-/// values of the cloud a developer works against (Vertex project, dev provisioner, image
-/// registry), so no checkout has to carry them.
+/// values a developer uses everywhere (their AWS profile, an image registry override),
+/// so no checkout has to carry them.
 pub fn developer_settings() -> Option<PathBuf> {
     if let Some(path) = env::var_os("SUPABUILD_DEV_ENV") {
         return Some(PathBuf::from(path));
@@ -293,19 +293,6 @@ pub fn developer_settings() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| home().ok().map(|home| home.join(".config")))?;
     Some(config.join("supabuild/dev.env"))
-}
-
-/// A setting the local stack needs, from the shell, `.env` or the developer's settings.
-pub fn required_setting(name: &str, what: &str) -> Result<String> {
-    match env::var(name) {
-        Ok(value) if !value.trim().is_empty() => Ok(value),
-        _ => {
-            let file = developer_settings()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "~/.config/supabuild/dev.env".into());
-            bail!("{name} is not set: add {what} to .env or {file} (see .env.example)")
-        }
-    }
 }
 
 pub(super) fn home() -> Result<PathBuf> {

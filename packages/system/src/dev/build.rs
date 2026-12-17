@@ -34,8 +34,8 @@ pub struct Artifacts {
     pub workspace_image: String,
     /// The delivered sandbox agent (`agent.tar.gz` and `agent.json`).
     pub sandbox_agent: PathBuf,
-    /// Built only when `.env` names an install OpenRouter key.
-    pub model_broker: Option<PathBuf>,
+    /// Holds the stack's model credential (`model_broker.rs`).
+    pub model_broker: PathBuf,
 }
 
 /// The Adam source a build uses.
@@ -496,9 +496,6 @@ pub fn all(layout: &Layout, sandboxes: bool) -> Result<Artifacts> {
         });
         let chief = scope.spawn(|| chief(layout, &adam));
         let broker = scope.spawn(|| {
-            if !super::model_broker::wanted() {
-                return Ok(());
-            }
             cargo(
                 layout,
                 "Build model broker",
@@ -527,8 +524,7 @@ pub fn all(layout: &Layout, sandboxes: bool) -> Result<Artifacts> {
         minion_image,
         workspace_image,
         sandbox_agent,
-        model_broker: super::model_broker::wanted()
-            .then(|| system.join("packages/model-broker/target/debug/system-model-broker")),
+        model_broker: system.join("packages/model-broker/target/debug/system-model-broker"),
     })
 }
 
@@ -568,14 +564,10 @@ fn images(layout: &Layout, adam: &Adam) -> Result<(String, String, PathBuf)> {
 /// exports its bundle to the slot's state, reusing it while its sources are unchanged.
 fn sandbox_agent(layout: &Layout, adam: &Path) -> Result<PathBuf> {
     const WHAT: &str = "Build sandbox agent";
-    let (provider, model_id) = super::model_broker::active_model()?;
+    let model = super::model_broker::selected()?;
+    let (provider, model_id) = model.agent_model();
     let digest = fingerprint(
-        &sources(
-            layout,
-            AGENT_RECIPE,
-            Some(adam),
-            Some((provider, &model_id)),
-        )?,
+        &sources(layout, AGENT_RECIPE, Some(adam), Some((provider, model_id)))?,
         "bundle",
     );
     let output = layout.path("build/sandbox-agent");
