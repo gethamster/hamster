@@ -5,117 +5,14 @@ mod releases;
 mod wire;
 use crate::{
     AppState,
-    auth::{CurrentUser, identity::installation_administrator},
+    auth::CurrentUser,
     error::{AppError, AppResult},
-    system_mcp::links::SettingsPage,
 };
 use axum::{Json, Router, extract::State, routing::get};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use studio_identity::settings::{
-    Authority, Caller, Definition, Entries, Field, Resolution, SafeValue, Scope, ValueKind,
-    Visibility,
-};
 use uuid::Uuid;
-
-const TEXT: ValueKind = ValueKind::Text { max_chars: None };
-
-pub(crate) const SETTING: Definition = Definition {
-    key: "updates/status",
-    scope: Scope::Instance,
-    page: "updates",
-    label: "Installation updates",
-    search_words: &[
-        "release track",
-        "update policy",
-        "nightly",
-        "check for updates",
-        "release details",
-        "installed release",
-        "available release",
-        "update status",
-        "version",
-        "upgrade",
-        "releases",
-    ],
-    entries: Entries::One {
-        kind: ValueKind::Fields {
-            fields: &[
-                Field {
-                    name: "releaseTrack",
-                    kind: TEXT,
-                },
-                Field {
-                    name: "installedTrack",
-                    kind: TEXT,
-                },
-                Field {
-                    name: "updatePolicy",
-                    kind: TEXT,
-                },
-                Field {
-                    name: "nightlyTimeUtc",
-                    kind: TEXT,
-                },
-                Field {
-                    name: "phase",
-                    kind: TEXT,
-                },
-                Field {
-                    name: "installedRelease",
-                    kind: TEXT,
-                },
-                Field {
-                    name: "availableRelease",
-                    kind: TEXT,
-                },
-                Field {
-                    name: "updateAvailable",
-                    kind: ValueKind::Boolean,
-                },
-                Field {
-                    name: "requestPending",
-                    kind: ValueKind::Boolean,
-                },
-            ],
-        },
-        visibility: Visibility::Hidden,
-        resolve: |state, caller| Box::pin(read_setting(state, caller)),
-        change: None,
-    },
-};
-
-async fn read_setting(state: &AppState, caller: Caller<'_>) -> AppResult<Resolution> {
-    match caller.authority {
-        Authority::Browser(user) => match authorize(state, &user).await {
-            Ok(()) => {}
-            Err(AppError::Forbidden) => return Ok(Resolution::Refused),
-            Err(error) => return Err(error),
-        },
-        Authority::Agent(grant) => {
-            if !installation_administrator(&state.pool, grant.actor_id).await? {
-                return Ok(Resolution::Refused);
-            }
-        }
-    }
-    let (snapshot, reason) = match update_report().await {
-        Ok(report) => (
-            settings_status(report),
-            "Open Updates in signed-in Studio for release details and any available update actions.",
-        ),
-        Err(AppError::Unavailable(_)) => (
-            SafeValue::Absent,
-            "Update status is unavailable. Open Updates in signed-in Studio.",
-        ),
-        Err(error) => return Err(error),
-    };
-    Ok(Resolution::NeedsPerson {
-        value: snapshot,
-        reason,
-        url: SettingsPage::InstanceUpdates.url(state.config.origin()),
-    })
-}
 
 #[derive(Serialize)]
 struct UpdateReport {
@@ -123,62 +20,6 @@ struct UpdateReport {
     pending: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     supported_actions: Option<&'static [&'static str]>,
-}
-
-fn settings_status(report: UpdateReport) -> SafeValue {
-    let pending = report.pending.is_some();
-    let Some(status) = report.status else {
-        return if pending {
-            SafeValue::Fields([("requestPending", SafeValue::Boolean(true))].into())
-        } else {
-            SafeValue::Absent
-        };
-    };
-    let policy = if status.automatic_updates {
-        "automatic"
-    } else if status.schedule.enabled {
-        "nightly"
-    } else {
-        "manual"
-    };
-    let text = |text: &str| SafeValue::Text(text.to_owned());
-    let release = |record: Option<&Value>| {
-        record
-            .and_then(|item| item["release_id"].as_str())
-            .map_or(SafeValue::Absent, text)
-    };
-    let nightly_time = if policy == "nightly" {
-        let minute = status.schedule.minute_utc;
-        SafeValue::Text(format!("{:02}:{:02}", minute / 60, minute % 60))
-    } else {
-        SafeValue::Absent
-    };
-    let available = status
-        .available
-        .as_ref()
-        .and_then(|item| item["no_change"].as_bool())
-        .map_or(SafeValue::Absent, |no_change| {
-            SafeValue::Boolean(!no_change)
-        });
-    SafeValue::Fields(
-        [
-            ("releaseTrack", text(status.track.as_str())),
-            (
-                "installedTrack",
-                status
-                    .installed_track
-                    .map_or(SafeValue::Absent, |track| text(track.as_str())),
-            ),
-            ("updatePolicy", text(policy)),
-            ("nightlyTimeUtc", nightly_time),
-            ("phase", SafeValue::Text(status.phase)),
-            ("installedRelease", release(status.installed.as_ref())),
-            ("availableRelease", release(status.available.as_ref())),
-            ("updateAvailable", available),
-            ("requestPending", SafeValue::Boolean(pending)),
-        ]
-        .into(),
-    )
 }
 
 pub fn router() -> Router<AppState> {
