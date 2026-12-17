@@ -4100,21 +4100,27 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             } else {
                 action.as_ref()
             };
-            ask.post_once_with(
-                state,
-                &install,
-                ask.state,
-                "answered",
-                &text,
-                Some(&media),
-                reply_action,
-                project_cue.label.as_deref(),
-                Some(super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
-            )
-            .await?;
+            let posted_in = ask
+                .post_once_with(
+                    state,
+                    &install,
+                    ask.state,
+                    "answered",
+                    &text,
+                    Some(&media),
+                    reply_action,
+                    project_cue.label.as_deref(),
+                    Some(super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
+                )
+                .await?;
             // Post the interactive repository picker or native Chief reply card as its own
             // follow-up card in the same thread so inline button updates modify only the card
-            // and never wipe Chief's reply or feedback buttons.
+            // and never wipe Chief's reply or feedback buttons. A wake-up can re-arm the ask
+            // while this claim is still working, so the same completed answer may be read by
+            // two or three claims at once: only the claim that posted the answer posts its card.
+            let Some(reply_thread) = posted_in else {
+                return Ok(true);
+            };
             if let Some(picker) = picker {
                 let blocks = super::card_render::source_picker_blocks(&picker);
                 let fallback_text = format!(
@@ -4124,7 +4130,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 if let Err(error) = super::slack::api::post_in_thread(
                     &install.token,
                     &ask.conversation,
-                    &ask.thread,
+                    &reply_thread,
                     &fallback_text,
                     blocks,
                 )
@@ -4136,7 +4142,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 if let Err(error) = super::slack::api::post_in_thread(
                     &install.token,
                     &ask.conversation,
-                    &ask.thread,
+                    &reply_thread,
                     &fallback_text,
                     blocks,
                 )
@@ -6103,11 +6109,17 @@ impl Ask {
     ) -> AppResult<()> {
         self.post_once_with(state, install, from, to, text, None, None, None, None)
             .await
+            .map(drop)
     }
 
     /// [`Ask::post_once`] with the authorized media section, an optional primary URL
     /// `action` button (e.g. GitHub Source setup), an optional subtle `project_cue` footer
     /// in multi-project organizations, and optional quiet `feedback_buttons`.
+    ///
+    /// Returns the Slack thread the answer went into, or `None` when this call did not post:
+    /// another claim of the same ask owns (or already finished) the post, or the thread was
+    /// lost. Anything that follows the answer posts only on `Some`, so a re-armed ask
+    /// processed twice still puts each follow-up card in Slack once.
     #[allow(clippy::too_many_arguments)]
     async fn post_once_with(
         &self,
@@ -6120,7 +6132,7 @@ impl Ask {
         action: Option<&super::slack::AskActionButton>,
         project_cue: Option<&str>,
         feedback: Option<super::feedback::FeedbackTarget>,
-    ) -> AppResult<()> {
+    ) -> AppResult<Option<String>> {
         let owned: Option<(Option<String>, Uuid)> = sqlx::query_as(
             "UPDATE chat_asks SET state='posting',updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4 AND last_event_id=$5 RETURNING slack_stream_ts,invocation_id"
         ).bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(&self.event_id).fetch_optional(&state.pool).await?;
@@ -6232,7 +6244,7 @@ impl Ask {
                             if !moved {
                                 self.set(state, "posting", "failed").await?;
                                 clear_working_status(install, &self.conversation, &thread).await;
-                                return Ok(());
+                                return Ok(None);
                             }
                             thread = new_ts;
                             if let Err(error) = post_ask(
@@ -6265,7 +6277,7 @@ impl Ask {
                         Ok(None) => {
                             self.set(state, "posting", "failed").await?;
                             clear_working_status(install, &self.conversation, &thread).await;
-                            return Ok(());
+                            return Ok(None);
                         }
                         Err(error) => {
                             self.set(state, "posting", from).await?;
@@ -6311,8 +6323,9 @@ impl Ask {
             if updated && matches!(to, "answered" | "failed" | "waiting") {
                 release_deferred_busy(&state.pool, self.install, &self.conversation, &thread).await;
             }
+            return Ok(Some(thread));
         }
-        Ok(())
+        Ok(None)
     }
 }
 
