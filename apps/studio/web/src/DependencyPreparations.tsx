@@ -78,7 +78,7 @@ export function DependencyPreparations({ orgId, projectId, tabs }: { orgId: stri
   const canRebuild = listing?.available && listing.permissions.retry && counts.failed > 0;
   return <section className="grid gap-5" aria-label="Dependencies" aria-busy={retrying}>
     {/* The header and the list's controls stay put; only the caches scroll. */}
-    <div className="sticky top-0 z-10 grid bg-surface-control">
+    <div className="settings-sticky-top grid">
       <PanelContentHeader title="Delivery" tabs={tabs} actions={canRebuild && <Button variant="secondary" size="sm" disabled={retrying} onClick={retry}>{retrying ? "Requesting rebuild…" : "Rebuild caches"}</Button>} />
       {filtering && <div className="pt-4 pb-3 [&_.list-panel-toolbar]:mb-0">
         <ListToolbar search={<SearchInput label="Search dependencies" value={search} onChange={setSearch} />}
