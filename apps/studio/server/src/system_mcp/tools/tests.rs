@@ -615,6 +615,7 @@ fn search_and_read_split_queries_from_lookups() {
         [
             "invitations.revoke",
             "invitations.update",
+            "settings.update",
             "grants.remove",
             "members.suspend",
             "members.restore",
@@ -1327,6 +1328,27 @@ fn invitations_refuse_other_verbs_and_unknown_people_paths_teach_members() {
 #[test]
 fn each_path_and_verb_runs_its_studio_operation() {
     let cases: Vec<(Verb, String, Option<&str>, &str, Value)> = vec![
+        (
+            Verb::Search,
+            "settings/personal?q=my%20name".into(),
+            None,
+            "settings.search",
+            json!({"scope":"personal","q":"my name"}),
+        ),
+        (
+            Verb::Read,
+            "settings/personal/profile/display-name".into(),
+            None,
+            "settings.read",
+            json!({"scope":"personal","setting":"profile/display-name"}),
+        ),
+        (
+            Verb::Update,
+            "settings/instance/web-search/provider?expectedValue=auto".into(),
+            Some("off"),
+            "settings.update",
+            json!({"scope":"instance","setting":"web-search/provider","expectedValue":"auto","value":"off"}),
+        ),
         (
             Verb::Read,
             format!("threads/{D}/conversation?limit=5"),
