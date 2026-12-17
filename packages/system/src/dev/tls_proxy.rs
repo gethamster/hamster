@@ -11,10 +11,13 @@ use super::{
 use anyhow::{Context, Result, bail};
 use std::{
     fs::File,
+    future::Future,
     io::BufReader,
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
+    time::Duration,
 };
 use tokio::{
     io::copy_bidirectional,
@@ -195,19 +198,50 @@ async fn serve(cert_path: &Path, key_path: &Path, forwards: &[(u16, u16)]) -> Re
     Ok(())
 }
 
+/// Pause after a failed accept so the loop does not spin while the cause (for example
+/// running out of file descriptors) lasts.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
 async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, plain_port: u16) {
-    while let Ok((stream, _)) = listener.accept().await {
-        let acceptor = acceptor.clone();
-        tokio::spawn(async move {
-            let Ok(mut tls) = acceptor.accept(stream).await else {
-                return;
-            };
-            let Ok(mut upstream) = TcpStream::connect(("127.0.0.1", plain_port)).await else {
-                return;
-            };
-            let _ = copy_bidirectional(&mut tls, &mut upstream).await;
-        });
+    let listener = &listener;
+    forward_each(move || listener.accept(), acceptor, plain_port).await;
+}
+
+/// Forwards every accepted connection to `plain_port`. A failed accept is logged and
+/// retried: one error such as EMFILE must not leave the port dead for the rest of the
+/// stack's life.
+async fn forward_each<A>(mut accept: impl FnMut() -> A, acceptor: TlsAcceptor, plain_port: u16)
+where
+    A: Future<Output = std::io::Result<(TcpStream, SocketAddr)>>,
+{
+    loop {
+        match accept().await {
+            Ok((stream, _)) => {
+                tokio::spawn(forward(acceptor.clone(), stream, plain_port));
+            }
+            Err(error) => {
+                eprintln!(
+                    "loopback TLS proxy for 127.0.0.1:{plain_port}: accept failed ({error}); \
+                     still accepting"
+                );
+                tokio::time::sleep(ACCEPT_RETRY).await;
+            }
+        }
     }
+}
+
+async fn forward(acceptor: TlsAcceptor, stream: TcpStream, plain_port: u16) {
+    let Ok(mut tls) = acceptor.accept(stream).await else {
+        return;
+    };
+    let mut upstream = match TcpStream::connect(("127.0.0.1", plain_port)).await {
+        Ok(upstream) => upstream,
+        Err(error) => {
+            eprintln!("loopback TLS proxy: connecting to 127.0.0.1:{plain_port} failed ({error})");
+            return;
+        }
+    };
+    let _ = copy_bidirectional(&mut tls, &mut upstream).await;
 }
 
 #[cfg(test)]
@@ -299,14 +333,8 @@ mod tests {
         assert_eq!(fs::read(&cert).unwrap(), original);
     }
 
-    #[tokio::test]
-    async fn tls_proxy_forwards_https_to_plain_http() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout_with_ca(dir.path());
-        let (cert, key) = ensure_cert(&layout).unwrap();
-        let acceptor = load_acceptor(&cert, &key).unwrap();
-
-        // Plain HTTP upstream answering one request.
+    /// Plain HTTP upstream answering one `GET /ping` with `pong`.
+    async fn pong_upstream() -> (u16, tokio::task::JoinHandle<()>) {
         let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let plain_port = upstream.local_addr().unwrap().port();
         let upstream_task = tokio::spawn(async move {
@@ -324,12 +352,10 @@ mod tests {
             .await
             .unwrap();
         });
+        (plain_port, upstream_task)
+    }
 
-        // TLS proxy listener on an ephemeral port.
-        let proxy = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let tls_port = proxy.local_addr().unwrap().port();
-        let proxy_task = tokio::spawn(accept_loop(proxy, acceptor, plain_port));
-
+    async fn https_get_ping(layout: &Layout, tls_port: u16) -> String {
         let ca_pem = fs::read(layout.path("tls/ca.crt")).unwrap();
         let ca = reqwest::Certificate::from_pem(&ca_pem).unwrap();
         let client = reqwest::Client::builder()
@@ -338,16 +364,69 @@ mod tests {
             .add_root_certificate(ca)
             .build()
             .unwrap();
-        let body = client
+        client
             .get(format!("https://127.0.0.1:{tls_port}/ping"))
             .send()
             .await
             .unwrap()
             .text()
             .await
-            .unwrap();
-        assert_eq!(body, "pong");
+            .unwrap()
+    }
 
+    #[tokio::test]
+    async fn tls_proxy_forwards_https_to_plain_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = test_layout_with_ca(dir.path());
+        let (cert, key) = ensure_cert(&layout).unwrap();
+        let acceptor = load_acceptor(&cert, &key).unwrap();
+        let (plain_port, upstream_task) = pong_upstream().await;
+
+        // TLS proxy listener on an ephemeral port.
+        let proxy = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let tls_port = proxy.local_addr().unwrap().port();
+        let proxy_task = tokio::spawn(accept_loop(proxy, acceptor, plain_port));
+
+        assert_eq!(https_get_ping(&layout, tls_port).await, "pong");
+        upstream_task.await.unwrap();
+        proxy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn tls_proxy_keeps_accepting_after_an_accept_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let layout = test_layout_with_ca(dir.path());
+        let (cert, key) = ensure_cert(&layout).unwrap();
+        let acceptor = load_acceptor(&cert, &key).unwrap();
+        let (plain_port, upstream_task) = pong_upstream().await;
+
+        let proxy = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let tls_port = proxy.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&accepts);
+        // The first accept fails as it does when the process runs out of file
+        // descriptors; every later one is the real listener's.
+        let proxy_task = tokio::spawn(async move {
+            let proxy = &proxy;
+            let accept = move || {
+                let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if first {
+                        Err(std::io::Error::from_raw_os_error(libc::EMFILE))
+                    } else {
+                        proxy.accept().await
+                    }
+                }
+            };
+            forward_each(accept, acceptor, plain_port).await;
+        });
+
+        let body = tokio::time::timeout(Duration::from_secs(10), https_get_ping(&layout, tls_port))
+            .await
+            .expect("the proxy stopped accepting after one accept error");
+        assert_eq!(body, "pong");
+        assert!(accepts.load(Ordering::SeqCst) >= 2);
         upstream_task.await.unwrap();
         proxy_task.abort();
     }

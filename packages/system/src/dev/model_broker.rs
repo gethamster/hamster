@@ -170,11 +170,27 @@ fn aws_sign_in() -> Result<AwsSignIn> {
         return Ok(AwsSignIn::Environment);
     }
     bail!(
+        "{}",
+        missing_sign_in(env::var_os("GOOGLE_CLOUD_PROJECT").is_some())
+    )
+}
+
+/// The start error with no AWS sign-in; a developer still carrying the old Google
+/// settings learns they no longer do anything.
+fn missing_sign_in(google_settings: bool) -> String {
+    let mut message = format!(
         "cargo dev calls AWS Bedrock with your own AWS sign-in: set AWS_PROFILE in .env to \
          the profile you sign in with (for example an SSO profile; `aws configure \
          list-profiles` lists them), or set {DEV_MODEL_PROVIDER}=openrouter with {KEY}. \
          See apps/cli/README.md"
-    )
+    );
+    if google_settings {
+        message.push_str(
+            ". GOOGLE_CLOUD_PROJECT and SUPABUILD_SANDBOX_PROVISIONER (the old Vertex \
+             settings) are no longer used; remove them from .env or your dev.env",
+        );
+    }
+    message
 }
 
 /// Stops before any build when the stack's model credential cannot work: Bedrock needs a
@@ -183,29 +199,47 @@ pub fn preflight(path: &ModelPath) -> Result<()> {
     let ModelPath::Bedrock(_) = path else {
         return Ok(());
     };
-    let AwsSignIn::Profile(profile) = aws_sign_in()? else {
-        return Ok(());
+    check_sign_in(Path::new("aws"), &aws_sign_in()?)
+}
+
+/// Asks the AWS CLI (`aws`) whether the sign-in works now. A profile must hand out
+/// credentials; keys exported in the shell must still be accepted by AWS, so expired
+/// session keys stop the start instead of the first model call. Output is discarded:
+/// only the CLI's last error line is shown.
+fn check_sign_in(aws: &Path, sign_in: &AwsSignIn) -> Result<()> {
+    let mut command = Command::new(aws);
+    match sign_in {
+        AwsSignIn::Profile(profile) => command
+            .args(["configure", "export-credentials", "--profile", profile])
+            .args(["--format", "process"]),
+        AwsSignIn::Environment => command.args(["sts", "get-caller-identity"]),
     };
-    let output = Command::new("aws")
-        .args(["configure", "export-credentials", "--profile", &profile])
-        .args(["--format", "process"])
+    let output = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
         .context("the AWS CLI (`aws`) is required for Bedrock; install it and sign in")?;
-    if !output.status.success() {
-        bail!(
-            "AWS profile `{profile}` has no live sign-in ({}). Run `aws sso login --profile \
-             {profile}` (or sign in to that profile your usual way) and start again",
-            String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .last()
-                .unwrap_or_default()
-                .trim()
-        );
+    if output.status.success() {
+        return Ok(());
     }
-    Ok(())
+    let reason = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .rfind(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    match sign_in {
+        AwsSignIn::Profile(profile) => bail!(
+            "AWS profile `{profile}` has no live sign-in ({reason}). Run `aws sso login \
+             --profile {profile}` (or sign in to that profile your usual way) and start again"
+        ),
+        AwsSignIn::Environment => bail!(
+            "AWS refused the keys exported in your shell (AWS_ACCESS_KEY_ID; {reason}). \
+             Session keys expire: export fresh ones, or set AWS_PROFILE to a profile you sign \
+             in to, and start again"
+        ),
+    }
 }
 
 /// Derived platform connection ID matching `apps/studio/server/src/model_access/connections.rs`.
@@ -502,6 +536,67 @@ mod tests {
             region: region.into(),
             model_id: model.into(),
         })
+    }
+
+    /// A stand-in `aws` that records its arguments and answers as `script` says.
+    fn fake_aws(dir: &Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let aws = dir.join("aws");
+        let args = dir.join("args");
+        fs::write(
+            &aws,
+            format!("#!/bin/sh\necho \"$@\" > '{}'\n{script}\n", args.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&aws, fs::Permissions::from_mode(0o755)).unwrap();
+        aws
+    }
+
+    #[test]
+    fn preflight_checks_shell_keys_with_sts_and_stops_on_expired_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let expired = fake_aws(
+            dir.path(),
+            "echo 'An error occurred (ExpiredToken) when calling the GetCallerIdentity \
+             operation: The security token included in the request is expired' >&2; exit 254",
+        );
+        let error = check_sign_in(&expired, &AwsSignIn::Environment)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("args")).unwrap().trim(),
+            "sts get-caller-identity"
+        );
+        assert!(
+            error.contains("AWS refused the keys exported in your shell"),
+            "{error}"
+        );
+        assert!(error.contains("ExpiredToken"), "{error}");
+
+        let live = fake_aws(dir.path(), "echo '{\"Account\":\"hidden\"}'; exit 0");
+        check_sign_in(&live, &AwsSignIn::Environment).unwrap();
+
+        let profile = fake_aws(dir.path(), "echo 'Token has expired' >&2; exit 255");
+        let error = check_sign_in(&profile, &AwsSignIn::Profile("dev-sso".into()))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("args")).unwrap().trim(),
+            "configure export-credentials --profile dev-sso --format process"
+        );
+        assert!(error.contains("aws sso login --profile dev-sso"), "{error}");
+    }
+
+    #[test]
+    fn missing_sign_in_says_the_vertex_settings_are_unused() {
+        assert!(!missing_sign_in(false).contains("GOOGLE_CLOUD_PROJECT"));
+        let message = missing_sign_in(true);
+        assert!(message.contains("set AWS_PROFILE"), "{message}");
+        assert!(
+            message.contains("GOOGLE_CLOUD_PROJECT and SUPABUILD_SANDBOX_PROVISIONER"),
+            "{message}"
+        );
+        assert!(message.contains("no longer used"), "{message}");
     }
 
     #[test]
