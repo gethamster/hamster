@@ -90,7 +90,9 @@ fn task(title: &str, status: &str) -> Value {
 }
 
 /// Slack shows its own Stop control while the session is processing, in channels and DMs alike.
-/// Called once this turn has a durable owner, so even an immediate click can be honored.
+/// Called once this turn has a durable owner, so even an immediate click can be honored. The
+/// live reply queues the same call (`feed::Status::Processing`).
+#[cfg(test)]
 async fn controls(install: &Install, ask: &Ask) {
     session(install, &ask.conversation, &ask.thread, "processing").await;
 }
@@ -1151,6 +1153,7 @@ pub(super) async fn follow(
     // The reply starts here, once Chief has a step or answer to show. A restarted worker
     // never starts a second one, and never replays text into an append-only stream.
     let mut may_open = ts.is_none() && install.app_version >= MANIFEST_VERSION_STREAMS;
+    let statuses = feed::Statuses::new(install, ask);
     if ts.is_some() {
         // A reply started before this version: keep its timestamp for the final edit, and
         // resume live delivery only on first attachment.
@@ -1166,7 +1169,7 @@ pub(super) async fn follow(
         .execute(&state.pool)
         .await?;
         if attached.rows_affected() == 1 {
-            controls(install, ask).await;
+            statuses.send(feed::Status::Processing);
             draft.mode = Some(Mode::Plan);
         } else {
             ts = None;
@@ -1188,132 +1191,138 @@ pub(super) async fn follow(
     );
     let mut sending: Option<Sending> = None;
     let mut status_cleared = false;
-    loop {
-        let now = Instant::now();
-        // Periodically run the ordinary Chief read for liveness and workspace replacement,
-        // even if a harness keeps sending heartbeats but no new events.
-        let live_reply = ts.is_some() || may_open;
-        let life = started + Duration::from_secs(if live_reply { 600 } else { 20 });
-        if now >= life {
-            settle(sending.take()).await;
-            notify_invocation_updated(&state.pool, invocation).await;
-            return Ok(());
-        }
-        if sending.is_none() {
-            if live_reply {
-                show_progress(install, ask, &mut draft, now, &mut status_cleared).await;
+    let outcome = async {
+        loop {
+            let now = Instant::now();
+            // Periodically run the ordinary Chief read for liveness and workspace replacement,
+            // even if a harness keeps sending heartbeats but no new events.
+            let live_reply = ts.is_some() || may_open;
+            let life = started + Duration::from_secs(if live_reply { 600 } else { 20 });
+            if now >= life {
+                settle(sending.take()).await;
+                notify_invocation_updated(&state.pool, invocation).await;
+                return Ok(());
             }
-            if may_open && let Some(mode) = draft.wanted_mode(now) {
-                may_open = false;
-                ts = start(
-                    state, install, ask, &event, invocation, link, &mut draft, mode,
-                )
-                .await?;
-            } else if let Some(stream) = ts.as_deref()
-                && feed::wait(install.id, now).is_none()
-            {
-                let mut chunks = std::mem::take(&mut draft.unsent);
-                chunks.extend(draft.chunks());
-                if let Some(closing) = draft.closing() {
-                    remember_stream(stream, closing);
+            if sending.is_none() {
+                if live_reply {
+                    show_progress(&statuses, &mut draft, now, &mut status_cleared);
                 }
-                if !chunks.is_empty() {
-                    feed::spend(install.id, now);
-                    sending = Some(Sending::new(install, ask, stream, chunks));
+                if may_open && let Some(mode) = draft.wanted_mode(now) {
+                    may_open = false;
+                    ts = start(
+                        state, install, ask, &event, invocation, link, &mut draft, mode, &statuses,
+                    )
+                    .await?;
+                } else if let Some(stream) = ts.as_deref()
+                    && feed::wait(install.id, now).is_none()
+                {
+                    let mut chunks = std::mem::take(&mut draft.unsent);
+                    chunks.extend(draft.chunks());
+                    if let Some(closing) = draft.closing() {
+                        remember_stream(stream, closing);
+                    }
+                    if !chunks.is_empty() {
+                        feed::spend(install.id, now);
+                        sending = Some(Sending::new(install, ask, stream, chunks));
+                    }
                 }
             }
-        }
-        let mut wake = life;
-        if sending.is_none() {
-            if ts.is_some()
-                && let Some(at) = feed::wait(install.id, now)
-            {
-                wake = wake.min(at);
+            let mut wake = life;
+            if sending.is_none() {
+                if ts.is_some()
+                    && let Some(at) = feed::wait(install.id, now)
+                {
+                    wake = wake.min(at);
+                }
+                if may_open && let Some(at) = draft.first_step {
+                    wake = wake.min(at + OPEN_AFTER);
+                }
+                if !draft.answering
+                    && let Some((_, at)) = &draft.status_shown
+                {
+                    wake = wake.min(*at + STATUS_REFRESH);
+                }
             }
-            if may_open && let Some(at) = draft.first_step {
-                wake = wake.min(at + OPEN_AFTER);
-            }
-            if !draft.answering
-                && let Some((_, at)) = &draft.status_shown
-            {
-                wake = wake.min(*at + STATUS_REFRESH);
-            }
-        }
-        tokio::select! {
-            read = reads.recv() => match read {
-                Some(Ok(Read::Events(events))) => {
-                    for evt in events {
-                        if matches!(
-                            evt["type"].as_str(),
-                            Some(
-                                "turn.completed"
-                                    | "turn.cancelled"
-                                    | "turn.failed"
-                                    | "input.requested"
-                                    | "session.waiting"
-                                    | "session.failed"
-                                    | "session.completed"
-                            )
-                        ) {
-                            // Transcript storage wakes terminal reads, including ones copied
-                            // by a different reader. The complete answer always uses chief.get.
-                            settle(sending.take()).await;
-                            if let Some(stream) = ts.as_deref()
-                                && let Some(closing) = draft.closing()
-                            {
-                                remember_stream(stream, closing);
+            tokio::select! {
+                read = reads.recv() => match read {
+                    Some(Ok(Read::Events(events))) => {
+                        for evt in events {
+                            if matches!(
+                                evt["type"].as_str(),
+                                Some(
+                                    "turn.completed"
+                                        | "turn.cancelled"
+                                        | "turn.failed"
+                                        | "input.requested"
+                                        | "session.waiting"
+                                        | "session.failed"
+                                        | "session.completed"
+                                )
+                            ) {
+                                // Transcript storage wakes terminal reads, including ones copied
+                                // by a different reader. The complete answer always uses chief.get.
+                                settle(sending.take()).await;
+                                if let Some(stream) = ts.as_deref()
+                                    && let Some(closing) = draft.closing()
+                                {
+                                    remember_stream(stream, closing);
+                                }
+                                notify_invocation_updated(&state.pool, invocation).await;
+                                return Ok(());
                             }
-                            notify_invocation_updated(&state.pool, invocation).await;
-                            return Ok(());
-                        }
-                        if ts.is_some() || may_open {
-                            draft.observe(&evt);
+                            if ts.is_some() || may_open {
+                                draft.observe(&evt);
+                            }
                         }
                     }
-                }
-                Some(Ok(Read::Quiet)) => {}
-                Some(Ok(Read::Lost)) | None => {
-                    settle(sending.take()).await;
-                    notify_invocation_updated(&state.pool, invocation).await;
-                    return Ok(());
-                }
-                Some(Err(error)) => {
-                    settle(sending.take()).await;
-                    return Err(error);
-                }
-            },
-            sent = async { sending.as_mut().expect("guarded by the branch").result().await },
-                if sending.is_some() =>
-            {
-                let chunks = sending.take().map(|s| s.chunks).unwrap_or_default();
-                match sent {
-                    Ok(()) => {}
-                    Err(AppError::SlackRateLimited { seconds, .. }) => {
-                        // Slack kept nothing from this call: send it again with what follows.
-                        feed::hold(install.id, Instant::now(), seconds);
-                        draft.unsent = chunks;
-                    }
-                    Err(error) => {
-                        tracing::debug!(%error, "Slack draft paused until final reply");
-                        ts = None;
-                    }
-                }
-            }
-            stop = &mut halt => {
-                // Dropping the call in flight cancels it.
-                drop(sending.take());
-                return match stop {
-                    Ok(feed::Halt::Quiet) => Ok(()),
-                    Ok(feed::Halt::Notify) | Err(_) => {
+                    Some(Ok(Read::Quiet)) => {}
+                    Some(Ok(Read::Lost)) | None => {
+                        settle(sending.take()).await;
                         notify_invocation_updated(&state.pool, invocation).await;
-                        Ok(())
+                        return Ok(());
                     }
-                    Ok(feed::Halt::Failed(error)) => Err(error),
-                };
+                    Some(Err(error)) => {
+                        settle(sending.take()).await;
+                        return Err(error);
+                    }
+                },
+                sent = async { sending.as_mut().expect("guarded by the branch").result().await },
+                    if sending.is_some() =>
+                {
+                    let chunks = sending.take().map(|s| s.chunks).unwrap_or_default();
+                    match sent {
+                        Ok(()) => {}
+                        Err(AppError::SlackRateLimited { seconds, .. }) => {
+                            // Slack kept nothing from this call: send it again with what follows.
+                            feed::hold(install.id, Instant::now(), seconds);
+                            draft.unsent = chunks;
+                        }
+                        Err(error) => {
+                            tracing::debug!(%error, "Slack draft paused until final reply");
+                            ts = None;
+                        }
+                    }
+                }
+                stop = &mut halt => {
+                    // Dropping the call in flight cancels it.
+                    drop(sending.take());
+                    return match stop {
+                        Ok(feed::Halt::Quiet) => Ok(()),
+                        Ok(feed::Halt::Notify) | Err(_) => {
+                            notify_invocation_updated(&state.pool, invocation).await;
+                            Ok(())
+                        }
+                        Ok(feed::Halt::Failed(error)) => Err(error),
+                    };
+                }
+                () = tokio::time::sleep_until(wake) => {}
             }
-            () = tokio::time::sleep_until(wake) => {}
         }
     }
+    .await;
+    // A status still queued lands before the final reply, never after it.
+    statuses.finish().await;
+    outcome
 }
 
 /// One `chat.appendStream` call in flight, and the chunks it carries.
@@ -1326,9 +1335,10 @@ impl Sending {
     fn new(install: &Install, ask: &Ask, stream: &str, chunks: Vec<Value>) -> Self {
         let body = json!({"channel":ask.conversation,"ts":stream,"chunks":chunks});
         let token = install.token.clone();
-        let task = tokio::spawn(async move {
-            api::post_stream_once(&token, "chat.appendStream", body).await
-        });
+        let task =
+            tokio::spawn(
+                async move { api::post_stream_once(&token, "chat.appendStream", body).await },
+            );
         Self {
             task: feed::Owned(task),
             chunks,
@@ -1355,25 +1365,14 @@ async fn settle(sending: Option<Sending>) {
     }
 }
 
-/// Slack's working status names the current step until the answer starts, then clears.
-async fn show_progress(
-    install: &Install,
-    ask: &Ask,
-    draft: &mut Draft,
-    now: Instant,
-    cleared: &mut bool,
-) {
+/// Slack's working status names the current step until the answer starts, then clears. The
+/// change is queued, so it never holds up the reply's text.
+fn show_progress(statuses: &feed::Statuses, draft: &mut Draft, now: Instant, cleared: &mut bool) {
     if let Some(status) = draft.status_due(now) {
-        if let Err(error) = install
-            .provider
-            .show_working(install, &ask.conversation, &ask.thread, &status)
-            .await
-        {
-            tracing::debug!(%error, "chat working status not refreshed");
-        }
+        statuses.send(feed::Status::Working(status));
     } else if draft.answering && !*cleared {
         *cleared = true;
-        clear_working_status(install, &ask.conversation, &ask.thread).await;
+        statuses.send(feed::Status::Clear);
     }
 }
 
@@ -1389,6 +1388,7 @@ async fn start(
     link: Uuid,
     draft: &mut Draft,
     mode: Mode,
+    statuses: &feed::Statuses,
 ) -> AppResult<Option<String>> {
     let Some(recipient) = audience(state, install, &ask.conversation, link).await? else {
         return Ok(None);
@@ -1418,7 +1418,7 @@ async fn start(
         discard(install, &ask.conversation, &stream).await;
         return Ok(None);
     }
-    controls(install, ask).await;
+    statuses.send(feed::Status::Processing);
     if let Some(closing) = draft.closing() {
         remember_stream(&stream, closing);
     }
@@ -2329,6 +2329,7 @@ mod tests {
             state: "working",
         };
         let mut draft = Draft::new(state.config.origin(), Uuid::nil());
+        let statuses = feed::Statuses::new(install, &ask);
         let ts = start(
             state,
             install,
@@ -2338,9 +2339,11 @@ mod tests {
             link,
             &mut draft,
             Mode::Plan,
+            &statuses,
         )
         .await?
         .expect("channel stream opens");
+        statuses.finish().await;
         stop(install, "C_TEST", "1700.1", &ts, "Answer ready", "complete").await;
         sqlx::query("UPDATE chat_asks SET state='answered' WHERE last_event_id='a'")
             .execute(&state.pool)

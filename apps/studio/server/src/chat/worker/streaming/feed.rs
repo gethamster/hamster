@@ -52,6 +52,68 @@ pub(super) fn read(mut live: Live) -> mpsc::Receiver<AppResult<Read>> {
     rx
 }
 
+/// A change to Slack's status for the reply's thread.
+pub(super) enum Status {
+    /// What Chief is doing now.
+    Working(String),
+    /// The answer is streaming: no status.
+    Clear,
+    /// The session is processing, so Slack shows Stop.
+    Processing,
+}
+
+/// Sends the reply's status changes to Slack in order, on their own task.
+pub(super) struct Statuses {
+    tx: mpsc::UnboundedSender<Status>,
+    task: JoinHandle<()>,
+}
+
+/// Longest the reply waits for queued status changes when it ends.
+const STATUS_DRAIN: Duration = Duration::from_secs(3);
+
+impl Statuses {
+    pub(super) fn new(install: &Install, ask: &Ask) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let install = install.clone();
+        let conversation = ask.conversation.clone();
+        let thread = ask.thread.clone();
+        let task = tokio::spawn(async move {
+            while let Some(status) = rx.recv().await {
+                match status {
+                    Status::Working(text) => {
+                        if let Err(error) = install
+                            .provider
+                            .show_working(&install, &conversation, &thread, &text)
+                            .await
+                        {
+                            tracing::debug!(%error, "chat working status not refreshed");
+                        }
+                    }
+                    Status::Clear => clear_working_status(&install, &conversation, &thread).await,
+                    Status::Processing => {
+                        session(&install, &conversation, &thread, "processing").await;
+                    }
+                }
+            }
+        });
+        Self { tx, task }
+    }
+
+    pub(super) fn send(&self, status: Status) {
+        // The task ends only when this queue is dropped.
+        let _ = self.tx.send(status);
+    }
+
+    /// Lets queued changes reach Slack before the final reply edits the thread.
+    pub(super) async fn finish(self) {
+        let Self { tx, mut task } = self;
+        drop(tx);
+        if tokio::time::timeout(STATUS_DRAIN, &mut task).await.is_err() {
+            task.abort();
+        }
+    }
+}
+
 /// Why the background checks ended the live reply.
 pub(super) enum Halt {
     /// The ask is no longer this worker's to follow; leave it as it is.
