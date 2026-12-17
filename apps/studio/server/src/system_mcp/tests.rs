@@ -5822,8 +5822,7 @@ async fn postgres_delivery_dependencies_settings_follow_project_source_authority
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_project_knowledge_settings_follow_project_coverage_and_authority()
--> anyhow::Result<()> {
+async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_project_knowledge_settings", |pool| async move {
         use crate::settings::tests::{browser_get, smoke_browser_session};
         use events::tests::{member, state_for};
@@ -5869,6 +5868,17 @@ async fn postgres_project_knowledge_settings_follow_project_coverage_and_authori
         let enabled: bool = sqlx::query_scalar("SELECT enabled FROM knowledge_maintenance_projects WHERE project_id=$1")
             .bind(project).fetch_one(&pool).await?;
         assert!(enabled);
+
+        let run = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO knowledge_maintenance_runs(id,project_id,state,trigger,error) \
+                     VALUES($1,$2,'queued','manual','fixture-only diagnostics')")
+            .bind(run).bind(project).execute(&pool).await?;
+        let (_, browser) = browser_get(&app, &endpoint, &cookie).await?;
+        assert_eq!(browser["activeRun"]["state"], "queued");
+        let queued = connection.call("read", &prefixed, None).await?;
+        assert_eq!(queued["value"]["manualReview"], browser["activeRun"]["state"]);
+        assert!(!queued.to_string().contains("fixture-only diagnostics"));
+        assert!(!queued.to_string().contains(&run.to_string()));
 
         state.authz.check(reader.actor_id, owner.org_id, project, "read").await?;
         let reader_cookie = smoke_browser_session(&state, reader.actor_id).await?;

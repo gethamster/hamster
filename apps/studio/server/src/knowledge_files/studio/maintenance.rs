@@ -6,6 +6,10 @@ use studio_identity::settings::{
     Scope, Target, ValueKind, Visibility,
 };
 
+const COMPARISON_LIMITS: &[&str] = &[
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+];
+
 const MANUAL_REVIEW_STATES: &[&str] =
     &["queued", "running", "cooldown", "available", "unavailable"];
 
@@ -29,7 +33,9 @@ pub(crate) const DREAMING_SETTING: Definition = Definition {
                 },
                 Field {
                     name: "comparisons",
-                    kind: ValueKind::Text { max_chars: Some(2) },
+                    kind: ValueKind::Choice {
+                        options: COMPARISON_LIMITS,
+                    },
                 },
                 Field {
                     name: "manualReview",
@@ -112,16 +118,14 @@ struct SettingsView {
 
 async fn settings_view(state: &AppState, actor: Uuid, project: Uuid) -> AppResult<SettingsView> {
     let org = actor_authority(state, actor, project).await?;
-    state
+    let permissions = state
         .authz
-        .check(actor, org, project, "manage_access")
+        .permissions(actor, org, project, &["manage_access", "edit", "approve"])
         .await?;
-    let can_change = state.authz.check(actor, org, project, "edit").await.is_ok()
-        && state
-            .authz
-            .check(actor, org, project, "approve")
-            .await
-            .is_ok();
+    if !permissions.allows("manage_access") {
+        return Err(AppError::Forbidden);
+    }
+    let can_change = permissions.allows("edit") && permissions.allows("approve");
     let settings = sqlx::query_as::<_, SettingsView>(
         "SELECT enabled,comparisons,next_review,last_review,model_calls,$2 AS can_change,$3 AS org
          FROM knowledge_maintenance_projects WHERE project_id=$1",
