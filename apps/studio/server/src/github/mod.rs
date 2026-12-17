@@ -16,7 +16,7 @@ pub use device::run as run_device_codes;
 mod device_store;
 mod flows;
 pub(crate) mod jwks;
-mod own_app;
+pub(crate) mod own_app;
 pub(crate) mod repositories;
 mod source_hint;
 pub mod tokens;
@@ -31,6 +31,11 @@ use axum::{
 
 pub use app::GitHubApp;
 pub(crate) use flows::{LinkedAccount, also_linked_by, begin_install, begin_link, linked_account};
+
+#[cfg(test)]
+pub(crate) fn install_fixture(github: app::GitHub) -> anyhow::Result<()> {
+    github.install()
+}
 
 /// Set up this process's GitHub App from Studio's settings, once, at start-up.
 /// A partial set of Studio's own settings stops start-up; with none of them the

@@ -35,7 +35,10 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
     crate::auth::identity_admin::SETTINGS
         .iter()
         .chain(crate::web_research::settings::definitions())
-        .chain([&crate::variables::rows::VARIABLES])
+        .chain([
+            &crate::variables::rows::VARIABLES,
+            &crate::github::own_app::SETTING,
+        ])
 }
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
@@ -75,13 +78,12 @@ pub async fn search(state: &AppState, caller: Caller<'_>, query: &str) -> AppRes
         }
         let score = score(definition, &words);
         match &definition.entries {
-            Entries::One { .. } => {
-                if let Some(entry) = definition.entry(state, caller).await?
-                    && score > 0
-                {
+            Entries::One { .. } if score > 0 => {
+                if let Some(entry) = definition.entry(state, caller).await? {
                     matches.push((score, entry));
                 }
             }
+            Entries::One { .. } => {}
             Entries::Rows(rows) => {
                 for row in (rows.list)(state, caller).await? {
                     let rank = score

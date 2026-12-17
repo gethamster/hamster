@@ -5448,6 +5448,111 @@ async fn postgres_agent_web_search_settings_follow_instance_authority() -> anyho
     studio_db::test_util::isolated("mcp_web_search_settings", web_search_authority).await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_instance_source_settings_match_the_github_app_owner() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_SOURCE_SETTINGS_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "system_mcp::tests::postgres_instance_source_settings_match_the_github_app_owner",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("RUST_MIN_STACK", "33554432")
+            .env("STUDIO_OIDC_ISSUER", "https://identity.example.test")
+            .env("STUDIO_ZITADEL_API_URL", "https://identity.example.test")
+            .env("STUDIO_OIDC_CLIENT_ID", "studio")
+            .env("STUDIO_ZITADEL_ORG_ID", "installation")
+            .env("STUDIO_IDENTITY_ROLE_SYNC", "false")
+            .status()?;
+        anyhow::ensure!(status.success(), "Instance Source fixture failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_instance_source", instance_source_authority).await
+}
+
+async fn instance_source_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use crate::github::{
+        access::tests::{SandboxAccessStandIn, own},
+        app::{GitHub, Source},
+    };
+    use crate::settings::tests::{browser_get, web_search_browser_session};
+    use events::tests::{member, state_for};
+
+    let state = state_for(pool.clone()).await?;
+    let (_, api) = system_github_authority::fake::GitHub::serve().await?;
+    let gateway = SandboxAccessStandIn::serve(&api).await?;
+    crate::github::install_fixture(GitHub::new(
+        Source::Access {
+            access: gateway.access(),
+            api: api.clone(),
+            web: api,
+        },
+        state.config.origin(),
+    ))?;
+    let grant = member(&state, "Installation administrator").await?;
+    let issuer = "https://identity.example.test";
+    installation_administrator(&pool, &grant, issuer).await?;
+    let identity =
+        sqlx::query_scalar("SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2")
+            .bind(grant.actor_id)
+            .bind(issuer)
+            .fetch_one(&pool)
+            .await?;
+    let (cookie, _) = web_search_browser_session(&pool, &state, grant.actor_id, identity).await?;
+    let app = crate::router(state.clone());
+    let admin = WebSearchAgent::new(&state, &grant);
+    let outsider = WebSearchAgent::new(&state, &member(&state, "Project owner only").await?);
+    let search = "settings/instance?q=github%20app";
+    let key = "settings/instance/source/github-app";
+    assert_eq!(
+        outsider.call("search", search, None).await?["items"],
+        json!([])
+    );
+    assert_eq!(
+        outsider.call("read", key, None).await?["error"]["code"],
+        "not_found"
+    );
+    let result = admin.call("search", search, None).await?;
+    assert_eq!(result["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(result["items"][0]["key"], "source/github-app");
+    for (saved, connections) in [(Some(own(2)), false), (Some(own(3)), true), (None, true)] {
+        gateway.hold(saved);
+        if connections {
+            sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,5,'fixture') ON CONFLICT DO NOTHING")
+                .bind(grant.actor_id).execute(&pool).await?;
+        }
+        let (status, browser) = browser_get(&app, "/api/v1/admin/github/app", &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{browser}");
+        let entry = admin.call("read", key, None).await?;
+        assert_eq!(entry["state"], "needs_person", "{entry}");
+        assert_eq!(
+            entry["url"],
+            crate::system_mcp::links::SettingsPage::InstanceSource.url(state.config.origin())
+        );
+        assert_eq!(
+            entry["value"],
+            json!({
+                "app":browser["app"]["slug"], "own":browser["app"]["own"],
+                "managementAvailable":browser["available"], "connectionsPresent":connections,
+            })
+        );
+        let update = admin
+            .call("update", &format!("{key}?expectedValue=old"), Some("new"))
+            .await?;
+        assert_eq!(update["error"]["code"], "forbidden", "{update}");
+        assert_eq!(
+            admin.call("read", key, None).await?["value"],
+            entry["value"]
+        );
+    }
+    assert!(gateway.changes().is_empty());
+    Ok(())
+}
+
 /// One person's agent connection, calling the real routes as that connection does.
 struct WebSearchAgent {
     state: AppState,
