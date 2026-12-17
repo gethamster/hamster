@@ -5625,6 +5625,8 @@ mod delegation_tests;
 mod delivery_tests;
 #[cfg(test)]
 mod help_dispatch_tests;
+#[cfg(test)]
+mod delivery_routing_tests;
 pub(crate) mod knowledge_bundle;
 pub mod knowledge_fetches;
 #[cfg(test)]
