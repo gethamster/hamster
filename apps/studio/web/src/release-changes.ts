@@ -10,6 +10,43 @@ export type EvidenceCheck = {
   screens?: string; runtime?: string; reason?: string; missing?: string; howToAdd?: string;
 };
 
+export type VerdictCheck = {
+  name: string;
+  state: 'pending' | 'passed' | 'failed';
+  reportOnly?: boolean;
+  output?: string;
+  missingToolchain?: string;
+  unavailable?: boolean;
+  verdictMode?: 'report' | 'enforce';
+  checkedAt?: string;
+  previousHead?: string;
+  verdictStatus?: 'stale_contract' | 'stale_head' | 'no_contract' | 'running' | 'insufficient_evidence' | 'error' | 'unavailable' | 'not_installed' | null;
+  explanation?: string;
+  falsifier?: string;
+  obligationState?: string;
+  contractHash?: string;
+  verdictSource?: 'chief_request' | 'accepted_scope';
+  verdictScope?: string;
+  verdictRevision?: string;
+  verdictFreeze?: string;
+  evidenceLinks?: string[];
+  verdictId?: number;
+  evidence?: {
+    id: number;
+    procedure_id?: string;
+    observation: {
+      result?: string;
+      reason_code?: string;
+      exit_code?: number | null;
+      output_tail?: string;
+      note?: string;
+      measurement?: { baseline_ms: number; candidate_ms: number; threshold_ratio: number; samples: number; provenance: string };
+    };
+    collection_status?: string;
+    limitations?: string[];
+  }[];
+};
+
 export type ReleaseChange = {
   id: string; provider: 'our_git' | 'github';
   /** The change's own title; `threadTitle` names the thread it is on, `description` says what it does. */
@@ -21,7 +58,7 @@ export type ReleaseChange = {
   /** Earlier heads of a change raised from a member's branch, oldest first: it follows its branch. */
   previousHeads?: { headSha: string; at: string; rewritten: boolean }[];
   mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean; canReject?: boolean;
-  checks: { name: string; state: 'pending' | 'passed' | 'failed'; reportOnly?: boolean; output?: string; missingToolchain?: string; unavailable?: boolean; explanation?: string; falsifier?: string; obligationState?: string; contractHash?: string; evidenceLinks?: string[]; verdictId?: number; evidence?: { id: number; procedure_id?: string; observation: { result?: string; exit_code?: number | null; output_tail?: string }; collection_status?: string; limitations?: string[] }[] }[];
+  checks: VerdictCheck[];
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
   /** Whether the head merges with the base branch as it is now: read with the review. */

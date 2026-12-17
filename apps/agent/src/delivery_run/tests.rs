@@ -22,6 +22,7 @@ fn frozen_contract_resolution_prefers_project_then_environment() {
 struct Fake {
     state: Option<&'static str>,
     verdict_mode: Option<&'static str>,
+    scope_contract: bool,
     offered: Vec<Repository>,
     /// The list call fails with this error instead of answering `offered`.
     unlisted: Option<&'static str>,
@@ -205,6 +206,11 @@ impl Effects for Fake {
                 "scope":{"title":"Fix the Release tabs","path":"scopes/fix-release-tabs.md"},
                 "decisions":[{"title":"Reuse routing","path":"decisions/reuse-routing.md"}],
                 "method":[]}});
+        if self.scope_contract {
+            status["scopeBinding"]["verdictContract"] =
+                json!({"project":"oss-system","source":"chief_request"});
+            status["scopeBinding"]["scope"]["contentSha256"] = json!("a".repeat(64));
+        }
         if let Some(agent) = self.thread_agent {
             status["codingAgent"] = json!(agent);
         }
@@ -552,6 +558,56 @@ fn input(operation_id: &str, message: Option<&str>) -> Input {
 }
 
 const LONG: Duration = Duration::from_secs(60);
+
+#[tokio::test]
+async fn scope_contract_precedes_coding_and_judges_the_result_separately() {
+    for mode in ["report", "enforce"] {
+        let fake = Fake {
+            offered: one_repository(),
+            verdict_mode: Some(mode),
+            scope_contract: true,
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true, true, false, true]);
+        let result = run(&fake, &input("round-1", None), LONG).await.unwrap();
+        let calls = fake.calls();
+        let index = |s: &str| {
+            calls
+                .iter()
+                .position(|c| c.contains(s))
+                .unwrap_or_else(|| panic!("missing {s}: {calls:?}"))
+        };
+        assert!(index("freeze --contract") < index("start:"));
+        assert!(index("start:") < index("npm test"));
+        assert!(index("npm test") < index("run --contract"));
+        if mode == "report" {
+            assert_eq!(result["state"], "completed");
+            assert_eq!(result["validationRuns"], json!(["round-1:check:1:0"]));
+            assert!(index("run --contract") < index("run --all"));
+        } else {
+            assert_eq!(result["state"], "failed");
+            assert!(fake.completions.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn scope_contract_failed_freeze_never_starts_a_session() {
+    for mode in ["report", "enforce"] {
+        let fake = Fake {
+            offered: one_repository(),
+            verdict_mode: Some(mode),
+            scope_contract: true,
+            ..Fake::default()
+        }
+        .with_checks(&[false]);
+        let result = run(&fake, &input("round-1", None), LONG).await.unwrap();
+        assert_eq!(result["state"], "failed");
+        assert_eq!(fake.count("start:"), 0);
+    }
+}
 
 #[tokio::test]
 async fn report_verdict_is_run_without_blocking_completion() {

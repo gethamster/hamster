@@ -3142,6 +3142,12 @@ pub(crate) async fn web_grant_id(
     Ok(id)
 }
 
+/// Only a Chief that distinguishes code delivery from a read-only investigation
+/// can request task verification. Earlier handoffs never claim a scope freeze.
+fn requires_task_contract(args: &Value, mode: &str) -> bool {
+    args["readOnly"] == false && matches!(mode, "report" | "enforce")
+}
+
 async fn delegate_thread(
     state: &AppState,
     context: &ExecutionContext,
@@ -3178,6 +3184,11 @@ async fn delegate_thread(
         }
         None => true,
     };
+    // An older Chief omits readOnly. Its handoff keeps the existing behavior
+    // and carries no claim of a pre-coding freeze.
+    if !args["readOnly"].is_null() && !args["readOnly"].is_boolean() {
+        return Err(AppError::Invalid("readOnly must be true or false.".into()));
+    }
     let requested_agent = coding_agent(args)?;
     // The member's own live grant: the session's external grant when present, or the
     // Studio-held internal `"studio-web"` grant for browser/Web Chief delegation.
@@ -3229,6 +3240,11 @@ async fn delegate_thread(
         validate_conversation_media(raw_state, &grant, conversation, &media_ids).await?;
     // Extended only when named, so a request without it keeps its earlier fingerprint.
     let mut identity = json!([title, message, scope, references, start_delivery]);
+    if args["readOnly"] == true
+        && let Some(parts) = identity.as_array_mut()
+    {
+        parts.push(json!({"readOnly":true}));
+    }
     if let (Some(agent), Some(parts)) = (requested_agent, identity.as_array_mut()) {
         parts.push(json!(agent));
     }
@@ -3301,6 +3317,10 @@ async fn delegate_thread(
         scope,
         &references,
         Channel::Studio,
+        requires_task_contract(
+            args,
+            crate::source::changes::project_verdict_mode(state, project).await?,
+        ),
     )
     .await?;
     // A start refused after the thread exists leaves a thread with no work and no link to this
@@ -3662,6 +3682,7 @@ async fn scoped_work(
     scope: Option<Uuid>,
     references: &[Uuid],
     channel: Channel,
+    require_contract: bool,
 ) -> AppResult<(Value, String)> {
     // A small, clear request is its own scope: System publishes it as the
     // member's proposal and accepts it with their approve authority, recorded under
@@ -3670,10 +3691,20 @@ async fn scoped_work(
     // `lead` opens the minion's task. A request that became its own scope document is
     // named by its title only: the document on disk already carries the message, and the
     // minion reads it there instead of a second, possibly drifting, copy.
+    let drafted = scope.is_none();
+    if drafted && require_contract {
+        crate::knowledge_files::request_scope::contract_project(message)?;
+    }
     let (scope, request, lead) = match scope {
         Some(scope) => {
-            crate::knowledge_files::request_scope::accept_authored(state, grant, scope, key)
-                .await?;
+            crate::knowledge_files::request_scope::accept_authored(
+                state,
+                grant,
+                scope,
+                key,
+                require_contract,
+            )
+            .await?;
             (scope, format!("{title}\n{message}"), message.to_owned())
         }
         None => (
@@ -3687,6 +3718,22 @@ async fn scoped_work(
         ),
     };
     let mut binding = crate::knowledge_files::context::bind(state, grant, scope, &request).await?;
+    // Check the accepted revision again. A concurrent edit between proposal and
+    // binding cannot silently drop the contract or substitute the handoff text.
+    let project = binding
+        .as_object_mut()
+        .and_then(|b| b.remove("verdictProject"));
+    if require_contract {
+        let project = project.ok_or_else(|| {
+            AppError::Conflict(
+                "The accepted scope revision lacks a Verdict contract. No delivery started.".into(),
+            )
+        })?;
+        binding["verdictContract"] = json!({
+            "project":project,
+            "source":if drafted { "chief_request" } else { "accepted_scope" },
+        });
+    }
     let revision: Uuid = serde_json::from_value(binding["revision"].clone())
         .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
     binding["references"] =
@@ -3881,6 +3928,7 @@ pub(crate) async fn start_in_thread(
         None,
         &[],
         Channel::System,
+        false,
     )
     .await?;
     if !unbound {
@@ -4866,6 +4914,16 @@ pub(crate) fn observed_failure(history: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_contract_applies_only_to_enabled_code_handoffs() {
+        for mode in ["report", "enforce"] {
+            assert!(requires_task_contract(&json!({"readOnly":false}), mode));
+            assert!(!requires_task_contract(&json!({"readOnly":true}), mode));
+            assert!(!requires_task_contract(&json!({}), mode));
+        }
+        assert!(!requires_task_contract(&json!({"readOnly":false}), "off"));
+    }
 
     /// The delegation identity comes from the invocation alone: no wording, retry or
     /// model-chosen key changes it, and two invocations never share one.
