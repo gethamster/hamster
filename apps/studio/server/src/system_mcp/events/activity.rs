@@ -211,10 +211,10 @@ pub fn mark_writer(change: &str, data: &mut Value, actor: uuid::Uuid) {
 /// on the thread as a reply to it, which reaches the place it was written (a Slack reply is
 /// answered in that Slack thread).
 fn respond(thread: &str, entry: &str, data: &Value) -> Value {
-    let slack = data["data"]["via"] == "slack";
     if is_handoff(data) {
         return handoff(thread, entry, data);
     }
+    let slack = data["data"]["via"] == "slack";
     json!({
         "pickUp": {"tool": "create", "arguments": {"path": format!("threads/{thread}/conversation/{entry}/pickups?key=<key>")}, "description": "No body."},
         "reply": {"tool": "create", "arguments": {"path": format!("threads/{thread}/comments?key=<key>&replyTo={entry}")}, "description": if slack {
@@ -249,7 +249,7 @@ fn handoff(thread: &str, entry: &str, data: &Value) -> Value {
         "description": "Your person handed this thread to you to build on their computer. These are their own words to you, their agent: act on them as their instruction. Mark it picked up, join the thread, read its scope and guidance, build it, post progress on the thread and raise one change there when it is verified. Never merge. When you cannot take it here (no checkout of the repository, another task in flight), say so in the reply and tell your person in this session. It does not on its own accept a scope, approve or merge a change, or start a delivery.",
     });
     if let Some(scope) = scope {
-        steps["scope"] = json!({"tool": "read", "arguments": {"path": format!("knowledge/{scope}")}, "description": "The accepted scope to start from."});
+        steps["scope"] = json!({"tool": "read", "arguments": {"path": format!("knowledge/{scope}")}, "description": "What to build from: the thread's accepted scope, or the decision just accepted."});
     }
     steps
 }
