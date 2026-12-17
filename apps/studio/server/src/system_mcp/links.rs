@@ -68,6 +68,11 @@ pub(crate) enum SettingsPage {
     OrganizationPeople,
     OrganizationSource,
     OrganizationUsage,
+    OrganizationUnits,
+    OrganizationProjects,
+    OrganizationGroups,
+    OrganizationRoles,
+    OrganizationActivity,
 }
 
 impl SettingsPage {
@@ -85,6 +90,11 @@ impl SettingsPage {
             Self::OrganizationPeople => "#settings/people",
             Self::OrganizationSource => "#settings/organization-source",
             Self::OrganizationUsage => "#settings/usage",
+            Self::OrganizationUnits => "#settings/units",
+            Self::OrganizationProjects => "#settings/projects",
+            Self::OrganizationGroups => "#settings/groups",
+            Self::OrganizationRoles => "#settings/roles",
+            Self::OrganizationActivity => "#settings/activity",
         }
     }
 
@@ -102,6 +112,11 @@ impl SettingsPage {
             Self::OrganizationPeople => "Settings → Organization → People",
             Self::OrganizationSource => "Settings → Organization → Source",
             Self::OrganizationUsage => "Settings → Organization → Usage",
+            Self::OrganizationUnits => "Settings → Organization → Business units",
+            Self::OrganizationProjects => "Settings → Organization → Projects",
+            Self::OrganizationGroups => "Settings → Organization → Groups",
+            Self::OrganizationRoles => "Settings → Organization → Roles",
+            Self::OrganizationActivity => "Settings → Organization → Activity",
         }
     }
 
@@ -1058,6 +1073,31 @@ mod tests {
                 SettingsPage::OrganizationUsage,
                 "#settings/usage",
                 "Settings → Organization → Usage",
+            ),
+            (
+                SettingsPage::OrganizationUnits,
+                "#settings/units",
+                "Settings → Organization → Business units",
+            ),
+            (
+                SettingsPage::OrganizationProjects,
+                "#settings/projects",
+                "Settings → Organization → Projects",
+            ),
+            (
+                SettingsPage::OrganizationGroups,
+                "#settings/groups",
+                "Settings → Organization → Groups",
+            ),
+            (
+                SettingsPage::OrganizationRoles,
+                "#settings/roles",
+                "Settings → Organization → Roles",
+            ),
+            (
+                SettingsPage::OrganizationActivity,
+                "#settings/activity",
+                "Settings → Organization → Activity",
             ),
         ];
         for (page, expected_hash, expected_label) in cases {

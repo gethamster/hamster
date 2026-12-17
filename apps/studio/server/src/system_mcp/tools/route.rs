@@ -431,7 +431,6 @@ pub(super) static ROUTES: [Route; 161] = [
         verb: Verb::Update,
         body: Body::Optional("value"),
         query: &[Query::Text("expectedValue", "expectedValue")],
-        requires: Some("expectedValue"),
         ..base(SETTINGS_PATH, crate::settings::UPDATE)
     },
     base(&[Seg::Lit("members")], people::MEMBERS),
