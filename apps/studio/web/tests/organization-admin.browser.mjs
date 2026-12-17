@@ -140,6 +140,66 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Add access', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).count(), 0);
 
+  // Who has access: one row group per subject, filters, totals, and Revoke confirmed in a popover anchored to its button.
+  const grant = (id, subject, roleName, extra = {}) => ({ id, resource_id: 'project-1', subject_type: subject.startsWith('group') ? 'group' : 'user', subject_id: subject,
+    roleName, subjectName: { 'user-ada': 'Ada Lovelace', 'user-bo': 'Bo Tan', 'group-eng': 'Engineering' }[subject], effect: 'allow', actions: ['read'], depth: 0, delegable: false, canRevoke: true, expires_at: null, ...extra });
+  let grants = [
+    grant('g1', 'user-ada', 'Admin', { delegable: true }),
+    grant('g2', 'user-ada', 'Read', { depth: 1, scopeName: 'Acme', canRevoke: false }),
+    grant('g3', 'user-bo', 'Contributor', { expires_at: '2020-01-01T00:00:00Z' }),
+    grant('g4', 'group-eng', 'Read', { effect: 'deny' }),
+  ];
+  const revoked = [];
+  access = route => {
+    if (route.request().method() === 'DELETE') { revoked.push(route.request().url().split('/').pop()); grants = grants.filter(item => item.id !== revoked.at(-1)); return reply(route, {}); }
+    return reply(route, { resource: { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1', parentId: 'org-1', private: false }, grants, effectiveActions: ['read', 'manage_access'], canChangeInheritance: true });
+  };
+  await page.route('**/api/v1/admin/organizations/org-1/grants/*', route => access(route));
+  await open('access');
+  const table = page.getByRole('table', { name: 'Who has access' });
+  await table.waitFor();
+  const summary = page.getByText(/ — showing \d+ of \d+$/);
+  assert.equal(await summary.innerText(), '2 people · 1 group · 4 grants · 1 inherited · 1 denied · 1 expired — showing 4 of 4');
+  assert.equal(await table.locator('tbody').count(), 3, 'One row group per person or group');
+  assert.equal(await table.getByRole('button', { name: /^Revoke / }).count(), 3, 'Only direct, revocable grants offer Revoke');
+  assert.equal(await table.getByText('Inherited from Acme').count(), 1);
+  if (process.env.ACCESS_SCREENSHOTS) await mkdir(process.env.ACCESS_SCREENSHOTS, { recursive: true });
+  const shot = async name => process.env.ACCESS_SCREENSHOTS && page.screenshot({ path: `${process.env.ACCESS_SCREENSHOTS}/access-${name}.png`, animations: 'disabled', fullPage: true });
+  await shot('default');
+  await page.getByRole('switch', { name: 'Show inherited' }).click();
+  assert.equal(await summary.innerText(), '2 people · 1 group · 4 grants · 1 inherited · 1 denied · 1 expired — showing 3 of 4');
+  assert.equal(await table.getByText('Inherited from Acme').count(), 0);
+  await page.getByRole('switch', { name: 'Show inherited' }).click();
+  await page.getByRole('combobox', { name: 'Filter by role' }).selectOption('Read');
+  assert.match(await summary.innerText(), /showing 2 of 4$/);
+  assert.equal(await table.locator('tbody').count(), 2);
+  await page.getByRole('combobox', { name: 'Filter by role' }).selectOption('');
+  const revoke = table.getByRole('button', { name: 'Revoke Contributor for Bo Tan', exact: true });
+  await revoke.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('Revoke Contributor for Bo Tan?').waitFor();
+  await dialog.getByText('You cannot undo this.').waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Cancel');
+  await shot('popover');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await revoke.evaluate(element => element === document.activeElement), true, 'Escape returns focus to Revoke');
+  await revoke.click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await revoke.evaluate(element => element === document.activeElement), true, 'Cancel returns focus to Revoke');
+  await revoke.click();
+  await page.mouse.click(5, 5);
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(revoked, [], 'Closing the popover revokes nothing');
+  await revoke.click();
+  await dialog.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByText(/showing 3 of 3$/).waitFor();
+  assert.deepEqual(revoked, ['g3']);
+  assert.equal(await page.evaluate(() => document.activeElement?.contains(document.querySelector('table[aria-label="Who has access"]'))), true, 'Focus stays at the table after the row goes');
+  assert.equal(await table.getByRole('button', { name: 'Revoke Read denial for Engineering', exact: true }).count(), 1, 'Revoking a denial says so');
+
   // A first access load that fails shows the reason in place with Try again.
   const projectAccess = {
     resource: { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1', parentId: 'org-1', private: false },
