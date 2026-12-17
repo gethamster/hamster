@@ -1947,6 +1947,7 @@ impl SystemMcp {
         let target = match call.arguments["scope"].as_str() {
             Some("personal") => Target::Personal,
             Some("instance") => Target::Instance,
+            Some("organization") => Target::Organization(grant.org_id),
             Some("project") => Target::Project(grant.project_id),
             _ => return Err(AppError::NotFound),
         };
