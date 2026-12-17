@@ -8,6 +8,10 @@
       "reason": "Hamster could not start the model call, so the model was not asked.",
       "next": "Ask the people who run this Hamster installation to check Hamster, then send your message again."
     },
+    "model_call_rejected": {
+      "reason": "The model call was rejected before the model answered.",
+      "next": "Ask the people who run this Hamster installation to check the model connection, then send your message again."
+    },
     "model_call_unavailable": {
       "reason": "The model did not answer.",
       "next": "The work before it stands. Send a message to continue."
