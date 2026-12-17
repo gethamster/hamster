@@ -45,9 +45,35 @@ pub struct CurrentUser {
     pub user_id: Uuid,
     pub session_id: Uuid,
 }
+/// The person an agent connection acts as, set on a request the agent settings door sends
+/// in-process to a Settings page's own route. Only `Caller::person` makes one, after it
+/// re-reads the connection, and no client can put a request extension on the wire.
+#[derive(Clone, Copy)]
+pub struct AgentPerson(Uuid);
+
+impl AgentPerson {
+    pub(crate) fn of(user_id: Uuid) -> Self {
+        Self(user_id)
+    }
+}
+
 impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = AppError;
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
+        if let Some(AgentPerson(user_id)) = parts.extensions.get::<AgentPerson>().copied() {
+            let active: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND active)")
+                    .bind(user_id)
+                    .fetch_one(&state.pool)
+                    .await?;
+            if !active {
+                return Err(AppError::Unauthorized);
+            }
+            return Ok(CurrentUser {
+                user_id,
+                session_id: Uuid::nil(),
+            });
+        }
         let user = authenticated(state, &parts.headers, &parts.method).await?;
         studio_core::onboarding::record_actor(Some(user.user_id), None);
         Ok(user)

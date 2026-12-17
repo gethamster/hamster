@@ -5574,14 +5574,14 @@ async fn instance_source_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; run alone"]
-async fn postgres_instance_updates_settings_match_the_update_owner() -> anyhow::Result<()> {
+async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyhow::Result<()> {
     const CHILD: &str = "STUDIO_INSTANCE_UPDATES_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let fixture = tempfile::tempdir()?;
         let status = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "system_mcp::tests::postgres_instance_updates_settings_match_the_update_owner",
+                "system_mcp::tests::postgres_instance_updates_settings_run_the_update_page_routes",
                 "--ignored",
                 "--nocapture",
             ])
@@ -5625,39 +5625,44 @@ async fn postgres_instance_updates_settings_match_the_update_owner() -> anyhow::
         let app = crate::router(state.clone());
         let admin = WebSearchAgent::new(&state, &admin_grant);
         let outsider = WebSearchAgent::new(&state, &member(&state, "Project owner only").await?);
-        let key = "settings/instance/updates/status";
+        let key = "settings/instance/updates";
         let (status, browser) = browser_get(&app, "/api/v1/system/updates", &cookie).await?;
         assert_eq!(status.as_u16(), 200, "{browser}");
         assert_eq!(outsider.call("search", "settings/instance?q=updates", None).await?["items"], json!([]));
         assert_eq!(outsider.call("read", key, None).await?["error"]["code"], "not_found");
+        assert_eq!(outsider.call("update", "settings/instance/updates/check", None).await?["error"]["code"], "forbidden");
+        assert!(!path.join("request.json").exists());
         for query in ["updates", "release%20track", "update%20policy", "installed%20release", "available%20release", "update%20status", "version", "upgrade", "releases"] {
             let result = admin.call("search", &format!("settings/instance?q={query}"), None).await?;
-            assert_eq!(result["items"][0]["key"], "updates/status");
+            assert_eq!(result["items"][0]["key"], "updates", "{query}: {result}");
+            assert!(result["items"][0].get("value").is_none());
         }
         let entry = admin.call("read", key, None).await?;
-        assert_eq!(entry["state"], "needs_person");
-        assert_eq!(entry["url"], crate::system_mcp::links::SettingsPage::InstanceUpdates.url(state.config.origin()));
-        assert_eq!(entry["value"], json!({
-            "releaseTrack": browser["status"]["track"], "installedTrack": browser["status"]["installed_track"],
-            "updatePolicy": "nightly", "nightlyTimeUtc": "03:15", "phase": browser["status"]["phase"],
-            "installedRelease": browser["status"]["installed"]["release_id"],
-            "availableRelease": browser["status"]["available"]["release_id"], "updateAvailable": true,
-            "requestPending": false,
-        }));
+        assert_eq!(entry["state"], "readable", "{entry}");
+        let mut shown = browser.clone();
+        shown["status"].as_object_mut().unwrap().remove("error");
+        assert_eq!(entry["value"], shown);
         assert!(!entry.to_string().contains("Internal fixture diagnostics"));
-        let update = admin.call("update", &format!("{key}?expectedValue=nightly"), Some("automatic")).await?;
-        assert_eq!(update["error"]["code"], "forbidden");
+        assert_eq!(entry["url"], crate::system_mcp::links::SettingsPage::InstanceUpdates.url(state.config.origin()));
+        assert_eq!(entry["changes"], json!(["updates/check"]));
+        let refused = admin.call("update", "settings/instance/updates/automatic", None).await?;
+        assert_eq!(refused["error"]["code"], "not_found", "{refused}");
+        let valued = admin.call("update", "settings/instance/updates/check", Some("install")).await?;
+        assert_eq!(valued["error"]["code"], "invalid_input", "{valued}");
         assert!(!path.join("request.json").exists());
-        assert_eq!(admin.call("read", key, None).await?["value"], entry["value"]);
-        std::fs::remove_file(path.join("status.json"))?;
-        let empty = admin.call("read", key, None).await?;
-        assert_eq!(empty["state"], "needs_person");
-        assert!(empty["value"].is_null());
-        let queued = uuid::Uuid::new_v4();
-        std::fs::write(path.join("request.json"), json!({"id": queued, "action": {"action": "check"}}).to_string())?;
-        let pending = admin.call("read", key, None).await?;
-        assert_eq!(pending["value"], json!({"requestPending":true}));
-        assert!(!pending.to_string().contains(&queued.to_string()));
+        let checked = admin.call("update", "settings/instance/updates/check", None).await?;
+        assert_eq!(checked["changed"], true, "{checked}");
+        let request: Value = serde_json::from_str(&std::fs::read_to_string(path.join("request.json"))?)?;
+        assert_eq!(request["action"], json!({"action": "check"}));
+        assert_eq!(checked["answer"]["requestId"], request["id"]);
+        let again = admin.call("update", "settings/instance/updates/check", None).await?;
+        assert_eq!(again["error"]["code"], "conflict", "{again}");
+        let audits: Vec<(bool,)> = sqlx::query_as("SELECT (data->>'succeeded')::bool FROM audit_events WHERE action='agent.operation' AND actor_id=$1 AND data->>'setting'='updates/check' ORDER BY created_at")
+            .bind(admin_grant.actor_id).fetch_all(&pool).await?;
+        assert_eq!(audits, [(false,), (true,), (false,)]);
+        let busy = admin.call("read", key, None).await?;
+        assert_eq!(busy["value"]["pending"], request["id"]);
+        assert!(busy.get("changes").is_none(), "{busy}");
         Ok(())
     }).await
 }
@@ -5741,13 +5746,13 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; run alone"]
-async fn postgres_delivery_dependencies_settings_follow_project_source_authority()
+async fn postgres_delivery_dependencies_settings_run_the_dependencies_page_routes()
 -> anyhow::Result<()> {
     const CHILD: &str = "STUDIO_DEPENDENCIES_SETTINGS_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let runtime = json!([{"platform":"linux/amd64","base_image":format!("sha256:{}", "a".repeat(64)),"implementation":"b".repeat(64)}]);
         let status = std::process::Command::new(std::env::current_exe()?)
-            .args(["--exact", "system_mcp::tests::postgres_delivery_dependencies_settings_follow_project_source_authority", "--ignored", "--nocapture"])
+            .args(["--exact", "system_mcp::tests::postgres_delivery_dependencies_settings_run_the_dependencies_page_routes", "--ignored", "--nocapture"])
             .env(CHILD, "1").env("RUST_MIN_STACK", "33554432")
             .env("STUDIO_DEPENDENCY_PREPARATION_URL", "http://127.0.0.1:9")
             .env("STUDIO_DEPENDENCY_PREPARATION_TOKEN", "local-fixture-placeholder-not-a-credential")
@@ -5783,25 +5788,52 @@ async fn postgres_delivery_dependencies_settings_follow_project_source_authority
         assert_eq!(browser["available"], true);
         assert_eq!(browser["preparations"].as_array().map(Vec::len), Some(4));
         let key = "settings/project/delivery/dependencies";
-        for query in ["dependencies", "cache", "caches", "preparations", "packages"] {
+        for query in ["dependencies", "cache", "caches", "preparation", "preparations", "packages", "rebuild%20caches", "cache%20status"] {
             let result = client.call("search", &format!("settings/project?q={query}"), None).await?;
-            assert_eq!(result["items"][0]["key"], "delivery/dependencies");
+            assert_eq!(result["items"][0]["key"], "delivery/dependencies", "{query}: {result}");
         }
         let entry = client.call("read", key, None).await?;
-        assert_eq!(entry["state"], "needs_person");
-        assert_eq!(entry["url"], format!("{}/#settings/projects/{}/dependencies", state.config.origin().trim_end_matches('/'), owner.project_id));
-        assert_eq!(entry["value"], json!({"available":true,"caches":[
-            {"repository":"fallback-failed","workspace":".","ecosystem":"rust","platform":"linux/amd64","state":"failed"},
-            {"repository":"fallback-unsupported","workspace":".","ecosystem":"rust","platform":"linux/amd64","state":"unsupported"},
-            {"repository":"team/cache","workspace":".","ecosystem":"rust","platform":"linux/amd64","state":"ready"},
-            {"repository":"team/cache","workspace":"server","ecosystem":"rust","platform":"linux/amd64","state":"failed"},
-        ]}));
+        assert_eq!(entry["state"], "readable", "{entry}");
+        let mut shown = browser.clone();
+        for record in shown["preparations"].as_array_mut().unwrap() {
+            record["status"].as_object_mut().unwrap().remove("logTail");
+        }
+        assert_eq!(entry["value"], shown);
+        assert!(browser.to_string().contains("fixture diagnostics"));
         assert!(!entry.to_string().contains("fixture diagnostics"));
-        assert_eq!(outsider.call("read", key, None).await?["value"]["caches"], json!([]));
-        let update = client.call("update", &format!("{key}?expectedValue=failed"), Some("rebuild")).await?;
-        assert_eq!(update["error"]["code"], "forbidden");
-        let requested: bool = sqlx::query_scalar("SELECT bool_or(retry_requested) FROM project_dependency_preparations WHERE project_id=$1").bind(owner.project_id).fetch_one(&pool).await?;
-        assert!(!requested);
+        assert_eq!(entry["changes"], json!(["delivery/dependencies/retry"]));
+        let plain = WebSearchAgent::new(&state, &viewer(&state, &owner, "Dependencies viewer").await?);
+        let viewed = plain.call("read", key, None).await?;
+        assert_eq!(viewed["value"]["permissions"]["retry"], false, "{viewed}");
+        assert!(viewed.get("changes").is_none(), "{viewed}");
+        let elsewhere = outsider.call("read", key, None).await?;
+        assert!(!elsewhere.to_string().contains("team/cache"), "{elsewhere}");
+        let sibling = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sibling project','sibling')")
+            .bind(sibling).bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(sibling).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO project_dependency_preparations(project_id,repository_id,platform,workspace,ecosystem,fingerprint,source_commit,request,build_id,status) VALUES($1,'sibling-repo','linux/amd64','.','rust','fingerprint','commit','{}','fixture-build',$2)")
+            .bind(sibling).bind(json!({"result":{"outcome":{"status":"failed"}}})).execute(&pool).await?;
+        let aimed = client.call("update", "projects/sibling/settings/project/delivery/dependencies/retry", None).await?;
+        assert_eq!(aimed["error"]["code"], "not_found", "{aimed}");
+        let retried = client.call("update", "settings/project/delivery/dependencies/retry", None).await?;
+        assert_eq!(retried["changed"], true, "{retried}");
+        let requested = |project: uuid::Uuid| sqlx::query_scalar::<_, bool>("SELECT bool_or(retry_requested) FROM project_dependency_preparations WHERE project_id=$1").bind(project);
+        assert!(requested(owner.project_id).fetch_one(&pool).await?);
+        assert!(!requested(sibling).fetch_one(&pool).await?);
+        sqlx::query("UPDATE project_dependency_preparations SET status='{\"result\":{\"outcome\":{\"status\":\"succeeded\"}}}' WHERE project_id=$1")
+            .bind(owner.project_id).execute(&pool).await?;
+        assert!(client.call("read", key, None).await?.get("changes").is_none());
+        sqlx::query("UPDATE project_dependency_preparations SET status='{\"result\":{\"outcome\":{\"status\":\"failed\"}}}' WHERE project_id=$1")
+            .bind(owner.project_id).execute(&pool).await?;
+        unsafe { std::env::set_var("STUDIO_DEPENDENCY_RUNTIMES_JSON", "[]") };
+        let (_, unavailable) = browser_get(&app, &path, &cookie).await?;
+        assert_eq!(unavailable["available"], false, "{unavailable}");
+        assert!(unavailable["preparations"].as_array().is_some_and(|all| !all.is_empty()));
+        let hidden = client.call("read", key, None).await?;
+        assert_eq!(hidden["value"]["preparations"], json!([]), "{hidden}");
+        assert!(hidden.get("changes").is_none(), "{hidden}");
         let reader = viewer(&state, &owner, "Source denied").await?;
         let role = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Dependency source denial',ARRAY['git_read'])")
@@ -5816,6 +5848,8 @@ async fn postgres_delivery_dependencies_settings_follow_project_source_authority
         assert_eq!(browser_get(&app, &path, &reader_cookie).await?.0.as_u16(), 403);
         assert_eq!(reader_client.call("search", "settings/project?q=dependencies", None).await?["items"], json!([]));
         assert_eq!(reader_client.call("read", key, None).await?["error"]["code"], "not_found");
+        let retry = reader_client.call("update", "settings/project/delivery/dependencies/retry", None).await?;
+        assert_eq!(retry["error"]["code"], "forbidden", "{retry}");
         Ok(())
     }).await
 }
@@ -5954,7 +5988,7 @@ async fn postgres_organization_settings_bind_the_connections_organization() -> a
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_organization_usage_settings_summarize_the_usage_page() -> anyhow::Result<()> {
+async fn postgres_organization_usage_settings_run_the_usage_page_route() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_organization_usage", |pool| async move {
         use crate::settings::tests::{browser_get, smoke_browser_session};
         use events::tests::{member, state_for};
@@ -5963,7 +5997,7 @@ async fn postgres_organization_usage_settings_summarize_the_usage_page() -> anyh
             Some("usage-browser-fixture".into());
         let owner = member(&state, "Usage owner").await?;
         let other = member(&state, "Other organization").await?;
-        let key = "settings/organization/usage/this-month";
+        let key = "settings/organization/usage";
         let endpoint = format!("/api/v1/admin/organizations/{}/usage", owner.org_id);
         let cookie = smoke_browser_session(&state, owner.actor_id).await?;
         let connection = WebSearchAgent::new(&state, &owner);
@@ -5973,27 +6007,14 @@ async fn postgres_organization_usage_settings_summarize_the_usage_page() -> anyh
         assert_eq!(status.as_u16(), 200, "{browser}");
         assert_eq!(browser["billed"], false);
         let entry = connection.call("read", key, None).await?;
-        assert_eq!(entry["state"], "needs_person", "{entry}");
-        assert_eq!(
-            entry["url"],
-            format!(
-                "{}/#settings/usage?organization={}",
-                state.config.origin().trim_end_matches('/'),
-                owner.org_id
-            )
-        );
-        assert_eq!(
-            entry["value"],
-            json!({"billed": false, "month": browser["month"]})
-        );
+        assert_eq!(entry["state"], "readable", "{entry}");
+        assert_eq!(entry["value"], browser);
+        assert!(entry.get("changes").is_none());
         for query in ["usage", "cost", "billing", "spend"] {
             let found = connection
                 .call("search", &format!("settings/organization?q={query}"), None)
                 .await?;
-            assert_eq!(
-                found["items"][0]["key"], "usage/this-month",
-                "{query}: {found}"
-            );
+            assert_eq!(found["items"][0]["key"], "usage", "{query}: {found}");
         }
 
         // Closed environment time and model calls inside this month for each organization, an
@@ -6027,78 +6048,97 @@ async fn postgres_organization_usage_settings_summarize_the_usage_page() -> anyh
         assert_eq!(browser["billed"], true, "{browser}");
         let connection = WebSearchAgent::new(&state, &owner);
         let entry = connection.call("read", key, None).await?;
-        let value = &entry["value"];
-        assert_eq!(value["billed"], true, "{entry}");
-        assert_eq!(value["month"], browser["month"]);
-        let dollars = |amount: &Value| format!("{:.2}", amount.as_f64().unwrap());
-        assert_eq!(value["totalUsd"], dollars(&browser["total"]["billedUsd"]));
-        assert_eq!(value["modelUsd"], dollars(&browser["total"]["modelUsd"]));
-        assert_eq!(
-            value["environmentUsd"],
-            dollars(&browser["total"]["sandboxUsd"])
-        );
-        assert_eq!(value["environmentCharged"], browser["sandboxCharging"]);
-        assert_ne!(value["environmentUsd"], "0.00", "{browser}");
-        assert_ne!(value["modelUsd"], "0.00", "{browser}");
-        assert_eq!(value["environmentCharged"], false);
-        assert_eq!(value["totalUsd"], value["modelUsd"], "environment time is not on the bill yet");
-        use chrono::Datelike;
-        let now = chrono::Utc::now();
-        let start = now.date_naive().with_day(1).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc();
-        let end = start.checked_add_months(chrono::Months::new(1)).unwrap();
-        let elapsed = (now - start).num_milliseconds() as f64;
-        if elapsed < 86_400_000.0 {
-            assert!(value["projectedUsd"].is_null(), "{entry}");
-        } else {
-            let page = browser["total"]["billedUsd"].as_f64().unwrap()
-                * (end - start).num_milliseconds() as f64 / elapsed;
-            let agent: f64 = value["projectedUsd"].as_str().unwrap().parse()?;
-            assert!((agent - page).abs() < 0.011, "{agent} vs {page}");
-        }
-        assert!(browser.to_string().contains("Distinct usage thread"));
-        for hidden in ["projects", "members", "threads", "decisions", "Usage owner", "Distinct usage thread"] {
-            assert!(!entry.to_string().contains(hidden), "{hidden}: {entry}");
-        }
-        let update = connection
-            .call("update", &format!("{key}?expectedValue=0"), Some("1"))
-            .await?;
-        assert_eq!(update["error"]["code"], "forbidden", "{update}");
+        assert_eq!(entry["value"], browser, "{entry}");
+        assert_eq!(entry["value"]["total"]["tokens"], 200_000);
+        assert!(entry.to_string().contains("Distinct usage thread"));
+        let update = connection.call("update", "settings/organization/usage/month", None).await?;
+        assert_eq!(update["error"]["code"], "not_found", "{update}");
 
         let foreign = WebSearchAgent::new(&state, &other);
         let own = foreign.call("read", key, None).await?;
-        assert_eq!(own["state"], "needs_person", "{own}");
         let other_cookie = smoke_browser_session(&state, other.actor_id).await?;
         let other_endpoint = format!("/api/v1/admin/organizations/{}/usage", other.org_id);
         let (_, other_browser) = browser_get(&app, &other_endpoint, &other_cookie).await?;
-        assert_eq!(own["value"]["environmentUsd"], dollars(&other_browser["total"]["sandboxUsd"]));
-        assert_ne!(own["value"]["environmentUsd"], value["environmentUsd"]);
-        assert_ne!(
-            browser_get(&app, &endpoint, &other_cookie)
-                .await?
-                .0
-                .as_u16(),
-            200
-        );
+        assert_eq!(own["value"], other_browser);
+        assert_eq!(own["value"]["total"]["tokens"], 600_000);
+        assert_ne!(browser_get(&app, &endpoint, &other_cookie).await?.0.as_u16(), 200);
         let viewer = viewer(&state, &owner, "Usage viewer").await?;
         let viewer_cookie = smoke_browser_session(&state, viewer.actor_id).await?;
-        assert_ne!(
-            browser_get(&app, &endpoint, &viewer_cookie)
-                .await?
-                .0
-                .as_u16(),
-            200
-        );
+        assert_ne!(browser_get(&app, &endpoint, &viewer_cookie).await?.0.as_u16(), 200);
         let reader = WebSearchAgent::new(&state, &viewer);
-        assert_eq!(
-            reader
-                .call("search", "settings/organization?q=usage", None)
-                .await?["items"],
-            json!([])
-        );
-        assert_eq!(
-            reader.call("read", key, None).await?["error"]["code"],
-            "not_found"
-        );
+        assert_eq!(reader.call("search", "settings/organization?q=usage", None).await?["items"], json!([]));
+        assert_eq!(reader.call("read", key, None).await?["error"]["code"], "not_found");
+
+        // A connection limited to some of the organization's projects sees no whole-organization
+        // page, only the way to it, until it covers every project.
+        let sibling = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sibling usage project','sibling-usage')")
+            .bind(sibling).bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(sibling).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        let narrow = connection.call("read", key, None).await?;
+        assert_eq!(narrow["state"], "needs_person", "{narrow}");
+        assert_eq!(narrow["url"], format!("{}/#settings/usage?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
+        assert!(narrow.get("value").is_none(), "{narrow}");
+        let found = connection.call("search", "settings/organization?q=usage", None).await?;
+        assert_eq!(found["items"][0]["state"], "needs_person", "{found}");
+        assert!(!found.to_string().contains("Distinct usage thread"));
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+            .bind(owner.id).bind(owner.org_id).bind(sibling).execute(&pool).await?;
+        assert_eq!(connection.call("read", key, None).await?["value"], browser);
+        // An archived project the connection does not cover still has history on the page.
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug,archived_at) VALUES($1,$2,'Archived usage project','archived-usage',now())")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+        assert_eq!(connection.call("read", key, None).await?["state"], "needs_person");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_organization_source_settings_run_the_github_overview_route() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_organization_source", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("source-browser-fixture".into());
+        let owner = member(&state, "Source owner").await?;
+        let app = crate::router(state.clone());
+        let endpoint = format!("/api/v1/admin/organizations/{}/github", owner.org_id);
+        let key = "settings/organization/source";
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let (status, browser) = browser_get(&app, &endpoint, &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{browser}");
+        let connection = WebSearchAgent::new(&state, &owner);
+        for query in ["source", "github", "repositories"] {
+            let found = connection.call("search", &format!("settings/organization?q={query}"), None).await?;
+            assert_eq!(found["items"][0]["key"], "source", "{query}: {found}");
+        }
+        let entry = connection.call("read", key, None).await?;
+        assert_eq!(entry["state"], "readable", "{entry}");
+        let mut shown = browser.clone();
+        shown.as_object_mut().unwrap().remove("githubWaitingAuthorizations");
+        assert_eq!(entry["value"], shown);
+        assert!(browser.get("githubWaitingAuthorizations").is_some());
+
+        let viewer = viewer(&state, &owner, "Source viewer").await?;
+        let viewer_cookie = smoke_browser_session(&state, viewer.actor_id).await?;
+        assert_eq!(browser_get(&app, &endpoint, &viewer_cookie).await?.0.as_u16(), 403);
+        let reader = WebSearchAgent::new(&state, &viewer);
+        assert_eq!(reader.call("search", "settings/organization?q=github", None).await?["items"], json!([]));
+        assert_eq!(reader.call("read", key, None).await?["error"]["code"], "not_found");
+
+        let sibling = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sibling source project','sibling-source')")
+            .bind(sibling).bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(sibling).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        let (_, browser) = browser_get(&app, &endpoint, &cookie).await?;
+        assert!(browser.to_string().contains("Sibling source project"), "{browser}");
+        let narrow = connection.call("read", key, None).await?;
+        assert_eq!(narrow["state"], "needs_person", "{narrow}");
+        assert!(!narrow.to_string().contains("Sibling source project"), "{narrow}");
         Ok(())
     })
     .await
