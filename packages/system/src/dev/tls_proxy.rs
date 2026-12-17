@@ -214,19 +214,48 @@ async fn forward_each<A>(mut accept: impl FnMut() -> A, acceptor: TlsAcceptor, p
 where
     A: Future<Output = std::io::Result<(TcpStream, SocketAddr)>>,
 {
+    let mut log = AcceptLog::default();
     loop {
         match accept().await {
             Ok((stream, _)) => {
+                if let Some(line) = log.accepted() {
+                    eprintln!("loopback TLS proxy for 127.0.0.1:{plain_port}: {line}");
+                }
                 tokio::spawn(forward(acceptor.clone(), stream, plain_port));
             }
             Err(error) => {
-                eprintln!(
-                    "loopback TLS proxy for 127.0.0.1:{plain_port}: accept failed ({error}); \
-                     still accepting"
-                );
+                if let Some(line) = log.failed(&error) {
+                    eprintln!("loopback TLS proxy for 127.0.0.1:{plain_port}: {line}");
+                }
                 tokio::time::sleep(ACCEPT_RETRY).await;
             }
         }
+    }
+}
+
+/// Keeps a lasting accept failure to a few log lines: the first error, each change of
+/// error, and the recovery, rather than one line per retry.
+#[derive(Default)]
+struct AcceptLog {
+    last: Option<String>,
+    failures: u64,
+}
+
+impl AcceptLog {
+    fn failed(&mut self, error: &std::io::Error) -> Option<String> {
+        self.failures += 1;
+        let text = error.to_string();
+        if self.last.as_deref() == Some(text.as_str()) {
+            return None;
+        }
+        self.last = Some(text.clone());
+        Some(format!("accept failed ({text}); still accepting"))
+    }
+
+    fn accepted(&mut self) -> Option<String> {
+        self.last.take()?;
+        let failures = std::mem::take(&mut self.failures);
+        Some(format!("accepting again after {failures} failed accepts"))
     }
 }
 
@@ -390,6 +419,25 @@ mod tests {
         assert_eq!(https_get_ping(&layout, tls_port).await, "pong");
         upstream_task.await.unwrap();
         proxy_task.abort();
+    }
+
+    #[test]
+    fn a_lasting_accept_error_logs_once_then_on_change_and_recovery() {
+        let emfile = std::io::Error::from_raw_os_error(libc::EMFILE);
+        let enfile = std::io::Error::from_raw_os_error(libc::ENFILE);
+        let mut log = AcceptLog::default();
+        assert_eq!(log.accepted(), None);
+        assert!(log.failed(&emfile).unwrap().starts_with("accept failed ("));
+        for _ in 0..50 {
+            assert_eq!(log.failed(&emfile), None);
+        }
+        assert!(log.failed(&enfile).is_some());
+        assert_eq!(
+            log.accepted().as_deref(),
+            Some("accepting again after 52 failed accepts")
+        );
+        assert_eq!(log.accepted(), None);
+        assert!(log.failed(&emfile).is_some());
     }
 
     #[tokio::test]

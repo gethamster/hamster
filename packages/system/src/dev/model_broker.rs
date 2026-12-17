@@ -196,23 +196,36 @@ fn missing_sign_in(google_settings: bool) -> String {
 /// Stops before any build when the stack's model credential cannot work: Bedrock needs a
 /// live AWS sign-in (credentials are checked, never printed).
 pub fn preflight(path: &ModelPath) -> Result<()> {
-    let ModelPath::Bedrock(_) = path else {
+    let ModelPath::Bedrock(bedrock) = path else {
         return Ok(());
     };
-    check_sign_in(Path::new("aws"), &aws_sign_in()?)
+    check_sign_in(Command::new("aws"), &aws_sign_in()?, &bedrock.region)
 }
 
-/// Asks the AWS CLI (`aws`) whether the sign-in works now. A profile must hand out
-/// credentials; keys exported in the shell must still be accepted by AWS, so expired
-/// session keys stop the start instead of the first model call. Output is discarded:
-/// only the CLI's last error line is shown.
-fn check_sign_in(aws: &Path, sign_in: &AwsSignIn) -> Result<()> {
-    let mut command = Command::new(aws);
+/// The shell credential variables. With `AWS_PROFILE` set, the broker gets only the
+/// profile (its environment is cleared), so the profile check drops these too.
+const SHELL_KEYS: [&str; 3] = [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+];
+
+/// Asks the AWS CLI (`aws`) whether the credentials the broker will use work now. A
+/// profile must hand out credentials; keys exported in the shell must still be accepted
+/// by AWS (in the Bedrock region, as STS is regional), so expired session keys stop the
+/// start instead of the first model call. Output is discarded: only the CLI's last error
+/// line is shown.
+fn check_sign_in(mut command: Command, sign_in: &AwsSignIn, region: &str) -> Result<()> {
     match sign_in {
-        AwsSignIn::Profile(profile) => command
-            .args(["configure", "export-credentials", "--profile", profile])
-            .args(["--format", "process"]),
-        AwsSignIn::Environment => command.args(["sts", "get-caller-identity"]),
+        AwsSignIn::Profile(profile) => {
+            for key in SHELL_KEYS {
+                command.env_remove(key);
+            }
+            command
+                .args(["configure", "export-credentials", "--profile", profile])
+                .args(["--format", "process"])
+        }
+        AwsSignIn::Environment => command.args(["sts", "get-caller-identity", "--region", region]),
     };
     let output = command
         .stdin(Stdio::null())
@@ -235,7 +248,8 @@ fn check_sign_in(aws: &Path, sign_in: &AwsSignIn) -> Result<()> {
              --profile {profile}` (or sign in to that profile your usual way) and start again"
         ),
         AwsSignIn::Environment => bail!(
-            "AWS refused the keys exported in your shell (AWS_ACCESS_KEY_ID; {reason}). \
+            "The AWS CLI could not use the keys exported in your shell (AWS_ACCESS_KEY_ID; \
+             {reason}). \
              Session keys expire: export fresh ones, or set AWS_PROFILE to a profile you sign \
              in to, and start again"
         ),
@@ -446,11 +460,7 @@ fn apply_aws_credentials(broker: &mut Command, dir: &Path, region: &str) -> Resu
                 .env("AWS_SDK_LOAD_CONFIG", "1");
         }
         AwsSignIn::Environment => {
-            for key in [
-                "AWS_ACCESS_KEY_ID",
-                "AWS_SECRET_ACCESS_KEY",
-                "AWS_SESSION_TOKEN",
-            ] {
+            for key in SHELL_KEYS {
                 if let Some(value) = env::var_os(key).filter(|value| !value.is_empty()) {
                     broker.env(key, value);
                 }
@@ -538,51 +548,70 @@ mod tests {
         })
     }
 
-    /// A stand-in `aws` that records its arguments and answers as `script` says.
-    fn fake_aws(dir: &Path, script: &str) -> PathBuf {
+    /// A stand-in `aws` under its own file name (rewriting one file that another test's
+    /// fork may still hold open can fail with ETXTBSY on Linux). It records its arguments
+    /// and whether shell keys reached it in `<name>.args`, then runs `script`. The command
+    /// carries a shell key, as a developer's shell might.
+    fn fake_aws(dir: &Path, name: &str, script: &str) -> (Command, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        let aws = dir.join("aws");
-        let args = dir.join("args");
+        let aws = dir.join(name);
+        let args = dir.join(format!("{name}.args"));
         fs::write(
             &aws,
-            format!("#!/bin/sh\necho \"$@\" > '{}'\n{script}\n", args.display()),
+            format!(
+                "#!/bin/sh\necho \"$@ keys=${{AWS_ACCESS_KEY_ID:-none}}\" > '{}'\n{script}\n",
+                args.display()
+            ),
         )
         .unwrap();
         fs::set_permissions(&aws, fs::Permissions::from_mode(0o755)).unwrap();
-        aws
+        let mut command = Command::new(&aws);
+        command.env("AWS_ACCESS_KEY_ID", "AKIATESTSHELLKEY");
+        (command, args)
     }
 
     #[test]
     fn preflight_checks_shell_keys_with_sts_and_stops_on_expired_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let expired = fake_aws(
+        let (expired, args) = fake_aws(
             dir.path(),
+            "aws-expired",
             "echo 'An error occurred (ExpiredToken) when calling the GetCallerIdentity \
              operation: The security token included in the request is expired' >&2; exit 254",
         );
-        let error = check_sign_in(&expired, &AwsSignIn::Environment)
+        let error = check_sign_in(expired, &AwsSignIn::Environment, "us-west-2")
             .unwrap_err()
             .to_string();
         assert_eq!(
-            fs::read_to_string(dir.path().join("args")).unwrap().trim(),
-            "sts get-caller-identity"
+            fs::read_to_string(args).unwrap().trim(),
+            "sts get-caller-identity --region us-west-2 keys=AKIATESTSHELLKEY"
         );
         assert!(
-            error.contains("AWS refused the keys exported in your shell"),
+            error.contains("The AWS CLI could not use the keys exported in your shell"),
             "{error}"
         );
         assert!(error.contains("ExpiredToken"), "{error}");
 
-        let live = fake_aws(dir.path(), "echo '{\"Account\":\"hidden\"}'; exit 0");
-        check_sign_in(&live, &AwsSignIn::Environment).unwrap();
+        let (live, _) = fake_aws(
+            dir.path(),
+            "aws-live",
+            "echo '{\"Account\":\"hidden\"}'; exit 0",
+        );
+        check_sign_in(live, &AwsSignIn::Environment, "us-west-2").unwrap();
 
-        let profile = fake_aws(dir.path(), "echo 'Token has expired' >&2; exit 255");
-        let error = check_sign_in(&profile, &AwsSignIn::Profile("dev-sso".into()))
+        // With AWS_PROFILE and shell keys both set, the broker uses the profile only, so
+        // the check runs the profile with the shell keys removed.
+        let (profile, args) = fake_aws(
+            dir.path(),
+            "aws-profile",
+            "echo 'Token has expired' >&2; exit 255",
+        );
+        let error = check_sign_in(profile, &AwsSignIn::Profile("dev-sso".into()), "us-west-2")
             .unwrap_err()
             .to_string();
         assert_eq!(
-            fs::read_to_string(dir.path().join("args")).unwrap().trim(),
-            "configure export-credentials --profile dev-sso --format process"
+            fs::read_to_string(args).unwrap().trim(),
+            "configure export-credentials --profile dev-sso --format process keys=none"
         );
         assert!(error.contains("aws sso login --profile dev-sso"), "{error}");
     }
