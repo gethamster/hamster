@@ -349,6 +349,11 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_EVERY;
                 let step = state.clone();
                 match tokio::spawn(async move {
+                    if let Err(error) =
+                        super::slack::update_notice::settle_stale_notices(&step).await
+                    {
+                        tracing::warn!(%error, "slack app update notices not settled");
+                    }
                     super::slack::update_notice::notify_pending(&step).await
                 })
                 .await

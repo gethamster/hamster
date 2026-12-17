@@ -740,15 +740,15 @@ async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult
 }
 
 /// Opens a 1:1 DM with `user_id` via `conversations.open` and posts a Block Kit message.
+/// Returns the DM channel and `ts`, so the message can be edited later ([`edit_blocks`]).
 pub(crate) async fn send_dm_blocks(
     token: &str,
     user_id: &str,
     text: &str,
     blocks: Vec<Value>,
-) -> AppResult<()> {
+) -> AppResult<(String, String)> {
     let channel = open_dm(token, user_id).await?;
-    post_blocks(token, &channel, None, text, blocks).await?;
-    Ok(())
+    post_blocks(token, &channel, None, text, blocks).await
 }
 
 /// Opens a 1:1 DM with `user_id` via `conversations.open` and posts a Slack mrkdwn message.
@@ -1317,6 +1317,45 @@ pub(crate) async fn update_blocks(
     update_outcome(&response)
 }
 
+/// How a [`edit_blocks`] call ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Edit {
+    Done,
+    /// Slack will never take this edit (message gone, too old, channel gone, token revoked).
+    Never(String),
+    /// A rate limit, a Slack outage or no answer: try again later.
+    Later,
+}
+
+/// Like [`update_blocks`], telling an edit that can never succeed from one worth retrying.
+pub(crate) async fn edit_blocks(
+    token: &str,
+    channel: &str,
+    ts: &str,
+    text: &str,
+    blocks: Vec<Value>,
+) -> Edit {
+    match request(token, "chat.update", update_body(channel, ts, text, blocks)).await {
+        Ok(response) => edit_outcome(&response),
+        Err(_) => Edit::Later,
+    }
+}
+
+fn edit_outcome(response: &Value) -> Edit {
+    if response["ok"] == json!(true) {
+        return Edit::Done;
+    }
+    match response["error"].as_str().unwrap_or("unknown") {
+        "ratelimited"
+        | "internal_error"
+        | "fatal_error"
+        | "service_unavailable"
+        | "request_timeout"
+        | "unknown" => Edit::Later,
+        code => Edit::Never(code.to_owned()),
+    }
+}
+
 fn update_body(channel: &str, ts: &str, text: &str, mut blocks: Vec<Value>) -> Value {
     let text = redact_text(text);
     for block in &mut blocks {
@@ -1761,6 +1800,29 @@ pub(crate) static SLACK_API_URL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mute
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_outcomes_retry_only_transient_refusals() {
+        assert_eq!(edit_outcome(&json!({"ok": true})), Edit::Done);
+        for code in ["ratelimited", "internal_error", "service_unavailable"] {
+            assert_eq!(
+                edit_outcome(&json!({"ok": false, "error": code})),
+                Edit::Later
+            );
+        }
+        assert_eq!(edit_outcome(&json!({"ok": false})), Edit::Later);
+        for code in [
+            "message_not_found",
+            "cant_update_message",
+            "channel_not_found",
+            "token_revoked",
+        ] {
+            assert_eq!(
+                edit_outcome(&json!({"ok": false, "error": code})),
+                Edit::Never(code.to_owned())
+            );
+        }
+    }
 
     #[test]
     fn delete_outcomes_treat_missing_resources_as_already_gone() {
