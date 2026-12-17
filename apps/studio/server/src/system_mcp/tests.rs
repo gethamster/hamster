@@ -5952,6 +5952,157 @@ async fn postgres_organization_settings_bind_the_connections_organization() -> a
     }).await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_organization_usage_settings_summarize_the_usage_page() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_organization_usage", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token =
+            Some("usage-browser-fixture".into());
+        let owner = member(&state, "Usage owner").await?;
+        let other = member(&state, "Other organization").await?;
+        let key = "settings/organization/usage/this-month";
+        let endpoint = format!("/api/v1/admin/organizations/{}/usage", owner.org_id);
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let connection = WebSearchAgent::new(&state, &owner);
+
+        let (status, browser) =
+            browser_get(&crate::router(state.clone()), &endpoint, &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{browser}");
+        assert_eq!(browser["billed"], false);
+        let entry = connection.call("read", key, None).await?;
+        assert_eq!(entry["state"], "needs_person", "{entry}");
+        assert_eq!(
+            entry["url"],
+            format!(
+                "{}/#settings/usage",
+                state.config.origin().trim_end_matches('/')
+            )
+        );
+        assert_eq!(
+            entry["value"],
+            json!({"billed": false, "month": browser["month"]})
+        );
+        for query in ["usage", "cost", "billing", "spend"] {
+            let found = connection
+                .call("search", &format!("settings/organization?q={query}"), None)
+                .await?;
+            assert_eq!(
+                found["items"][0]["key"], "usage/this-month",
+                "{query}: {found}"
+            );
+        }
+
+        // Closed environment time and model calls inside this month for each organization, an
+        // hour and 200,000 tokens here, two hours and 600,000 tokens there, so the amounts differ.
+        for (grant, hours, tokens) in [(&owner, 1, 200_000), (&other, 2, 600_000)] {
+            let (thread, _) = events::tests::work(&pool, grant).await?;
+            sqlx::query("UPDATE workspace_threads SET title='Distinct usage thread' WHERE id=$1")
+                .bind(thread).execute(&pool).await?;
+            let mut tx = pool.begin().await?;
+            crate::team_work::minion::place_in_tx(&mut tx, thread).await?;
+            tx.commit().await?;
+            sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,sandbox_size,sandbox_docker,created_at,revoked_at) SELECT $1,$2,1,$3,'usage-test','http://127.0.0.1:1/','medium',false,m,m+make_interval(hours => $4) FROM (SELECT date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS m) month")
+                .bind(uuid::Uuid::new_v4()).bind(thread).bind(format!("sbx-usage-{hours}")).bind(hours).execute(&pool).await?;
+            let conversation: uuid::Uuid = sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
+                .bind(thread).fetch_one(&pool).await?;
+            let (connection_id, aggregate, interactive) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+            let at = "date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + interval '1 minute'";
+            sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,enrollment_id,google_subject,exchange_verified_at,inference_verified_at) VALUES($1,$2,$2::text,'anthropic.messages','platform','Platform','active',$1::text,$1::text,now(),now())")
+                .bind(connection_id).bind(grant.org_id).execute(&pool).await?;
+            sqlx::query(&format!("INSERT INTO model_aggregate_budgets(id,tenant_id,org_id,window_start,deadline,max_calls,max_input_bytes,max_output_bytes) VALUES($1,$2::text,$2,{at},{at} + interval '1 hour',10,1048576,1048576)"))
+                .bind(aggregate).bind(grant.org_id).execute(&pool).await?;
+            sqlx::query(&format!("INSERT INTO model_interactive_budgets(id,org_id,conversation_id,max_calls,max_input_bytes,max_output_bytes,max_output_tokens,deadline,created_at) VALUES($1,$2,$3,50,65536,65536,8192,{at} + interval '1 hour',{at})"))
+                .bind(interactive).bind(grant.org_id).bind(conversation).execute(&pool).await?;
+            sqlx::query(&format!("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_id,connection_revision,provider,model_id,request_hash,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,created_at,completion) VALUES($1,gen_random_uuid(),$2::text,$2,$3,$4,'s-usage','{{}}'::jsonb,$5,$6,1,'anthropic.messages','claude-sonnet',repeat('a',64),md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text),{at} + interval '1 hour',{at} + interval '1 hour',1024,1024,4096,{at},jsonb_build_object('input_tokens',$7::bigint,'output_tokens',0))"))
+                .bind(aggregate).bind(grant.org_id).bind(grant.actor_id).bind(conversation).bind(interactive).bind(connection_id).bind(tokens as i64).execute(&pool).await?;
+        }
+        std::sync::Arc::make_mut(&mut state.config).federation.mode =
+            studio_identity::auth::federation::config::Mode::Tenant;
+        let app = crate::router(state.clone());
+        let (_, browser) = browser_get(&app, &endpoint, &cookie).await?;
+        assert_eq!(browser["billed"], true, "{browser}");
+        let connection = WebSearchAgent::new(&state, &owner);
+        let entry = connection.call("read", key, None).await?;
+        let value = &entry["value"];
+        assert_eq!(value["billed"], true, "{entry}");
+        assert_eq!(value["month"], browser["month"]);
+        let dollars = |amount: &Value| format!("{:.2}", amount.as_f64().unwrap());
+        assert_eq!(value["totalUsd"], dollars(&browser["total"]["billedUsd"]));
+        assert_eq!(value["modelUsd"], dollars(&browser["total"]["modelUsd"]));
+        assert_eq!(
+            value["environmentUsd"],
+            dollars(&browser["total"]["sandboxUsd"])
+        );
+        assert_eq!(value["environmentCharged"], browser["sandboxCharging"]);
+        assert_ne!(value["environmentUsd"], "0.00", "{browser}");
+        assert_ne!(value["modelUsd"], "0.00", "{browser}");
+        assert_eq!(value["environmentCharged"], false);
+        assert_eq!(value["totalUsd"], value["modelUsd"], "environment time is not on the bill yet");
+        use chrono::Datelike;
+        let now = chrono::Utc::now();
+        let start = now.date_naive().with_day(1).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc();
+        let end = start.checked_add_months(chrono::Months::new(1)).unwrap();
+        let elapsed = (now - start).num_milliseconds() as f64;
+        if elapsed < 86_400_000.0 {
+            assert!(value["projectedUsd"].is_null(), "{entry}");
+        } else {
+            let page = browser["total"]["billedUsd"].as_f64().unwrap()
+                * (end - start).num_milliseconds() as f64 / elapsed;
+            let agent: f64 = value["projectedUsd"].as_str().unwrap().parse()?;
+            assert!((agent - page).abs() < 0.011, "{agent} vs {page}");
+        }
+        assert!(browser.to_string().contains("Distinct usage thread"));
+        for hidden in ["projects", "members", "threads", "decisions", "Usage owner", "Distinct usage thread"] {
+            assert!(!entry.to_string().contains(hidden), "{hidden}: {entry}");
+        }
+        let update = connection
+            .call("update", &format!("{key}?expectedValue=0"), Some("1"))
+            .await?;
+        assert_eq!(update["error"]["code"], "forbidden", "{update}");
+
+        let foreign = WebSearchAgent::new(&state, &other);
+        let own = foreign.call("read", key, None).await?;
+        assert_eq!(own["state"], "needs_person", "{own}");
+        let other_cookie = smoke_browser_session(&state, other.actor_id).await?;
+        let other_endpoint = format!("/api/v1/admin/organizations/{}/usage", other.org_id);
+        let (_, other_browser) = browser_get(&app, &other_endpoint, &other_cookie).await?;
+        assert_eq!(own["value"]["environmentUsd"], dollars(&other_browser["total"]["sandboxUsd"]));
+        assert_ne!(own["value"]["environmentUsd"], value["environmentUsd"]);
+        assert_ne!(
+            browser_get(&app, &endpoint, &other_cookie)
+                .await?
+                .0
+                .as_u16(),
+            200
+        );
+        let viewer = viewer(&state, &owner, "Usage viewer").await?;
+        let viewer_cookie = smoke_browser_session(&state, viewer.actor_id).await?;
+        assert_ne!(
+            browser_get(&app, &endpoint, &viewer_cookie)
+                .await?
+                .0
+                .as_u16(),
+            200
+        );
+        let reader = WebSearchAgent::new(&state, &viewer);
+        assert_eq!(
+            reader
+                .call("search", "settings/organization?q=usage", None)
+                .await?["items"],
+            json!([])
+        );
+        assert_eq!(
+            reader.call("read", key, None).await?["error"]["code"],
+            "not_found"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// One person's agent connection, calling the real routes as that connection does.
 struct WebSearchAgent {
     state: AppState,
