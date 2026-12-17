@@ -2576,6 +2576,13 @@ pub(crate) fn prompt_card_blocks(
             &format!("{prompt}:{revision}"),
         ));
     }
+    if card["kind"] == "comment_mention" {
+        elements.push(views::button(
+            "Reply on thread",
+            views::MENTION_REPLY,
+            &prompt.to_string(),
+        ));
+    }
     let mut secondary_open: Option<String> = None;
     if !link.is_empty() {
         let parsed_doc = super::decision_view::parse_open_decision_value(link);

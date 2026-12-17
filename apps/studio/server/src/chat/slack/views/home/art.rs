@@ -7,7 +7,6 @@ use super::data::{DAYS, Merge};
 use super::images;
 use super::model::{Person, Row, Snapshot, Teammate, chart_age, chart_freshness};
 use crate::AppState;
-use crate::agent_access::Grant;
 use crate::media::TargetRef;
 use chrono::{DateTime, Datelike, Duration, FixedOffset, Utc};
 use serde_json::{Value, json};
@@ -100,8 +99,13 @@ fn people(shown: &[Row], team: &[Teammate]) -> BTreeSet<(String, Option<Uuid>)> 
         .collect()
 }
 
-async fn upload(install: &Install, png: Vec<u8>, name: &str, alt: &str) -> Option<String> {
-    match images::png(&install.token, install.id, png, name, alt).await {
+async fn upload_cached(
+    install: &Install,
+    png: &charts::CachedPng,
+    name: &str,
+    alt: &str,
+) -> Option<String> {
+    match images::png_cached(&install.token, install.id, png.sha256, &png.bytes, name, alt).await {
         Ok(file) => Some(file),
         Err(error) => {
             tracing::warn!(%error, name, "Slack Home image was not uploaded");
@@ -165,7 +169,8 @@ pub(super) async fn art(
             {
                 return Some((name.clone(), Avatar::Photo(photo)));
             }
-            let file = upload(install, charts::avatar(name), "avatar.png", name).await?;
+            let png = charts::avatar_cached(name);
+            let file = upload_cached(install, &png, "avatar.png", name).await?;
             Some((name.clone(), Avatar::File(file)))
         }
     }))
@@ -264,10 +269,10 @@ pub(super) async fn pulse(
         merged_today,
         week,
     };
-    let png = tokio::task::spawn_blocking(move || charts::pulse(&input))
+    let png = tokio::task::spawn_blocking(move || charts::pulse_cached(input))
         .await
         .ok()?;
-    let file = upload(install, png, "pulse.png", &alt).await?;
+    let file = upload_cached(install, &png, "pulse.png", &alt).await?;
     Some(images::block(&file, &alt))
 }
 
@@ -304,7 +309,7 @@ pub(super) async fn tab_chart(
                 .map(|b| format!("{}: {}", b.title, charts::STAGES[b.stage.min(3)]))
                 .collect::<Vec<_>>()
                 .join("; ");
-            let png = tokio::task::spawn_blocking(move || charts::pipeline(&builds))
+            let png = tokio::task::spawn_blocking(move || charts::pipeline_cached(builds))
                 .await
                 .ok()?;
             (png, alt)
@@ -351,14 +356,14 @@ pub(super) async fn tab_chart(
                 total: merges.len(),
                 people,
             };
-            let png = tokio::task::spawn_blocking(move || charts::shipped(&input))
+            let png = tokio::task::spawn_blocking(move || charts::shipped_cached(input))
                 .await
                 .ok()?;
             (png, alt)
         }
         _ => return None,
     };
-    let file = upload(install, png, &format!("{}.png", tab.key()), &alt).await?;
+    let file = upload_cached(install, &png, &format!("{}.png", tab.key()), &alt).await?;
     Some(images::block(&file, &alt))
 }
 
@@ -366,7 +371,9 @@ pub(super) async fn tab_chart(
 pub(super) async fn previews(
     state: &AppState,
     install: &Install,
-    grant: &Grant,
+    org_id: Uuid,
+    actor_id: Uuid,
+    project_id: Uuid,
     rows: &[Row],
 ) -> HashMap<String, (String, String)> {
     let thread_ids: Vec<Uuid> = rows
@@ -391,13 +398,7 @@ pub(super) async fn previews(
             let targets = super::review::unique(targets);
             Some(async move {
                 let files = super::review::evidence_files(
-                    state,
-                    install,
-                    grant.org_id,
-                    grant.actor_id,
-                    grant.project_id,
-                    &targets,
-                    1,
+                    state, install, org_id, actor_id, project_id, &targets, 1,
                 )
                 .await;
                 files.into_iter().next().map(|file| (row.key.clone(), file))

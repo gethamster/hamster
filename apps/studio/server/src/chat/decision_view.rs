@@ -1668,7 +1668,6 @@ async fn find_doc_project_in_org(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 async fn load_decision_modal_data(
     state: &AppState,
     install_org_id: Uuid,

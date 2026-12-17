@@ -269,6 +269,24 @@ class VertexExecutionIdentityTests(unittest.TestCase):
                         package.launch(args)
                     native.assert_not_called()
 
+            execution.update(modelProvider="bedrock", modelId="us.anthropic.claude-sonnet-4-6")
+            router = {**env, "SYSTEM_AGENT_MODEL_PROVIDER": "openrouter",
+                      "SYSTEM_AGENT_MODEL_ID": "particle-ai/particle-1",
+                      "SYSTEM_AGENT_MODEL_BROKER_URL": "https://model-broker.test",
+                      "SYSTEM_AGENT_MODEL_BROKER_CA_FILE": "/etc/platform/ca.crt",
+                      "SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE": "/run/model-broker/token"}
+            with patch.dict(os.environ, router, clear=True):
+                package.launch(args)
+            launched = native.call_args.args[3]
+            self.assertEqual(launched["SYSTEM_AGENT_MODEL_PROVIDER"], "openrouter")
+            self.assertEqual(launched["SYSTEM_AGENT_MODEL_ID"], "particle-ai/particle-1")
+            self.assertNotIn("OPENROUTER_API_KEY", launched)
+            for key in ("SYSTEM_AGENT_MODEL_BROKER_URL", "SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE",
+                        "SYSTEM_AGENT_MODEL_BROKER_CA_FILE", "SYSTEM_AGENT_MODEL_ID"):
+                with self.subTest(key=key), patch.dict(os.environ, {**router, key: ""}, clear=True):
+                    with self.assertRaisesRegex(ValueError, "Runtime execution configuration disagrees"):
+                        package.launch(args)
+
     def test_vertex_startup_smoke_uses_public_binding_without_credential_fixtures(self):
         with tempfile.TemporaryDirectory() as temporary:
             state = pathlib.Path(temporary)
@@ -290,6 +308,23 @@ class VertexExecutionIdentityTests(unittest.TestCase):
 
 
 class BedrockExecutionIdentityTests(unittest.TestCase):
+    def test_sandbox_keeps_the_owners_brokered_particle_selection_only(self):
+        import subprocess
+        entry = (pathlib.Path(__file__).resolve().parents[1] / "sandbox/entry.sh").read_text()
+        select = entry[entry.index("relay_particle=0"):entry.index("SYSTEM_AGENT_SANDBOX_BACKEND=process")]
+        with tempfile.TemporaryDirectory() as bundle:
+            (pathlib.Path(bundle) / "model.env").write_text(
+                "SYSTEM_AGENT_MODEL_PROVIDER=bedrock\nSYSTEM_AGENT_MODEL_ID=packaged\n")
+            for relay, model, expected in (("1", "particle-ai/particle-1", "openrouter particle-ai/particle-1"),
+                                           ("0", "particle-ai/particle-1", "bedrock packaged"),
+                                           ("1", "other/model", "bedrock packaged")):
+                env = {"bundle": bundle, "SYSTEM_AGENT_MODEL_BROKER_RELAY": relay,
+                       "SYSTEM_AGENT_MODEL_PROVIDER": "openrouter", "SYSTEM_AGENT_MODEL_ID": model}
+                launched = subprocess.check_output(
+                    ["/bin/sh", "-eu", "-c", select + 'echo "$SYSTEM_AGENT_MODEL_PROVIDER $SYSTEM_AGENT_MODEL_ID"'],
+                    env=env, text=True)
+                self.assertEqual(launched.strip(), expected)
+
     def test_bedrock_package_keeps_the_exact_profile_and_needs_no_build_credential(self):
         model = "us.anthropic.claude-sonnet-4-6"
         execution = {"sandboxBackend": "openshell", "profile": "studio",

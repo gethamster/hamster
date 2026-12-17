@@ -678,7 +678,7 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                 "context": format!("{by} mentioned you"),
                 "at": at(&data["at"]).or_else(|| at(&event["timestamp"])),
                 "quote": quote,
-                "hint": "Reply to comment on the thread",
+                "open": "Open thread",
             });
             if let Some(thread_title) = data["threadTitle"]
                 .as_str()
@@ -699,7 +699,7 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                     "text": text,
                     "link": link,
                     "options": [],
-                    "freeform": true,
+                    "freeform": false,
                     "card": card,
                 }),
             }]
@@ -2687,7 +2687,11 @@ pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
 /// (`show_next`). Returns `true` if the prompt was settled and its card update succeeded (or was
 /// deferred to remaining open rows on a grouped message card). Leaves `detail["shown"]` unset on
 /// `chat.update` failure so `show_next` retries and reconciles the card.
-async fn show_prompt_outcome(state: &AppState, install: &Install, id: Uuid) -> AppResult<bool> {
+pub(crate) async fn show_prompt_outcome(
+    state: &AppState,
+    install: &Install,
+    id: Uuid,
+) -> AppResult<bool> {
     let Some(row) = sqlx::query(&format!(
         "SELECT {PROMPT},conversation_id,message_ts FROM chat_prompts \
          WHERE id=$1 AND detail ? 'outcome' AND NOT detail ? 'shown' \
@@ -4731,6 +4735,8 @@ async fn answer_inner(
                 } else {
                     message_reply_confirmation(&prompt.detail)
                 }
+            } else if prompt.kind == "comment_mention" {
+                comment_mention_confirmation(&prompt.detail)
             } else {
                 RECORDED.into()
             })
@@ -5286,32 +5292,77 @@ async fn in_thread(
     Ok(row.as_ref().map(prompt))
 }
 
+/// Loads one prompt row by id for `install`.
+pub(crate) async fn load_prompt(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    id: Uuid,
+) -> AppResult<Option<Prompt>> {
+    let row = sqlx::query(&format!(
+        "SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND id=$2"
+    ))
+    .bind(install)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(prompt))
+}
+
 /// What a reply in a thread means for prompts.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Correlated {
-    /// Not under a prompt: the reply goes on as before.
+    /// Not under an open freeform prompt: the reply goes on to Chief.
     None,
     /// Under an open prompt, from the member it asks.
     Open(Uuid),
-    /// Under a prompt in a direct conversation that is already settled.
-    Settled,
     /// Under a prompt that asks someone else.
     NotYours,
 }
 
-/// The rule: a reply answers only the prompt it is under, only from the member it asks. In a
-/// chat thread that started the ask, a settled prompt does not stop the conversation going on.
+/// The rule: a typed reply answers only an open prompt it is under, from the member it asks.
+/// Settled prompts and `comment_mention` cards (which use an explicit modal button) never block
+/// follow-up messages from routing to Chief.
 pub(crate) fn correlate(prompt: Option<&Prompt>, sender: &str) -> Correlated {
     let Some(prompt) = prompt else {
         return Correlated::None;
     };
+    if prompt.kind == "comment_mention" {
+        return Correlated::None;
+    }
     let in_thread = prompt.detail["inThread"] == true;
     match (prompt.state == "open", prompt.user == sender) {
         (_, false) if in_thread => Correlated::None,
         (_, false) => Correlated::NotYours,
         (true, true) => Correlated::Open(prompt.id),
-        (false, true) if in_thread => Correlated::None,
-        (false, true) => Correlated::Settled,
+        (false, true) => Correlated::None,
+    }
+}
+
+pub(crate) fn comment_mention_confirmation(detail: &Value) -> String {
+    let title = detail["card"]["thread"]["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let url = detail["card"]["thread"]["url"]
+        .as_str()
+        .or_else(|| detail["link"].as_str())
+        .map(str::trim)
+        .filter(|u| !u.is_empty());
+    match (title, url) {
+        (Some(title), Some(url)) => {
+            format!(
+                "Posted your comment on <{url}|{}>.",
+                super::slack::escaped(title)
+            )
+        }
+        (Some(title), None) => {
+            format!(
+                "Posted your comment on {}.",
+                super::slack::escaped(title)
+            )
+        }
+        (None, Some(url)) => format!("Posted your comment on <{url}|the thread>."),
+        (None, None) => "Posted your comment on the thread.".into(),
     }
 }
 
@@ -5406,6 +5457,12 @@ pub(crate) async fn reply(
         &message.thread,
     )
     .await?;
+    if prompt
+        .as_ref()
+        .is_some_and(|prompt| prompt.kind == "comment_mention")
+    {
+        return Ok(None);
+    }
     let correlation = correlate(prompt.as_ref(), &message.user);
     let review = prompt.as_ref().filter(|prompt| prompt.kind == "review");
     if let Some(prompt) = review {
@@ -5477,22 +5534,23 @@ pub(crate) async fn reply(
     }
     let grant = &scoped_grant;
     let outcome = match correlation {
-        Correlated::None => return Ok(None),
-        Correlated::Settled => {
-            let prompt = prompt.expect("a settled prompt was found");
-            if prompt.kind == "message" {
+        Correlated::None => {
+            if let Some(prompt) = &prompt
+                && prompt.state != "open"
+                && prompt.user == message.user
+                && prompt.kind == "message"
+            {
                 let rows = card_rows(state, install, message).await?;
                 if let Some(settled) = rows
                     .iter()
                     .find(|row| same_reply_event(&row.detail, event_id))
                 {
-                    settled_message_confirmation(state, install, settled).await
-                } else {
-                    "This was already answered.".to_owned()
+                    return Ok(Some(
+                        settled_message_confirmation(state, install, settled).await,
+                    ));
                 }
-            } else {
-                "This was already answered.".to_owned()
             }
+            return Ok(None);
         }
         Correlated::NotYours => "This question is for someone else.".to_owned(),
         Correlated::Open(_) => {
