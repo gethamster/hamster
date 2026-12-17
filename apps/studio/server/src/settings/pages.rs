@@ -45,7 +45,9 @@ pub(super) struct Page {
 }
 
 /// Another of the page's reads, run as the person beside the first. The page still shows the
-/// rest when this one is refused or unavailable, and so does the entry, with `null` here.
+/// rest when this one is refused, unavailable or unreadable, and so does the entry, with `null`
+/// here. A read that needs a fresh sign-in sends the person to the page, and any other failure
+/// fails the entry.
 struct Also {
     name: &'static str,
     router: fn() -> Router<AppState>,
@@ -172,11 +174,7 @@ pub(super) const PAGES: &[Page] = &[
             ],
         }],
         writes: &[],
-        withhold: &[
-            "/identity/users/*/issuer",
-            "/identity/users/*/subject",
-            "/identity/invitations/*/subject",
-        ],
+        withhold: &["/identity/users/*/issuer", "/identity/users/*/subject"],
         hidden: None,
         reach: Reach::WholeOrganization,
         link: Link::Page(SettingsPage::OrganizationPeople),
@@ -201,7 +199,11 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["issuer", "providers", "capabilities"],
         also: &[],
         writes: &[],
-        withhold: &[],
+        withhold: &[
+            "/capabilities/inviteMembers",
+            "/capabilities/inviteNewIdentity",
+            "/capabilities/emailInvitations",
+        ],
         hidden: None,
         reach: Reach::Grant,
         link: Link::Page(SettingsPage::OrganizationSignIn),
@@ -426,8 +428,8 @@ pub(super) const PAGES: &[Page] = &[
     },
 ];
 
-/// The organization overview that the Business units, Projects, Groups, Roles and Activity
-/// pages each show part of.
+/// The organization overview that the Business units, Projects, Groups, Roles, Activity and
+/// People pages each show part of.
 const OVERVIEW: &str = "/api/v1/admin/organizations/{org}";
 
 /// The organization's identity overview that the People and Sign-in pages each show part of.
@@ -489,10 +491,23 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
     for also in page.also {
         let (status, mut more) =
             call(state, caller, also.router, Method::GET, also.read, None).await?;
-        if status.is_success() {
-            keep(&mut more, also.fields, page.key)?;
-        } else {
+        if !status.is_success() {
+            match refusal(status, &more) {
+                AppError::Forbidden | AppError::Unavailable(_) => more = Value::Null,
+                AppError::ReauthenticationRequired | AppError::Unauthorized => {
+                    needs_person(&mut entry, SIGN_IN);
+                    return Ok(entry);
+                }
+                error => return Err(error),
+            }
+        } else if keep(&mut more, also.fields, page.key).is_err() {
             more = Value::Null;
+        }
+        if !value.is_object() {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "Settings page {} answered without its fields",
+                page.key
+            )));
         }
         value[also.name] = more;
     }

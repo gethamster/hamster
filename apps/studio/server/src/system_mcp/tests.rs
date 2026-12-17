@@ -6127,8 +6127,9 @@ async fn postgres_organization_people_and_sign_in_settings_show_their_reads() ->
         assert_eq!(value["identity"]["users"][0]["id"], identity["users"][0]["id"]);
         assert!(value["identity"]["users"][0].get("issuer").is_none(), "{people}");
         assert!(value["identity"]["users"][0].get("subject").is_none(), "{people}");
-        assert!(value["identity"]["invitations"][0].get("subject").is_none(), "{people}");
-        assert!(!people.to_string().contains("owner-subject") && !people.to_string().contains("invited-subject"));
+        // The page titles an invitation nobody has claimed by its subject, so it stays.
+        assert_eq!(value["identity"]["invitations"][0]["subject"], "invited-subject", "{people}");
+        assert!(!people.to_string().contains("owner-subject"));
         assert!(value.get("units").is_none() && value["identity"].get("providers").is_none(), "{people}");
         assert_eq!(people["url"], format!("{}/#settings/people?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
 
@@ -6136,7 +6137,10 @@ async fn postgres_organization_people_and_sign_in_settings_show_their_reads() ->
         assert_eq!(found["items"][0]["key"], "sign-in", "{found}");
         let sign_in = connection.call("read", "settings/organization/sign-in", None).await?;
         assert_eq!(sign_in["state"], "readable", "{sign_in}");
-        assert_eq!(sign_in["value"], json!({"issuer": identity["issuer"], "providers": identity["providers"], "capabilities": identity["capabilities"]}));
+        assert_eq!(sign_in["value"], json!({"issuer": identity["issuer"], "providers": identity["providers"], "capabilities": {"manageIdentity": identity["capabilities"]["manageIdentity"]}}));
+        for invitation_flag in ["inviteMembers", "inviteNewIdentity", "emailInvitations"] {
+            assert!(identity["capabilities"].get(invitation_flag).is_some(), "{invitation_flag}");
+        }
         assert!(sign_in.to_string().contains("Company SSO"));
 
         let plain = WebSearchAgent::new(&state, &viewer(&state, &owner, "People viewer").await?);
@@ -6150,7 +6154,7 @@ async fn postgres_organization_people_and_sign_in_settings_show_their_reads() ->
         let narrow = connection.call("read", "settings/organization/people", None).await?;
         assert_eq!(narrow["state"], "needs_person", "{narrow}");
         assert!(narrow.get("value").is_none(), "{narrow}");
-        assert!(!narrow.to_string().contains("invited@example.test"), "{narrow}");
+        assert!(!narrow.to_string().contains("invited-subject"), "{narrow}");
         // Groups names people, not projects, so a narrow connection still reads it, members included.
         let group = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,'Narrow group')")
@@ -6160,7 +6164,19 @@ async fn postgres_organization_people_and_sign_in_settings_show_their_reads() ->
         let groups = connection.call("read", "settings/organization/groups", None).await?;
         assert_eq!(groups["state"], "readable", "{groups}");
         assert_eq!(groups["value"]["groups"][0]["members"][0]["name"], "People owner", "{groups}");
+
         assert_eq!(connection.call("read", "settings/organization/sign-in", None).await?["state"], "readable");
+
+        // Without the identity service People still shows its members, as the page does.
+        sqlx::query("DELETE FROM projects WHERE slug='uncovered-people'").execute(&pool).await?;
+        unsafe { std::env::remove_var("STUDIO_OIDC_ISSUER") };
+        let (status, _) = browser_get(&app, &identity_path, &cookie).await?;
+        assert_ne!(status.as_u16(), 200);
+        let without = connection.call("read", "settings/organization/people", None).await?;
+        assert_eq!(without["state"], "readable", "{without}");
+        let members = without["value"]["members"].as_array().unwrap();
+        assert!(["People owner", "People viewer"].iter().all(|name| members.iter().any(|member| member["name"] == *name)), "{without}");
+        assert_eq!(without["value"]["identity"], Value::Null, "{without}");
         Ok(())
     }).await
 }
