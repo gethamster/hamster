@@ -115,7 +115,8 @@ async fn postgres_home_only_redraws_home_and_sends_no_direct_message() -> anyhow
         link(&pool, &install, "U1", &bob).await?;
         assert_eq!(
             updates::effective_slack(&pool, bob.org_id, bob.actor_id).await?,
-            "none"
+            "balanced",
+            "no saved profile is Balanced"
         );
         chat_events::ensure(&state).await?;
         let subscriptions = || async {
@@ -336,7 +337,7 @@ async fn postgres_form_receipts_are_quiet_on_home_only() -> anyhow::Result<()> {
         };
         let posted = "Comment posted to thread.";
         for (view, profile, expected) in [
-            ("DEFAULT", None, vec![]),
+            ("DEFAULT", None, vec![posted.to_owned()]),
             ("NONE", Some("none"), vec![]),
             ("BALANCED", Some("balanced"), vec![posted.to_owned()]),
             ("ALL", Some("all"), vec![posted.to_owned()]),

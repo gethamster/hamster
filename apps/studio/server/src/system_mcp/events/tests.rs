@@ -3478,11 +3478,11 @@ fn a_missing_connection_profile_is_all() {
     assert_eq!(super::updates::DEFAULT_CONNECTION_PROFILE, "all");
 }
 
-/// An agent connection with no saved row stays All. Slack with no saved row is Home only, and
-/// choosing Slack as where updates go is the member's yes to Balanced direct messages.
+/// An agent connection with no saved row stays All. Slack with no saved row is Balanced, and
+/// choosing Slack as where updates go does not raise it to All.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_missing_profiles_default_to_all_for_a_connection_and_home_only_for_slack()
+async fn postgres_missing_profiles_default_to_all_for_a_connection_and_balanced_for_slack()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_profile_defaults", |pool| async move {
         let state = state_for(pool.clone()).await?;
@@ -3494,14 +3494,28 @@ async fn postgres_missing_profiles_default_to_all_for_a_connection_and_home_only
         );
         assert_eq!(
             super::updates::effective_slack(&pool, owner.org_id, owner.actor_id).await?,
-            "none",
-            "Slack with no saved row is Home only"
+            "balanced",
+            "Slack with no saved row is Balanced"
         );
         super::updates::choose(&pool, owner.org_id, owner.actor_id, "slack").await?;
         assert_eq!(
             super::updates::effective_slack(&pool, owner.org_id, owner.actor_id).await?,
             "balanced",
-            "choosing Slack opts in to Balanced, not All"
+            "choosing Slack does not raise it to All"
+        );
+        sqlx::query("DELETE FROM member_notification_profiles WHERE member_id=$1")
+            .bind(owner.actor_id)
+            .execute(&pool)
+            .await?;
+        let install = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3)")
+            .bind(install).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id,dm_prompts) VALUES($1,$2,'U1',$3,$4,false)")
+            .bind(Uuid::new_v4()).bind(install).bind(owner.actor_id).bind(owner.id).execute(&pool).await?;
+        assert_eq!(
+            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id).await?,
+            "none",
+            "a link with prompts off and no saved row is Home only"
         );
         Ok(())
     })

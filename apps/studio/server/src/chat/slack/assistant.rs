@@ -114,25 +114,6 @@ pub(crate) fn parse_event(envelope: &Value) -> Option<AssistantThreadEvent> {
     })
 }
 
-/// Static starter prompts declared in `features.assistant_view.suggested_prompts`.
-#[must_use]
-pub(crate) fn default_manifest_prompts() -> Value {
-    json!([
-        {
-            "title": "What's waiting on me?",
-            "message": "What decisions, reviews, or questions are waiting on me?"
-        },
-        {
-            "title": "Recent decisions",
-            "message": "Summarize our recent accepted decisions and open proposals."
-        },
-        {
-            "title": "Active threads & builds",
-            "message": "What threads and builds are in progress right now?"
-        }
-    ])
-}
-
 const CHANNEL_STATUS_PROMPT: (&str, &str) = ("Show status for #", " and what's waiting on me.");
 const CHANNEL_PROPOSAL_PROMPT: (&str, &str) = ("Help me draft a new decision proposal for #", ".");
 
