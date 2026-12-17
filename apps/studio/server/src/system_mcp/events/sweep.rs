@@ -812,6 +812,37 @@ impl Approval {
     }
 }
 
+/// Session changes and silence deadlines can bring an old conversation back into the
+/// sweep. A subscription (including a re-saved webhook) may never have seen that turn.
+/// A cancellation can precede its stop confirmation or have no transcript at all.
+/// Use the recorded cancellation time for it and the transcript for answers and turn failures.
+async fn historical_outcome(
+    pool: &sqlx::PgPool,
+    resource: Uuid,
+    change: &str,
+    data: &Value,
+    since: DateTime<Utc>,
+) -> AppResult<bool> {
+    let query = match change {
+        "cancelled" => {
+            "SELECT cancelled_at FROM conversation_ask_cancellations \
+             WHERE conversation_id=$1 ORDER BY cancelled_at DESC LIMIT 1"
+        }
+        // Liveness failures can be new precisely because nothing was recorded.
+        "failed" if !data["error"]["failure"].is_object() => return Ok(false),
+        "completed" | "failed" => {
+            "SELECT recorded_at FROM conversation_events WHERE conversation_id=$1 \
+             ORDER BY generation DESC,harness_index DESC LIMIT 1"
+        }
+        _ => return Ok(false),
+    };
+    let outcome_at: Option<DateTime<Utc>> = sqlx::query_scalar(query)
+        .bind(resource)
+        .fetch_optional(pool)
+        .await?;
+    Ok(outcome_at.is_some_and(|at| at < since))
+}
+
 /// One changed resource: its project, when it changed, and its status when it is already read.
 type Changed = (Uuid, Uuid, DateTime<Utc>, Option<Value>);
 
@@ -1084,6 +1115,12 @@ pub(super) async fn observe<K: Observed>(
         let mut deferred_to_waited = false;
         let mut events = Vec::new();
         for (change, of, mut data) in K::events(previous.as_ref(), &observed, &status, since) {
+            if offer.name == DISCOVERY_UPDATED
+                && historical_outcome(&pool, resource, change, &data, subscription.created_at)
+                    .await?
+            {
+                continue;
+            }
             if offer.name == THREAD_UPDATED
                 && change == "started"
                 && !list_mirror
