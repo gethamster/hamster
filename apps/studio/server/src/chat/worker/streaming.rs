@@ -58,11 +58,13 @@ impl Mode {
     }
 }
 
-/// What `streaming::stop` needs to close a reply's cards: its mode and each unfinished card.
+/// What `streaming::stop` needs to close a reply's cards: its mode, each unfinished card, and
+/// whether the reply carries this app's own Stop button.
 #[derive(Debug, Clone)]
 struct Closing {
     mode: Mode,
     open: Vec<Step>,
+    stop_button: bool,
 }
 
 static STREAM_STATE: LazyLock<Mutex<HashMap<String, Closing>>> =
@@ -89,16 +91,46 @@ fn task(title: &str, status: &str) -> Value {
     json!({"type":"task_update","id":"chief","title":title,"status":status})
 }
 
-/// Slack shows its own Stop control while the session is processing, in channels and DMs alike.
-/// Called once this turn has a durable owner, so even an immediate click can be honored.
-async fn controls(install: &Install, ask: &Ask) {
-    session(install, &ask.conversation, &ask.thread, "processing").await;
+/// The block that holds this app's own Stop button; the closing chunk reuses it to replace it.
+const CONTROLS: &str = "chief_live_controls";
+
+fn stop_button(thread: &str) -> Value {
+    json!({"type":"blocks","blocks":[{
+        "type":"actions","block_id":CONTROLS,"elements":[{
+            "type":"button","action_id":crate::chat::slack::STOP_ANSWER_ACTION_ID,
+            "text":{"type":"plain_text","text":"Stop"},"value":thread
+        }]
+    }]})
 }
 
-async fn session(install: &Install, channel: &str, thread: &str, status: &str) {
+/// Slack shows its own Stop control while an agent session is processing, in channels and DMs
+/// alike. Only an app declared as an agent has sessions: manifest 17 turned Agents & AI Apps off,
+/// so Slack refuses the call there and the reply carries a Stop button instead, which the same
+/// cancel path handles. Called once this turn has a durable owner, so even an immediate click
+/// can be honored. Returns whether the reply now carries the button.
+async fn controls(install: &Install, ask: &Ask, ts: &str) -> bool {
+    if session(install, &ask.conversation, &ask.thread, "processing").await {
+        return false;
+    }
+    let body = json!({"channel":ask.conversation,"ts":ts,"chunks":[stop_button(&ask.thread)]});
+    match api::post_stream_once(&install.token, "chat.appendStream", body).await {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!(%error, "Slack could not add the Stop button");
+            false
+        }
+    }
+}
+
+/// Sets the agent session status. Returns whether Slack accepted it.
+async fn session(install: &Install, channel: &str, thread: &str, status: &str) -> bool {
     let body = json!({"channel_id":channel,"thread_ts":thread,"status":status});
-    if let Err(error) = api::call(&install.token, "agents.sessions.setStatus", body).await {
-        tracing::debug!(%error, "Slack session status unavailable");
+    match api::call(&install.token, "agents.sessions.setStatus", body).await {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::debug!(%error, "Slack session status unavailable");
+            false
+        }
     }
 }
 
@@ -203,7 +235,11 @@ pub(super) async fn stop(
         "error"
     };
     match take_stream(ts) {
-        Some(Closing { mode, open }) => {
+        Some(Closing {
+            mode,
+            open,
+            stop_button,
+        }) => {
             for step in open {
                 chunks.push(step.chunk(unfinished));
             }
@@ -212,6 +248,14 @@ pub(super) async fn stop(
                 // A finished answer needs no closing card beside it.
                 Mode::Timeline if status != "complete" => chunks.push(task(title, status)),
                 Mode::Timeline => {}
+            }
+            if stop_button {
+                // Reusing the block ID replaces the button even when the turn needs input and
+                // the next card is a separate message.
+                chunks.push(json!({"type":"blocks","blocks":[{
+                    "type":"context","block_id":CONTROLS,
+                    "elements":[{"type":"plain_text","text":title}]
+                }]}));
             }
         }
         // A stream from before a restart: a card shows in either mode.
@@ -549,6 +593,8 @@ struct Draft {
     origin: String,
     project_id: Uuid,
     sources: Vec<SourceChip>,
+    /// The reply carries this app's own Stop button (`controls`).
+    stop_button: bool,
 }
 
 impl Draft {
@@ -1095,6 +1141,7 @@ impl Draft {
                 .filter(|step| step.status == "in_progress")
                 .cloned()
                 .collect(),
+            stop_button: self.stop_button,
         })
     }
 
@@ -1164,7 +1211,9 @@ pub(super) async fn follow(
         .execute(&state.pool)
         .await?;
         if attached.rows_affected() == 1 {
-            controls(install, ask).await;
+            if let Some(stream) = ts.as_deref() {
+                draft.stop_button = controls(install, ask, stream).await;
+            }
             draft.mode = Some(Mode::Plan);
         } else {
             ts = None;
@@ -1366,7 +1415,7 @@ async fn start(
         discard(install, &ask.conversation, &stream).await;
         return Ok(None);
     }
-    controls(install, ask).await;
+    draft.stop_button = controls(install, ask, &stream).await;
     if let Some(closing) = draft.closing() {
         remember_stream(&stream, closing);
     }
@@ -1507,7 +1556,7 @@ mod tests {
                     thread: "1700.1".into(),
                     state: "working",
                 };
-                controls(&install, &ask).await;
+                assert!(!controls(&install, &ask, "1700.2").await);
             }
         })
         .await;
@@ -1519,6 +1568,91 @@ mod tests {
             assert_eq!(fields["thread_ts"], "1700.1");
             assert_eq!(fields["status"], "processing");
         }
+    }
+
+    /// Manifest 17 turned Agents & AI Apps off, so Slack refuses agent sessions and draws no
+    /// Stop. The reply carries the app's own Stop button, and closing replaces it.
+    #[tokio::test]
+    async fn without_agent_sessions_the_reply_carries_its_own_stop() {
+        use super::super::working_reply_tests::{test_slack_install, with_mock_slack_api};
+        let calls: Calls = Arc::default();
+        let log = calls.clone();
+        let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let log = log.clone();
+            async move {
+                let path = uri.path().to_owned();
+                // Streams post JSON; other calls post a form.
+                let fields: HashMap<String, String> = match serde_json::from_str::<Value>(&body) {
+                    Ok(Value::Object(object)) => object
+                        .into_iter()
+                        .map(|(k, v)| (k, v.as_str().map_or_else(|| v.to_string(), str::to_owned)))
+                        .collect(),
+                    _ => url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect(),
+                };
+                log.lock().unwrap().push((path.clone(), fields));
+                if path == "/agents.sessions.setStatus" {
+                    Json(json!({"ok":false,"error":"missing_scope"}))
+                } else {
+                    Json(json!({"ok":true}))
+                }
+            }
+        });
+        with_mock_slack_api(router, || async {
+            let install = test_slack_install();
+            for conversation in ["C_TEST", "D_TEST"] {
+                let ask = Ask {
+                    event_id: "a".into(),
+                    install: install.id,
+                    conversation: conversation.into(),
+                    thread: "1700.1".into(),
+                    state: "working",
+                };
+                assert!(controls(&install, &ask, "1700.2").await);
+            }
+            let draft = Draft {
+                mode: Some(Mode::Plan),
+                stop_button: true,
+                ..Draft::default()
+            };
+            remember_stream("1700.2", draft.closing().unwrap());
+            stop(
+                &install,
+                "D_TEST",
+                "1700.1",
+                "1700.2",
+                "Answer ready",
+                "complete",
+            )
+            .await;
+        })
+        .await;
+        let calls = calls.lock().unwrap();
+        let methods = calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            methods,
+            [
+                "/agents.sessions.setStatus",
+                "/chat.appendStream",
+                "/agents.sessions.setStatus",
+                "/chat.appendStream",
+                "/chat.stopStream",
+                "/assistant.threads.setStatus",
+            ],
+        );
+        for (append, conversation) in [(&calls[1].1, "C_TEST"), (&calls[3].1, "D_TEST")] {
+            assert_eq!(append["channel"], conversation);
+            assert_eq!(append["ts"], "1700.2");
+            assert!(append["chunks"].contains(crate::chat::slack::STOP_ANSWER_ACTION_ID));
+            assert!(append["chunks"].contains(CONTROLS));
+        }
+        let closed = &calls[4].1["chunks"];
+        assert!(
+            closed.contains(CONTROLS) && closed.contains("context"),
+            "{closed}"
+        );
+        assert!(!closed.contains(crate::chat::slack::STOP_ANSWER_ACTION_ID));
     }
 
     #[test]
