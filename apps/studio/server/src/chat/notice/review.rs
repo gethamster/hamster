@@ -916,7 +916,7 @@ async fn execute_lifecycle(
 ) -> AppResult<()> {
     let row = sqlx::query(
         "SELECT t.resource_id, r.project_id, t.thread_key, t.origin_channel, t.origin_thread, \
-                t.notice_card, \
+                t.external, t.notice_card, \
                 (SELECT l.external_user_id FROM chat_links l \
                  WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id \
                    AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter \
@@ -961,14 +961,32 @@ async fn execute_lifecycle(
         .check(grant.actor_id, grant.org_id, thread, "read")
         .await?;
 
+    let external: bool = row.get("external");
+    let conversation: String = row.get("origin_channel");
+    let sync_link = if !external {
+        super::super::thread_list::ensure_sync_link(
+            state,
+            install,
+            thread,
+            Some(&conversation),
+            external,
+        )
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
     let mut origin = Origin {
         install: install.id,
         key: row.get("thread_key"),
-        conversation: row.get("origin_channel"),
+        conversation,
         thread: row.get("origin_thread"),
+        external,
         starter: row.get("starter"),
         review: None,
         controls: None,
+        sync_link,
     };
     let now = chrono::Utc::now().timestamp();
 

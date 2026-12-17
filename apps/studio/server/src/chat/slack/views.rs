@@ -97,6 +97,8 @@ enum Request {
         revision: Uuid,
         cloud: Option<Uuid>,
         local: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<(String, String)>,
     },
     SharePrototype {
         project: Uuid,
@@ -587,7 +589,14 @@ pub(crate) async fn submit(
         Err(error) => return Err(error),
     };
     if let Some(message) = word(&event["receipt"]) {
-        super::post_direct(&install.token, user, message).await?;
+        if let (Some(channel), Some(thread_ts)) = (
+            word(&event["receiptTarget"]["channel"]),
+            word(&event["receiptTarget"]["threadTs"]),
+        ) {
+            api::post(&install.token, channel, Some(thread_ts), message).await?;
+        } else {
+            super::post_direct(&install.token, user, message).await?;
+        }
         return Ok(true);
     }
     match form.request {
@@ -601,10 +610,11 @@ pub(crate) async fn submit(
             document,
             revision,
             cloud,
+            source,
             ..
         } => {
             decision::submit(
-                state, install, event_id, &grant, user, document, revision, cloud, fields,
+                state, install, event_id, &grant, user, document, revision, cloud, source, fields,
             )
             .await
         }
@@ -785,6 +795,59 @@ mod tests {
         assert_eq!(
             flexpane::close_incident_fields(&valid_reason).unwrap()["reason"],
             "Rolled back bad deploy."
+        );
+    }
+
+    #[test]
+    fn decide_request_backwards_compat_and_receipt_markdown_links() {
+        let project = Uuid::new_v4();
+        let document = Uuid::new_v4();
+        let revision = Uuid::new_v4();
+        let thread_id = Uuid::new_v4();
+
+        // Legacy in-flight Request::Decide without `source` deserializes cleanly.
+        let legacy = json!({
+            "Decide": {
+                "project": project,
+                "document": document,
+                "revision": revision,
+                "cloud": thread_id,
+                "local": false
+            }
+        });
+        let parsed: Request = serde_json::from_value(legacy).expect("legacy Request::Decide");
+        match parsed {
+            Request::Decide { source, .. } => assert!(source.is_none()),
+            _ => panic!("expected Request::Decide"),
+        }
+
+        // Receipt with sync link uses Markdown links (for Slack `markdown` blocks), zero `&lt;`/`&gt;`, zero quote indents.
+        let sync = crate::chat::thread_list::SyncThreadLink {
+            channel_id: "CSYNC".into(),
+            parent_ts: "1700.0001".into(),
+            permalink: "https://slack.com/archives/CSYNC/p17000001".into(),
+            studio_url: format!("https://foundry.tryhamster.com/threads/{thread_id}"),
+        };
+        let receipt = decision::format_receipt(
+            "Cloud delivery queued on this thread.",
+            Some(&sync),
+            Some(&sync.studio_url),
+        );
+        assert!(receipt.contains("[Follow in Slack](https://slack.com/archives/CSYNC/p17000001)"), "{receipt}");
+        assert!(receipt.contains(&format!("[Open in {}]({})", studio_core::PRODUCT_NAME, sync.studio_url)), "{receipt}");
+        assert!(!receipt.contains("&lt;") && !receipt.contains("&gt;"), "{receipt}");
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"markdown_text": receipt})),
+            None
+        );
+
+        // Slack Connect / external suppression passes None for both sync_link and studio_url.
+        let ext_receipt = decision::format_receipt("Cloud delivery queued on this thread.", None, None);
+        assert!(!ext_receipt.contains("Follow in Slack"), "{ext_receipt}");
+        assert!(!ext_receipt.contains("Open in "), "{ext_receipt}");
+        assert_eq!(
+            crate::chat::slack::markdown::find_quote_indent(&json!({"markdown_text": ext_receipt})),
+            None
         );
     }
 

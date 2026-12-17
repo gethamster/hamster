@@ -527,9 +527,11 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         key: "C1:1.1".into(),
         conversation: "C1".into(),
         thread: "1.1".into(),
+        external: false,
         starter: Some("UANA".into()),
         review: None,
         controls: None,
+        sync_link: None,
     };
     Ok((installed, origin))
 }
@@ -725,18 +727,22 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             key: "D0123DM:100.1".into(),
             conversation: "D0123DM".into(),
             thread: "100.1".into(),
+            external: false,
             starter: Some("U01MEMBER".into()),
             review: None,
             controls: None,
+            sync_link: None,
         };
         let mut shared_origin = Origin {
             install: install_id,
             key: "C0123SHARED:200.1".into(),
             conversation: "C0123SHARED".into(),
             thread: "200.1".into(),
+            external: false,
             starter: Some("U01MEMBER".into()),
             review: None,
             controls: None,
+            sync_link: None,
         };
 
         // Case 1a: Chief's reply in 1:1 DM when delivery starts -> 0 buttons, 0 boilerplate bullet.
@@ -1097,4 +1103,66 @@ async fn postgres_question_edits_once_reminds_only_when_needed_and_replaces_a_de
         assert!(!review.contains("Write an answer") && !review.contains("Which account?"));
         Ok(())
     }).await
+}
+
+#[test]
+fn notice_card_with_sync_appends_footer_links_and_preserves_index_1_button_lifting() {
+    let thread_id = Uuid::new_v4();
+    let studio_url = format!("https://foundry.tryhamster.com/threads/{thread_id}");
+    let sync = crate::chat::thread_list::SyncThreadLink {
+        channel_id: "CSYNC".into(),
+        parent_ts: "1700.0001".into(),
+        permalink: "https://slack.com/archives/CSYNC/p17000001".into(),
+        studio_url: studio_url.clone(),
+    };
+    let mut state = CardState::default();
+    let data = json!({
+        "title": "Share synced thread link",
+        "studioUrl": studio_url,
+    });
+    state.record("failed", "failed:1", &data, 1_700_000_000);
+
+    let live = card_with_sync(
+        Provider::Slack,
+        "failed",
+        &data,
+        &state,
+        Some("U1"),
+        false,
+        Some(&sync),
+    );
+    // Index 1 must remain CardChild::Link("View thread") so `notice/review.rs` button-lifting works.
+    assert!(
+        matches!(
+            live.children.get(1),
+            Some(CardChild::Link { label, .. }) if label == "View thread"
+        ),
+        "children[1] must remain View thread link: {:?}",
+        live.children
+    );
+    let footer_text = match live.children.last() {
+        Some(CardChild::Text {
+            content,
+            style: TextStyle::Muted,
+        }) => content,
+        other => panic!("expected muted footer text, got {other:?}"),
+    };
+    assert!(
+        footer_text.contains("<https://slack.com/archives/CSYNC/p17000001|Follow in Slack>"),
+        "{footer_text}"
+    );
+    assert!(
+        footer_text.contains(&format!("<{studio_url}|Open in {}>", studio_core::PRODUCT_NAME)),
+        "{footer_text}"
+    );
+    assert!(!footer_text.contains("&lt;") && !footer_text.contains("&gt;"), "{footer_text}");
+    assert_eq!(
+        crate::chat::slack::markdown::find_quote_indent(&json!({"text": footer_text})),
+        None
+    );
+
+    // When sync_link is None (e.g. external / Slack Connect), Follow in Slack is omitted.
+    let ext = card_with_sync(Provider::Slack, "failed", &data, &state, Some("U1"), false, None);
+    let ext_json = serde_json::to_string(&ext).unwrap();
+    assert!(!ext_json.contains("Follow in Slack"), "{ext_json}");
 }
