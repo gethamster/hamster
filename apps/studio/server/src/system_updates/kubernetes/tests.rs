@@ -109,7 +109,7 @@ async fn hosted_requests_round_trip_with_scoped_credentials_and_receipts() {
         },
     };
     fixture.inbox.submit(&request).await.unwrap();
-    let value = fixture.inbox.status().await.unwrap();
+    let value = serde_json::to_value(fixture.inbox.status().await.unwrap()).unwrap();
     assert_eq!(value["pending"], request.id.to_string());
     assert_eq!(value["supported_actions"], json!(SUPPORTED_ACTIONS));
     assert_eq!(
@@ -153,7 +153,7 @@ async fn hosted_requests_round_trip_with_scoped_credentials_and_receipts() {
     tokio::fs::write(fixture.files.path().join("token"), "renewed-token")
         .await
         .unwrap();
-    let value = fixture.inbox.status().await.unwrap();
+    let value = serde_json::to_value(fixture.inbox.status().await.unwrap()).unwrap();
     assert!(value["pending"].is_null());
     assert_eq!(value["status"]["request_id"], request.id.to_string());
     assert_eq!(

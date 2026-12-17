@@ -38,6 +38,7 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
         .chain([
             &crate::variables::rows::VARIABLES,
             &crate::github::own_app::SETTING,
+            &crate::system_updates::SETTING,
         ])
 }
 
