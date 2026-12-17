@@ -440,6 +440,7 @@ async fn connect(
             // which `swap` moved to this install.
             super::slack::update_notice::settle_soon(
                 state,
+                provider,
                 install,
                 row.get("app_version"),
                 row.get("initiated_by"),

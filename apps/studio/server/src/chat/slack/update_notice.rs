@@ -251,16 +251,14 @@ pub(crate) async fn notify_pending(state: &AppState) -> AppResult<usize> {
             match api::send_dm_blocks(&token, &admin_user_id, &fallback, blocks.clone()).await {
                 Ok((channel, ts)) => {
                     sent += 1;
-                    if let Err(error) = record_notice(
-                        &state.pool,
-                        install_id,
-                        &admin_user_id,
-                        &channel,
-                        &ts,
-                        app_version,
-                        latest,
-                    )
-                    .await
+                    let message = NoticeMessage {
+                        channel_id: channel,
+                        message_ts: ts,
+                        from_version: app_version,
+                        target_version: latest,
+                        created_at: chrono::Utc::now(),
+                    };
+                    if let Err(error) = record_notice(&state.pool, install_id, &message).await
                     {
                         tracing::warn!(
                             %org_id,
@@ -294,26 +292,32 @@ pub(crate) async fn notify_pending(state: &AppState) -> AppResult<usize> {
     Ok(sent)
 }
 
-/// Saves where an admin's update DM landed, so applying the update can edit it.
+/// An update DM sent to an org admin, kept in `chat_installs.update_notice_messages` until it
+/// is edited to say the update is done.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct NoticeMessage {
+    pub channel_id: String,
+    pub message_ts: String,
+    pub from_version: i64,
+    pub target_version: i64,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Saves where an admin's update DM landed, so applying the update can edit it. The same
+/// message is kept once.
 async fn record_notice(
     pool: &sqlx::PgPool,
     install_id: Uuid,
-    external_user_id: &str,
-    channel_id: &str,
-    message_ts: &str,
-    from_version: i64,
-    target_version: i64,
+    message: &NoticeMessage,
 ) -> AppResult<()> {
     sqlx::query(
-        "INSERT INTO chat_install_update_notices(id,install_id,external_user_id,channel_id,message_ts,from_version,target_version) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        "UPDATE chat_installs SET update_notice_messages=COALESCE(update_notice_messages,'[]'::jsonb) || $2::jsonb \
+         WHERE id=$1 AND NOT COALESCE(update_notice_messages,'[]'::jsonb) @> jsonb_build_array(jsonb_build_object('channel_id',$3::text,'message_ts',$4::text))",
     )
-    .bind(Uuid::new_v4())
     .bind(install_id)
-    .bind(external_user_id)
-    .bind(channel_id)
-    .bind(message_ts)
-    .bind(from_version)
-    .bind(target_version)
+    .bind(sqlx::types::Json(vec![message]))
+    .bind(&message.channel_id)
+    .bind(&message.message_ts)
     .execute(pool)
     .await?;
     Ok(())
@@ -322,9 +326,9 @@ async fn record_notice(
 /// Edits every open update DM of `install` that `applied_version` covers to say the update is
 /// done, by `admin_name` when known. Returns how many cards were edited.
 ///
-/// Each card is claimed (`settled_at`) before its edit, so a sweep and an apply never edit the
-/// same card twice. A card Slack will never take stays settled; a rate limit or outage opens
-/// it again for the next sweep.
+/// The covered DMs are taken off the install (under a row lock, committed) before any edit,
+/// so a sweep and an apply never edit the same card twice. A card Slack will never take is
+/// dropped; a rate limit or outage puts it back for the next sweep.
 pub(crate) async fn settle_for_install(
     pool: &sqlx::PgPool,
     install_id: Uuid,
@@ -347,74 +351,114 @@ pub(crate) async fn settle_for_install(
     let token = match crate::variables::secret_store::read(install_id, &token_reference).await {
         Ok(token) => token,
         Err(error) => {
-            let ids: Vec<Uuid> = claimed.iter().map(|(id, ..)| *id).collect();
-            reopen(pool, &ids).await?;
+            reopen(pool, install_id, &claimed).await;
             return Err(error);
         }
     };
-    let edited = edit_claimed(pool, &token, claimed, applied_version, admin_name).await?;
+    let edited = edit_claimed(pool, install_id, &token, claimed, applied_version, admin_name).await;
     tracing::info!(%install_id, applied_version, edited, "settled Slack app update notices");
     Ok(edited)
 }
 
-/// An open update DM, claimed for editing: id, channel, ts and the version it offered from.
-type Claimed = (Uuid, String, String, i64);
-
+/// Takes the install's open DMs that `applied_version` covers, leaving the rest.
 async fn claim_notices(
     pool: &sqlx::PgPool,
     install_id: Uuid,
     applied_version: i64,
-) -> AppResult<Vec<Claimed>> {
-    // ponytail: a crash between claim and edit leaves that card unedited; a lease adds retry.
-    Ok(sqlx::query_as(
-        "UPDATE chat_install_update_notices SET settled_at=now() WHERE install_id=$1 AND settled_at IS NULL AND target_version <= $2 RETURNING id,channel_id,message_ts,from_version",
+) -> AppResult<Vec<NoticeMessage>> {
+    // ponytail: a crash between this commit and the edit leaves those cards unedited.
+    let mut tx = pool.begin().await?;
+    let stored: Option<sqlx::types::Json<Vec<NoticeMessage>>> = sqlx::query_scalar(
+        "SELECT update_notice_messages FROM chat_installs WHERE id=$1 FOR UPDATE",
     )
     .bind(install_id)
-    .bind(applied_version)
-    .fetch_all(pool)
-    .await?)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    let Some(sqlx::types::Json(stored)) = stored else {
+        return Ok(Vec::new());
+    };
+    let (claimed, remaining): (Vec<_>, Vec<_>) = stored
+        .into_iter()
+        .partition(|message| message.target_version <= applied_version);
+    if claimed.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query("UPDATE chat_installs SET update_notice_messages=$2 WHERE id=$1")
+        .bind(install_id)
+        .bind((!remaining.is_empty()).then_some(sqlx::types::Json(remaining)))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(claimed)
 }
 
 async fn edit_claimed(
     pool: &sqlx::PgPool,
+    install_id: Uuid,
     token: &str,
-    claimed: Vec<Claimed>,
+    claimed: Vec<NoticeMessage>,
     applied_version: i64,
     admin_name: Option<&str>,
-) -> AppResult<usize> {
+) -> usize {
     let mut edited = 0;
-    for (id, channel, ts, from_version) in claimed {
-        let (fallback, blocks) = settled_dm_payload(from_version, applied_version, admin_name);
-        match api::edit_blocks(token, &channel, &ts, &fallback, blocks).await {
+    let mut later = Vec::new();
+    for message in claimed {
+        let (fallback, blocks) =
+            settled_dm_payload(message.from_version, applied_version, admin_name);
+        match api::edit_blocks(token, &message.channel_id, &message.message_ts, &fallback, blocks)
+            .await
+        {
             api::Edit::Done => edited += 1,
             api::Edit::Never(code) => tracing::info!(
-                notice = %id,
+                %install_id,
+                channel = %message.channel_id,
                 slack_error = %code,
                 "Slack app update notice can no longer be edited"
             ),
-            api::Edit::Later => reopen(pool, &[id]).await?,
+            api::Edit::Later => later.push(message),
         }
     }
-    Ok(edited)
+    reopen(pool, install_id, &later).await;
+    edited
 }
 
-async fn reopen(pool: &sqlx::PgPool, ids: &[Uuid]) -> AppResult<()> {
-    sqlx::query("UPDATE chat_install_update_notices SET settled_at=NULL WHERE id=ANY($1)")
-        .bind(ids)
-        .execute(pool)
-        .await?;
-    Ok(())
+/// Puts DMs back on the install for the next sweep, in one write.
+async fn reopen(pool: &sqlx::PgPool, install_id: Uuid, messages: &[NoticeMessage]) {
+    if messages.is_empty() {
+        return;
+    }
+    if let Err(error) = sqlx::query(
+        "UPDATE chat_installs SET update_notice_messages=COALESCE(update_notice_messages,'[]'::jsonb) || $2::jsonb WHERE id=$1",
+    )
+    .bind(install_id)
+    .bind(sqlx::types::Json(messages))
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%install_id, %error, count = messages.len(), "Slack app update notices not put back for retry");
+    }
 }
 
 /// Edits open update DMs of installs that are already current: a missed or failed edit after
 /// an apply, or an apply that raced the DM. Runs on the update-notice timer.
 pub(crate) async fn settle_stale_notices(state: &AppState) -> AppResult<usize> {
+    // Slack may no longer allow editing old cards: drop them.
+    sqlx::query(&format!(
+        "UPDATE chat_installs SET update_notice_messages=(SELECT jsonb_agg(e) FROM jsonb_array_elements(update_notice_messages) e \
+           WHERE (e->>'created_at')::timestamptz > now() - interval '{SWEEP_MAX_AGE}') \
+         WHERE provider='slack' AND update_notice_messages IS NOT NULL \
+           AND EXISTS (SELECT 1 FROM jsonb_array_elements(update_notice_messages) e \
+             WHERE (e->>'created_at')::timestamptz <= now() - interval '{SWEEP_MAX_AGE}')"
+    ))
+    .execute(&state.pool)
+    .await?;
     let due: Vec<(Uuid, i64)> = sqlx::query_as(&format!(
-        "SELECT DISTINCT n.install_id, i.app_version FROM chat_install_update_notices n \
-         JOIN chat_installs i ON i.id = n.install_id \
-         WHERE n.settled_at IS NULL AND i.revoked_at IS NULL AND i.app_version >= n.target_version \
-           AND i.updated_at < now() - interval '{SWEEP_GRACE}' \
-           AND n.created_at > now() - interval '{SWEEP_MAX_AGE}' \
+        "SELECT id, app_version FROM chat_installs \
+         WHERE provider='slack' AND revoked_at IS NULL AND update_notice_messages IS NOT NULL \
+           AND updated_at < now() - interval '{SWEEP_GRACE}' \
+           AND EXISTS (SELECT 1 FROM jsonb_array_elements(update_notice_messages) e \
+             WHERE (e->>'target_version')::bigint <= app_version) \
          LIMIT $1"
     ))
     .bind(MAX_CANDIDATES_PER_TICK)
@@ -436,10 +480,14 @@ pub(crate) async fn settle_stale_notices(state: &AppState) -> AppResult<usize> {
 /// fails the apply.
 pub(crate) fn settle_soon(
     state: &AppState,
+    provider: crate::chat::Provider,
     install_id: Uuid,
     applied_version: i64,
     by: Option<Uuid>,
 ) {
+    if provider != crate::chat::Provider::Slack {
+        return;
+    }
     let pool = state.pool.clone();
     tokio::spawn(async move {
         let name = match by {
@@ -810,11 +858,21 @@ mod tests {
 
     async fn open_ids(pool: &sqlx::PgPool, install: Uuid) -> anyhow::Result<Vec<String>> {
         Ok(sqlx::query_scalar(
-            "SELECT channel_id FROM chat_install_update_notices WHERE install_id=$1 AND settled_at IS NULL ORDER BY channel_id",
+            "SELECT e->>'channel_id' FROM chat_installs i, jsonb_array_elements(i.update_notice_messages) e WHERE i.id=$1 ORDER BY 1",
         )
         .bind(install)
         .fetch_all(pool)
         .await?)
+    }
+
+    fn message(channel: &str, target: i64, age_days: i64) -> NoticeMessage {
+        NoticeMessage {
+            channel_id: channel.into(),
+            message_ts: "1.000100".into(),
+            from_version: 15,
+            target_version: target,
+            created_at: chrono::Utc::now() - chrono::Duration::days(age_days),
+        }
     }
 
     #[tokio::test]
@@ -829,8 +887,11 @@ mod tests {
                 .await?;
             for (channel, target) in [("C_OK", 16), ("C_GONE", 16), ("C_RATE", 16), ("C_NEXT", 17)]
             {
-                record_notice(&pool, old, "U1", channel, "1.000100", 15, target).await?;
+                record_notice(&pool, old, &message(channel, target, 0)).await?;
             }
+            // The same message is kept once.
+            record_notice(&pool, old, &message("C_OK", 16, 0)).await?;
+            assert_eq!(open_ids(&pool, old).await?.len(), 4);
 
             // A re-consent update swaps the install; the open notices move with it.
             let new = Uuid::new_v4();
@@ -860,29 +921,38 @@ mod tests {
             )
             .await?;
             tx.commit().await?;
-            assert!(open_ids(&pool, old).await?.is_empty());
+            let old_left: Option<Value> =
+                sqlx::query_scalar("SELECT update_notice_messages FROM chat_installs WHERE id=$1")
+                    .bind(old)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(old_left, None);
             assert_eq!(
                 open_ids(&pool, new).await?,
                 ["C_GONE", "C_NEXT", "C_OK", "C_RATE"]
             );
 
-            // Applying v16 claims only notices that v16 covers (target <= applied).
-            let claimed = claim_notices(&pool, new, 16).await?;
-            assert_eq!(claimed.len(), 3);
-            assert!(
-                claim_notices(&pool, new, 16).await?.is_empty(),
-                "a claim is taken once"
+            // Applying v16 claims only notices that v16 covers (target <= applied), once,
+            // even when two claims race.
+            let (first, second) = tokio::join!(
+                claim_notices(&pool, new, 16),
+                claim_notices(&pool, new, 16)
             );
+            let (first, second) = (first?, second?);
+            assert_eq!(first.len() + second.len(), 3, "{first:?} {second:?}");
+            assert!(first.is_empty() || second.is_empty());
+            let claimed = if first.is_empty() { second } else { first };
+            assert_eq!(open_ids(&pool, new).await?, ["C_NEXT"]);
 
             let _env = api::SLACK_API_URL_LOCK.lock().await;
             let (url, edits) = stub_chat_update().await;
             // SAFETY: test-only override, read back by `api::base()` in this test.
             unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
-            let edited = edit_claimed(&pool, "xoxb-test", claimed, 16, Some("Ada")).await;
+            let edited = edit_claimed(&pool, new, "xoxb-test", claimed, 16, Some("Ada")).await;
             unsafe { std::env::remove_var("STUDIO_SLACK_API_URL") };
             let edits = edits.lock().unwrap().clone();
-            assert_eq!(edited?, 1, "{edits:?}");
-            // Edited and gone stay settled; the rate-limited one waits for the sweep.
+            assert_eq!(edited, 1, "{edits:?}");
+            // Edited and gone are dropped; the rate-limited one is back for the sweep.
             assert_eq!(open_ids(&pool, new).await?, ["C_NEXT", "C_RATE"]);
 
             assert_eq!(edits.len(), 3);
@@ -893,6 +963,13 @@ mod tests {
             assert!(ok.contains("1.000100"), "{ok}");
             assert!(ok.contains("Updated to v16 by Ada"), "{ok}");
             assert!(!ok.contains("actions"), "{ok}");
+
+            // The sweep drops cards too old to edit; the install was just updated, so its
+            // open cards wait out the grace period.
+            record_notice(&pool, new, &message("C_OLD", 99, 40)).await?;
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            assert_eq!(settle_stale_notices(&state).await?, 0);
+            assert_eq!(open_ids(&pool, new).await?, ["C_NEXT", "C_RATE"]);
             Ok(())
         })
         .await

@@ -81,6 +81,7 @@ async fn update(
         {
             super::slack::update_notice::settle_soon(
                 &state,
+                provider,
                 install,
                 provider.app_version(),
                 Some(user.user_id),
