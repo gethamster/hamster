@@ -178,6 +178,13 @@ pub(crate) fn suggested_prompts(channel_name: Option<&str>) -> Vec<Value> {
     ]
 }
 
+pub(in crate::chat) fn is_suggested_ask(install: Uuid, message: &crate::chat::Message) -> bool {
+    let context = context_for(install, &message.conversation, &message.thread);
+    suggested_prompts(context.as_ref().and_then(|ctx| ctx.channel_name.as_deref()))
+        .into_iter().chain(suggested_prompts(None))
+        .any(|prompt| prompt["message"].as_str().is_some_and(|text| text.eq_ignore_ascii_case(message.text.trim())))
+}
+
 /// Deterministic fast-path status shortcut triggered from Slack's assistant split pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StatusShortcut {

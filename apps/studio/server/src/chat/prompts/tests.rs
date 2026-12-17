@@ -4976,7 +4976,7 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
         let state = events::state_for(pool.clone()).await?;
         let (ana, bob) = events::decider_and_editor(&state).await?;
         let install_id = app(&pool, &bob).await?;
-        link(&pool, install_id, "UBOB", &bob).await?;
+        let bob_link = link(&pool, install_id, "UBOB", &bob).await?;
         let install = super::super::Install {
             id: install_id,
             project_id: Some(bob.project_id),
@@ -5125,6 +5125,44 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(chief_replies, 0, "@mention route must not auto-send direct reply");
+
+        let mut results = Vec::new();
+        for (index, (question, expected, waiting)) in [
+            ("What decisions, reviews, or questions are waiting on me?", "Waiting on you", false),
+            ("inbox", "wait for you", false),
+            ("pending", "wait for you", false),
+            ("what needs me", "wait for you", false),
+            ("inbox", "wait for you", true),
+            ("What threads and builds are in progress right now?", "Open a new message to ask this", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ts = format!("40.00010{index}");
+            let id = send_card(&format!("status-{index}"), "Can you check this?", &ts).await?;
+            if waiting {
+                sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,'DUBOB',$2,$3,$4,'ev-waiting','waiting')")
+                    .bind(install.id).bind(&ts).bind(bob_link).bind(Uuid::new_v4()).execute(&pool).await?;
+            }
+
+            slack_calls.lock().await.clear();
+            let idempotency_key = format!("ev-status-{index}");
+            worker::route(&state, &install, &idempotency_key, dm_event(&ts, question)).await?;
+            let fetched = worker::run(&state, &ana, "messages.get", json!({"messageId": id})).await?;
+            let calls = slack_calls.lock().await;
+            let post = calls.iter().rev().find(|(method, _)| method == "chat.postMessage");
+            let fields: std::collections::HashMap<_, _> = post
+                .map(|(_, body)| url::form_urlencoded::parse(body.as_bytes()).collect())
+                .unwrap_or_default();
+            let reply = fields.get("text").or_else(|| fields.get("markdown_text"));
+            let valid = fields.get("thread_ts").is_some_and(|value| value == ts.as_str())
+                && reply.is_some_and(|text| text.contains(expected))
+                && fetched["replies"] == json!([]);
+            if !valid {
+                results.push((question, reply.map(|text| text.to_string()), fetched["replies"].clone()));
+            }
+        }
+        assert!(results.is_empty(), "recognized prompts must stay with the bot: {results:?}");
 
         Ok(())
     })

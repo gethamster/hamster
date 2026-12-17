@@ -1606,7 +1606,7 @@ fn apply_named(state: &AppState, mut message: Message) -> (Message, bool) {
 }
 
 /// Acts on one message.
-async fn route(
+pub(super) async fn route(
     state: &AppState,
     install: &Install,
     event_id: &str,
@@ -1806,20 +1806,9 @@ async fn route(
     // Replies under a prompt card, "what's pending", and open delivery questions already have an
     // explicit target and do not need project routing.
     let base_grant = member_base_grant(state, &active).await?;
-    // A reply under a prompt answers it, as the member who replied (`prompts`).
-    if let Some(grant) = base_grant.as_ref()
-        && let Some(sentence) =
-            super::prompts::reply(state, install, &message, grant, event_id).await?
-    {
-        if !sentence.is_empty() {
-            say(install, &message, &sentence).await?;
-        }
-        return Ok(EventOutcome::Done);
-    }
-    // "What's pending", alone in a new direct message, gets the summary of what waits for the
+    // "What's pending" in a direct message gets the summary of what waits for the
     // member, built here as them. It starts no ask, so it works when the agent cannot answer.
     if message.direct
-        && !message.in_thread
         && super::prompts::asks_pending(&message.text)
         && let Some(grant) = base_grant.as_ref()
     {
@@ -1851,7 +1840,6 @@ async fn route(
     // returns a native Slack `table` block + fail-closed inline action buttons without waiting on Chief.
     if message.direct
         && install.provider == super::Provider::Slack
-        && ask.is_none()
     {
         let ctx = super::slack::assistant::context_for(
             install.id,
@@ -1871,6 +1859,23 @@ async fn route(
             )
             .await;
         }
+    }
+    let suggested_ask = message.direct && install.provider == super::Provider::Slack
+        && super::slack::assistant::is_suggested_ask(install.id, &message);
+    if suggested_ask && ask.as_ref().is_some_and(|row| row.get::<String, _>("state") == "waiting") {
+        say(install, &message, "Open a new message to ask this while this thread is waiting for an answer.").await?;
+        return Ok(EventOutcome::Done);
+    }
+    // A reply under a prompt answers it, as the member who replied (`prompts`).
+    if !suggested_ask
+        && let Some(grant) = base_grant.as_ref()
+        && let Some(sentence) =
+            super::prompts::reply(state, install, &message, grant, event_id).await?
+    {
+        if !sentence.is_empty() {
+            say(install, &message, &sentence).await?;
+        }
+        return Ok(EventOutcome::Done);
     }
     // Thread continuity: once a Slack thread is bound to a project's Discovery ask, follow-up
     // replies stay pinned to that project without re-running Jev, unless the speaker names
@@ -2827,7 +2832,9 @@ async fn chief_text_with_turns(
         prefetched_turns,
     )
     .await;
-    if let Some(context) = super::prompts::message_context(state, install, message, grant).await? {
+    if !(message.direct && super::slack::assistant::is_suggested_ask(install.id, message))
+        && let Some(context) = super::prompts::message_context(state, install, message, grant).await?
+    {
         return Ok(format!("{context}\n{text}"));
     }
     let reads = super::prompts::inbox_matches(state, grant, &inbox_phrases(message)).await?;
