@@ -642,6 +642,7 @@ pub(crate) fn activity_for(tool: &str, input: Option<&Value>) -> String {
         | "source_repositories_select"
         | "source_repositories_new" => "checking your project's repositories".into(),
         "people_list" | "teammate_prepare" => "checking who is on your team".into(),
+        "conversation_readers" => "letting a teammate open this conversation".into(),
         "terminology_check" | "vocabulary_correct" => "checking your team's terms".into(),
         "repositories_list" | "repository_checkout" => "looking at your code".into(),
         "team_question" | "ask_question" => "preparing a question for you".into(),
@@ -1595,7 +1596,20 @@ pub(super) async fn execute(
                 .is_some_and(|v| !v.is_null());
             let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
                 Some(earlier) => {
-                    continuation(state, grant, &json!({ "invocationId": earlier }), &send).await?
+                    let id =
+                        continuation(state, grant, &json!({ "invocationId": earlier }), &send)
+                            .await?;
+                    // A follow-up from outside a chat app (MCP) makes a Slack-started
+                    // conversation more than the Slack conversation (`readers`).
+                    if crate::chat::Provider::parse(&grant.client_id).is_none() {
+                        super::super::conversations::readers::record_continued_elsewhere(
+                            &state.pool,
+                            id,
+                            grant.actor_id,
+                        )
+                        .await?;
+                    }
+                    id
                 }
                 None => {
                     let id = super::super::conversations::ensure(
