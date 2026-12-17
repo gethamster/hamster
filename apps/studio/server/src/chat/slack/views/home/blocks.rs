@@ -160,8 +160,8 @@ const STAGE_BADGES: [&str; 4] = [
 
 /// The one stage badge a row carries: where it is, or that it waits on the member.
 pub(super) fn badge(row: &Row, tab: Tab) -> &'static str {
-    let asks = matches!(row.kind, Kind::Decision | Kind::Question | Kind::Message);
-    if row.stalled || (tab == Tab::Needs && asks) {
+    // Everything on Needs you waits on the member; a change there still reads as in review.
+    if row.stalled || (tab == Tab::Needs && row.kind != Kind::Change) {
         return NEEDS_YOU;
     }
     match (row.stage, row.kind) {
@@ -507,6 +507,9 @@ mod tests {
         r.kind = Kind::Thread;
         r.stage = Some(0);
         assert_eq!(badge(&r, Tab::Mine), STAGE_BADGES[0]);
+        // A thread waiting on the member reads as Needs you, whatever its stage.
+        r.stage = Some(1);
+        assert_eq!(badge(&r, Tab::Needs), NEEDS_YOU);
     }
 
     #[test]
