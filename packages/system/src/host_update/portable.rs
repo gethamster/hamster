@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const PUBLIC_KEY: &str =
+pub(crate) const PUBLIC_KEY: &str =
     include_str!("../../../../distribution/native/release-public-key.pem");
 const CONFIG_FILE: &str = "native-update.json";
 
