@@ -3772,6 +3772,18 @@ fn a_thread_reads_as_its_next_step_in_words() {
             "mergeSha":"0123456789abcdef0123","blockers":["Source changed. Reconcile the thread."]})
     };
     let links = format!(" Pull request: {pull}. Preview: {preview}.");
+    for merge in [
+        json!({"allowed":false}),
+        json!({"allowed":true,"fixes_running":1}),
+    ] {
+        let mut pending = change("pending", true, true);
+        pending["verdict"] = json!({"merge":merge});
+        let line = thread_next_step(&status("completed", pending));
+        assert!(
+            line.contains(review) && !line.contains("/approval"),
+            "{line}"
+        );
+    }
     for (status, line) in [
         (
             status("running", Value::Null),

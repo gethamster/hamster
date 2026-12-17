@@ -1780,7 +1780,21 @@ pub fn thread_next_step(status: &Value) -> String {
     };
     // As on the card: a person allowed to approve who can't yet is told what blocks it, and
     // anyone else who can approve.
+    let verdict = &change["verdict"]["merge"];
     match change["state"].as_str() {
+        Some("pending") if change["canApprove"] == true && verdict["allowed"] == false => {
+            with_links(format!(
+                "Merge waits for the contract to pass. Review the evidence in {PRODUCT_NAME}. {review}"
+            ))
+        }
+        Some("pending")
+            if change["canApprove"] == true
+                && verdict["fixes_running"].as_u64().is_some_and(|n| n > 0) =>
+        {
+            with_links(format!(
+                "Fixes are still running. Review the change in {PRODUCT_NAME} before merging. {review}"
+            ))
+        }
         Some("pending") if change["canApprove"] == true => with_links(format!(
             "The change is awaiting your approval — approve and merge it with {}, or in {PRODUCT_NAME}: {review}",
             act("approval")
