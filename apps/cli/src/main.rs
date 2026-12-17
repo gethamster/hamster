@@ -26,6 +26,10 @@ fn run() -> Result<()> {
         println!("system {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if args == ["--release-trust-sha384"] {
+        println!("{}", system_setup::host_update::release_trust_sha384());
+        return Ok(());
+    }
     // Arguments after the runtime exec separator belong to the child process.
     if args.first().map(String::as_str) == Some("runtime")
         && args.get(1).map(String::as_str) == Some("exec")
