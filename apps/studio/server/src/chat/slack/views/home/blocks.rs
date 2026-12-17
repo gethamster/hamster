@@ -284,7 +284,7 @@ pub(super) fn ask(project: &str, sent: Option<&str>) -> Vec<Value> {
     ];
     if let Some(question) = sent {
         blocks.push(json!({"type":"context","elements":[mrkdwn(&format!(
-            ":speech_balloon: Sent to Chief: _{}_  ·  Chief answers in the Chat tab.",
+            ":speech_balloon: Sent to Hamster: _{}_  ·  Hamster answers in the Messages tab.",
             escape(&cut(question, 140))))]}));
     }
     blocks
