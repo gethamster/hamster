@@ -5873,38 +5873,28 @@ fn fail_click_restores_in_thread_card_using_card_ts() {
 }
 
 #[test]
-fn question_preface_combines_and_deduplicates_preface_and_context() {
+fn question_preface_shows_chiefs_words_and_never_the_questions_internal_context() {
     let result = json!({
         "preface": "  Status is green on staging.  ",
         "inputRequests": {
             "req-1": {
                 "prompt": "Open a delivery thread?",
-                "action": {"input": {"context": "Needs owner sign-off."}}
+                "action": {"input": {"context": "Max asked which threads are open. Two readings differ."}}
             }
         }
     });
     assert_eq!(
-        question_preface(&result, Some(&result["inputRequests"]["req-1"])).as_deref(),
-        Some("Status is green on staging.\n\nNeeds owner sign-off.")
+        question_preface(&result).as_deref(),
+        Some("Status is green on staging.")
     );
-    let dup = json!({
-        "preface": "Same text",
+    let context_only = json!({
         "inputRequests": {
-            "req-1": {
-                "prompt": "Proceed?",
-                "action": {"input": {"context": "  Same text  "}}
-            }
+            "req-1": {"prompt": "Proceed?", "action": {"input": {"context": "Internal note."}}}
         }
     });
-    assert_eq!(
-        question_preface(&dup, Some(&dup["inputRequests"]["req-1"])).as_deref(),
-        Some("Same text")
-    );
+    assert_eq!(question_preface(&context_only), None);
     let empty = json!({"preface": "   ", "inputRequests": {"req-1": {"prompt": "Proceed?"}}});
-    assert_eq!(
-        question_preface(&empty, Some(&empty["inputRequests"]["req-1"])),
-        None
-    );
+    assert_eq!(question_preface(&empty), None);
 }
 
 #[tokio::test]
@@ -8080,7 +8070,7 @@ async fn postgres_alignment_card_suppresses_and_holds_review_dms_only() -> anyho
 }
 
 #[test]
-fn discovery_input_card_renders_project_thread_link_and_context_quote() {
+fn discovery_input_card_renders_project_thread_link_without_internal_context() {
     let ask = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
     let thread_url = "https://foundry.tryhamster.com/threads/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     let event = json!({
@@ -8119,10 +8109,8 @@ fn discovery_input_card_renders_project_thread_link_and_context_quote() {
     );
     assert_eq!(card["thread"]["url"], thread_url);
     assert!(card["body"].is_null());
-    assert_eq!(
-        card["quote"],
-        "New local branch `chowed/slack-settings-autosave-cleanup` overlaps in topic with finished thread _“Slack Alignment / Decisions channel”_ (`635ecfdb`)."
-    );
+    // The question's own context is background for agents: never quoted to the person.
+    assert!(card.get("quote").is_none(), "{card}");
     assert_eq!(item.detail["link"], thread_url);
 
     let options = item.detail["options"].as_array().unwrap();
@@ -8144,8 +8132,7 @@ fn discovery_input_card_renders_project_thread_link_and_context_quote() {
         "{open_json}"
     );
     assert!(
-        open_json
-            .contains("> *Context:* New local branch `chowed/slack-settings-autosave-cleanup`"),
+        !open_json.contains("chowed/slack-settings-autosave-cleanup"),
         "{open_json}"
     );
     assert!(
@@ -8155,8 +8142,8 @@ fn discovery_input_card_renders_project_thread_link_and_context_quote() {
         "{open_json}"
     );
 
-    // Settled elsewhere via `discovery.updated` (`answered`): keeps eyebrow, context quote,
-    // chosen option, and `Open thread` link.
+    // Settled elsewhere via `discovery.updated` (`answered`): keeps eyebrow, chosen option, and
+    // `Open thread` link.
     let answered_event = json!({
         "name": "discovery.updated",
         "data": {
@@ -8182,8 +8169,7 @@ fn discovery_input_card_renders_project_thread_link_and_context_quote() {
         "{settled_json}"
     );
     assert!(
-        settled_json
-            .contains("> *Context:* New local branch `chowed/slack-settings-autosave-cleanup`"),
+        !settled_json.contains("chowed/slack-settings-autosave-cleanup"),
         "{settled_json}"
     );
     assert!(
@@ -8244,11 +8230,8 @@ fn discovery_input_card_reads_action_input_links_and_degrades_gracefully_without
         "Slack decisions get buttons plus a typed reply"
     );
     assert_eq!(tool_item.detail["card"]["thread"]["url"], thread_url);
-    // Leading "Context:" is stripped so the renderer never prints "*Context:* Context: ...".
-    assert_eq!(
-        tool_item.detail["card"]["quote"],
-        "Existing thread is already in progress on this topic."
-    );
+    // The tool call's context is background for agents: never quoted to the person.
+    assert!(tool_item.detail["card"].get("quote").is_none());
     assert_eq!(tool_item.detail["link"], thread_url);
 
     // Sparse single-line prompt with no project, no thread, boilerplate summary, and duplicate
