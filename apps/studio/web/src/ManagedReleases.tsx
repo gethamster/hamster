@@ -75,7 +75,7 @@ export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean
       },
     }} />
     </Panel>
-    <Panel id="change" label="Change review" hidden={stacked || !reviewing} minWidth={640}>
+    <Panel id="change" label="Change review" hidden={stacked || !reviewing} minWidth={688}>
       {!stacked && <div ref={setReviewHost} className="flex h-full min-h-0 flex-1 flex-col" />}
     </Panel>
   </ReorderablePanels>
@@ -104,7 +104,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const [rejecting, setRejecting] = useState(false);
   const [screenshots, setScreenshots] = useState(0);
   const [section, setSection] = useState<'overview' | 'evidence' | 'diff'>('overview');
-  useEffect(() => { setSection(file ? 'diff' : 'overview'); }, [selected, file]);
+  useEffect(() => { setSection(file ? 'diff' : new URLSearchParams(window.location.search).get('tab') === 'evidence' ? 'evidence' : 'overview'); }, [selected, file]);
   const [detailCycle, setDetailCycle] = useState(0);
   const frozen = useRef<ReleaseChange | null>(detail);
   const loadedReview = useRef("");
@@ -353,7 +353,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           {verdict && <h2 className="text-sm font-medium">Release evidence</h2>}
           <EvidenceCheckNotice check={detail.evidenceCheck} />
           <div className={verdict ? 'grid min-w-0 items-start gap-3 p-0.5 @xl:has-[>[data-media]:not(:empty)]:grid-cols-2' : 'min-w-0'}>
-            {verdict && <VerdictEvidence key={detail.id + detail.headSha} change={detail} project={projectId} screenshots={screenshots} stale={stale} />}
+            {verdict && <VerdictEvidence deepLink key={detail.id + detail.headSha} change={detail} project={projectId} screenshots={screenshots} stale={stale} />}
             {changeTarget(detail.id) && <div data-media className={verdict ? 'min-w-0 rounded-xl border p-3 empty:hidden' : 'min-w-0'}>
               <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId} target={changeTarget(detail.id)!} headSha={detail.headSha} onAdded={() => setDetailCycle(value => value + 1)} onScreenshots={verdict ? setScreenshots : undefined} />
             </div>}

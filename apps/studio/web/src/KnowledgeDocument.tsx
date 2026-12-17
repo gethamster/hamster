@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { FileCheck2, History, MessageSquareText, X } from "lucide-react";
-import { KnowledgeVersions, VersionDiff } from "./KnowledgeVersions";
+import { KnowledgeVersions, VersionDiff, versionLabel } from "./KnowledgeVersions";
+import { knowledgeUrl } from "./navigation.mjs";
+import { StatusPill, type StatusTone } from "./components/StatusPill";
 import { KnowledgeStanding } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import { documentBody, splitFrontmatter } from "./markdown.mjs";
@@ -52,6 +54,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
   const [buildStatus, setBuildStatus] = useState("");
   const [showPending, setShowPending] = useState(false);
   const pending = view.pending;
+  const guidance = view.document.type?.toLowerCase() === "proposal" && view.document.standing === "accepted";
   const successor = view.document.successor;
   // The page always shows the current version; old versions are read only in the history.
   const decidable = view.canDecide && view.document.standing === "proposed";
@@ -104,7 +107,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
     {section === "document" && <>
       <div className="px-2"><PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} /></div>
-      <DocumentByline type={view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} threads={documentThreadList(view).filter(thread => thread.threadId !== currentThreadId)} />
+      <DocumentByline type={guidance ? "Proposal accepted as guidance" : view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} threads={documentThreadList(view).filter(thread => thread.threadId !== currentThreadId)} />
       {view.document.standing === "accepted" && reviewNotes.map(note =>
         !view.history.some(version => Date.parse(version.at) > Date.parse(note.at)) &&
         <aside key={note.id} className="mx-2 my-3 rounded-lg bg-muted p-2">
@@ -123,6 +126,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
         readOnly={draft.locked} renderValue={content => <MarkdownView content={documentBody(splitFrontmatter(content).body).body} frontmatter={false} />} /></div>}
       {pending && <PendingChanges pending={pending} current={view.document} showDiff={showPending} onToggleDiff={() => setShowPending(value => !value)} />}
       {view.measure && <LessonMeasureCard measure={view.measure} />}
+      <ContractUses view={view} projectId={projectId} />
     </>}
     {draft.error && <div className="my-4 flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert"><p className="basis-full">{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
     {section === "people" && (contributors.length ? <PeopleList people={contributors} /> : <Empty className="min-h-full"><EmptyDescription className="text-base">No contributors yet.</EmptyDescription></Empty>)}
@@ -166,6 +170,37 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
             if (outcome) setBuildStatus(outcome);
           }} />
         : buildStatus && <p className="text-end text-sm text-muted-foreground" role="status">{buildStatus}</p>} />}
+  </section>;
+}
+
+const resultLabels: Record<NonNullable<DocumentView["contractUses"]>[number]["status"], [string, StatusTone]> = {
+  fixing: ["Fixing", "attention"], failed: ["Failed", "attention"], needs_evidence: ["Needs evidence", "attention"],
+  not_run: ["Not run", "ended"], running: ["Running", "waiting"], passed: ["Passed", "done"],
+};
+
+function ContractUses({ view, projectId }: { view: DocumentView; projectId: string }) {
+  if (!view.contractUses?.length) return null;
+  return <section className="mx-2 my-4 min-w-0" aria-label="Used in contracts">
+    <h3 className="mb-1 text-xs font-medium">Used in contracts</h3>
+    <ItemGroup className="gap-0 divide-y border-t">
+      {view.contractUses.map(use => {
+        const [label, tone] = resultLabels[use.status];
+        const index = view.history.findIndex(entry => entry.revision === use.revision);
+        return <Item key={use.url} role="listitem" size="xs" className="min-w-0 flex-nowrap gap-2 px-0">
+          <StatusPill tone={tone}>{label}</StatusPill>
+          <ItemContent className="min-w-0">
+            <a className="truncate underline decoration-border underline-offset-3 hover:decoration-current" href={use.url}
+              title={use.obligation} aria-label={`${use.title} · ${use.obligation}`}>{use.title}</a>
+          </ItemContent>
+          {index > 0 && <ItemActions>
+            <a className="text-xs text-muted-foreground underline underline-offset-3 hover:text-foreground"
+              href={knowledgeUrl({ project: projectId, doc: view.document.id, version: use.revision })}>
+              {versionLabel(view, index) ?? "Cited version"}
+            </a>
+          </ItemActions>}
+        </Item>;
+      })}
+    </ItemGroup>
   </section>;
 }
 

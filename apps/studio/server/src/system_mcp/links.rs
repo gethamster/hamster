@@ -551,6 +551,50 @@ pub(crate) fn change(origin: &str, project: Uuid, id: &str) -> String {
     )
 }
 
+/// Project status supplies authorized Studio paths. MCP clients open them
+/// from a different origin and need the full URL.
+pub(super) fn verdict(change: &mut Value, origin: &str) {
+    let Some(status) = change.get_mut("verdict").filter(|value| value.is_object()) else {
+        return;
+    };
+    let absolute = |value: &mut Value| {
+        if let Some(path) = value.as_str() {
+            *value = if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') {
+                json!(format!("{origin}{path}"))
+            } else {
+                Value::Null
+            };
+        }
+    };
+    for row in status
+        .get_mut("obligations")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        for path in ["/evidence_url", "/source/url"] {
+            if let Some(url) = row.pointer_mut(path) {
+                absolute(url);
+            }
+        }
+    }
+    for path in ["/mode/settings_url", "/merge/follow_up_thread/url"] {
+        if let Some(url) = status.pointer_mut(path) {
+            absolute(url);
+        }
+    }
+    for item in status
+        .get_mut("screenshots")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(url) = item.get_mut("url") {
+            absolute(url);
+        }
+    }
+}
+
 /// A change id a thread's status names, rebuilt from its parts: `thread:<uuid>`,
 /// `submission:<uuid>` or `github:<repositoryId>:<number>`.
 fn thread_change(value: &Value) -> Option<String> {
@@ -669,11 +713,13 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
             }
             if let Some(change_id) = thread_change(&result["sourceChange"]["id"]) {
                 result["sourceChange"]["studioUrl"] = json!(change(origin, project, &change_id));
+                verdict(&mut result["sourceChange"], origin);
             }
             if let Some(changes) = result["sourceChanges"].as_array_mut() {
                 for item in changes {
                     if let Some(change_id) = thread_change(&item["id"]) {
                         item["studioUrl"] = json!(change(origin, project, &change_id));
+                        verdict(item, origin);
                     }
                 }
             }

@@ -4,6 +4,8 @@
 //! [`slack_mode`]. Any kind without a dedicated interactive Slack widget renders as `summary`
 //! plus a single safe `open_link` button (or `summary` + Markdown link on pre-interactivity apps).
 
+pub(super) mod verdict;
+
 use crate::cards::{CardKind, CardLink, Descriptor, SurfaceMode};
 use serde_json::{Value, json};
 use std::collections::HashSet;

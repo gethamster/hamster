@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { verdictDisplay } from './verdict-display';
+import { ConfirmInline } from './components/ConfirmInline';
 import { VerdictFooter } from './VerdictEvidence';
 import { Button } from './components/ui/button';
 import { changeDescription, releaseTitle } from './change-title.mjs';
@@ -17,14 +20,33 @@ export function ChangeReviewActions({ change, busy, acceptable, stale = false, o
   change: ReleaseChange; busy: boolean; acceptable: boolean; stale?: boolean;
   onApprove: () => void; onAccept: () => void; onReject?: () => void;
 }) {
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const { fixes, footer, failed, blocked, enforce } = verdictDisplay(change, stale);
+  const warning = fixes === 1 ? '1 fix still running' : `${fixes} fixes still running`;
   const showVerdict = (change.state === 'available' || change.state === 'pending') && change.checks?.some(check => check.reportOnly);
   const status = showVerdict ? <VerdictFooter change={change} stale={stale} /> : <ChangeStatus state={change.state} />;
-  return <DocumentReviewActions separateStatus={showVerdict} status={status} label="Change review actions"
+  const needsYou = showVerdict && footer === 'Needs you';
+  const merge = !stale && !enforce && change.verdict?.run?.current_commit === change.headSha ? change.verdict.merge : undefined;
+  const followUp = change.state === 'merged' && merge?.merged ? merge.follow_up_thread : undefined;
+  const target = followUp?.url.match(/^\/threads\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i)?.[1];
+  const count = followUp?.obligations.length ?? 0;
+  const consequence = merge?.on_merge === 'chief_stops_fixes_and_opens_follow_up_thread'
+    ? `Chief stops the ${fixes} ${fixes === 1 ? 'fix and opens a follow-up thread for it' : 'fixes and opens a follow-up thread for them'}.`
+    : `${warning} on this revision.`;
+  const prompt = showVerdict && fixes > 0 && !blocked && change.canApprove && confirm === change.headSha;
+  return <DocumentReviewActions
+    extra={prompt ? <ConfirmInline label="Merge now?" message={`Merge now? ${consequence}`} confirmLabel="Merge" busy={busy}
+      onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); onApprove(); }} />
+      : target && count > 0 ? <p className="text-xs text-muted-foreground">Chief opened a <a className="text-foreground underline decoration-border underline-offset-3 hover:decoration-current" href={threadUrl({thread:target})}>follow-up thread</a> for {count} {count === 1 ? 'obligation' : 'obligations'}.</p>
+      : needsYou ? <p className="text-xs text-muted-foreground">The thread couldn't make {failed} {failed === 1 ? 'obligation' : 'obligations'} pass. Chief needs your call.</p>
+      : showVerdict && blocked ? <p className="text-xs text-muted-foreground">This release can't merge until the contract passes.</p> : undefined}
+    separateStatus={showVerdict} status={status} label="Change review actions"
     canDecide={false} disabled={busy} pending={busy} reason={null} error=""
     onDecide={action => action === 'accept' ? (acceptable ? onAccept() : onApprove()) : onReject?.()}
     actions={<>
+    {showVerdict && !blocked && fixes > 0 && <span className="text-xs text-muted-foreground">{warning}</span>}
     {change.canReject && onReject && <Button size="sm" variant="outline" disabled={busy} onClick={onReject}>Reject</Button>}
-    {change.canApprove ? <Button size="sm" disabled={busy} onClick={onApprove}>{busy ? 'Approving…' : 'Approve and merge'}</Button>
+    {change.canApprove ? <Button size="sm" disabled={busy || blocked || prompt} onClick={() => fixes ? setConfirm(change.headSha) : onApprove()}>{busy ? 'Approving…' : 'Approve and merge'}</Button>
       : acceptable && <Button size="sm" disabled={busy} onClick={onAccept}>{busy ? 'Accepting…' : 'Accept'}</Button>}
   </>} />;
 }

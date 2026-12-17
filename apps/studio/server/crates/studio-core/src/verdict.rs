@@ -1,5 +1,7 @@
 //! Project stored oss-verdict records as report-only checks.
+mod status;
 use serde_json::{Value, json};
+pub use status::{status, text};
 
 /// Render only verdicts read from the verdict service, never a console output tail.
 pub fn checks(reports: &[Value]) -> Vec<Value> {
@@ -39,7 +41,7 @@ pub fn checks(reports: &[Value]) -> Vec<Value> {
                 Some("contradicted") => "failed",
                 _ => "pending",
             };
-            checks.push(json!({"name": id, "state":state, "reportOnly":true, "explanation":obligation["claim"], "falsifier":obligation["falsifier"], "obligationState":row.map(|r| &r["state"]), "exitCode":primary.map(|e| &e["observation"]["exit_code"]), "output":primary.map(|e| &e["observation"]["output_tail"]), "evidence":cited, "evidenceIds":ids, "verdictId":verdict["id"], "contractHash":report["contract"]["digest"], "artifactHash":verdict["artifact_digest"], "decision":verdict["decision"]}));
+            checks.push(json!({"name": id, "decisionRef":obligation["decision_ref"], "state":state, "reportOnly":true, "explanation":obligation["claim"], "falsifier":obligation["falsifier"], "obligationState":row.map(|r| &r["state"]), "exitCode":primary.map(|e| &e["observation"]["exit_code"]), "output":primary.map(|e| &e["observation"]["output_tail"]), "evidence":cited, "evidenceIds":ids, "verdictId":verdict["id"], "contractHash":report["contract"]["digest"], "artifactHash":verdict["artifact_digest"], "decision":verdict["decision"]}));
         }
     }
     if checks.is_empty() {

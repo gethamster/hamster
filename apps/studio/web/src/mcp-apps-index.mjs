@@ -92,6 +92,7 @@ export const SURFACES = [
       { id: "question", label: "Needs input", result: "thread-question.shaped" },
       { id: "blocked", label: "Delivery blocked", result: "thread-blocked.shaped" },
       { id: "delivered", label: "Delivered", result: "thread-delivered.shaped" },
+      { id: "verdict", label: "Verdict in progress", result: "thread-verdict.shaped" },
       { id: "available", label: "Change available", result: "thread-change-available.shaped" },
       { id: "submitting", label: "Submitting", result: "thread-change-available.shaped", act: { click: "Submit for review" }, calls: { submit_change: "hold" } },
       { id: "pending", label: "Awaiting approval", result: "thread-change-pending.shaped" },

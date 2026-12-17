@@ -1,0 +1,79 @@
+{
+  "structuredContent": {
+    "threadId": "4ab24ef5-c3dd-4e44-b42d-8a34254dad5c",
+    "title": "Export reports when the workspace is offline",
+    "state": "completed",
+    "attention": { "state": "Needs you", "stage": "Awaiting review" },
+    "questions": [],
+    "deliveries": [],
+    "studioUrl": "{origin}/threads/4ab24ef5-c3dd-4e44-b42d-8a34254dad5c",
+    "untrusted": ["title", "sourceChange"],
+    "sourceChange": {
+      "id": "submission:8d2f4c1e-5b7a-4e39-9c61-2a7f0e3b9d14",
+      "provider": "our_git",
+      "state": "pending",
+      "title": "Export offline reports",
+      "repository": "acme/tessera-app",
+      "headSha": "4f9c2a7e1b3d5f60718293a4b5c6d7e8f9012345",
+      "studioUrl": "{origin}/projects/{project}/changes/submission:8d2f4c1e-5b7a-4e39-9c61-2a7f0e3b9d14",
+      "canReview": false,
+      "canApprove": true,
+      "access": { "review": true, "approve": true },
+      "verdict": {
+        "scope": "thread",
+        "verdict": "failed",
+        "summary": "1 of 3 obligations failed. 1 needs evidence.",
+        "next": "chief_sent_back",
+        "counts": { "passed": 1, "fixing": 1, "failed": 0, "needs_evidence": 1, "running": 0, "not_run": 0 },
+        "running": null,
+        "contract": { "written_by": "chief", "locked": true },
+        "obligations": [
+          {
+            "id": "offline-export",
+            "name": "Reports export offline",
+            "status": "fixing",
+            "result": "reject",
+            "value": "2 of 3 reports exported",
+            "claim": "Export each saved report without a network connection.",
+            "source": {
+              "kind": "decision",
+              "id": "6c0f3e2a-9b1d-4f57-8a2e-3d4c5b6a7f80",
+              "title": "Keep saved reports available offline",
+              "revision": "abc123",
+              "url": "{origin}/projects/{project}/knowledge/6c0f3e2a-9b1d-4f57-8a2e-3d4c5b6a7f80?version=abc123"
+            },
+            "evidence_url": "{origin}/projects/{project}/changes/submission:8d2f4c1e-5b7a-4e39-9c61-2a7f0e3b9d14?tab=evidence&obligation=offline-export"
+          },
+          {
+            "id": "postgres",
+            "name": "Postgres tests pass",
+            "status": "needs_evidence",
+            "result": "gather_evidence",
+            "value": "No evidence yet",
+            "claim": "Run the store tests against Postgres.",
+            "source": null,
+            "evidence_url": "{origin}/projects/{project}/changes/submission:8d2f4c1e-5b7a-4e39-9c61-2a7f0e3b9d14?tab=evidence&obligation=postgres"
+          },
+          {
+            "id": "workspace",
+            "name": "Workspace tests pass",
+            "status": "passed",
+            "result": "accept",
+            "value": "Exit 0",
+            "claim": "Run all workspace tests.",
+            "source": null,
+            "evidence_url": "{origin}/projects/{project}/changes/submission:8d2f4c1e-5b7a-4e39-9c61-2a7f0e3b9d14?tab=evidence&obligation=workspace"
+          }
+        ],
+        "screenshots": [],
+        "run": { "commit": "4f9c2a7e1b3d5f60718293a4b5c6d7e8f9012345", "current_commit": "4f9c2a7e1b3d5f60718293a4b5c6d7e8f9012345", "ran_at": "2026-12-15T17:04:00Z", "out_of_date": false },
+        "mode": { "setting": "report_only", "settings_url": "{origin}/#settings/projects/{project}/variables" },
+        "merge": { "allowed": true, "fixes_running": 1, "on_merge": null },
+        "actions": ["request_evidence:workspace", "revise_contract"]
+      }
+    }
+  },
+  "content": [],
+  "isError": false,
+  "_meta": { "supabuild/card": { "kind": "thread", "title": "Thread" } }
+}

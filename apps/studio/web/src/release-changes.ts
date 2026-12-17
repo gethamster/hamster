@@ -20,6 +20,7 @@ export type VerdictCheck = {
   verdictMode?: 'report' | 'enforce';
   checkedAt?: string;
   previousHead?: string;
+  previousObligations?: VerdictCheck[];
   verdictStatus?: 'stale_contract' | 'stale_head' | 'no_contract' | 'running' | 'insufficient_evidence' | 'error' | 'unavailable' | 'not_installed' | null;
   explanation?: string;
   falsifier?: string;
@@ -29,6 +30,9 @@ export type VerdictCheck = {
   verdictScope?: string;
   verdictRevision?: string;
   verdictFreeze?: string;
+  displayName?: string;
+  fixing?: boolean;
+  source?: { kind: 'ask' | 'decision' | 'guidance' | 'rule' | 'knowledge'; id: string; title: string; revision?: string };
   evidenceLinks?: string[];
   verdictId?: number;
   evidence?: {
@@ -59,6 +63,11 @@ export type ReleaseChange = {
   previousHeads?: { headSha: string; at: string; rewritten: boolean }[];
   mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean; canReject?: boolean;
   checks: VerdictCheck[];
+  /** A repair policy and a completed follow-up each need an explicit workflow record. */
+  verdict?: {
+    run?: { current_commit?: string };
+    merge?: { on_merge?: string | null; merged?: boolean; follow_up_thread?: { url: string; obligations: string[] } };
+  };
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
   /** Whether the head merges with the base branch as it is now: read with the review. */

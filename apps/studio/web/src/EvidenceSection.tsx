@@ -40,7 +40,7 @@ async function addEvidence(orgId: string, projectId: string, target: string, fil
  * A change's or a Releases build's Evidence, loaded for `target`. Shows nothing to a member who cannot read the
  * target, and nothing at all when there is no evidence and they cannot add any.
  */
-export function EvidenceSection({ orgId, projectId, target, headSha, of = 'change', onAdded, onScreenshots }: { orgId: string; projectId: string; target: string; headSha?: string; of?: 'change' | 'build'; onAdded?: () => void; onScreenshots?: (count: number) => void }) {
+export function EvidenceSection({ orgId, projectId, target, headSha, of = 'change', onAdded, onScreenshots, asScreenshots = false }: { asScreenshots?: boolean; orgId: string; projectId: string; target: string; headSha?: string; of?: 'change' | 'build'; onAdded?: () => void; onScreenshots?: (count: number) => void }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState('');
   const [cycle, setCycle] = useState(0);
@@ -61,7 +61,7 @@ export function EvidenceSection({ orgId, projectId, target, headSha, of = 'chang
     return () => onScreenshots?.(0);
   }, [listing, onScreenshots, headSha]);
   if (!listing && !error) return null;
-  return <EvidenceView screenshots={!!onScreenshots && !!listing?.media?.length && listing.media.every(item => item.media.kind === 'image')} listing={listing ?? { media: [], canAdd: false }} error={error} headSha={headSha} of={of} onAdd={async (file, caption, side) => {
+  return <EvidenceView screenshots={(asScreenshots || !!onScreenshots) && !!listing?.media?.length && listing.media.every(item => item.media.kind === 'image')} listing={listing ?? { media: [], canAdd: false }} error={error} headSha={headSha} of={of} onAdd={async (file, caption, side) => {
     await addEvidence(orgId, projectId, target, file, caption, side);
     setCycle(value => value + 1);
     onAdded?.();
@@ -82,15 +82,19 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
   const [open, setOpen] = useState<{ src: string; name: string; kind?: 'image' | 'html' } | null>(null);
   if (!listing.media.length && !listing.canAdd && !error) return null;
   const rows = evidenceRows(listing.media);
+  const older = screenshots && listing.media.find(item => takenAt(item.attachment, headSha));
+  const previous = older && takenAt(older.attachment, headSha);
   return <section aria-label="Evidence" className="grid min-w-0 gap-3">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <SectionTitle>{screenshots ? 'Screenshots' : 'Evidence'}</SectionTitle>
+      {screenshots && previous && <span className="text-xs text-warning">Out of date</span>}
       {listing.canAdd && !adding && <Button variant="outline" size="sm" onClick={() => setAdding(true)}><ImagePlus />Add evidence</Button>}
     </header>
+    {previous && headSha && <p className="text-xs text-muted-foreground">Result is for {previous}. Latest is {headSha.slice(0, 7)}.</p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {adding && <AddEvidence onCancel={() => setAdding(false)} onAdd={async (file, caption, side) => { await onAdd(file, caption, side); setAdding(false); }} />}
     {!listing.media.length && !adding && !error && <p className="m-0 text-sm text-muted-foreground">{of === 'build' ? 'No evidence yet. Add a screenshot or a short recording of this build working.' : 'No evidence yet. Add a screenshot or a short recording of the change working.'}</p>}
-    {rows.map(row => <div key={row[0].attachment.id} data-pair={row.length > 1 || undefined} className={`grid items-start gap-3 ${row.length > 1 ? 'grid-cols-2 sm:grid-cols-[repeat(2,minmax(0,--spacing(80)))]' : 'grid-cols-[minmax(0,--spacing(163))]'}`}>
+    {rows.map(row => <div key={row[0].attachment.id} data-pair={row.length > 1 || undefined} className={`grid items-start gap-3 ${screenshots ? 'grid-cols-2' : row.length > 1 ? 'grid-cols-2 sm:grid-cols-[repeat(2,minmax(0,--spacing(80)))]' : 'grid-cols-[minmax(0,--spacing(163))]'}`}>
       {row.map(({ media, attachment }) => {
         const links = linksFor(media);
         const taken = takenAt(attachment, headSha);
@@ -101,13 +105,13 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
             ? <video controls preload="metadata" playsInline src={videoPreviewSrc(links.src, links.still)} poster={links.still ?? undefined} aria-label={media.caption} className="block max-h-100 w-full rounded-md border bg-muted" />
             : <button type="button" aria-label={`Open ${media.caption}`} onClick={() => setOpen({ src: links.src, name: media.caption })}
               className="block w-full cursor-zoom-in overflow-hidden rounded-md border bg-muted p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong">
-              <img src={links.still ?? links.src} alt={media.caption} loading="lazy" className="block h-auto max-h-100 w-full object-cover object-top" />
+              <img src={links.still ?? links.src} alt={media.caption} loading="lazy" className={screenshots ? `block aspect-8/5 w-full object-cover object-top ${taken ? 'opacity-60' : ''}` : 'block h-auto max-h-100 w-full object-cover object-top'} />
             </button>}
           <figcaption className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground wrap-anywhere">
             {attachment.side && <span className="font-medium text-foreground">{attachment.side === 'before' ? 'Before' : 'After'}</span>}
             {media.kind === 'video' && <Play size={12} aria-label="Video" />}
             <span dir="auto">{media.caption}</span>
-            {taken && <span>taken at <code title={attachment.headSha ?? undefined}>{taken}</code></span>}
+            {taken && (!screenshots || taken !== previous) && <span>taken at <code title={attachment.headSha ?? undefined}>{taken}</code></span>}
           </figcaption>
         </figure>;
       })}

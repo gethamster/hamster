@@ -1278,7 +1278,7 @@ pub(super) async fn follow(
                 Some(true) => {}
             }
             if now >= renew {
-                let Some((connection, org)) = answer_link(state, install.id, link).await? else {
+                let Some((connection, org, _)) = answer_link(state, install.id, link).await? else {
                     notify_invocation_updated(&state.pool, invocation).await;
                     return Ok(());
                 };
@@ -1456,7 +1456,7 @@ pub(super) async fn event(
                  AND a.slack_stream_ts=ANY($5) AND a.state='working' AND l.revoked_at IS NULL"
             ).bind(install.id).bind(channel).bind(thread).bind(user).bind(&timestamps).fetch_optional(&state.pool).await?;
             if let Some((invocation, link)) = active
-                && let Some((connection, org)) = answer_link(state, install.id, link).await?
+                && let Some((connection, org, _)) = answer_link(state, install.id, link).await?
             {
                 let grant =
                     agent_access::conversation_grant(state, connection, org, invocation).await?;

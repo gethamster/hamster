@@ -502,6 +502,7 @@ impl SystemMcp {
         if let Some(content) = result["content"].as_array_mut() {
             content.insert(content.len().min(1), next);
         }
+        tools::with_verdict_text(&mut result);
         let running = result["structuredContent"]["state"]
             .as_str()
             .is_some_and(|state| {
@@ -1776,6 +1777,7 @@ impl SystemMcp {
             let mut change =
                 crate::source::change_as_member(&self.state, grant, &change_id).await?;
             linked(&mut change, &change_id);
+            links::verdict(&mut change, origin);
             // Its comments and who was asked to review it (`thread_conversation`).
             {
                 let mut conn = self.state.pool.acquire().await?;

@@ -655,10 +655,27 @@ async fn show(
         controls.render(&mut live, install);
         controls.state.clone()
     });
+    let verdict = origin
+        .review
+        .as_ref()
+        .and_then(|review| review.verdict.as_ref());
+    let text = verdict.map_or(text.as_str(), |status| status.text.as_str());
+    let blocks = || {
+        let mut blocks = super::slack::card_blocks(&live, install.app_version);
+        if let Some(status) = verdict {
+            // Keep the pinned review controls and delivery history on the original message.
+            let at = blocks
+                .iter()
+                .position(|block| block["type"] == "actions")
+                .unwrap_or(blocks.len());
+            blocks.splice(at..at, status.blocks.iter().cloned());
+        }
+        blocks
+    };
     let edited = match card.ts.as_deref() {
         Some(ts) => {
             provider
-                .update_card(install, &origin.conversation, ts, &live, &text)
+                .update_card(install, &origin.conversation, ts, blocks(), text)
                 .await?
         }
         None => false,
@@ -669,8 +686,8 @@ async fn show(
                 install,
                 &origin.conversation,
                 Some(&origin.thread),
-                &live,
-                &text,
+                blocks(),
+                text,
             )
             .await?;
         card.ts = Some(ts);
@@ -699,8 +716,8 @@ async fn show(
                 install,
                 &origin.conversation,
                 Some(&origin.thread),
-                &pointer,
-                &text,
+                super::slack::card_blocks(&pointer, install.app_version),
+                text,
             )
             .await?;
     } else if change == "question" && !interactive {
@@ -709,8 +726,8 @@ async fn show(
                 install,
                 &origin.conversation,
                 Some(&origin.thread),
-                &question_prompt(provider, data),
-                &text,
+                super::slack::card_blocks(&question_prompt(provider, data), install.app_version),
+                text,
             )
             .await?;
     }

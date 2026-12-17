@@ -3730,7 +3730,8 @@ async fn scoped_work(
             )
         })?;
         binding["verdictContract"] = json!({
-            "project":project,
+            "project":project["project"],
+            "obligations":project["obligations"],
             "source":if drafted { "chief_request" } else { "accepted_scope" },
         });
     }

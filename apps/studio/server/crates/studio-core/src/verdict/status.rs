@@ -1,0 +1,305 @@
+//! One ordered, evidence-only projection for Studio and its clients.
+//! Workflow ownership is never inferred from a failure or the absence of a run.
+use serde_json::{Value, json};
+use std::fmt::Write;
+
+fn kind(check: &Value) -> &'static str {
+    match check["verdictStatus"].as_str() {
+        Some("stale_contract" | "stale_head") => "out_of_date",
+        Some("no_contract") => "no_contract",
+        Some("running") => "running",
+        Some("not_installed" | "unavailable") => "unavailable",
+        Some("insufficient_evidence") => "needs_evidence",
+        Some(_) => "error",
+        None if !check["missingToolchain"].is_null() || check["unavailable"] == true => {
+            "unavailable"
+        }
+        None if check["state"] == "failed" && check["fixing"] == true => "fixing",
+        None if check["state"] == "failed" => "failed",
+        None if check["state"] == "passed" => "passed",
+        None if check["obligationState"].is_string() => "needs_evidence",
+        None => "not_run",
+    }
+}
+
+fn value(check: &Value, status: &str) -> Value {
+    let observations = || {
+        check["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| &v["observation"])
+    };
+    if let Some(observation) = observations()
+        .find(|o| o["result"] == "fail")
+        .or_else(|| observations().next())
+    {
+        let m = &observation["measurement"];
+        if let (Some(b), Some(c), Some(r), Some(n), Some(p)) = (
+            m["baseline_ms"].as_f64(),
+            m["candidate_ms"].as_f64(),
+            m["threshold_ratio"].as_f64(),
+            m["samples"].as_u64(),
+            m["provenance"].as_str(),
+        ) && b > 0.0
+            && b <= 1e12
+            && (0.0..=1e12).contains(&c)
+            && r > 0.0
+            && r <= 1e6
+            && (1..=1_000_000).contains(&n)
+            && matches!(p, "benchmark" | "synthetic")
+        {
+            return json!(format!(
+                "{b} ms baseline → {c} ms candidate · ratio ≤ {r} · {n} samples · {p}"
+            ));
+        }
+        if let Some(note) = observation["note"]
+            .as_str()
+            .filter(|n| !n.trim().is_empty())
+        {
+            return json!(note.chars().take(300).collect::<String>());
+        }
+        if let Some(exit) = observation["exit_code"].as_i64() {
+            return json!(format!("Exit {exit}"));
+        }
+    }
+    match status {
+        "needs_evidence" => json!("No evidence yet"),
+        "running" => json!("Checking now"),
+        _ => Value::Null,
+    }
+}
+
+fn summary(verdict: &str, counts: &Value, running: &Value, installed: bool) -> String {
+    let count = |s: &str| counts[s].as_u64().unwrap_or(0);
+    let n = counts
+        .as_object()
+        .into_iter()
+        .flat_map(|o| o.values())
+        .filter_map(Value::as_u64)
+        .sum::<u64>();
+    let failed = count("failed") + count("fixing");
+    let needs = count("needs_evidence");
+    let passed = count("passed");
+    let noun = if n == 1 { "obligation" } else { "obligations" };
+    match verdict {
+        "failed" | "merged_with_failures" => {
+            let mut s = format!("{failed} of {n} {noun} failed.");
+            if needs > 0 {
+                let _ = write!(
+                    s,
+                    " {needs} {} evidence.",
+                    if needs == 1 { "needs" } else { "need" }
+                );
+            }
+            s
+        }
+        "passed" if n == 1 => "1 obligation passed.".into(),
+        "passed" => format!("All {n} obligations passed."),
+        "running" => format!(
+            "{passed} of {n} passed. Running: {}.",
+            running["name"].as_str().unwrap_or("Verdict")
+        ),
+        "needs_evidence" => format!(
+            "{needs} of {n} {noun} need{} evidence.",
+            if n == 1 { "s" } else { "" }
+        ),
+        "out_of_date" => "This result is for an older commit or contract.".into(),
+        "no_contract" => "This change has no contract yet.".into(),
+        "error" => "The Verdict run stopped with an error before a verdict came back.".into(),
+        "unavailable" if installed => "The Verdict service is unavailable.".into(),
+        "unavailable" => "Verdict isn't installed on this instance.".into(),
+        _ => "Chief hasn't checked this change yet.".into(),
+    }
+}
+
+/// Project actor-authorized checks. Keep notes and links, never copy output tails into chat.
+pub fn status(change: &Value, scope: &str) -> Option<Value> {
+    let mut checks: Vec<_> = change["checks"]
+        .as_array()?
+        .iter()
+        .filter(|c| c["reportOnly"] == true)
+        .collect();
+    let order = [
+        "out_of_date",
+        "error",
+        "unavailable",
+        "no_contract",
+        "fixing",
+        "failed",
+        "needs_evidence",
+        "running",
+        "not_run",
+        "passed",
+    ];
+    checks.sort_by_key(|c| order.iter().position(|k| *k == kind(c)));
+    let first = *checks.first()?;
+    let merged = change["state"] == "merged";
+    let enforce = first["verdictMode"] == "enforce";
+    let verdict = match kind(first) {
+        "fixing" | "failed" if merged && !enforce => "merged_with_failures",
+        "fixing" => "failed",
+        other => other,
+    };
+    let mut counts =
+        json!({"passed":0,"fixing":0,"failed":0,"needs_evidence":0,"running":0,"not_run":0});
+    let mut running = Value::Null;
+    let mut rows = Vec::new();
+    let mut actions = Vec::new();
+    let can_request = change["threadId"].is_string()
+        && !matches!(
+            change["state"].as_str(),
+            Some("merged" | "rejected" | "closed")
+        );
+    let retry = matches!(
+        verdict,
+        "error" | "unavailable" | "not_run" | "out_of_date" | "needs_evidence"
+    );
+    let editable = can_request && !retry && !matches!(verdict, "running" | "no_contract");
+    if can_request && retry {
+        actions.push("try_again".to_owned());
+    }
+    let mut locked = false;
+    let mut chief = false;
+    for check in &checks {
+        let Some(id) = check["name"].as_str() else {
+            continue;
+        };
+        let state = kind(check);
+        if counts.get(state).is_none()
+            || (check["verdictId"].is_null()
+                && !check["explanation"].is_string()
+                && !check["contractHash"].is_string())
+        {
+            continue;
+        }
+        locked |= check["contractHash"].is_string() || check["verdictFreeze"].is_string();
+        chief |= check["verdictFreeze"].is_string() && check["verdictSource"] == "chief_request";
+        counts[state] = json!(counts[state].as_u64().unwrap_or(0) + 1);
+        let name = check["displayName"].as_str().unwrap_or(id);
+        if state == "running" && running.is_null() {
+            running = json!({"id":id,"name":name});
+        }
+        if editable && state == "passed" {
+            actions.push(format!("request_evidence:{id}"));
+        }
+        let result = match state {
+            "passed" => Some("accept"),
+            "failed" | "fixing" => Some("reject"),
+            "needs_evidence" => Some("gather_evidence"),
+            _ => None,
+        };
+        rows.push(json!({"id":id,"name":name,"status":state,"result":result,"claim":check["explanation"],"value":value(check,state),
+            "source":check["source"],"evidence_url":check["evidenceUrl"]}));
+    }
+    if editable && locked {
+        actions.push("revise_contract".into());
+    }
+    let fixing = counts["fixing"].as_u64().unwrap_or(0);
+    let next = if fixing > 0 {
+        Some("chief_sent_back")
+    } else if verdict == "failed" {
+        Some("needs_you")
+    } else {
+        None
+    };
+    let merge = if merged {
+        json!({"merged":true})
+    } else {
+        json!({"allowed":!enforce||verdict=="passed","fixes_running":fixing,"on_merge":null})
+    };
+    let installed =
+        first["missingToolchain"].is_null() && first["verdictStatus"] != "not_installed";
+    let commit = if first["previousHead"].is_string() {
+        &first["previousHead"]
+    } else if first["checkedAt"].is_string() {
+        &change["headSha"]
+    } else {
+        &Value::Null
+    };
+    Some(
+        json!({"scope":scope,"verdict":verdict,"summary":summary(verdict,&counts,&running,installed),"next":next,"counts":counts,"running":running,
+        "contract":{"written_by":chief.then_some("chief"),"locked":locked},
+        "obligations":rows,"screenshots":change["screenshots"].as_array().cloned().unwrap_or_default(),
+        "run":{"commit":commit,"current_commit":change["headSha"],"ran_at":first["checkedAt"],"out_of_date":verdict=="out_of_date"},
+        "mode":{"setting":if enforce{"enforce"}else{"report_only"},"settings_url":change["verdictSettingsUrl"]},
+        "merge":merge,"actions":actions}),
+    )
+}
+
+/// Compact text fallback for clients without cards.
+pub fn text(status: &Value) -> String {
+    let mut lines = vec![status["summary"].as_str().unwrap_or_default().to_owned()];
+    for (key, label) in [
+        ("fixing", "FIXING"),
+        ("failed", "FAILED"),
+        ("needs_evidence", "NEEDS EVIDENCE"),
+        ("running", "RUNNING"),
+        ("not_run", "NOT RUN"),
+        ("passed", "PASSED"),
+    ] {
+        let count = status["counts"][key].as_u64().unwrap_or(0);
+        if count == 0 {
+            continue;
+        }
+        lines.push(format!("\n{label} ({count})"));
+        if key == "passed" {
+            continue;
+        }
+        for row in status["obligations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["status"] == key)
+        {
+            let name = row["name"].as_str().unwrap_or_default();
+            lines.push(match row["value"].as_str() {
+                Some(value) => format!("  {name}    {value}"),
+                None => format!("  {name}"),
+            });
+        }
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn orders_checks_without_conflating_failure_with_active_repair() {
+        let mut change = json!({"threadId":"t","checks":[{"name":"build","state":"passed","contractHash":"abc","reportOnly":true,"output":"private"},{"name":"one","state":"failed","reportOnly":true,"explanation":"first"},{"name":"two","state":"pending","reportOnly":true,"explanation":"second","obligationState":"undecided"},{"name":"ci","state":"failed"}]});
+        let read = |c: &Value| status(c, "thread").unwrap();
+        let initial = read(&change);
+        assert_eq!(
+            initial["summary"],
+            "1 of 3 obligations failed. 1 needs evidence."
+        );
+        assert_eq!(initial["next"], "needs_you");
+        assert_eq!(initial["obligations"][0]["name"], "one");
+        assert!(!initial.to_string().contains("private"));
+        assert!(!initial["contract"]["written_by"].is_string());
+        change["checks"][1]["fixing"] = json!(true);
+        assert_eq!(read(&change)["next"], "chief_sent_back");
+        change["state"] = json!("merged");
+        change["checks"][1]["fixing"] = json!(false);
+        assert_eq!(read(&change)["verdict"], "merged_with_failures");
+        assert_eq!(read(&change)["actions"], json!([]));
+    }
+    #[test]
+    fn stale_or_missing_evidence_cannot_yield_a_pass() {
+        assert!(status(&json!({"checks":[]}), "thread").is_none());
+        for (input, expected) in [
+            ("stale_contract", "out_of_date"),
+            ("stale_head", "out_of_date"),
+            ("not_installed", "unavailable"),
+            ("error", "error"),
+            ("no_contract", "no_contract"),
+            ("running", "running"),
+            ("insufficient_evidence", "needs_evidence"),
+        ] {
+            let s=status(&json!({"checks":[{"name":"check","reportOnly":true,"state":"passed","contractHash":"a","verdictStatus":input,"verdictMode":"enforce"}]}),"release").unwrap();
+            assert_eq!(s["verdict"], expected);
+            assert_eq!(s["merge"]["allowed"], false);
+        }
+    }
+}

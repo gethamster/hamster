@@ -92,6 +92,10 @@ try {
   await panel.getByRole('button',{name:/Failed.*Verdict/}).click();
   await panel.getByRole('button',{name:/Insufficient evidence.*Controls/}).click();
   await panel.getByRole('button',{name:/Passed.*Latency/}).click();
+  assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),0);
+  const openEvidence = panel.getByRole('button',{name:'Open evidence',exact:true});
+  assert.equal(await openEvidence.count(),3);
+  for(let i=0;i<3;i++) await openEvidence.first().click();
   assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),1);
   await page.getByText('Latency: 100 ms baseline → 80 ms candidate · 20% lower · Required at least 10% lower (ratio ≤ 0.9) · 20 samples · synthetic', {exact:true}).waitFor();
   await panel.getByText('The check could not obtain required evidence.', {exact:true}).waitFor();
@@ -203,6 +207,62 @@ try {
   assert.equal(requests[0].action,'message');
   assert.ok(requests[0].payload.text.includes(available.headSha));
   assert.equal(approvals.length,approvalCount);
+  // Links from chat focus the cited obligation. They may prepare a request, never send it.
+  const evidenceLink = query => `${base}tests/managed-releases.html?tab=evidence&${query}#releases?project=project-1&change=submission%3Aunknown`;
+  const pinned = { ...available.checks[1], source:{ kind:'decision', id:'c9f32e13-c2fd-4113-986e-2c4bb3d8be73', title:'Response time budget', revision:available.checks[1].verdictRevision } };
+  change = {...change, checks:[pinned], canApprove:true};
+  await page.goto(evidenceLink('obligation=Latency&action=request_evidence'));
+  await panel.getByRole('heading', {name:'Release evidence'}).waitFor();
+  const citation = panel.getByRole('link',{name:'Comes from a decision: Response time budget'});
+  assert.ok((await citation.getAttribute('href')).includes(pinned.source.id));
+  await panel.getByText('Contract digest',{exact:true}).waitFor();
+  assert.equal(requests.length,1);
+  await panel.getByRole('button',{name:'Get fresh evidence'}).click();
+  await panel.getByText('Fresh evidence requested on the thread.').waitFor();
+  assert.equal(requests.length,2);
+  assert.ok(requests[1].payload.text.includes('Latency'));
+  await page.goto(evidenceLink('action=revise_contract'));
+  await panel.getByLabel('What should Chief change?').fill('Check the offline export too.');
+  assert.equal(requests.length,2);
+  await panel.getByRole('button',{name:'Request revision'}).click();
+  await panel.getByText('Contract revision requested on the thread.').waitFor();
+  assert.equal(requests.length,3);
+  assert.ok(requests[2].payload.text.includes('offline export'));
+  assert.ok(requests[2].payload.text.includes(available.headSha));
+  // A running repair requires confirmation. Cancelling leaves both the outcome and the head alone.
+  change = {...change, checks:[{...available.checks[0],fixing:true},pinned]};
+  await page.goto(evidenceLink('repair'));
+  await panel.getByText('1 fix still running',{exact:true}).waitFor();
+  await panel.getByRole('button',{name:'Approve and merge'}).click();
+  await panel.getByRole('region',{name:'Merge now?'}).getByRole('button',{name:'Cancel'}).click();
+  change = {...change, checks:change.checks.map(c => ({...c, verdictMode:'enforce'}))};
+  await page.goto(evidenceLink('enforce'));
+  await panel.getByRole('heading',{name:'Release evidence'}).waitFor();
+  assert.equal(await panel.getByRole('button',{name:'Approve and merge'}).isDisabled(),true);
+  assert.equal(approvals.length,approvalCount);
+  change = {...change,checks:[{name:'Verdict',reportOnly:true,verdictStatus:'stale_head',previousHead:'b'.repeat(40),
+    previousObligations:[{name:'Old test',state:'passed'}]}]};
+  await page.goto(evidenceLink('action=refresh'));
+  await panel.getByText('Result is for bbbbbbb. Latest is ddddddd.').waitFor();
+  await panel.getByRole('button',{name:'Show all 1'}).click();
+  await panel.getByText('Old test').waitFor();
+  assert.equal(await panel.getByRole('button',{name:'Open evidence'}).count(),0);
+  await panel.getByRole('button',{name:'Cancel'}).click();
+  assert.equal(requests.length,3);
+  // A merge alone never asserts that Chief opened a thread.
+  change = {...change,state:'merged',canApprove:false,checks:[available.checks[0]]};
+  await page.goto(evidenceLink('no-handoff'));
+  await panel.getByText('Merged with failures',{exact:true}).waitFor();
+  assert.equal(await panel.getByRole('link',{name:'follow-up thread'}).count(),0);
+  change.verdict = {run:{current_commit:change.headSha},merge:{merged:true,
+    follow_up_thread:{url:'/threads/09c14ffb-1dfb-433c-8cb0-27f2922412e3',obligations:['Verdict']}}};
+  await page.goto(evidenceLink('handoff'));
+  await panel.getByRole('link',{name:'follow-up thread'}).waitFor();
+  change.checks = [{...available.checks[0],verdictMode:'enforce'}];
+  await page.goto(evidenceLink('handoff-enforce'));
+  await panel.getByRole('heading',{name:'Release evidence'}).waitFor();
+  assert.equal(await panel.getByRole('link',{name:'follow-up thread'}).count(),0);
+  assert.equal(await panel.getByText('Merged with failures',{exact:true}).count(),0);
   assert.deepEqual(errors,[]);
   console.log('Source settings exclude review; discovered source changes freeze exact revisions and source/import retries preserve approval identity.');
 } catch (error) { console.error('PAGE ERRORS',errors); console.error((await page.locator('body').innerText()).slice(0,6000)); throw error; } finally { await browser.close(); await server.close(); }

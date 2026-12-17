@@ -51,6 +51,18 @@ export type MessageBody = { messageId: string; from: MessagePerson; recipients: 
 export type MessageCard = MessageBody & { kind: "message"; yourState: MessageState | ""; replies: MessageBody[] };
 export type ThreadQuestion = { id: string; question: string; answer: string };
 export type ThreadDelivery = { id: string; sequence: number | null; state: string };
+export type VerdictRow = {
+  id: string; name: string; state: "fixing" | "failed" | "running" | "not_run" | "passed" | "needs_evidence";
+  label: string; value: string; claim: string; evidenceUrl: string; requestUrl: string;
+  source: { label: string; title: string; url: string } | null;
+};
+export type VerdictPanel = {
+  state: string; label: string; summary: string; rows: VerdictRow[]; locked: boolean; mode: string;
+  tone: "done" | "waiting" | "attention";
+  reviewInStudio: boolean;
+  evidence: string; retryUrl: string; reviseUrl: string; followUpUrl: string;
+};
+export type VerdictCard = VerdictPanel & { contract: boolean; title: string; row: VerdictRow | null };
 export type ThreadCard = {
   kind: "thread";
   threadId: string;
@@ -70,6 +82,7 @@ export type ThreadCard = {
   previewUrl: string;
   change: SourceChange | null;
   changes: SourceChange[];
+  verdict: VerdictCard | null;
   /** The card's one-time approvals for the change's step, from widget-only `_meta`; "" when none was given. */
   approvals: { submit: string; approve: string };
   /** The thread's media from widget-only `_meta`: images as inline data, videos as member links on Studio's origin. */
@@ -86,6 +99,7 @@ export type MediaImage = WalkthroughImage & { id: string; preview: string; video
 export type ThreadMedia = { rows: MediaImage[][]; images: MediaImage[] };
 export type SourceChange = {
   id: string;
+  verdict: VerdictPanel | null;
   /** our_git (submitted for review, then approved) or github (an open pull request, approved and merged here). */
   provider: string;
   state: ChangeState;
@@ -215,6 +229,10 @@ export function sourceChange(value: unknown, studioOrigin: string): SourceChange
 export type ChangeRow = { id: string; title: string; subtitle: string; label: string; studioUrl: string };
 export function changeRows(changes: SourceChange[]): ChangeRow[];
 export const THREAD_WORDS: {
+  verdict: {
+    title: string; contract: string; locked: string; open: string; evidence: string; revise: string; request: string;
+    retry: string; openFollowUp: string;
+  };
   delivered: string; media: (images: number, videos: number) => string; files: (count: number, additions: number, deletions: number) => string;
   mergingInto: (base: string) => string; mergedInto: (base: string) => string;
   submit: string; submitting: string; submitted: string; approve: string; approving: string; approved: string;

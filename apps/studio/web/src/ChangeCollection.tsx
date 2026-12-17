@@ -11,6 +11,7 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { changeLabels } from './change-labels.mjs';
 import { releaseTitle } from './change-title.mjs';
 import { navigateReleases, type ReleaseChange } from './release-changes';
+import { VerdictFooter } from './VerdictEvidence';
 import { ChangeStatus } from './release-parts';
 import { useHoverPrefetch } from './hooks/useHoverPrefetch';
 
@@ -83,7 +84,8 @@ function ChangeTable({ changes, onOpen, selectedId, onPrefetchEnter, onPrefetchL
             <ChangeIcon change={change} /><TableTitleText>{named.title}</TableTitleText>
           </TableTitle>
         </TableCell>
-        <TableCell><ChangeStatus state={change.state} /></TableCell>
+        <TableCell>{(change.state === 'pending' || change.state === 'available') && change.checks?.some(c => c.reportOnly)
+          ? <VerdictFooter change={change} stale={!!change.latestChangeId} /> : <ChangeStatus state={change.state} />}</TableCell>
       </TableRow>;
     })}</TableBody>
   </Table>;

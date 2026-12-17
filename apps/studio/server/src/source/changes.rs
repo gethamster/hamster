@@ -22,6 +22,9 @@ mod accepted;
 pub(crate) mod cache;
 pub(crate) mod external;
 mod github;
+mod verdict_list;
+mod verdict_sources;
+pub(crate) mod verdict_usage;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
 mod merge_fixtures;
@@ -484,8 +487,10 @@ async fn list_serialized(
 
     let watermark = cache::list_watermark(&state.pool, org, project).await?;
     let has_github_repos = watermark.has_github_repos();
-    let cacheable =
-        recorded || (watermark.thread_bindings == 0 && !permissions.github && !has_github_repos);
+    let mode = project_verdict_mode(state, project).await?;
+    let cacheable = mode == "off"
+        && (recorded
+            || (watermark.thread_bindings == 0 && !permissions.github && !has_github_repos));
 
     if cacheable
         && let Some(hit) = cache::get_list(&cache_key)
@@ -512,7 +517,7 @@ async fn list_serialized(
         }
     }
 
-    let (changes, errors, repo_permissions) = list_as_with_permissions(
+    let (mut changes, errors, repo_permissions) = list_as_with_permissions(
         state,
         actor,
         org,
@@ -523,6 +528,9 @@ async fn list_serialized(
         &watermark,
     )
     .await?;
+    if mode != "off" {
+        verdict_list::attach(state, &mut changes, mode).await?;
+    }
     let payload = json!({"changes": changes, "errors": errors});
     let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &payload)?;
 
@@ -753,8 +761,13 @@ async fn detail_serialized(
     }
 
     let change = detail_as(state, actor, org, project, raw_id).await?;
+    let has_verdict = change
+        .checks
+        .iter()
+        .any(|check| check["reportOnly"] == true);
     let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &change)?;
-    if watermark.cacheable && cache::project_epoch(project) == epoch {
+    // Citations have independent document permissions. Reauthorize them on every read.
+    if !has_verdict && watermark.cacheable && cache::project_epoch(project) == epoch {
         cache::put_detail(
             cache_key,
             cache::CachedDetailEntry {
@@ -781,7 +794,7 @@ async fn detail_as(
     let id = ChangeId::parse(id)?;
     require_change(state, actor, org, project, &id).await?;
     let mut value = load(state, org, project, id, true).await?;
-    attach_verdict(state, org, project, &mut value).await?;
+    attach_verdict(state, actor, org, project, &mut value).await?;
     let permissions = authorize(state, actor, org, project).await?;
     let access = visible_change(state, actor, org, project, &value, permissions).await?;
     let mut value = access.apply(value);
@@ -848,9 +861,10 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>
             continue;
         }
         let payload = &env["verdictPayload"];
-        let has_verdict = payload["verdicts"]
-            .as_array()
-            .is_some_and(|v| !v.is_empty());
+        let has_verdict = run["hasVerdict"] == true
+            || payload["verdicts"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty());
         let code = run["exitCode"].as_i64();
         let changed_scope = env
             .get("verdictScope")
@@ -902,14 +916,43 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>
         return check;
     }
     if let Some(commit) = older {
+        // Re-check just that revision before using its *labels* for a dimmed history.
+        // Never carry its verdict, outputs or links forward onto this revision.
+        let prior = verdict_check(runs, checkout, commit, scope);
+        if let Some(reports) = prior["verdictPayload"]["reports"].as_array() {
+            let labels = studio_core::verdict::checks(reports)
+                .into_iter()
+                .filter(|c| c["explanation"].is_string())
+                .map(|c| {
+                    json!({
+                        "name":c["name"], "displayName":c["explanation"],
+                        "state":c["state"], "obligationState":c["obligationState"]
+                    })
+                })
+                .collect();
+            check["previousObligations"] = Value::Array(labels);
+        }
         check["verdictStatus"] = json!("stale_head");
         check["previousHead"] = json!(commit);
     }
     check
 }
 
+fn checkout<'a>(change: &'a Change, repositories: &Value, paths: &'a Value) -> Option<&'a str> {
+    paths
+        .get(&change.repository_id)
+        .and_then(Value::as_str)
+        .or_else(|| {
+            // Older single-repository bindings predate recorded checkout paths.
+            (repositories.as_array()?.len() == 1)
+                .then(|| change.repository.rsplit('/').next())
+                .flatten()
+        })
+}
+
 async fn attach_verdict(
     state: &AppState,
+    actor: Uuid,
     org: Uuid,
     project: Uuid,
     change: &mut Change,
@@ -930,43 +973,61 @@ async fn attach_verdict(
     .bind(thread)
     .fetch_optional(&state.pool)
     .await?;
-    let checkout = binding.as_ref().and_then(|(repositories, paths)| {
-        paths
-            .get(&change.repository_id)
-            .and_then(Value::as_str)
-            .or_else(|| {
-                // Older single-repository bindings predate recorded checkout paths.
-                (repositories.as_array()?.len() == 1)
-                    .then(|| change.repository.rsplit('/').next())
-                    .flatten()
-            })
-    });
+    let checkout = binding
+        .as_ref()
+        .and_then(|(repositories, paths)| checkout(change, repositories, paths));
     let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'missingToolchain',missing_toolchain,'revisions',revisions,'environment',environment,'outputTail',output_tail,'finishedAt',finished_at) FROM team_validation_runs WHERE thread_id=$1 AND command->>1='run' AND command->>2 IN ('--all','--contract') ORDER BY recorded_at DESC,operation_id DESC")
         .bind(thread).fetch_all(&state.pool).await?;
-    let scope: Option<String> = sqlx::query_scalar(
-        "SELECT scope_binding #>> '{scope,contentSha256}' FROM team_work WHERE thread_id=$1",
-    )
-    .bind(thread)
-    .fetch_optional(&state.pool)
-    .await?
-    .flatten();
+    let bound: Option<Value> =
+        sqlx::query_scalar("SELECT scope_binding FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+    let bound = bound.unwrap_or(Value::Null);
+    let scope = bound["scope"]["contentSha256"].as_str();
+    let first = change.checks.len();
     let (tasks, suites): (Vec<_>, Vec<_>) = runs
         .into_iter()
         .partition(|r| r["command"][2] == "--contract");
     let checkout = checkout.unwrap_or("");
     // Keep repository failures visible alongside the task's obligations.
-    let task = verdict_check(&tasks, checkout, &change.head_sha, scope.as_deref());
-    let suite = verdict_check(&suites, checkout, &change.head_sha, scope.as_deref());
+    let task = verdict_check(&tasks, checkout, &change.head_sha, scope);
+    let suite = verdict_check(&suites, checkout, &change.head_sha, scope);
     let has_task = task.get("verdictStatus").is_some();
+    if !has_task && bound["verdictContract"]["obligations"].is_array() && !checkout.is_empty() {
+        let freeze: Option<Value> = sqlx::query_scalar(
+            "SELECT environment FROM team_validation_runs
+              WHERE thread_id=$1 AND operation_id=$2 AND command->>1='freeze'
+                AND exit_code=0 AND environment->'verdictTrusted'='true'::jsonb",
+        )
+        .bind(thread)
+        .bind(format!("scope-freeze:{}", scope.unwrap_or_default()))
+        .fetch_optional(&state.pool)
+        .await?;
+        if let Some(receipt) = freeze {
+            change
+                .checks
+                .extend(verdict_sources::pending(&bound, &receipt, checkout, mode));
+        }
+    }
     if has_task {
         append_verdict(org, project, thread, change, mode, task);
     }
-    if !has_task
+    if change.checks.len() == first
         || (suite.get("verdictStatus").is_some() && suite["verdictStatus"] != "no_contract")
     {
         append_verdict(org, project, thread, change, mode, suite);
     }
-    Ok(())
+    verdict_sources::attach(
+        state,
+        actor,
+        org,
+        project,
+        &bound,
+        &mut change.checks[first..],
+    )
+    .await
 }
 
 fn append_verdict(
@@ -992,12 +1053,19 @@ fn append_verdict(
                     obligation[key] = value.clone();
                 }
             }
+            obligation["displayName"] = obligation["explanation"].clone();
             obligation["model"] = check["model"].clone();
             obligation["harness"] = check["harness"].clone();
             obligation["threadId"] = json!(thread);
             obligation["verdictMode"] = json!(mode);
             obligation["checkedAt"] = check["checkedAt"].clone();
-            if obligation["state"] == "pending" && obligation["decision"] == "gather_evidence" {
+            if obligation["state"] == "pending"
+                && obligation["evidence"].as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|e| e["observation"]["reason_code"] == "evidence_unavailable")
+                })
+            {
                 obligation["verdictStatus"] = json!("insufficient_evidence");
             }
         }
@@ -1636,10 +1704,33 @@ async fn read_changes(
     let visible = stream::iter(changes)
         .map(move |change| async move {
             match visible_change(member, actor, org, project, &change, permissions).await {
-                Ok(access) => Ok(Some(ThreadChange {
-                    pull_request: change.url.clone().filter(|_| change.provider == "github"),
-                    summary: summary(access.apply(change), access, name_ref),
-                })),
+                Ok(access) => {
+                    let mut change = access.apply(change);
+                    let pull_request = change.url.clone().filter(|_| change.provider == "github");
+                    // The summary never carries raw logs, patches or unrelated validation runs.
+                    let verdict = match attach_verdict(member, actor, org, project, &mut change)
+                        .await
+                    {
+                        Ok(()) => {
+                            verdict_sources::project_status(
+                                member, actor, org, project, &change, "thread",
+                            )
+                            .await
+                        }
+                        Err(error) => {
+                            tracing::warn!(%thread,%error,"The thread's verdict could not be read");
+                            None
+                        }
+                    };
+                    let mut summary = summary(change, access, name_ref);
+                    if let Some(verdict) = verdict {
+                        summary["verdict"] = verdict;
+                    }
+                    Ok(Some(ThreadChange {
+                        pull_request,
+                        summary,
+                    }))
+                }
                 Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
                 Err(error) => Err(error),
             }
@@ -1887,7 +1978,13 @@ pub(crate) async fn change_for_actor(
 ) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
     let change = detail_as(&member, actor, org, project, change).await?;
-    serde_json::to_value(change).map_err(|error| anyhow::anyhow!(error).into())
+    let verdict =
+        verdict_sources::project_status(&member, actor, org, project, &change, "release").await;
+    let mut value = serde_json::to_value(change).map_err(|error| anyhow::anyhow!(error))?;
+    if let Some(verdict) = verdict {
+        value["verdict"] = verdict;
+    }
+    Ok(value)
 }
 
 /// One change as the grant's member sees it from their agent, on their own policy, with its
@@ -2664,6 +2761,23 @@ mod verdict_tests {
         assert!(error["verdictPayload"].is_null());
         run["environment"]["verdictStatus"] = json!("no_contract");
         assert_eq!(read(&run, "abc", "old")["verdictStatus"], "no_contract");
+    }
+
+    #[test]
+    fn prior_obligations_are_only_labels_and_never_evidence_for_another_head() {
+        let run = json!({"command":["oss-verdict","run","--all"],"exitCode":0,
+            "revisions":{"/repo":{"commit":"old","dirty":false}},
+            "environment":{"workingDirectory":"/repo","verdictScope":"pin","verdictPayload":{
+                "verdicts":[{"decision":"accept"}],
+                "reports":[{"contract":{"obligations":[{"id":"one","claim":"One test"}]},
+                  "verdict":{"obligations":[{"obligation_id":"one","state":"supported","evidence_ids":[1]}]},
+                  "evidence":[{"id":1,"observation":{"output_tail":"sensitive"}}]}]}}});
+        let read = |scope| verdict_check(std::slice::from_ref(&run), "repo", "latest", Some(scope));
+        let stale = read("pin");
+        assert_eq!(stale["state"], "pending");
+        assert_eq!(stale["previousObligations"][0]["displayName"], "One test");
+        assert!(!stale.to_string().contains("sensitive"));
+        assert!(read("other")["previousObligations"].is_null());
     }
 
     #[test]
