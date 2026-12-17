@@ -595,7 +595,7 @@ async fn admit(
         // sanitized message, which says whose limit was hit (OpenRouter's new-account limit
         // among them). Its error code and the generation id (in the `model_call` line) let
         // its support find the call.
-        let message = if rate_limited {
+        let upstream_message = if rate_limited {
             upstream.message.as_deref().unwrap_or("-")
         } else {
             "-"
@@ -606,7 +606,8 @@ async fn admit(
             status,
             provider_code = provider_code.as_deref().unwrap_or(""),
             provider_name = upstream.provider_name.as_deref().unwrap_or(""),
-            message,
+            // Not `message`: that name is the event's own text in `tracing`.
+            upstream_message,
             new_account_limit = rate_limited && upstream.new_account_limit(),
             retry_after = %limit_headers.retry_after,
             ratelimit_limit = %limit_headers.limit,

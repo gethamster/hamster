@@ -1257,6 +1257,7 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
 /// the agent waits for what the provider says, not its own back-off.
 #[tokio::test]
 async fn an_openrouter_rate_limit_reset_reaches_the_client_as_its_wait() {
+    let logs = Logs::capture();
     let f = Fixture::new().await;
     f.claim(f.lease()).await;
     f.completion().await;
@@ -1297,6 +1298,19 @@ async fn an_openrouter_rate_limit_reset_reaches_the_client_as_its_wait() {
     );
     let wait = body["error"]["retryAfterMs"].as_u64().unwrap();
     assert!((25_000..=30_000).contains(&wait), "retryAfterMs {wait}");
+    // The log says whose limit it was: the headers and the provider's short message.
+    let lines = logs.lines("provider_error");
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    for field in [
+        "status=429",
+        "upstream_message=\"Rate limit exceeded\"",
+        "new_account_limit=false",
+        "ratelimit_limit=20",
+        "ratelimit_remaining=0",
+        "retry_after=-",
+    ] {
+        assert!(lines[0].contains(field), "{field} in {}", lines[0]);
+    }
 }
 
 #[tokio::test]
