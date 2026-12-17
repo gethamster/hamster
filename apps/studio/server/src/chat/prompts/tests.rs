@@ -592,8 +592,8 @@ async fn postgres_an_unlinked_member_gets_nothing_and_a_lapsed_link_is_told_once
         // On Home only the link ends the same way, without a direct message.
         let cara = events::member(&state, "Cara").await?;
         link_only(&pool, install, "U2", &cara).await?;
-        sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,'slack','none')")
-            .bind(cara.org_id).bind(cara.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) SELECT org_id,$2,'slack','none' FROM chat_installs WHERE id=$1")
+            .bind(install).bind(cara.actor_id).execute(&pool).await?;
         sqlx::query(
             "UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1",
         )
