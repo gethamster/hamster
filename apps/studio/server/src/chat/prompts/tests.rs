@@ -352,7 +352,20 @@ async fn app(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Uuid> {
     Ok(install)
 }
 
+/// A link for a member who chose Balanced direct messages, unless a Slack profile is saved.
 async fn link(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    grant: &Grant,
+) -> anyhow::Result<Uuid> {
+    sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,'slack','balanced') ON CONFLICT DO NOTHING")
+        .bind(grant.org_id).bind(grant.actor_id).execute(pool).await?;
+    link_only(pool, install, user, grant).await
+}
+
+/// A link for a member who saved no Slack profile: Home only.
+async fn link_only(
     pool: &sqlx::PgPool,
     install: Uuid,
     user: &str,
@@ -468,7 +481,7 @@ async fn postgres_a_member_gets_at_most_twenty_prompts_an_hour() -> anyhow::Resu
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_opt_out_and_the_app_setting_end_subscriptions() -> anyhow::Result<()> {
+async fn postgres_opt_out_stops_prompts_and_keeps_subscriptions() -> anyhow::Result<()> {
     studio_db::test_util::isolated("chat_prompt_opt_out", |pool| async move {
         let state = events::state_for(pool.clone()).await?;
         let bob = events::member(&state, "Bob").await?;
@@ -479,16 +492,11 @@ async fn postgres_opt_out_and_the_app_setting_end_subscriptions() -> anyhow::Res
         crate::system_mcp::events::chat::ensure(&state).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 5, "added once");
         assert_eq!(set_dm(&pool, install, "U1", false).await?, Some(()));
-        assert_eq!(
-            subscriptions(&pool, &bob).await?,
-            0,
-            "off ends them at once"
-        );
         crate::system_mcp::events::chat::ensure(&state).await?;
         assert_eq!(
             subscriptions(&pool, &bob).await?,
-            0,
-            "and the sweep does not add them back"
+            5,
+            "off keeps them: they redraw the member's Home"
         );
         // Opted out: a recorded event makes no prompt either.
         let subscription = Subscription {
@@ -505,25 +513,21 @@ async fn postgres_opt_out_and_the_app_setting_end_subscriptions() -> anyhow::Res
             origin: "chat".into(),
             batch: false,
         };
-        record(
-            &state,
-            &subscription,
-            &thread_question(Uuid::new_v4(), Uuid::new_v4(), true).to_string(),
-        )
-        .await?;
+        let question = thread_question(Uuid::new_v4(), Uuid::new_v4(), true).to_string();
+        assert!(!record(&state, &subscription, &question).await?);
         assert!(prompts(&pool).await?.is_empty());
         set_dm(&pool, install, "U1", true).await?;
-        crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 5);
+        assert!(record(&state, &subscription, &question).await?);
+        assert_eq!(prompts(&pool).await?.len(), 1);
         // The org-wide switch still clears subscriptions when an old client turns it off.
-        // The next sweep follows the person: prompts on, and no Slack profile of none.
+        // The next sweep follows the link.
         set_enabled(&pool, install, false).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 0);
         crate::system_mcp::events::chat::ensure(&state).await?;
         assert_eq!(
             subscriptions(&pool, &bob).await?,
             5,
-            "dm_prompts on and no Slack profile of none still receives"
+            "a live link gets them back"
         );
         // `/hamster dm off` from someone who is not linked changes nothing.
         assert_eq!(set_dm(&pool, install, "U9", false).await?, None);
@@ -585,6 +589,21 @@ async fn postgres_an_unlinked_member_gets_nothing_and_a_lapsed_link_is_told_once
             .fetch_one(&pool)
             .await?;
         assert!(revoked);
+        // On Home only the link ends the same way, without a direct message.
+        let cara = events::member(&state, "Cara").await?;
+        link_only(&pool, install, "U2", &cara).await?;
+        sqlx::query(
+            "UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1",
+        )
+        .bind(cara.id)
+        .execute(&pool)
+        .await?;
+        crate::system_mcp::events::chat::ensure(&state).await?;
+        let live: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM chat_links WHERE revoked_at IS NULL")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!((live, prompts(&pool).await?.len()), (0, 1));
         Ok(())
     })
     .await
@@ -2436,9 +2455,10 @@ fn an_update_that_asks_nothing_is_one_short_line() {
     assert_eq!(text(&no_link, None), TEST_TEXT);
 }
 
-/// A linked person receives direct messages with the app's switch off, without a Slack
-/// where-choice. A Slack profile of none does not. An explicit All profile records a short
-/// line for an event that asks nothing of them. `read updates` shows Slack, and the offer is gone.
+/// Direct messages are opt-in: choosing Slack starts Balanced, also with the app's switch off.
+/// A linked person who chose nothing is Home only and gets none. An explicit All profile records
+/// a short line for an event that asks nothing of them. `read updates` shows Slack only for the
+/// person who chose it.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message()
@@ -2450,28 +2470,18 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         let cara = events::member(&state, "Cara").await?;
         let install = app(&pool, &bob).await?;
         set_enabled(&pool, install, false).await?;
-        link(&pool, install, "U1", &bob).await?;
-        link(&pool, install, "U2", &cara).await?;
+        link_only(&pool, install, "U1", &bob).await?;
+        link_only(&pool, install, "U2", &cara).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(
-            subscriptions(&pool, &bob).await?,
-            5,
-            "dm_prompts on and no Slack profile of none"
-        );
-        assert_eq!(
-            subscriptions(&pool, &cara).await?,
-            5,
-            "a missing Slack where-choice does not block a linked person"
-        );
+        assert_eq!(subscriptions(&pool, &bob).await?, 5, "a link is enough");
         assert!(
-            !updates::open(&pool, bob.org_id, bob.actor_id).await?,
-            "Slack already reaches a linked person, so the offer is not open"
+            updates::open(&pool, bob.org_id, bob.actor_id).await?,
+            "Home only sends no updates, so the offer is open"
         );
 
         updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 5, "choosing Slack keeps delivery");
-        assert_eq!(subscriptions(&pool, &cara).await?, 5, "Cara still receives");
         let cara_subscription = Subscription {
             id: "sub_cara".into(),
             grant_id: cara.id,
@@ -2486,31 +2496,26 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
             origin: "chat".into(),
             batch: false,
         };
-        record(
-            &state,
-            &cara_subscription,
-            &proposal(Uuid::new_v4()).to_string(),
-        )
-        .await?;
-        assert_eq!(
-            prompts(&pool).await?,
-            [("proposal".to_owned(), "open".to_owned())],
-            "dm_prompts on and no Slack profile of none records a proposal"
-        );
-        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
-        let mut none = pool.acquire().await?;
-        updates::save_profile(&mut none, bob.org_id, cara.actor_id, "slack", "none").await?;
-        drop(none);
-        record(
-            &state,
-            &cara_subscription,
-            &proposal(Uuid::new_v4()).to_string(),
-        )
-        .await?;
-        assert!(
-            prompts(&pool).await?.is_empty(),
-            "a Slack profile of none records nothing"
-        );
+        let asked = proposal(Uuid::new_v4()).to_string();
+        for (profile, reaches) in [
+            (None, false),
+            (Some("balanced"), true),
+            (Some("all"), true),
+            (Some("none"), false),
+        ] {
+            if let Some(profile) = profile {
+                let mut conn = pool.acquire().await?;
+                updates::save_profile(&mut conn, bob.org_id, cara.actor_id, "slack", profile)
+                    .await?;
+            }
+            assert_eq!(
+                record(&state, &cara_subscription, &asked).await?,
+                reaches,
+                "{profile:?}"
+            );
+            assert_eq!(prompts(&pool).await?.len(), usize::from(reaches), "{profile:?}");
+            sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        }
         let shown = updates::state(&pool, bob.org_id, bob.actor_id).await?;
         assert_eq!(shown["setUp"], true, "{shown}");
         assert_eq!(shown["destinations"][0]["kind"], "slack", "{shown}");
@@ -2540,10 +2545,9 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         assert_eq!(prompts(&pool).await?, [("notice".to_owned(), "open".to_owned())], "once");
 
         // A decline is recorded only while the step is open; a choice replaces it.
-        // Cara receives until she turns her own prompts off, which opens the step again.
-        set_dm(&pool, install, "U2", false).await?;
+        // Cara is on Home only, so her step is open.
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &cara).await?, 0, "her own prompts off");
+        assert_eq!(subscriptions(&pool, &cara).await?, 5, "kept for her Home");
         assert!(updates::open(&pool, cara.org_id, cara.actor_id).await?);
         updates::choose(&pool, cara.org_id, cara.actor_id, "declined").await?;
         assert!(!updates::open(&pool, cara.org_id, cara.actor_id).await?);
@@ -3100,17 +3104,17 @@ async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() ->
     .await
 }
 
-/// No saved Slack profile is Balanced, even when Slack is where updates go: a proposal is
-/// recorded and a progress notice is not.
+/// Choosing Slack as where updates go is Balanced: a proposal is recorded and a progress notice
+/// is not.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_slack_with_no_saved_profile_records_balanced_prompts() -> anyhow::Result<()> {
-    studio_db::test_util::isolated("chat_slack_default_balanced", |pool| async move {
+async fn postgres_choosing_slack_records_balanced_prompts() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_slack_chosen_balanced", |pool| async move {
         use crate::system_mcp::events::updates;
         let state = events::state_for(pool.clone()).await?;
         let bob = events::member(&state, "Bob").await?;
         let install = app(&pool, &bob).await?;
-        link(&pool, install, "U1", &bob).await?;
+        link_only(&pool, install, "U1", &bob).await?;
         let subscription = chat_subscription(&bob);
         updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
         record(
@@ -4482,7 +4486,7 @@ async fn postgres_thread_comment_mention_sends_slack_dm_only_to_readable_eligibl
         link(&pool, install_id, "UMUTED", &muted).await?;
         link(&pool, install_id, "UOUTSIDER", &outsider).await?;
 
-        // Profiles: Edwin = balanced (default), Follower = all (still must NOT get non-mentioned
+        // Profiles: Edwin = balanced, Follower = all (still must NOT get non-mentioned
         // comment DMs), Muted = none (must NOT get DM even when mentioned).
         set_slack_profile(&pool, install_id, "UFOLLOWER", "all").await?;
         set_slack_profile(&pool, install_id, "UMUTED", "none").await?;
@@ -4757,6 +4761,30 @@ async fn postgres_thread_comment_mention_sends_slack_dm_only_to_readable_eligibl
         );
         let still_open = load_prompt(&pool, install_id, second_id).await?.unwrap();
         assert_eq!(still_open.state, "open");
+
+        // 6. Edwin moves to Home only while a mention is queued: it is not posted. A test that
+        //    Edwin asks for still is.
+        worker::run(
+            &state,
+            &ana,
+            "threads.comment",
+            json!({"threadId": thread_id, "operationId": "cm-queued", "body": "One more, @Edwin Chow"}),
+        )
+        .await?;
+        sweep(&state, &crate::webhooks::Sender::loopback()).await?;
+        set_slack_profile(&pool, install_id, "UEDWIN", "none").await?;
+        let posted = || async {
+            calls.lock().await.iter().filter(|(m, _)| m == "chat.postMessage").count()
+        };
+        let before = posted().await;
+        while post_next(&state).await? {}
+        assert_eq!(posted().await, before, "a queued prompt stops on Home only");
+        let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE external_user_id='UEDWIN' AND state='open' AND message_ts IS NULL")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(queued, 0);
+        assert!(matches!(send_test(&state, edwin.org_id, edwin.actor_id).await?, Some(Ok(()))));
+        assert_eq!(posted().await, before + 1, "a test is always sent");
         Ok(())
     })
     .await;

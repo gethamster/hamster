@@ -1,13 +1,13 @@
 //! Direct-message prompts for linked chat members (`crate::chat::prompts`).
 //!
 //! A linked member's chat connection (`chat_links.connection_id`) holds one `chat`-origin
-//! subscription per event while that person left prompts on. The organization's
-//! direct-message switch is not a gate. The sweep reads those subscriptions like any other,
-//! with the member's own access, and hands each
-//! event to the chat core instead of a webhook. Each sweep first makes the rows match: it adds
-//! the missing ones and deletes the ones that no longer qualify (prompts turned off, opted out,
-//! link ended, connection ended). A new one starts as an events/subscribe subscription does,
-//! through `store::upsert`.
+//! subscription per event while the link lives, whatever their Slack profile: the same events
+//! redraw their Slack Home. Whether one becomes a direct message is `prompts::record`'s choice.
+//! So a `chat` subscription does not show that direct messages reach the member ([`DELIVERS`]).
+//! The sweep reads those subscriptions like any other, with the member's own access, and hands
+//! each event to the chat core instead of a webhook. Each sweep first makes the rows match: it
+//! adds the missing ones and deletes the ones that no longer qualify (link ended, connection
+//! ended). A new one starts as an events/subscribe subscription does, through `store::upsert`.
 use super::{
     DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, THREAD_ACTIVITY, THREAD_UPDATED, store,
     subscription_id, sweep,
@@ -32,31 +32,37 @@ const EVENTS: [&str; 5] = [
 /// The column is required and shaped like a webhook's; nothing signs with it.
 const SECRET: &str = "whsec_unused-chat-direct-message-prompts";
 
-/// The connections that should hold chat subscriptions: a live link whose person left prompts
-/// on, and a live connection. A Slack profile of `none` drops the event in `prompts::record`.
-fn eligible() -> String {
+/// The connections that should hold chat subscriptions: a live link on a live install, and a
+/// live connection. Home only drops the event in `prompts::record`, after which it still redraws
+/// the member's Home.
+const ELIGIBLE: &str = "SELECT l.connection_id FROM chat_links l \
+     JOIN chat_installs i ON i.id=l.install_id \
+     JOIN agent_connections c ON c.id=l.connection_id \
+     WHERE l.revoked_at IS NULL AND i.revoked_at IS NULL \
+     AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL";
+
+/// Whether subscription `s` brings its events to the member, rather than only redrawing their
+/// Slack Home: any other origin does, and a `chat` one does for a member who gets direct messages.
+pub(crate) static DELIVERS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        "SELECT l.connection_id FROM chat_links l \
-         JOIN chat_installs i ON i.id=l.install_id \
-         JOIN agent_connections c ON c.id=l.connection_id \
-         WHERE l.revoked_at IS NULL AND {} \
-         AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL",
-        crate::chat::prompts::REACHES
+        "(s.origin<>'{ORIGIN}' OR EXISTS(SELECT 1 FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.connection_id=s.grant_id AND l.revoked_at IS NULL AND {} AND {}))",
+        crate::chat::prompts::REACHES,
+        crate::chat::prompts::SLACK_OPTED_IN
     )
-}
+});
 
 /// Makes the chat subscriptions match the links. A link whose connection ended is ended first
 /// (and gets one "link again" message), so it counts as gone here.
 pub(crate) async fn ensure(state: &AppState) -> AppResult<()> {
     crate::chat::prompts::lapse(&state.pool).await?;
-    let eligible = eligible();
     sqlx::query(&format!(
-        "DELETE FROM mcp_event_subscriptions WHERE origin='{ORIGIN}' AND grant_id NOT IN ({eligible})"
+        "DELETE FROM mcp_event_subscriptions WHERE origin='{ORIGIN}' AND grant_id NOT IN ({ELIGIBLE})"
     ))
     .execute(&state.pool)
     .await?;
     let missing: Vec<(Uuid, String)> = sqlx::query_as(&format!(
-        "SELECT e.connection_id,ev FROM ({eligible}) e CROSS JOIN unnest($1::text[]) AS ev \
+        "SELECT e.connection_id,ev FROM ({ELIGIBLE}) e CROSS JOIN unnest($1::text[]) AS ev \
          WHERE NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s WHERE s.grant_id=e.connection_id AND s.origin='{ORIGIN}' AND s.event=ev)"
     ))
     .bind(EVENTS.map(str::to_owned).to_vec())
@@ -108,8 +114,8 @@ async fn add(state: &AppState, connection: Uuid, event: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Ends a member's chat subscriptions at once (`/hamster dm off`, or the app's setting off),
-/// rather than at the next sweep.
+/// Ends members' chat subscriptions at once, rather than at the next sweep.
+#[cfg(test)]
 pub(crate) async fn remove(pool: &sqlx::PgPool, connections: &[Uuid]) -> AppResult<()> {
     sqlx::query(&format!(
         "DELETE FROM mcp_event_subscriptions WHERE origin='{ORIGIN}' AND grant_id=ANY($1)"

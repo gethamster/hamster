@@ -119,13 +119,7 @@ pub(super) async fn submit_comment(
         }
         Err(_) => return result.map(|_| false),
     };
-    sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{receipt}',to_jsonb($3::text)) WHERE install_id=$1 AND event_id=$2")
-        .bind(install.id)
-        .bind(event_id)
-        .bind(message)
-        .execute(&state.pool)
-        .await?;
-    super::super::post_direct(&install.token, user, message).await?;
+    receipt(state, install, event_id, grant, user, message, result.is_ok()).await?;
     Ok(true)
 }
 
@@ -232,13 +226,7 @@ pub(super) async fn submit_close_incident(
     let reason = word(&fields["reason"]).ok_or(AppError::Forbidden)?;
     if !worker::slack_member_proven(state, install, grant).await? {
         let message = "Slack couldn't verify your workspace membership. Close this incident in Hamster.";
-        sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{receipt}',to_jsonb($3::text)) WHERE install_id=$1 AND event_id=$2")
-            .bind(install.id)
-            .bind(event_id)
-            .bind(message)
-            .execute(&state.pool)
-            .await?;
-        super::super::post_direct(&install.token, user, message).await?;
+        receipt(state, install, event_id, grant, user, message, false).await?;
         return Ok(true);
     }
     let operation = crate::system_mcp::change_operation("incidents.close", grant, event_id);
@@ -262,12 +250,6 @@ pub(super) async fn submit_close_incident(
         }
         Err(_) => return result.map(|_| false),
     };
-    sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{receipt}',to_jsonb($3::text)) WHERE install_id=$1 AND event_id=$2")
-        .bind(install.id)
-        .bind(event_id)
-        .bind(message)
-        .execute(&state.pool)
-        .await?;
-    super::super::post_direct(&install.token, user, message).await?;
+    receipt(state, install, event_id, grant, user, message, result.is_ok()).await?;
     Ok(true)
 }

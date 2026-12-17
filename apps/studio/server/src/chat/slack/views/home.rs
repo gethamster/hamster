@@ -9,13 +9,15 @@ mod cache;
 mod canvas;
 mod charts;
 mod data;
+#[cfg(test)]
+mod home_only_tests;
 mod images;
 mod model;
 pub(super) mod refresh;
 pub(super) mod review;
 
 use super::*;
-use crate::{chat::prompts, system_mcp::events::updates};
+use crate::chat::prompts;
 use blocks::{ASK, ASK_BLOCK, MENU, MORE, OPEN, ROW, SUGGEST, TAB, Tab};
 use std::{
     collections::{HashMap, HashSet},
@@ -551,7 +553,7 @@ async fn revalidate_in_background(
     let Ok((read, show_update_notice, profile, me)) = tokio::try_join!(
         data::read(&state, &grant),
         check_update_notice(&state, &install, &person),
-        updates::effective_slack(&state.pool, person.org, person.actor, person.dm),
+        updates::effective_slack(&state.pool, person.org, person.actor),
         fetch_me(&state.pool, person.actor),
     ) else {
         return;
@@ -722,7 +724,7 @@ async fn render_view(
     let levels = vec![
         option("All updates", "all"),
         option("Balanced", "balanced"),
-        option("Off", "none"),
+        option("Home only", "none"),
     ];
     blocks.push(json!({"type":"divider"}));
     blocks.push(json!({"type":"section","text":plain("Direct messages"),"accessory":select(PROFILE,levels,Some(profile))}));
@@ -833,7 +835,7 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         cache::evict_actor(install.id, person.actor);
         choice.to_owned()
     } else {
-        updates::effective_slack(&state.pool, person.org, person.actor, person.dm).await?
+        updates::effective_slack(&state.pool, person.org, person.actor).await?
     };
 
     let switched_tab = clicked
