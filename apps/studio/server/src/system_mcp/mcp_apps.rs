@@ -889,6 +889,7 @@ impl Kind {
                     "deliveries": array(),
                     "recovery": {},
                     "sourceChanges": {"type":"array","items":{"type":"object"},"description":"Source changes across the Thread’s repositories."},
+                    "verdictFocus": {"type":"object","description":"The selected change, obligation or contract on this thread."},
                     "sourceChange": {"type":["object","null"],"description":"The thread's source change: its Our Git branch or submission when the person can read Git here, or the GitHub pull request its delivery opened when they are an admin of this instance. Its state, exact revision, changed files and what the person may do"},
                     "studioUrl": string(),
                     "untrusted": strings(),
@@ -1041,7 +1042,7 @@ enum Shape {
     Find { query: String },
     Decision,
     Capture,
-    Thread,
+    Thread(ThreadInput),
     Threads,
     Guidance,
     Message,
@@ -1057,7 +1058,7 @@ impl Shape {
             Shape::Open | Shape::Find { .. } => Some(Kind::Decisions),
             Shape::Decision => Some(Kind::Decision),
             Shape::Capture => Some(Kind::Capture),
-            Shape::Thread => Some(Kind::Thread),
+            Shape::Thread(_) => Some(Kind::Thread),
             Shape::Threads => Some(Kind::Threads),
             Shape::Guidance => Some(Kind::Guidance),
             Shape::Message => Some(Kind::Message),
@@ -1106,6 +1107,55 @@ struct CaptureInput {
 #[serde(deny_unknown_fields)]
 struct ThreadInput {
     thread_id: Option<Uuid>,
+    change_id: Option<String>,
+    obligation_id: Option<String>,
+    #[serde(default)]
+    contract: bool,
+}
+
+impl ThreadInput {
+    fn focused(&self) -> bool {
+        self.change_id.is_some() || self.obligation_id.is_some() || self.contract
+    }
+
+    /// Select only from this read. A focus never authorizes another change
+    /// or promotes one repository to the thread's sole approvable change.
+    fn focus(self, mut content: Value) -> Result<Value, Value> {
+        if !self.focused() {
+            return Ok(content);
+        }
+        let change = match self.change_id {
+            Some(id) => content["sourceChanges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(content.get("sourceChange"))
+                .find(|change| change["id"] == id),
+            None => content.get("sourceChange"),
+        };
+        let Some(change) = change.filter(|change| change["verdict"].is_object()) else {
+            return Err(invalid(
+                "show_thread",
+                "Select a change with Verdict from this thread. For several repositories, include its change_id.",
+            ));
+        };
+        if let Some(id) = &self.obligation_id
+            && !change["verdict"]["obligations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| row["id"].as_str() == Some(id.as_str()))
+        {
+            return Err(invalid(
+                "show_thread",
+                "Use an obligation_id from this change’s current contract.",
+            ));
+        }
+        content["verdictFocus"] = json!({
+            "changeId":change["id"], "obligationId":self.obligation_id, "contract":self.contract,
+        });
+        Ok(content)
+    }
 }
 
 #[derive(Deserialize)]
@@ -1263,7 +1313,7 @@ impl Card {
                 )
             }
             Card::ShowThread => {
-                "Returns a thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists up to 30 of the project's most recently updated threads, those that need the person first, who started each, and how many it read. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
+                "Returns a thread's status, open questions, deliveries, pull request and each readable change's Verdict. Without thread_id it lists up to 30 recent threads, those that need the person first. Use this when the person asks about a thread, its checks, evidence or contract. To explain one check, use its obligation_id from the change's verdict.obligations. For the contract use contract=true. Card hosts show it as a card."
             }
             Card::GetGuidance => {
                 "Returns the guidance a feature or change must follow: the accepted decisions and method that apply, each with why, plus open proposals and questions. Use this when the person is about to plan or build something. Card hosts show it as a card."
@@ -1357,7 +1407,12 @@ impl Card {
                 &["kind", "title", "statement"],
             ),
             Card::ShowThread => object(
-                json!({"thread_id": uuid("The thread's id; omit it to list threads")}),
+                json!({
+                    "thread_id": uuid("The thread's id. Omit it to list threads."),
+                    "change_id": text(256, "The change in sourceChanges to show Verdict for. Include it for a thread with several changes."),
+                    "obligation_id": text(512, "The id in verdict.obligations for the check to explain."),
+                    "contract": {"type":"boolean","description":"Show the contract instead of one obligation."},
+                }),
                 &[],
             ),
             Card::GetGuidance => object(
@@ -1514,18 +1569,26 @@ impl Card {
                     Shape::Capture,
                 )
             }
-            Card::ShowThread => match self.input(arguments)? {
-                ThreadInput {
-                    thread_id: Some(id),
-                } => (
-                    Verb::Read,
-                    json!({"path": format!("threads/{id}")}),
-                    Shape::Thread,
-                ),
-                ThreadInput { thread_id: None } => {
-                    (Verb::Read, json!({"path": "threads"}), Shape::Threads)
+            Card::ShowThread => {
+                let input: ThreadInput = self.input(arguments)?;
+                if input.contract && input.obligation_id.is_some() {
+                    return Err(invalid(
+                        self.name(),
+                        "Choose either contract or obligation_id.",
+                    ));
                 }
-            },
+                match input.thread_id {
+                    Some(id) => (
+                        Verb::Read,
+                        json!({"path": format!("threads/{id}")}),
+                        Shape::Thread(input),
+                    ),
+                    None if input.focused() => {
+                        return Err(invalid(self.name(), "Include thread_id to show Verdict."));
+                    }
+                    None => (Verb::Read, json!({"path": "threads"}), Shape::Threads),
+                }
+            }
             Card::GetGuidance => {
                 let GuidanceInput { request } = self.input(arguments)?;
                 (
@@ -1654,7 +1717,11 @@ impl Translated {
             Shape::Source { service } => source_card(content, service, origin, project),
             Shape::Question { question_id } => question_card(content, question_id),
             Shape::Incident => incident_card(content, origin, project),
-            Shape::Thread | Shape::Message => content,
+            Shape::Thread(input) => match input.focus(content) {
+                Ok(thread) => thread,
+                Err(refused) => return refused,
+            },
+            Shape::Message => content,
         };
         if card == Card::OpenDecisions {
             content["decisionGuidance"] = json!(

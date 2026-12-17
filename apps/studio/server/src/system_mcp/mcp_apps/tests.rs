@@ -386,6 +386,11 @@ fn cards_translate_to_one_routed_operation() {
         ),
         (Card::Capture, json!({"kind":"decision","title":"t"})),
         (Card::ShowThread, json!({"thread_id":"x"})),
+        (Card::ShowThread, json!({"obligation_id":"checkout"})),
+        (
+            Card::ShowThread,
+            json!({"thread_id":thread,"contract":true,"obligation_id":"checkout"}),
+        ),
         (Card::GetGuidance, json!({})),
         (Card::ShowMessage, json!({"message_id":"x"})),
         (Card::ShowSource, json!({"service":"gitlab"})),
@@ -548,6 +553,39 @@ fn card_of(card: Card, arguments: Value, content: Value) -> Value {
         translated(card, arguments).card(card, content, "https://studio.example", PROJECT, false);
     conforms(card, &result).unwrap_or_else(|error| panic!("{error} in {result}"));
     result
+}
+
+#[test]
+fn verdict_focus_only_selects_a_readable_obligation_on_the_named_change() {
+    let thread = Uuid::new_v4();
+    let id = format!("submission:{}", Uuid::new_v4());
+    let status = json!({
+        "threadId": thread, "title":"Checkout", "attention":null, "questions":[], "deliveries":[],
+        "studioUrl":"https://studio.example/threads/checkout", "sourceChange":null,
+        "sourceChanges":[{"id":id,"verdict":{"obligations":[{"id":"total"}]}},{"id":"other"}]
+    });
+    let focus = json!({"thread_id":thread,"change_id":id,"obligation_id":"total"});
+    let call = translated(Card::ShowThread, focus.clone());
+    assert_eq!(routed(&call).arguments, json!({"threadId":thread}));
+    let card = |args| card_of(Card::ShowThread, args, status.clone());
+    let selected = card(focus.clone());
+    assert_eq!(
+        selected["structuredContent"]["verdictFocus"]["obligationId"],
+        "total"
+    );
+    assert!(selected["structuredContent"]["sourceChange"].is_null());
+    let contract = card(json!({"thread_id":thread,"change_id":id,"contract":true}));
+    assert_eq!(
+        contract["structuredContent"]["verdictFocus"]["contract"],
+        true
+    );
+    for args in [
+        json!({"thread_id":thread,"change_id":"hidden","obligation_id":"total"}),
+        json!({"thread_id":thread,"change_id":id,"obligation_id":"unknown"}),
+        json!({"thread_id":thread,"obligation_id":"total"}),
+    ] {
+        assert_eq!(card(args)["isError"], true);
+    }
 }
 
 /// `show_source` draws the one service it was asked about from `read source`: GitHub by the

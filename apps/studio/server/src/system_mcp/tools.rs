@@ -2257,6 +2257,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "author",
             "blockers",
             "checks",
+            "verdict",
             "files",
             "diff",
             "media",
@@ -2376,8 +2377,79 @@ fn mark(value: &mut Value, fields: &[&str]) {
 /// Studio's answer as a tool result, projected to the field the path names.
 pub fn outcome(call: &Call, outcome: Result<Value, AppError>) -> Value {
     match settle(call, outcome) {
+        Ok(body) if call.operation() == CHANGES_GET => {
+            let mut change = result(body, false);
+            with_verdict_text(&mut change);
+            change
+        }
         Ok(body) => result(body, false),
         Err(refusal) => result(refusal, true),
+    }
+}
+
+/// Keep the JSON block first for text-only card hosts. A single-change
+/// thread carries both the singular and plural forms of the same change.
+pub(super) fn with_verdict_text(result: &mut Value) {
+    let status = &result["structuredContent"];
+    let changes = status["sourceChanges"]
+        .as_array()
+        .filter(|items| !items.is_empty());
+    let single = status.get("sourceChange").unwrap_or(status);
+    let changes = changes.map_or_else(|| std::slice::from_ref(single), Vec::as_slice);
+    let selected = &status["verdictFocus"]["changeId"];
+    let blocks = changes
+        .iter()
+        .filter_map(|change| {
+            if selected.is_string() && &change["id"] != selected {
+                return None;
+            }
+            let verdict = change.get("verdict").filter(|value| value.is_object())?;
+            let title = if changes.len() > 1 {
+                &change["title"]
+            } else {
+                &status["title"]
+            };
+            let mut lines = Vec::new();
+            if let Some(title) = title.as_str().filter(|title| !title.is_empty()) {
+                lines.push(title.to_owned());
+            }
+            if changes.len() > 1
+                && let Some(repository) = change["repository"].as_str()
+            {
+                lines.push(repository.to_owned());
+            }
+            lines.push(
+                match verdict["verdict"].as_str() {
+                    Some("failed") if verdict["next"] == "chief_sent_back" => "In progress",
+                    Some("failed") if verdict["next"] == "needs_you" => "Needs you",
+                    Some("failed") => "Failed",
+                    Some("passed") => "Passed",
+                    Some("running") => "Running",
+                    Some("needs_evidence") => "Needs evidence",
+                    Some("merged_with_failures") => "Merged with failures",
+                    Some("out_of_date") => "Out of date",
+                    Some("not_run") => "Not run",
+                    Some("no_contract") => "No contract",
+                    Some("unavailable") => "Unavailable",
+                    Some("error") => "Error",
+                    _ => "Verdict",
+                }
+                .to_owned(),
+            );
+            lines.push(studio_core::verdict::text(verdict));
+            match verdict["mode"]["setting"].as_str() {
+                Some("report_only") => lines.push("\nVerdict is set to report-only.".into()),
+                Some("enforce") => lines.push("\nVerdict is set to enforce.".into()),
+                _ => {}
+            }
+            if let Some(url) = change["studioUrl"].as_str() {
+                lines.push(format!("{url}?tab=evidence"));
+            }
+            Some(json!({"type":"text", "text":lines.join("\n")}))
+        })
+        .collect::<Vec<_>>();
+    if let Some(content) = result["content"].as_array_mut() {
+        content.extend(blocks);
     }
 }
 
