@@ -51,6 +51,7 @@ export function ComposerMilestonePicker({
             data-milestone-value={value ?? "none"}
             className={cn(
               "h-8 shrink-0 gap-1.5 rounded-pill border px-2.5 text-xs font-medium",
+              !isTagged && "@max-md/composer:w-8 @max-md/composer:px-0",
               isTagged
                 ? "border-stroke-hover bg-surface-subtle text-foreground"
                 : "border-transparent text-muted-foreground hover:border-border hover:bg-surface-subtle hover:text-foreground",
@@ -58,6 +59,7 @@ export function ComposerMilestonePicker({
           />
         }
         disabled={disabled}
+        title={isTagged ? `Key event: ${active.label}` : "Mark as key event"}
         aria-label={isTagged ? `Key event: ${active.label}` : "Mark as key event"}
       >
         {isTagged && active.status ? (
@@ -68,7 +70,7 @@ export function ComposerMilestonePicker({
         ) : (
           <Flag size={14} aria-hidden="true" />
         )}
-        <span className="truncate">{isTagged ? active.label : "Key event"}</span>
+        <span className={cn("truncate", !isTagged && "@max-md/composer:sr-only")}>{isTagged ? active.label : "Key event"}</span>
       </Menu.Trigger>
       <ActionMenuContent label="Mark as key event">
         {OPTIONS.map(option => {
