@@ -21,6 +21,12 @@
       "serves": {"min": 1, "max": 1},
       "consumers": {}
     },
+    "studio-chief-local-handoff": {
+      "summary": "Studio serves Chief's threads.handoff (threadId, operationId, optional note): one member-authored local_handoff comment sent as thread.activity with yours and respondWith to one of the member's listening local agents; with none it records nothing and returns handedOff false with a connect link. Additive.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "studio-system-mcp-feedback": {
       "summary": "Studio serves additive project feedback reads and entries through System MCP path tools.",
       "provider": "studio",

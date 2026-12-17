@@ -4619,3 +4619,107 @@ async fn postgres_decision_build_routes_one_brief_to_the_deciders_receiver() -> 
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL"]
+async fn postgres_chief_handoff_reaches_the_members_own_local_agent_once() -> anyhow::Result<()> {
+    use crate::thread_conversation::local_handoff;
+    studio_db::test_util::isolated("chief_local_handoff", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let (owner, _editor) = decider_and_editor(&state).await?;
+        let created = crate::workspace::create_thread_in_context(
+            &state,
+            owner.actor_id,
+            crate::workspace::CreateThread {
+                org_id: owner.org_id,
+                project_id: Some(owner.project_id),
+                idea: "Build the handoff locally".into(),
+                operation_id: "chief-handoff-thread".into(),
+                attachment_ids: vec![],
+            },
+            Some(owner.project_id),
+        )
+        .await?;
+        let thread: Uuid = serde_json::from_value(created["id"].clone())?;
+        let context = crate::intelligence::ExecutionContext {
+            organization_id: owner.org_id,
+            actor_id: owner.actor_id,
+            initiating_actor_id: owner.actor_id,
+            conversation_id: Some(Uuid::new_v4()),
+            audience: vec![owner.actor_id],
+            project_id: Some(owner.project_id),
+            resource_id: None,
+            policy_revision: 0,
+            external_grant_id: None,
+            capabilities: vec!["threads.handoff".into()],
+        };
+        let args = json!({"threadId": thread, "operationId": "hand-1", "note": "Use my usual checkout."});
+        let entries = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND data->>'via'='local_handoff'",
+            )
+            .bind(thread)
+            .fetch_one(&pool)
+            .await
+        };
+
+        // No local agent listens: nothing is recorded, and Chief gets the one step to connect.
+        let none = local_handoff::native(&state, &context, &args).await?;
+        assert_eq!(none["handedOff"], false, "{none}");
+        assert_eq!(none["reason"], "no_local_agent");
+        assert!(none["connect"].as_str().unwrap().ends_with("/#settings/agents"));
+        assert_eq!(entries().await?, 0);
+
+        // Only the member speaking in their own conversation can hand off.
+        let mut relayed = context.clone();
+        relayed.initiating_actor_id = Uuid::new_v4();
+        assert!(matches!(
+            local_handoff::native(&state, &relayed, &args).await,
+            Err(crate::error::AppError::Forbidden)
+        ));
+
+        let (url, callback) = listen(true).await;
+        settings::configure(
+            &state,
+            &owner,
+            settings::Webhook {
+                url: Some(url),
+                authorization: None,
+                clear_authorization: false,
+                label: None,
+                events: vec![THREAD_ACTIVITY.into()],
+                batch: Some(false),
+            },
+            &Sender::loopback(),
+        )
+        .await?;
+        let sent = local_handoff::native(&state, &context, &args).await?;
+        assert_eq!(sent["handedOff"], true, "{sent}");
+        assert_eq!(sent["deliveryRunning"], false);
+        let again = local_handoff::native(&state, &context, &args).await?;
+        assert_eq!(again["entryId"], sent["entryId"], "a retry records it once");
+        assert_eq!(entries().await?, 1);
+        for _ in 0..2 {
+            sweep::sweep(&state, &Sender::loopback()).await?;
+        }
+        let seen = received(&callback, 1).await;
+        let briefs: Vec<_> = seen
+            .iter()
+            .filter(|(_, body, _)| body["data"]["data"]["via"] == "local_handoff")
+            .collect();
+        assert_eq!(briefs.len(), 1, "{seen:?}");
+        let data = &briefs[0].1["data"];
+        assert_eq!(data["yours"], true);
+        assert_eq!(data["threadId"], thread.to_string());
+        let body = data["body"].as_str().unwrap();
+        assert!(body.starts_with("Build this thread on my computer"), "{body}");
+        assert!(body.ends_with("My note: Use my usual checkout."), "{body}");
+        assert!(data["data"]["buildReceiver"].is_null());
+        assert_eq!(
+            data["respondWith"]["join"]["arguments"]["path"],
+            format!("threads/{thread}/participants?key=<key>&repository=<repository>&branch=<branch>")
+        );
+        Ok(())
+    })
+    .await
+}

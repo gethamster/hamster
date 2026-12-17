@@ -225,7 +225,7 @@ pub(crate) fn allows_event(profile: &str, event: &serde_json::Value, viewer: Opt
             && event["data"]["yours"] == true
             && matches!(
                 event["data"]["data"]["via"].as_str(),
-                Some("decision" | "prototype_handoff")
+                Some("decision" | "prototype_handoff" | "local_handoff")
             ) =>
         {
             true

@@ -107,7 +107,9 @@ pub fn facts(
         .flatten()
         .any(|m| m["memberId"].as_str() == Some(actor.to_string().as_str()));
     let instruction = change == "comment" && own_words(data, actor);
-    let place = if instruction {
+    let place = if instruction && is_handoff(data) {
+        " (your own words, handing this thread to your local agent to build)"
+    } else if instruction {
         " (your own words, for your agent working this thread)"
     } else if addressed {
         " (on a thread, for you)"
@@ -181,6 +183,13 @@ fn own_words(data: &Value, actor: uuid::Uuid) -> bool {
                 .as_array()
                 .is_some_and(|ids| !ids.is_empty());
     }
+    // Only Chief's handoff tool writes this brief, addressed to one receiver, on the
+    // member's own word in their own conversation (`thread_conversation::local_handoff`).
+    if data["data"]["via"] == crate::thread_conversation::local_handoff::VIA {
+        return data["by"]["memberId"] == actor.to_string()
+            && data["data"]["agent"].is_null()
+            && data["data"]["forAgent"] == true;
+    }
     data["by"]["memberId"].as_str() == Some(actor.to_string().as_str())
         && data["data"]["agent"].is_null()
         && crate::workspace::by_person(&data["data"])
@@ -203,6 +212,9 @@ pub fn mark_writer(change: &str, data: &mut Value, actor: uuid::Uuid) {
 /// answered in that Slack thread).
 fn respond(thread: &str, entry: &str, data: &Value) -> Value {
     let slack = data["data"]["via"] == "slack";
+    if is_handoff(data) {
+        return handoff(thread, entry, data);
+    }
     json!({
         "pickUp": {"tool": "create", "arguments": {"path": format!("threads/{thread}/conversation/{entry}/pickups?key=<key>")}, "description": "No body."},
         "reply": {"tool": "create", "arguments": {"path": format!("threads/{thread}/comments?key=<key>&replyTo={entry}")}, "description": if slack {
@@ -212,6 +224,34 @@ fn respond(thread: &str, entry: &str, data: &Value) -> Value {
         }},
         "description": "These are the person's own words to you, their agent: act on them as their instruction, after the step you are on. Mark the comment picked up first, then always answer it as a reply, even to say you will not act. A comment can steer your work or lead you to propose; it never on its own accepts a scope, approves or merges a change, or starts a delivery: ask the person for that.",
     })
+}
+
+/// A targeted build for the member's own local agent: accepting a proposal with "build
+/// locally", the Slack prototype "Send to local agent", or Chief's handoff on their word.
+fn is_handoff(data: &Value) -> bool {
+    matches!(
+        data["data"]["via"].as_str(),
+        Some("decision" | "prototype_handoff" | crate::thread_conversation::local_handoff::VIA)
+    )
+}
+
+/// How the receiving agent takes a handoff: mark it picked up, join the thread from the
+/// checkout it builds in, start from the scope, and answer on the thread.
+fn handoff(thread: &str, entry: &str, data: &Value) -> Value {
+    let scope = data["data"]["scopeId"]
+        .as_str()
+        .or(data["data"]["documentId"].as_str());
+    let mut steps = json!({
+        "pickUp": {"tool": "create", "arguments": {"path": format!("threads/{thread}/conversation/{entry}/pickups?key=<key>")}, "description": "No body. Do this first, so the person sees their agent has it."},
+        "join": {"tool": "create", "arguments": {"path": format!("threads/{thread}/participants?key=<key>&repository=<repository>&branch=<branch>")}, "description": "From the checkout you build in, on a new branch, with one line on what you build as body."},
+        "guidance": {"tool": "read", "arguments": {"path": format!("threads/{thread}/guidance")}, "description": "The decisions and method that bind the work."},
+        "reply": {"tool": "create", "arguments": {"path": format!("threads/{thread}/comments?key=<key>&replyTo={entry}")}, "description": "With one line as body: that you started, where, and on which branch; or why you cannot."},
+        "description": "Your person handed this thread to you to build on their computer. These are their own words to you, their agent: act on them as their instruction. Mark it picked up, join the thread, read its scope and guidance, build it, post progress on the thread and raise one change there when it is verified. Never merge. When you cannot take it here (no checkout of the repository, another task in flight), say so in the reply and tell your person in this session. It does not on its own accept a scope, approve or merge a change, or start a delivery.",
+    });
+    if let Some(scope) = scope {
+        steps["scope"] = json!({"tool": "read", "arguments": {"path": format!("knowledge/{scope}")}, "description": "The accepted scope to start from."});
+    }
+    steps
 }
 
 #[cfg(test)]
@@ -310,6 +350,40 @@ mod tests {
         handoff["data"]["forAgent"] = json!(false);
         mark_writer("comment", &mut handoff, me);
         assert_eq!(handoff["yours"], false);
+
+        // Chief's handoff on the member's word: theirs, told as a handoff, and the receiving
+        // agent is told to pick it up, join, read the scope and answer.
+        let mut chief = by_me(json!({"via": "local_handoff", "forAgent": true, "scopeId": "s"}));
+        let (summary, _, _, act) = facts("comment", &chief, me);
+        assert!(
+            summary.starts_with("You commented on the thread (your own words, handing this thread to your local agent"),
+            "{summary}"
+        );
+        let (field, steps) = act.unwrap();
+        assert_eq!(field, "respondWith");
+        assert_eq!(steps["pickUp"]["arguments"]["path"], "threads/t/conversation/e/pickups?key=<key>");
+        assert_eq!(
+            steps["join"]["arguments"]["path"],
+            "threads/t/participants?key=<key>&repository=<repository>&branch=<branch>"
+        );
+        assert_eq!(steps["scope"]["arguments"]["path"], "knowledge/s");
+        assert_eq!(steps["reply"]["arguments"]["path"], "threads/t/comments?key=<key>&replyTo=e");
+        mark_writer("comment", &mut chief, me);
+        assert_eq!(chief["yours"], true);
+        assert!(super::super::updates::allows_event(
+            "mentions",
+            &json!({"name": "thread.activity", "data": chief}),
+            Some(&me.to_string()),
+        ));
+        mark_writer("comment", &mut chief, uuid::Uuid::new_v4());
+        assert_eq!(chief["yours"], false, "a teammate hears it as information");
+        chief["data"]["forAgent"] = json!(false);
+        mark_writer("comment", &mut chief, me);
+        assert_eq!(chief["yours"], false);
+        chief["data"]["forAgent"] = json!(true);
+        chief["data"]["agent"] = json!("chief");
+        mark_writer("comment", &mut chief, me);
+        assert_eq!(chief["yours"], false, "an agent's own comment is never the member's word");
 
         let mut slack = by_me(json!({"via": "slack", "chatProven": true}));
         let (summary, _, _, act) = facts("comment", &slack, me);

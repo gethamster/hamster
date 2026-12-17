@@ -1588,6 +1588,16 @@ pub struct ThreadComment {
     /// The comment, in Markdown.
     pub body: String,
 }
+/// A thread handed to the member's own local agent, on the member's word.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocalHandoff {
+    pub thread_id: String,
+    pub operation_id: String,
+    /// What the member said for their local agent, in their words; omit when they said nothing more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
 /// A teammate's comment or thread message this agent acted on, marked "Picked up by" it.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
