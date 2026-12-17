@@ -88,3 +88,23 @@ mod tests {
         assert_eq!(jobs.finish(true, &first), None);
     }
 }
+
+/// Keep the latest requested head for a submission, without changing a check already running.
+/// The submission row is locked by the caller, so the requested head is the current review head.
+pub(super) async fn queue(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    submission: uuid::Uuid,
+    target: &Target,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO verdict_refresh_jobs(submission_id,desired_head,freeze_id) VALUES($1,$2,$3) \
+         ON CONFLICT (submission_id) DO UPDATE SET desired_head=EXCLUDED.desired_head, \
+         freeze_id=EXCLUDED.freeze_id,updated_at=now()",
+    )
+    .bind(submission)
+    .bind(&target.head)
+    .bind(&target.freeze)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
