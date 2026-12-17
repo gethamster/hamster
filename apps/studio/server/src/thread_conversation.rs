@@ -19,6 +19,7 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 pub(crate) mod help;
+pub(crate) mod local_handoff;
 pub(crate) mod operations;
 pub(crate) mod pickups;
 pub(crate) mod quiet;
@@ -942,9 +943,9 @@ pub async fn changed(
     limit: i64,
     connection: Option<(Uuid, &str)>,
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
-    // A local build or prototype handoff is addressed to one receiver, even when
+    // A local build, prototype handoff or Chief's handoff is addressed to one receiver, even when
     // the member has several listening sessions or does not follow this thread.
-    let build = "(e.actor_id=$4 AND e.kind='comment' AND e.data->>'via' IN ('decision','prototype_handoff') AND e.data->>'buildReceiver'=$10)";
+    let build = "(e.actor_id=$4 AND e.kind='comment' AND e.data->>'via' IN ('decision','prototype_handoff','local_handoff') AND e.data->>'buildReceiver'=$10)";
     Ok(sqlx::query_as(&format!("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
         WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox') OR {own} OR {build}) \

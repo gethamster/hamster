@@ -777,6 +777,13 @@ fn native_tool_definitions(
             "Post a comment on a thread, as the member's own comment in the thread's conversation: everyone who reads the thread sees it and its followers hear of it. Use it to post findings, answers or progress on a record thread, or to say something to the people on any thread. It starts and steers no work: to change what a running delivery does, use message_thread. Use a stable operationId; retrying identical arguments posts once."
         );
         tool!(
+            crate::knowledge_files::LocalHandoff,
+            "hand_off_to_local_agent",
+            "threads.handoff",
+            Collaboration,
+            "Hand an existing thread to the member's own local agent (Claude Code, Codex or their coordinator, connected through the agent kit) to build on their computer. Call it only on the member's own word in this conversation: they ask to build the thread locally, on their Mac or computer, or to send it to their local agent, or they pick such an option. It posts one comment by the member on the thread, addressed to one of their listening local agents, which receives it as the member's own words, joins the thread and starts from its accepted scope; pass the member's extra words for it as note. It starts no delivery and accepts, approves and merges nothing. It does not stop a running delivery sandbox: when the member chose to stop it, call stop_thread first. When the result says handedOff false, nothing was sent: tell the member plainly that no local agent of theirs is connected and give the one connect step from the result, and do not start a delivery instead. Use a stable operationId."
+        );
+        tool!(
             crate::knowledge_files::ThreadStop,
             "stop_thread",
             "team.stop",
@@ -1381,6 +1388,7 @@ mod chief_catalog_tests {
         assert!(tools.contains_key("fetch_url"));
         assert_eq!(capability_effect("web.fetch"), Effect::Read);
         assert!(tools.contains_key("comment_thread"));
+        assert!(tools.contains_key("hand_off_to_local_agent"));
         assert!(tools.contains_key("team_status"));
         assert!(tools.contains_key("workspace_setup_help"));
         assert_eq!(capability_effect("workspace.setup_help"), Effect::Read);
@@ -1395,6 +1403,7 @@ mod chief_catalog_tests {
             assert_eq!(capability_effect(read_cap), Effect::Read, "{read_cap}");
         }
         for write_cap in [
+            "threads.handoff",
             "threads.close",
             "threads.reopen",
             "team.retry",
