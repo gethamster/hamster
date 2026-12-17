@@ -95,15 +95,19 @@ pub(super) async fn queue(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
     target: &Target,
+    retry: bool,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO verdict_refresh_jobs(submission_id,desired_head,freeze_id) VALUES($1,$2,$3) \
          ON CONFLICT (submission_id) DO UPDATE SET desired_head=EXCLUDED.desired_head, \
+         failure=CASE WHEN $4 OR verdict_refresh_jobs.desired_head<>EXCLUDED.desired_head \
+           OR verdict_refresh_jobs.freeze_id<>EXCLUDED.freeze_id THEN NULL ELSE verdict_refresh_jobs.failure END, \
          freeze_id=EXCLUDED.freeze_id,updated_at=now()",
     )
     .bind(submission)
     .bind(&target.head)
     .bind(&target.freeze)
+    .bind(retry)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -115,6 +119,7 @@ pub(super) async fn queue(
 pub(super) async fn queue_current(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
+    retry: bool,
 ) -> Result<bool, sqlx::Error> {
     let target: Option<(String, String)> = sqlx::query_as(
         "SELECT s.head_sha, f.operation_id FROM source_submissions s \
@@ -141,7 +146,7 @@ pub(super) async fn queue_current(
     .fetch_optional(&mut **tx)
     .await?;
     if let Some((head, freeze)) = target {
-        queue(tx, submission, &Target { head, freeze }).await?;
+        queue(tx, submission, &Target { head, freeze }, retry).await?;
         Ok(true)
     } else {
         Ok(false)
@@ -172,7 +177,7 @@ pub(super) async fn claim(
              COALESCE(b.checkout_paths->>s.repository_id::text, \
                CASE WHEN jsonb_array_length(b.repositories)=1 THEN regexp_replace(r.full_name, '^.*/', '') END) \
            AND f.environment->>'verdictScope'=w.scope_binding->'scope'->>'contentSha256' \
-         WHERE j.submission_id=$1 AND j.running_head IS NULL \
+         WHERE j.submission_id=$1 AND j.running_head IS NULL AND j.failure IS NULL \
            AND s.state='pending' AND s.head_sha=j.desired_head AND w.state='completed' \
          FOR UPDATE OF s,j SKIP LOCKED",
     )
@@ -220,4 +225,27 @@ pub(super) async fn finish_claim(
             .bind(submission).execute(&mut **tx).await?;
     }
     Ok(true)
+}
+
+/// Retain a failed automatic attempt as an actionable blocker, without retrying it in a loop.
+/// A newer desired head remains eligible; a person can explicitly retry a failed target.
+pub(super) async fn fail_claim(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    submission: uuid::Uuid,
+    target: &Target,
+    reason: &str,
+) -> Result<bool, sqlx::Error> {
+    let reason: String = reason.chars().take(500).collect();
+    let affected = sqlx::query(
+        "UPDATE verdict_refresh_jobs SET failure=CASE WHEN desired_head=$2 AND freeze_id=$3 \
+         THEN $4 ELSE NULL END,running_head=NULL,running_freeze_id=NULL,updated_at=now() \
+         WHERE submission_id=$1 AND running_head=$2 AND running_freeze_id=$3",
+    )
+    .bind(submission)
+    .bind(&target.head)
+    .bind(&target.freeze)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await?;
+    Ok(affected.rows_affected() == 1)
 }

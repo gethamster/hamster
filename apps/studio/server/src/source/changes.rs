@@ -1424,7 +1424,7 @@ pub(super) async fn refresh_verdict(
             "The change has a newer revision. Refresh and try again.".into(),
         ));
     }
-    if !verdict_refresh::queue_current(&mut tx, submission).await? {
+    if !verdict_refresh::queue_current(&mut tx, submission, true).await? {
         return Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into()));
     }
     tx.commit().await?;
