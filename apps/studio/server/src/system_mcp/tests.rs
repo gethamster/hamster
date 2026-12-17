@@ -5630,7 +5630,7 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         assert_eq!(status.as_u16(), 200, "{browser}");
         assert_eq!(outsider.call("search", "settings/instance?q=updates", None).await?["items"], json!([]));
         assert_eq!(outsider.call("read", key, None).await?["error"]["code"], "not_found");
-        assert_eq!(outsider.call("update", "settings/instance/updates/check", None).await?["error"]["code"], "forbidden");
+        assert_eq!(outsider.call("update", "settings/instance/updates/check?key=outsider-check", None).await?["error"]["code"], "forbidden");
         assert!(!path.join("request.json").exists());
         for query in ["updates", "release%20track", "update%20policy", "installed%20release", "available%20release", "update%20status", "version", "upgrade", "releases"] {
             let result = admin.call("search", &format!("settings/instance?q={query}"), None).await?;
@@ -5639,23 +5639,37 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         }
         let entry = admin.call("read", key, None).await?;
         assert_eq!(entry["state"], "readable", "{entry}");
-        assert_eq!(entry["value"], browser);
+        let mut shown = browser.clone();
+        shown["status"].as_object_mut().unwrap().remove("error");
+        assert_eq!(entry["value"], shown);
+        assert!(!entry.to_string().contains("Internal fixture diagnostics"));
+        assert_eq!(entry["url"], crate::system_mcp::links::SettingsPage::InstanceUpdates.url(state.config.origin()));
         assert_eq!(entry["changes"], json!(["updates/check"]));
-        let refused = admin.call("update", "settings/instance/updates/automatic", None).await?;
+        let refused = admin.call("update", "settings/instance/updates/automatic?key=automatic-1", None).await?;
         assert_eq!(refused["error"]["code"], "not_found", "{refused}");
-        let valued = admin.call("update", "settings/instance/updates/check", Some("install")).await?;
+        let valued = admin.call("update", "settings/instance/updates/check?key=check-0", Some("install")).await?;
         assert_eq!(valued["error"]["code"], "invalid_input", "{valued}");
+        let keyless = admin.call("update", "settings/instance/updates/check", None).await?;
+        assert_eq!(keyless["error"]["code"], "invalid_input", "{keyless}");
         assert!(!path.join("request.json").exists());
-        let checked = admin.call("update", "settings/instance/updates/check", None).await?;
+        let checked = admin.call("update", "settings/instance/updates/check?key=check-1", None).await?;
         assert_eq!(checked["changed"], true, "{checked}");
         let request: Value = serde_json::from_str(&std::fs::read_to_string(path.join("request.json"))?)?;
         assert_eq!(request["action"], json!({"action": "check"}));
         assert_eq!(checked["answer"]["requestId"], request["id"]);
-        let again = admin.call("update", "settings/instance/updates/check", None).await?;
+        // The updater takes the request; the same key again applies nothing more.
+        std::fs::remove_file(path.join("request.json"))?;
+        let replayed = admin.call("update", "settings/instance/updates/check?key=check-1", None).await?;
+        assert_eq!(replayed["replayed"], true, "{replayed}");
+        assert!(!path.join("request.json").exists());
+        let elsewhere = admin.call("update", "settings/instance/updates/check?key=check-2", None).await?;
+        assert_eq!(elsewhere["changed"], true, "{elsewhere}");
+        let request: Value = serde_json::from_str(&std::fs::read_to_string(path.join("request.json"))?)?;
+        let again = admin.call("update", "settings/instance/updates/check?key=check-3", None).await?;
         assert_eq!(again["error"]["code"], "conflict", "{again}");
         let audits: Vec<(bool,)> = sqlx::query_as("SELECT (data->>'succeeded')::bool FROM audit_events WHERE action='agent.operation' AND actor_id=$1 AND data->>'setting'='updates/check' ORDER BY created_at")
             .bind(admin_grant.actor_id).fetch_all(&pool).await?;
-        assert_eq!(audits, [(false,), (true,), (false,)]);
+        assert_eq!(audits, [(false,), (false,), (true,), (true,), (false,)]);
         assert_eq!(admin.call("read", key, None).await?["value"]["pending"], request["id"]);
         Ok(())
     }).await
@@ -5788,8 +5802,18 @@ async fn postgres_delivery_dependencies_settings_run_the_dependencies_page_route
         }
         let entry = client.call("read", key, None).await?;
         assert_eq!(entry["state"], "readable", "{entry}");
-        assert_eq!(entry["value"], browser);
+        let mut shown = browser.clone();
+        for record in shown["preparations"].as_array_mut().unwrap() {
+            record["status"].as_object_mut().unwrap().remove("logTail");
+        }
+        assert_eq!(entry["value"], shown);
+        assert!(browser.to_string().contains("fixture diagnostics"));
+        assert!(!entry.to_string().contains("fixture diagnostics"));
         assert_eq!(entry["changes"], json!(["delivery/dependencies/retry"]));
+        let plain = WebSearchAgent::new(&state, &viewer(&state, &owner, "Dependencies viewer").await?);
+        let viewed = plain.call("read", key, None).await?;
+        assert_eq!(viewed["value"]["permissions"]["retry"], false, "{viewed}");
+        assert!(viewed.get("changes").is_none(), "{viewed}");
         let elsewhere = outsider.call("read", key, None).await?;
         assert!(!elsewhere.to_string().contains("team/cache"), "{elsewhere}");
         let sibling = uuid::Uuid::new_v4();
@@ -5799,9 +5823,9 @@ async fn postgres_delivery_dependencies_settings_run_the_dependencies_page_route
             .bind(sibling).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
         sqlx::query("INSERT INTO project_dependency_preparations(project_id,repository_id,platform,workspace,ecosystem,fingerprint,source_commit,request,build_id,status) VALUES($1,'sibling-repo','linux/amd64','.','rust','fingerprint','commit','{}','fixture-build',$2)")
             .bind(sibling).bind(json!({"result":{"outcome":{"status":"failed"}}})).execute(&pool).await?;
-        let aimed = client.call("update", "projects/sibling/settings/project/delivery/dependencies/retry", None).await?;
+        let aimed = client.call("update", "projects/sibling/settings/project/delivery/dependencies/retry?key=retry-sibling", None).await?;
         assert_eq!(aimed["error"]["code"], "not_found", "{aimed}");
-        let retried = client.call("update", "settings/project/delivery/dependencies/retry", None).await?;
+        let retried = client.call("update", "settings/project/delivery/dependencies/retry?key=retry-1", None).await?;
         assert_eq!(retried["changed"], true, "{retried}");
         let requested = |project: uuid::Uuid| sqlx::query_scalar::<_, bool>("SELECT bool_or(retry_requested) FROM project_dependency_preparations WHERE project_id=$1").bind(project);
         assert!(requested(owner.project_id).fetch_one(&pool).await?);
@@ -5820,7 +5844,7 @@ async fn postgres_delivery_dependencies_settings_run_the_dependencies_page_route
         assert_eq!(browser_get(&app, &path, &reader_cookie).await?.0.as_u16(), 403);
         assert_eq!(reader_client.call("search", "settings/project?q=dependencies", None).await?["items"], json!([]));
         assert_eq!(reader_client.call("read", key, None).await?["error"]["code"], "not_found");
-        let retry = reader_client.call("update", "settings/project/delivery/dependencies/retry", None).await?;
+        let retry = reader_client.call("update", "settings/project/delivery/dependencies/retry?key=retry-2", None).await?;
         assert_eq!(retry["error"]["code"], "forbidden", "{retry}");
         Ok(())
     }).await
@@ -6058,6 +6082,10 @@ async fn postgres_organization_usage_settings_run_the_usage_page_route() -> anyh
         sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
             .bind(owner.id).bind(owner.org_id).bind(sibling).execute(&pool).await?;
         assert_eq!(connection.call("read", key, None).await?["value"], browser);
+        // An archived project the connection does not cover still has history on the page.
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug,archived_at) VALUES($1,$2,'Archived usage project','archived-usage',now())")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+        assert_eq!(connection.call("read", key, None).await?["state"], "needs_person");
         Ok(())
     })
     .await
@@ -6085,7 +6113,10 @@ async fn postgres_organization_source_settings_run_the_github_overview_route() -
         }
         let entry = connection.call("read", key, None).await?;
         assert_eq!(entry["state"], "readable", "{entry}");
-        assert_eq!(entry["value"], browser);
+        let mut shown = browser.clone();
+        shown.as_object_mut().unwrap().remove("githubWaitingAuthorizations");
+        assert_eq!(entry["value"], shown);
+        assert!(browser.get("githubWaitingAuthorizations").is_some());
 
         let viewer = viewer(&state, &owner, "Source viewer").await?;
         let viewer_cookie = smoke_browser_session(&state, viewer.actor_id).await?;

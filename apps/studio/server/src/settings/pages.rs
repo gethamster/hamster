@@ -31,6 +31,9 @@ pub(super) struct Page {
     /// The page's own read, a GET whose `{org}` and `{project}` come from the connection.
     read: &'static str,
     writes: &'static [Write],
+    /// Fields of the read the page shows the person but keeps from agents, as JSON pointers
+    /// where `*` stands for every element of an array.
+    withhold: &'static [&'static str],
     reach: Reach,
     link: Link,
 }
@@ -40,12 +43,17 @@ struct Write {
     name: &'static str,
     path: &'static str,
     body: Option<&'static str>,
+    /// Where the read says whether the page offers this change to the person; always offered
+    /// when `None`.
+    offered: Option<&'static str>,
 }
 
 /// How search learns that the person can open a page without changing anything.
 enum Who {
     /// The read route has no side effects, so its own answer decides.
     Route,
+    /// The page belongs to the installation's administrators, as its handler checks.
+    InstallationAdministrator,
     /// The read route reaches outside Studio, so the same action its handler checks on the
     /// organization decides.
     OrganizationAction(&'static str),
@@ -72,10 +80,11 @@ pub(super) const PAGES: &[Page] = &[
         search_words: &[
             "usage", "cost", "costs", "bill", "billing", "spend", "spending",
         ],
-        who: Who::Route,
+        who: Who::OrganizationAction("manage_org"),
         router: crate::team_work::usage::router,
         read: "/api/v1/admin/organizations/{org}/usage",
         writes: &[],
+        withhold: &[],
         reach: Reach::WholeOrganization,
         link: Link::Page(SettingsPage::OrganizationUsage),
     },
@@ -95,6 +104,7 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::github::router,
         read: "/api/v1/admin/organizations/{org}/github",
         writes: &[],
+        withhold: &["/githubWaitingAuthorizations"],
         reach: Reach::WholeOrganization,
         link: Link::Page(SettingsPage::OrganizationSource),
     },
@@ -117,7 +127,9 @@ pub(super) const PAGES: &[Page] = &[
             name: "retry",
             path: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations/retry",
             body: None,
+            offered: Some("/permissions/retry"),
         }],
+        withhold: &["/preparations/*/status/logTail"],
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Dependencies),
     },
@@ -139,14 +151,16 @@ pub(super) const PAGES: &[Page] = &[
             "releases",
             "updates",
         ],
-        who: Who::Route,
+        who: Who::InstallationAdministrator,
         router: crate::system_updates::router,
         read: "/api/v1/system/updates",
         writes: &[Write {
             name: "check",
             path: "/api/v1/system/updates",
             body: Some(r#"{"action":"check"}"#),
+            offered: None,
         }],
+        withhold: &["/status/error"],
         reach: Reach::Grant,
         link: Link::Page(SettingsPage::InstanceUpdates),
     },
@@ -173,52 +187,51 @@ pub(super) async fn found(
     caller: Caller<'_>,
     page: &Page,
 ) -> AppResult<Option<Value>> {
-    let grant = grant(caller)?;
-    let opens = match page.who {
-        Who::Route => {
-            let (status, _) = call(state, caller, page.router, Method::GET, page.read, None).await?;
-            status.is_success()
-        }
-        Who::OrganizationAction(action) => match state
-            .authz
-            .check(grant.actor_id, grant.org_id, grant.org_id, action)
-            .await
-        {
-            Ok(()) => true,
-            Err(AppError::Forbidden | AppError::NotFound) => false,
-            Err(error) => return Err(error),
-        },
-    };
-    if !opens {
+    if !opens(state, caller, page).await? {
         return Ok(None);
     }
-    let mut entry = entry(page);
-    if !reaches(state, grant, page).await? {
-        needs_person(&mut entry, state, caller, page, WHOLE_ORGANIZATION);
+    let mut entry = entry(state, caller, page);
+    if !reaches(state, grant(caller)?, page).await? {
+        needs_person(&mut entry, WHOLE_ORGANIZATION);
     }
     Ok(Some(entry))
 }
 
 pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> AppResult<Value> {
-    let (status, mut value) = call(state, caller, page.router, Method::GET, page.read, None).await?;
-    let mut entry = entry(page);
-    if status.is_success() {
-        if !reaches(state, grant(caller)?, page).await? {
-            needs_person(&mut entry, state, caller, page, WHOLE_ORGANIZATION);
-            return Ok(entry);
+    let mut entry = entry(state, caller, page);
+    if !reaches(state, grant(caller)?, page).await? {
+        if !opens(state, caller, page).await? {
+            return Err(AppError::NotFound);
         }
-        withhold_secrets(&mut value);
-        entry["value"] = value;
+        needs_person(&mut entry, WHOLE_ORGANIZATION);
         return Ok(entry);
     }
-    match refusal(status, &value) {
-        AppError::ReauthenticationRequired | AppError::Unauthorized => {
-            needs_person(&mut entry, state, caller, page, SIGN_IN);
-            Ok(entry)
-        }
-        AppError::Forbidden => Err(AppError::NotFound),
-        error => Err(error),
+    let (status, mut value) = call(state, caller, page.router, Method::GET, page.read, None).await?;
+    if !status.is_success() {
+        return match refusal(status, &value) {
+            AppError::ReauthenticationRequired | AppError::Unauthorized => {
+                needs_person(&mut entry, SIGN_IN);
+                Ok(entry)
+            }
+            AppError::Forbidden => Err(AppError::NotFound),
+            error => Err(error),
+        };
     }
+    for pointer in page.withhold {
+        withhold(&mut value, pointer.trim_start_matches('/').split('/'));
+    }
+    withhold_secrets(&mut value);
+    let changes: Vec<_> = page
+        .writes
+        .iter()
+        .filter(|write| write.offered.is_none_or(|offered| value.pointer(offered) == Some(&json!(true))))
+        .map(|write| format!("{}/{}", page.key, write.name))
+        .collect();
+    if !changes.is_empty() {
+        entry["changes"] = json!(changes);
+    }
+    entry["value"] = value;
+    Ok(entry)
 }
 
 /// `None` when `key` names no change of a page in the caller's scope.
@@ -227,9 +240,10 @@ pub(super) async fn update(
     caller: Caller<'_>,
     key: &str,
     value: Option<&str>,
+    operation: Option<&str>,
 ) -> Option<AppResult<Value>> {
     let (page, write) = find_write(caller, key)?;
-    Some(change(state, caller, key, page, write, value).await)
+    Some(change(state, caller, key, page, write, value, operation).await)
 }
 
 async fn change(
@@ -239,13 +253,28 @@ async fn change(
     page: &Page,
     write: &Write,
     value: Option<&str>,
+    operation: Option<&str>,
 ) -> AppResult<Value> {
     if value.is_some() {
         return Err(AppError::Invalid("This change takes no value.".into()));
     }
+    let operation = operation
+        .filter(|id| studio_core::operation_ids::validate_operation(id).is_ok())
+        .ok_or_else(|| AppError::Invalid("Add ?key=<key>, a stable ID for this one change.".into()))?;
     let grant = grant(caller)?;
     if !reaches(state, grant, page).await? {
         return Err(AppError::Forbidden);
+    }
+    let applied: Option<String> = sqlx::query_scalar("SELECT data->>'setting' FROM audit_events WHERE action='agent.operation' AND actor_id=$1 AND data->>'grantId'=$2 AND data->>'operationId'=$3 AND (data->>'succeeded')::bool LIMIT 1")
+        .bind(grant.actor_id)
+        .bind(grant.id.to_string())
+        .bind(operation)
+        .fetch_optional(&state.pool)
+        .await?;
+    match applied {
+        Some(setting) if setting == key => return Ok(json!({"key": key, "changed": true, "replayed": true})),
+        Some(_) => return Err(AppError::Conflict("This key was already used for another change.".into())),
+        None => {}
     }
     let (status, mut answer) =
         call(state, caller, page.router, Method::POST, write.path, write.body).await?;
@@ -255,17 +284,50 @@ async fn change(
             error => error,
         });
     }
-    studio_identity::agent_access::audit_operation_on(
+    // The change has happened: a failed audit must not turn it into a reported failure.
+    if let Err(error) = studio_identity::agent_access::audit_operation_on(
         state,
         grant,
         super::UPDATE,
-        &Value::Null,
+        &json!({"operationId": operation}),
         super::audit_subject(page.scope.as_str(), key),
         true,
     )
-    .await?;
+    .await
+    {
+        tracing::error!(%error, setting = key, "Settings page change applied but not audited");
+    }
     withhold_secrets(&mut answer);
     Ok(json!({"key": key, "changed": true, "answer": answer}))
+}
+
+/// Whether the person can open the page, without changing anything: the route's own answer
+/// when its read has no side effects, else the action its handler checks. A page that fails
+/// for another reason still opens: its read reports why.
+async fn opens(state: &AppState, caller: Caller<'_>, page: &Page) -> AppResult<bool> {
+    let grant = grant(caller)?;
+    match page.who {
+        Who::Route => {
+            let (status, body) = call(state, caller, page.router, Method::GET, page.read, None).await?;
+            Ok(match status {
+                StatusCode::FORBIDDEN => body["code"] == "reauthentication_required",
+                StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND => false,
+                _ => true,
+            })
+        }
+        Who::InstallationAdministrator => {
+            crate::auth::identity::installation_administrator(&state.pool, grant.actor_id).await
+        }
+        Who::OrganizationAction(action) => match state
+            .authz
+            .check(grant.actor_id, grant.org_id, grant.org_id, action)
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        },
+    }
 }
 
 fn grant<'a>(caller: Caller<'a>) -> AppResult<&'a Grant> {
@@ -275,19 +337,8 @@ fn grant<'a>(caller: Caller<'a>) -> AppResult<&'a Grant> {
     }
 }
 
-fn entry(page: &Page) -> Value {
-    let mut entry = json!({"key": page.key, "scope": page.scope, "label": page.label, "state": "readable"});
-    if !page.writes.is_empty() {
-        entry["changes"] = page
-            .writes
-            .iter()
-            .map(|write| format!("{}/{}", page.key, write.name))
-            .collect();
-    }
-    entry
-}
-
-fn needs_person(entry: &mut Value, state: &AppState, caller: Caller<'_>, page: &Page, reason: &str) {
+/// The page's entry with its Studio link, for what stays with the person.
+fn entry(state: &AppState, caller: Caller<'_>, page: &Page) -> Value {
     let origin = state.config.origin();
     let url = match (&page.link, caller.target) {
         (Link::Page(page), Target::Organization(organization)) => {
@@ -297,21 +348,22 @@ fn needs_person(entry: &mut Value, state: &AppState, caller: Caller<'_>, page: &
         (Link::Project(page), Target::Project(project)) => page.url(origin, project),
         (Link::Project(_), _) => crate::system_mcp::links::settings(origin, None),
     };
+    json!({"key": page.key, "scope": page.scope, "label": page.label, "state": "readable", "url": url})
+}
+
+fn needs_person(entry: &mut Value, reason: &str) {
     entry["state"] = json!("needs_person");
     entry["reason"] = json!(reason);
-    entry["url"] = json!(url);
-    if let Some(entry) = entry.as_object_mut() {
-        entry.remove("changes");
-    }
 }
 
 /// Whether the connection may see what the page shows: a whole-organization page needs a
-/// connection that covers every live project in the organization.
+/// connection that covers every project in the organization, archived ones included, since
+/// the page still shows their names and history.
 async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool> {
     match page.reach {
         Reach::Grant => Ok(true),
         Reach::WholeOrganization => Ok(sqlx::query_scalar(
-            "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND p.archived_at IS NULL AND NOT agent_connection_covers($1,p.id))",
+            "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND NOT agent_connection_covers($1,p.id))",
         )
         .bind(grant.id)
         .bind(grant.org_id)
@@ -352,11 +404,7 @@ async fn call(
     let bytes = axum::body::to_bytes(response.into_body(), 8 << 20)
         .await
         .map_err(|error| AppError::Internal(anyhow::anyhow!(error)))?;
-    let value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).map_err(|error| AppError::Internal(error.into()))?
-    };
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Ok((status, value))
 }
 
@@ -374,6 +422,26 @@ fn refusal(status: StatusCode, body: &Value) -> AppError {
         StatusCode::TOO_MANY_REQUESTS => AppError::TooMany(message),
         StatusCode::SERVICE_UNAVAILABLE => AppError::Unavailable(message),
         status => AppError::Internal(anyhow::anyhow!("Settings page route answered {status}")),
+    }
+}
+
+/// Removes the field a pointer names, `*` standing for every element of an array.
+fn withhold<'a>(value: &mut Value, mut path: impl Iterator<Item = &'a str> + Clone) {
+    let Some(step) = path.next() else {
+        return;
+    };
+    let last = path.clone().next().is_none();
+    match (value, step) {
+        (Value::Array(items), "*") => items.iter_mut().for_each(|item| withhold(item, path.clone())),
+        (Value::Object(fields), name) if last => {
+            fields.remove(name);
+        }
+        (Value::Object(fields), name) => {
+            if let Some(field) = fields.get_mut(name) {
+                withhold(field, path);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -397,14 +465,14 @@ fn withhold_secrets(value: &mut Value) {
 }
 
 fn secret(name: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "password", "secret", "token", "code", "userCode", "privateKey", "apiKey",
-        "recoveryUrl",
-    ];
-    NAMES.contains(&name)
-        || ["Secret", "Token", "Password", "PrivateKey", "ApiKey"]
-            .iter()
-            .any(|suffix| name.ends_with(suffix))
+    const NAMES: &[&str] = &["password", "secret", "token", "code", "usercode", "recoveryurl"];
+    const ENDINGS: &[&str] = &["secret", "token", "password", "privatekey", "apikey"];
+    let name: String = name
+        .chars()
+        .filter(|ch| *ch != '_' && *ch != '-')
+        .flat_map(char::to_lowercase)
+        .collect();
+    NAMES.contains(&name.as_str()) || ENDINGS.iter().any(|ending| name.ends_with(ending))
 }
 
 #[cfg(test)]
@@ -416,22 +484,39 @@ mod tests {
         let mut answer = json!({
             "token": "fixture-token", "tokens": 12, "clientSecret": "", "total": {"tokens": 3},
             "rows": [{"accessToken": "fixture", "name": "kept"}], "code": 7,
+            "client_secret": "fixture", "api_key": "fixture", "user_code": "ABCD", "max_tokens": 9,
         });
         withhold_secrets(&mut answer);
         assert_eq!(answer, json!({
             "token": {"present": true}, "tokens": 12, "clientSecret": {"present": false},
             "total": {"tokens": 3}, "rows": [{"accessToken": {"present": true}, "name": "kept"}],
             "code": 7,
+            "client_secret": {"present": true}, "api_key": {"present": true},
+            "user_code": {"present": true}, "max_tokens": 9,
         }));
+    }
+
+    #[test]
+    fn withheld_fields_leave_their_siblings() {
+        let mut answer = json!({"preparations": [
+            {"status": {"state": "failed", "logTail": "diagnostics"}},
+            {"status": {"state": "ready"}},
+        ], "status": {"error": "diagnostics", "phase": "checked"}});
+        withhold(&mut answer, "preparations/*/status/logTail".split('/'));
+        withhold(&mut answer, "status/error".split('/'));
+        assert_eq!(answer, json!({"preparations": [
+            {"status": {"state": "failed"}},
+            {"status": {"state": "ready"}},
+        ], "status": {"phase": "checked"}}));
     }
 
     #[test]
     fn page_keys_and_changes_are_distinct() {
         let mut keys = std::collections::BTreeSet::new();
         for page in PAGES {
-            assert!(keys.insert((page.scope.as_str(), page.key)), "{}", page.key);
+            assert!(keys.insert((page.scope.as_str(), page.key.to_owned())), "{}", page.key);
             for write in page.writes {
-                assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name).leak())));
+                assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
             }
             assert!(page.read.starts_with("/api/v1/"));
         }

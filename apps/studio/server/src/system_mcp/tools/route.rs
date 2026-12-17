@@ -430,7 +430,10 @@ pub(super) static ROUTES: [Route; 161] = [
     Route {
         verb: Verb::Update,
         body: Body::Optional("value"),
-        query: &[Query::Text("expectedValue", "expectedValue")],
+        query: &[
+            Query::Text("expectedValue", "expectedValue"),
+            Query::Text("key", "operationId"),
+        ],
         ..base(SETTINGS_PATH, crate::settings::UPDATE)
     },
     base(&[Seg::Lit("members")], people::MEMBERS),
