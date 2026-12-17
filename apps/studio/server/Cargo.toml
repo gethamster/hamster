@@ -102,6 +102,7 @@ sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+toml = "0.8"
 tonic.workspace = true
 tower.workspace = true
 tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id", "compression-gzip", "compression-br"] }

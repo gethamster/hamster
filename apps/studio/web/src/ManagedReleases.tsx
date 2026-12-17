@@ -22,6 +22,7 @@ import { ReleaseBuilds } from './ReleaseBuilds';
 import { ReleaseDiff } from './ReleaseDiff';
 import { EvidenceSection } from './EvidenceSection';
 import { EvidenceCheckNotice } from './EvidenceCheckNotice';
+import { VerdictEvidence, VerdictMode } from './VerdictEvidence';
 import { changeTarget } from './evidence.mjs';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
 import { PRODUCT_NAME } from './product-name.mjs';
@@ -74,7 +75,7 @@ export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean
       },
     }} />
     </Panel>
-    <Panel id="change" label="Change review" hidden={stacked || !reviewing} minWidth={480}>
+    <Panel id="change" label="Change review" hidden={stacked || !reviewing} minWidth={640}>
       {!stacked && <div ref={setReviewHost} className="flex h-full min-h-0 flex-1 flex-col" />}
     </Panel>
   </ReorderablePanels>
@@ -101,6 +102,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const [uncertain, setUncertain] = useState('');
   const [busy, setBusy] = useState(false);
   const [rejecting, setRejecting] = useState(false);
+  const [screenshots, setScreenshots] = useState(0);
   const [section, setSection] = useState<'overview' | 'evidence' | 'diff'>('overview');
   useEffect(() => { setSection(file ? 'diff' : 'overview'); }, [selected, file]);
   const [detailCycle, setDetailCycle] = useState(0);
@@ -300,7 +302,10 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   }
   const close = () => { setRejecting(false); navigateReleases(projectId, { change: null, file: null, imported: false }); };
   const updated = detail && changes.find(item => item.id === detail.id);
+  const ordinaryChecks = detail?.checks.filter(c => !c.reportOnly) ?? [];
+  const verdict = detail?.checks.find(c => c.reportOnly);
   const newerRevision = updated && (updated.headSha !== detail?.headSha || updated.baseSha !== detail?.baseSha);
+  const stale = !!(detail?.latestChangeId || (updated && updated.headSha !== detail?.headSha));
   // A held change moves on without its reader (Studio merges the base, or its thread resolves a conflict), so the
   // review follows it instead of waiting for a click.
   const moved = detail?.state === 'held' && !!updated && (updated.state !== detail.state || updated.headSha !== detail.headSha);
@@ -325,46 +330,42 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         {rejecting && detail.canReject && <ConfirmInline label={`Reject ${detail.title}`}
           message={`Reject ${detail.title}? ${PRODUCT_NAME} closes this change without merging.`}
           confirmLabel={busy ? 'Rejecting…' : 'Reject change'} busy={busy} onCancel={() => setRejecting(false)} onConfirm={() => void act('reject')} />}
-        {acceptable && <p className="text-sm text-muted-foreground">{detail.state === 'held'
+        {acceptable && section === 'overview' && <p className="text-sm text-muted-foreground">{detail.state === 'held'
           ? `Accept this change and ${PRODUCT_NAME} brings its thread up to date with ${detail.baseBranch}, then returns it for approval. Someone with Merge Git approves and merges it.`
           : 'Accept submits this exact revision for approval. Someone with Merge Git approves and merges it.'}</p>}
         {detail.blockers.map((blocker, i) => <ReleaseNotice key={i} role="status" tone="destructive">{blocker}</ReleaseNotice>)}
         {(() => { const note = mergeNote(detail); return note && !(note.conflict && detail.blockers.length) ? <p role="status" className={note.conflict ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{note.text}</p> : null; })()}
         {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected.</p>}
         <div className="grid gap-4 [&[hidden]]:hidden" hidden={section !== 'overview'}>
-        <EvidenceCheckNotice check={detail.evidenceCheck} onOpen={() => setSection('evidence')} />
-        {(detail.checks.length > 0 || detail.url || detail.mergeSha) && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-          {detail.checks.length > 0 && <section aria-label="Checks" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="inline-flex items-center gap-1.5">
+        <EvidenceCheckNotice check={detail.evidenceCheck} onOpen={verdict ? undefined : () => setSection('evidence')} />
+        {verdict && <VerdictEvidence change={detail} project={projectId} stale={stale} screenshots={screenshots} onOpen={() => setSection('evidence')} />}
+        {(ordinaryChecks.length > 0 || detail.url || detail.mergeSha) && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+          {ordinaryChecks.length > 0 && <section aria-label="Checks" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">{ordinaryChecks.map((check, i) => <span key={`${check.name}:${i}`} className="inline-flex items-center gap-1.5">
             {check.state === 'passed' ? <Check size={14} className="text-success" aria-hidden="true" /> : check.state === 'failed' ? <X size={14} className="text-destructive" aria-hidden="true" /> : <Circle size={14} className="text-muted-foreground" aria-hidden="true" />}
-            <span>{check.name}: {check.reportOnly ? (check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : check.missingToolchain ? 'oss-verdict is not installed' : 'No verdict evidence yet') : (check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending')}{check.reportOnly && ' (report only)'}</span></span>)}</section>}
-          <div className={`flex flex-wrap items-center gap-2 ${detail.checks.length ? 'sm:ml-auto' : ''}`}>
+            <span>{check.name}: {check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending'}</span></span>)}</section>}
+          <div className={`flex flex-wrap items-center gap-2 ${ordinaryChecks.length ? 'sm:ml-auto' : ''}`}>
             {detail.url && <Button variant="outline" size="sm" render={<a href={detail.url} target="_blank" rel="noreferrer" />} nativeButton={false}>Open pull request</Button>}
             {detail.mergeSha && canManageReleases && <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { view: 'builds', build: null, repository: detail.repositoryId })}>View builds</Button>}
           </div>
         </div>}
-        {detail.checks.filter(check => check.reportOnly).map((check, i) => <div key={i} className="grid gap-2 text-sm">
-          {check.output && !check.evidence?.length && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{check.output}</pre>}
-          {check.explanation && <p><strong>{check.name}:</strong> {check.explanation}{check.state === 'failed' && check.falsifier && <> · Falsifier: {check.falsifier}</>}</p>}
-          {check.contractHash && <p className="break-all text-xs text-muted-foreground">Contract: {check.contractHash}</p>}
-          {check.evidence?.map((item) => <div key={item.id} id={`verdict-evidence-${check.verdictId}-${item.id}`} className="grid gap-2">
-            <p className="text-muted-foreground"><a href={`#verdict-evidence-${check.verdictId}-${item.id}`} onClick={event => { event.preventDefault(); document.getElementById(`verdict-evidence-${check.verdictId}-${item.id}`)?.scrollIntoView(); }}>Evidence #{item.id}</a>{item.procedure_id && ` · ${item.procedure_id}`}{item.observation.result && ` · ${item.observation.result}`}{item.observation.exit_code != null && ` · exit ${item.observation.exit_code}`}{item.collection_status && ` · ${item.collection_status}`}</p>
-            {item.observation.output_tail && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{item.observation.output_tail}</pre>}
-            {item.limitations?.map((limitation, index) => <p key={index} className="text-muted-foreground">{limitation}</p>)}
-          </div>)}
-          {check.explanation && !check.evidence?.length && <p className="text-muted-foreground">No evidence was weighed for this obligation.</p>}
-        </div>)}
-        {detail.checks.some(check => check.reportOnly && check.explanation) && <p className="text-xs text-muted-foreground">oss-verdict evidence records are observations cited by a verdict. Studio evaluation evidence displays verification records; these verdict observations retain their own identifiers and facts.</p>}
         </div>
-        <div hidden={section !== 'evidence'} className="grid gap-4 [&[hidden]]:hidden">
-        <EvidenceCheckNotice check={detail.evidenceCheck} />
-        {changeTarget(detail.id) && <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId} target={changeTarget(detail.id)!} headSha={detail.headSha} onAdded={() => setDetailCycle(value => value + 1)} />}
+        <div hidden={section !== 'evidence'} className="@container grid min-w-0 gap-4 [&[hidden]]:hidden">
+          {verdict && <h2 className="text-sm font-medium">Release evidence</h2>}
+          <EvidenceCheckNotice check={detail.evidenceCheck} />
+          <div className={verdict ? 'grid min-w-0 items-start gap-3 p-0.5 @xl:has-[>[data-media]:not(:empty)]:grid-cols-2' : 'min-w-0'}>
+            {verdict && <VerdictEvidence key={detail.id + detail.headSha} change={detail} project={projectId} screenshots={screenshots} stale={stale} />}
+            {changeTarget(detail.id) && <div data-media className={verdict ? 'min-w-0 rounded-xl border p-3 empty:hidden' : 'min-w-0'}>
+              <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId} target={changeTarget(detail.id)!} headSha={detail.headSha} onAdded={() => setDetailCycle(value => value + 1)} onScreenshots={verdict ? setScreenshots : undefined} />
+            </div>}
+          </div>
+          {verdict && <VerdictMode project={projectId} enforce={verdict.verdictMode === 'enforce'} />}
         </div>
         <div hidden={section !== 'diff'} className="grid gap-4 [&[hidden]]:hidden">
         <ChangeReviewFacts change={detail} />
         {detail.state !== 'rejected' && <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />}
         </div>
         </div>
-        <ChangeReviewActions change={detail} busy={busy} acceptable={acceptable} onApprove={() => void act('approve')} onAccept={() => void act('review')}
+        <ChangeReviewActions change={detail} stale={stale} busy={busy} acceptable={acceptable} onApprove={() => void act('approve')} onAccept={() => void act('review')}
           onReject={rejecting ? undefined : () => setRejecting(true)} />
       </section> : <><div className="flex items-center justify-between"><StatusRegion className="text-sm text-muted-foreground">{detailMissing ? 'Change not found.' : (detailError || loadError) && 'Review unavailable.'}</StatusRegion><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
         {detailMissing ? <ReleaseNotice role="status">This change wasn’t found in this project. Check the link, or open a change from the list.</ReleaseNotice>

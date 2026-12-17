@@ -15,7 +15,7 @@ const reply = (route, value, status = 200) => route.fulfill({ status, contentTyp
 const painted = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 const submitted = [], approvals = [], imports = [], rejections = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
-const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[{name:'Verdict',state:'failed',reportOnly:true,output:'unique failing log tail',verdictId:7,evidenceLinks:['/api/raw#/checks/0/evidence/0'],evidence:[{id:12,observation:{result:'failed',output_tail:'unique failing log tail'}}]}],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
+const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[{name:'Verdict',state:'failed',reportOnly:true,output:'unique failing log tail',verdictId:7,evidenceLinks:['/api/raw#/checks/0/evidence/0'],evidence:[{id:12,observation:{result:'failed',output_tail:'unique failing log tail'}}]},{name:'Latency',state:'passed',reportOnly:true,verdictId:8,verdictSource:'chief_request',verdictRevision:'4d1c950c-05aa-441a-a2e7-401ef43b2579',verdictFreeze:'scope-freeze:'+'e'.repeat(64),verdictScope:'e'.repeat(64),contractHash:'sha256:'+'f'.repeat(64),evidence:[{id:13,observation:{result:'pass',measurement:{baseline_ms:100,candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}},{id:15,observation:{result:'pass',measurement:{candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}}]},{name:'Controls',state:'pending',reportOnly:true,verdictId:9,evidence:[{id:14,observation:{result:'skip',reason_code:'evidence_unavailable',note:'The check could not obtain required evidence.'}}]}],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
 let change = {...available, id:'submission:stale', state:'pending', headSha:'c'.repeat(40), canReview:false,
   latestChangeId:available.id, blockers:['Source changed since this review was submitted. Review the new revision.']};
 const heldPatch = '@@ -1 +1 @@\n-Native default pronoun\n+Native default pronoun: they';
@@ -23,6 +23,7 @@ let held = {...available,id:'thread:thread-2',title:'Clarify the README',branch:
   blockers:['This thread conflicts with the current main in README.md. Ask the thread to merge main, resolve the conflicts and push again, or reject the change.'],
   files:[{path:'README.md',status:'modified',additions:1,deletions:1,patch:heldPatch}]};
 await page.route('**/api/**', route => reply(route, []));
+await page.route('**/media?target=*', route => reply(route, {media:[],canAdd:false}));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance:true,
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
@@ -81,7 +82,32 @@ try {
   assert.match(await page.getByRole('link',{name:'View thread',exact:true}).getAttribute('href'),/#thread=thread-1$/,'The source thread remains reachable when its title is omitted');
   assert.match(page.url(),/change=thread%3Athread-1/);
   await page.getByRole('button',{name:'Overview',exact:true}).click();
+  const panel = page.getByRole('region',{name:'Change review',exact:true});
+  await panel.getByText('Verdict: Failed', {exact:true}).waitFor();
+  assert.doesNotMatch(await panel.innerText(), /unique failing log tail|100 ms baseline/);
+  if (process.env.VERDICT_OVERVIEW) await page.screenshot({path:process.env.VERDICT_OVERVIEW,animations:'disabled'});
+  await panel.getByRole('button',{name:'View evidence'}).click();
+  await panel.getByRole('heading',{name:'Release evidence'}).waitFor();
+  await panel.getByRole('button',{name:'Show all 3'}).click();
+  await panel.getByRole('button',{name:/Failed.*Verdict/}).click();
+  await panel.getByRole('button',{name:/Insufficient evidence.*Controls/}).click();
+  await panel.getByRole('button',{name:/Passed.*Latency/}).click();
   assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),1);
+  await page.getByText('Latency: 100 ms baseline → 80 ms candidate · 20% lower · Required at least 10% lower (ratio ≤ 0.9) · 20 samples · synthetic', {exact:true}).waitFor();
+  await panel.getByText('The check could not obtain required evidence.', {exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.getByText('Measurement unavailable.', {exact:true}).waitFor();
+  await panel.getByText('Chief handoff · Frozen before coding', {exact:true}).waitFor();
+  const digest = panel.getByText('Contract digest',{exact:true});
+  await digest.click();
+  const receipt = panel.getByText('scope-freeze:'+'e'.repeat(64), {exact:true});
+  await receipt.scrollIntoViewIfNeeded();
+  assert.equal(await receipt.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  assert.equal(await panel.getByText(/Frozen before coding/).count(),1);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  if (process.env.SCOPE_SCREENSHOT) await page.screenshot({path:process.env.SCOPE_SCREENSHOT,animations:'disabled'});
+  await digest.click();
+  assert.doesNotMatch(await page.getByRole('region',{name:'Change review',exact:true}).innerText(), /NaN%|Infinity%/);
   await page.getByRole('link',{name:'Evidence #12'}).click();
   assert.equal(await page.locator('#verdict-evidence-7-12').count(),1);
   if (process.env.VERDICT_SCREENSHOT) await page.screenshot({path:process.env.VERDICT_SCREENSHOT,fullPage:true,animations:'disabled'});
@@ -158,6 +184,25 @@ try {
   assert.equal(await uncertainImport.count(),0,'the retried import approval clears the uncertain outcome');
   assert.deepEqual(imports[0],imports[1],'uncertain import approval retains the reviewed tuple');
   assert.deepEqual({...imports[0],operationId:undefined},{operationId:undefined,repositoryId:imported.repositoryId,baseSha:imported.baseSha,commitSha:imported.commitSha,treeSha:imported.treeSha});
+  // Requesting evidence uses the pinned head and never calls a review or merge endpoint.
+  const requests = [];
+  await page.route('**/threads/thread-1/commands', route => {
+    requests.push(route.request().postDataJSON());
+    return reply(route, {});
+  });
+  const approvalCount = approvals.length;
+  change = {...available, id:'submission:unknown', state:'pending', canReview:false, checks:available.checks.slice(1)};
+  await page.goto(`${base}tests/managed-releases.html?evidence#releases?project=project-1&change=submission%3Aunknown`);
+  await panel.getByText('Verdict: Insufficient evidence',{exact:true}).waitFor();
+  await panel.getByRole('button',{name:'View evidence'}).click();
+  await panel.getByRole('button',{name:'Try again'}).click();
+  assert.equal(requests.length,0);
+  await panel.getByRole('button',{name:'Get fresh evidence'}).click();
+  await panel.getByText('Fresh evidence requested on the thread.').waitFor();
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].action,'message');
+  assert.ok(requests[0].payload.text.includes(available.headSha));
+  assert.equal(approvals.length,approvalCount);
   assert.deepEqual(errors,[]);
   console.log('Source settings exclude review; discovered source changes freeze exact revisions and source/import retries preserve approval identity.');
 } catch (error) { console.error('PAGE ERRORS',errors); console.error((await page.locator('body').innerText()).slice(0,6000)); throw error; } finally { await browser.close(); await server.close(); }

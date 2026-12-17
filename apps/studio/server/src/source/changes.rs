@@ -805,7 +805,10 @@ fn parse_verdict_mode(value: Option<&str>) -> &'static str {
     }
 }
 
-async fn project_verdict_mode(state: &AppState, project: Uuid) -> AppResult<&'static str> {
+pub(crate) async fn project_verdict_mode(
+    state: &AppState,
+    project: Uuid,
+) -> AppResult<&'static str> {
     let value: Option<String> = sqlx::query_scalar(
         "SELECT value FROM project_variables WHERE project_id=$1 AND name='VERDICT_MODE' AND environment='' AND kind='variable'",
     )
@@ -817,39 +820,90 @@ async fn project_verdict_mode(state: &AppState, project: Uuid) -> AppResult<&'st
 
 /// Project a recorded verdict only when it ran in this checkout at this exact clean head.
 /// Validation records hold an output tail, not a complete transcript.
-fn verdict_check(runs: &[Value], checkout: &str, head: &str) -> Value {
-    let run = runs.iter().find(|run| {
-        let command = run["command"].as_array();
-        let matches_command = command.is_some_and(|args| {
-            args.len() == 3
-                && args[1] == "run"
-                && args[2] == "--all"
-                && args[0].as_str().and_then(|s| s.rsplit('/').next()) == Some("oss-verdict")
-        });
-        let directory = run["environment"]["workingDirectory"]
-            .as_str()
-            .unwrap_or("");
-        let revision = &run["revisions"][directory];
-        matches_command
-            && directory.rsplit('/').next() == Some(checkout)
-            && revision["commit"] == head
-            && revision["dirty"] == false
-    });
+fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>) -> Value {
     let mut check = json!({"name":"oss-verdict", "state":"pending", "reportOnly":true});
-    if let Some(run) = run {
-        let has_verdict = run["environment"]["verdictPayload"]["verdicts"]
+    // Newest first. An old result is useful for explaining staleness but must
+    // never supply the obligations or evidence of the current change.
+    let mut older = None;
+    for run in runs {
+        let env = &run["environment"];
+        let directory = env["workingDirectory"].as_str().unwrap_or("");
+        let revision = &run["revisions"][directory];
+        if checkout.is_empty()
+            || directory.rsplit('/').next() != Some(checkout)
+            || revision["dirty"] != false
+            || !run["command"].as_array().is_some_and(|args| {
+                ((args.len() == 3 && args[2] == "--all")
+                    || (args.len() == 4
+                        && args[2] == "--contract"
+                        && args[0] == "/sandbox/.system-agent/bin/oss-verdict"))
+                    && args[1] == "run"
+                    && args[0].as_str().and_then(|s| s.rsplit('/').next()) == Some("oss-verdict")
+            })
+        {
+            continue;
+        }
+        if revision["commit"] != head {
+            older = older.or_else(|| revision["commit"].as_str());
+            continue;
+        }
+        let payload = &env["verdictPayload"];
+        let has_verdict = payload["verdicts"]
             .as_array()
-            .is_some_and(|items| !items.is_empty());
-        check["state"] = match (has_verdict, run["exitCode"].as_i64()) {
-            (true, Some(0)) => json!("passed"),
-            (true, Some(1)) => json!("failed"),
-            _ => json!("pending"),
+            .is_some_and(|v| !v.is_empty());
+        let code = run["exitCode"].as_i64();
+        let changed_scope = env
+            .get("verdictScope")
+            .is_some_and(|saved| saved.as_str() != scope);
+        let task = run["command"][2] == "--contract";
+        let untrusted = (env["verdictMode"] == "enforce" && env["verdictTrusted"] != true)
+            || (task
+                && (scope.is_none()
+                    || env["verdictScope"].as_str() != scope
+                    || !env["verdictFreeze"].is_string()
+                    || env["verdictTrusted"] != true));
+        if task && !untrusted {
+            for key in [
+                "verdictSource",
+                "verdictScope",
+                "verdictRevision",
+                "verdictFreeze",
+            ] {
+                check[key] = env[key].clone();
+            }
+        }
+        check["verdictStatus"] = match code {
+            _ if !run["missingToolchain"].is_null() => json!("not_installed"),
+            _ if env["verdictStatus"] == "no_contract" => json!("no_contract"),
+            _ if changed_scope || (untrusted && has_verdict) => json!("stale_contract"),
+            Some(4) => json!("unavailable"),
+            Some(0..=2) if has_verdict => {
+                check["state"] = match code {
+                    Some(0) => json!("passed"),
+                    Some(1) => json!("failed"),
+                    _ => json!("pending"),
+                };
+                check["verdictPayload"] = payload.clone();
+                if code == Some(2) {
+                    json!("insufficient_evidence")
+                } else {
+                    Value::Null
+                }
+            }
+            _ => json!("error"),
         };
-        check["output"] = run["outputTail"].clone();
-        check["verdictPayload"] = run["environment"]["verdictPayload"].clone();
+        if check["verdictStatus"] != "stale_contract" {
+            check["output"] = run["outputTail"].clone();
+        }
         check["missingToolchain"] = run["missingToolchain"].clone();
-        check["model"] = run["environment"]["model"].clone();
-        check["harness"] = run["environment"]["harness"].clone();
+        check["model"] = env["model"].clone();
+        check["harness"] = env["harness"].clone();
+        check["checkedAt"] = run["finishedAt"].clone();
+        return check;
+    }
+    if let Some(commit) = older {
+        check["verdictStatus"] = json!("stale_head");
+        check["previousHead"] = json!(commit);
     }
     check
 }
@@ -860,7 +914,11 @@ async fn attach_verdict(
     project: Uuid,
     change: &mut Change,
 ) -> AppResult<()> {
-    if change.provider != "our_git" || project_verdict_mode(state, project).await? == "off" {
+    if change.provider != "our_git" {
+        return Ok(());
+    }
+    let mode = project_verdict_mode(state, project).await?;
+    if mode == "off" {
         return Ok(());
     }
     let Some(thread) = change.thread_id else {
@@ -883,16 +941,65 @@ async fn attach_verdict(
                     .flatten()
             })
     });
-    let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'missingToolchain',missing_toolchain,'revisions',revisions,'environment',environment,'outputTail',output_tail) FROM team_validation_runs WHERE thread_id=$1 ORDER BY recorded_at DESC,operation_id DESC")
+    let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'missingToolchain',missing_toolchain,'revisions',revisions,'environment',environment,'outputTail',output_tail,'finishedAt',finished_at) FROM team_validation_runs WHERE thread_id=$1 AND command->>1='run' AND command->>2 IN ('--all','--contract') ORDER BY recorded_at DESC,operation_id DESC")
         .bind(thread).fetch_all(&state.pool).await?;
-    let check = verdict_check(&runs, checkout.unwrap_or(""), &change.head_sha);
+    let scope: Option<String> = sqlx::query_scalar(
+        "SELECT scope_binding #>> '{scope,contentSha256}' FROM team_work WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten();
+    let (tasks, suites): (Vec<_>, Vec<_>) = runs
+        .into_iter()
+        .partition(|r| r["command"][2] == "--contract");
+    let checkout = checkout.unwrap_or("");
+    // Keep repository failures visible alongside the task's obligations.
+    let task = verdict_check(&tasks, checkout, &change.head_sha, scope.as_deref());
+    let suite = verdict_check(&suites, checkout, &change.head_sha, scope.as_deref());
+    let has_task = task.get("verdictStatus").is_some();
+    if has_task {
+        append_verdict(org, project, thread, change, mode, task);
+    }
+    if !has_task
+        || (suite.get("verdictStatus").is_some() && suite["verdictStatus"] != "no_contract")
+    {
+        append_verdict(org, project, thread, change, mode, suite);
+    }
+    Ok(())
+}
+
+fn append_verdict(
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    change: &mut Change,
+    mode: &str,
+    mut check: Value,
+) {
+    check["verdictMode"] = json!(mode);
     let reports = check["verdictPayload"]["reports"].as_array();
     if let Some(reports) = reports.filter(|reports| !reports.is_empty()) {
         let mut checks = studio_core::verdict::checks(reports);
         for obligation in &mut checks {
+            for key in [
+                "verdictSource",
+                "verdictScope",
+                "verdictRevision",
+                "verdictFreeze",
+            ] {
+                if let Some(value) = check.get(key) {
+                    obligation[key] = value.clone();
+                }
+            }
             obligation["model"] = check["model"].clone();
             obligation["harness"] = check["harness"].clone();
             obligation["threadId"] = json!(thread);
+            obligation["verdictMode"] = json!(mode);
+            obligation["checkedAt"] = check["checkedAt"].clone();
+            if obligation["state"] == "pending" && obligation["decision"] == "gather_evidence" {
+                obligation["verdictStatus"] = json!("insufficient_evidence");
+            }
         }
         let id: String = url::form_urlencoded::byte_serialize(change.id.as_bytes()).collect();
         let detail =
@@ -902,7 +1009,6 @@ async fn attach_verdict(
     } else {
         change.checks.push(check);
     }
-    Ok(())
 }
 
 /// Whether `actor` may see change `id` of `project`, as its detail requires. Media attached
@@ -2458,37 +2564,106 @@ mod verdict_tests {
     use super::*;
 
     #[test]
+    fn task_judgment_requires_the_pinned_freeze_even_in_report_mode() {
+        let mut run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--contract","/sandbox/knowledge/scope.md"],
+            "exitCode":0,"environment":{"workingDirectory":"/sandbox/repos/repo","verdictPayload":{"verdicts":[{"decision":"accept"}]},
+            "verdictSource":"chief_request","verdictMode":"report","verdictTrusted":true,"verdictScope":"pin","verdictFreeze":"scope-freeze:pin"},
+            "revisions":{"/sandbox/repos/repo":{"commit":"abc","dirty":false}}});
+        let check =
+            |run: &Value, scope| verdict_check(std::slice::from_ref(run), "repo", "abc", scope);
+        assert_eq!(check(&run, Some("pin"))["verdictSource"], "chief_request");
+        assert_eq!(check(&run, Some("pin"))["state"], "passed");
+        assert_eq!(
+            check(&run, Some("other"))["verdictStatus"],
+            "stale_contract"
+        );
+        run["environment"]["verdictFreeze"] = Value::Null;
+        assert!(check(&run, Some("pin"))["verdictPayload"].is_null());
+        run["command"][1] = json!("freeze");
+        assert_eq!(check(&run, Some("pin"))["state"], "pending");
+    }
+
+    #[test]
     fn verdict_matches_only_the_clean_head_and_checkout() {
         let run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--all"],
             "exitCode":1,"environment":{"workingDirectory":"/sandbox/repos/repo","verdictPayload":{"verdicts":[{"decision":"reject"}]}},
             "revisions":{"/sandbox/repos/repo":{"commit":"abc","dirty":false}},
             "outputTail":"first line\n  failure\n"});
-        let check = verdict_check(std::slice::from_ref(&run), "repo", "abc");
+        let check = verdict_check(std::slice::from_ref(&run), "repo", "abc", None);
         assert_eq!(check["state"], "failed");
         assert_eq!(check["output"], "first line\n  failure\n");
         assert_eq!(check["reportOnly"], true);
         assert_eq!(check["verdictPayload"]["verdicts"][0]["decision"], "reject");
         assert_eq!(
-            verdict_check(std::slice::from_ref(&run), "other", "abc")["state"],
+            verdict_check(std::slice::from_ref(&run), "other", "abc", None)["state"],
             "pending"
         );
         assert_eq!(
-            verdict_check(std::slice::from_ref(&run), "repo", "new")["state"],
+            verdict_check(std::slice::from_ref(&run), "repo", "new", None)["state"],
             "pending"
         );
         let mut dirty = run.clone();
         dirty["revisions"]["/sandbox/repos/repo"]["dirty"] = json!(true);
-        assert_eq!(verdict_check(&[dirty], "repo", "abc")["state"], "pending");
+        assert_eq!(
+            verdict_check(&[dirty], "repo", "abc", None)["state"],
+            "pending"
+        );
         let mut passed = run.clone();
         passed["exitCode"] = json!(0);
-        assert_eq!(verdict_check(&[passed], "repo", "abc")["state"], "passed");
+        assert_eq!(
+            verdict_check(&[passed], "repo", "abc", None)["state"],
+            "passed"
+        );
+        let mut error = run.clone();
+        error["exitCode"] = json!(3);
+        error["environment"]["verdictPayload"] = Value::Null;
+        assert_eq!(
+            verdict_check(&[error], "repo", "abc", None)["verdictStatus"],
+            "error"
+        );
+        let mut unavailable = run.clone();
+        unavailable["exitCode"] = json!(4);
+        unavailable["environment"]["verdictPayload"] = Value::Null;
+        assert_eq!(
+            verdict_check(&[unavailable], "repo", "abc", None)["verdictStatus"],
+            "unavailable"
+        );
         let mut missing = run.clone();
         missing["exitCode"] = Value::Null;
         missing["missingToolchain"] = json!("oss-verdict");
         missing["environment"]["verdictPayload"] = Value::Null;
-        let check = verdict_check(&[missing], "repo", "abc");
+        let check = verdict_check(&[missing], "repo", "abc", None);
         assert_eq!(check["state"], "pending");
         assert_eq!(check["missingToolchain"], "oss-verdict");
+    }
+
+    #[test]
+    fn stale_and_operational_results_never_supply_passing_reports() {
+        let mut run = json!({"command":["oss-verdict", "run", "--all"],"exitCode":2,
+            "environment":{"workingDirectory":"/repo","verdictScope":"old",
+                "verdictPayload":{"verdicts":[{"decision":"gather_evidence"}],"reports":[{}]}},
+            "revisions":{"/repo":{"commit":"abc","dirty":false}}});
+        let read = |run: &Value, head, scope| {
+            verdict_check(std::slice::from_ref(run), "repo", head, Some(scope))
+        };
+        assert_eq!(
+            read(&run, "abc", "old")["verdictStatus"],
+            "insufficient_evidence"
+        );
+        for (head, scope, status) in [
+            ("new", "old", "stale_head"),
+            ("abc", "new", "stale_contract"),
+        ] {
+            let stale = read(&run, head, scope);
+            assert_eq!(stale["verdictStatus"], status);
+            assert!(stale["verdictPayload"].is_null());
+        }
+        run["exitCode"] = json!(3);
+        let error = read(&run, "abc", "old");
+        assert_eq!(error["verdictStatus"], "error");
+        assert!(error["verdictPayload"].is_null());
+        run["environment"]["verdictStatus"] = json!("no_contract");
+        assert_eq!(read(&run, "abc", "old")["verdictStatus"], "no_contract");
     }
 
     #[test]
