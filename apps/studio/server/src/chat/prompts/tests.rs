@@ -5126,12 +5126,45 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
                 .await?;
         assert_eq!(chief_replies, 0, "@mention route must not auto-send direct reply");
 
-        for (index, text) in ["Pending.", "Inbox.", "What do I need to do?"].into_iter().enumerate() {
+        for (index, text) in [
+            "Pending.",
+            "Inbox.",
+            "What do I need to do?",
+            "What's waiting on me?",
+            "Help me draft a new decision proposal for #42 before Friday.",
+            "Show status for #1 and #2 and what's waiting on me.",
+        ].into_iter().enumerate() {
             let ts = format!("40.00010{index}");
             let id = send_card(&format!("ordinary-{index}"), "Can you check this?", &ts).await?;
             worker::route_for_test(&state, &install, &format!("ev-ordinary-{index}"), dm_event(&ts, text)).await?;
             let fetched = worker::run(&state, &ana, "messages.get", json!({"messageId": id})).await?;
             assert_eq!(fetched["replies"][0]["body"], text);
+        }
+
+        for (index, text) in ["What's waiting on me?", "Status for #checkout"].into_iter().enumerate() {
+            let ts = format!("45.00010{index}");
+            super::super::slack::assistant::remember_context(
+                install.id,
+                "DUBOB",
+                &ts,
+                super::super::slack::assistant::AssistantContext {
+                    channel_id: Some("C_CHECKOUT".into()),
+                    channel_name: Some("checkout".into()),
+                    project_id: Some(bob.project_id),
+                },
+            );
+            let message = dm_event(&ts, text);
+            assert!(message.in_thread);
+            slack_calls.lock().await.clear();
+            worker::route_for_test(&state, &install, &format!("ev-typed-{index}"), message).await?;
+            let calls = slack_calls.lock().await;
+            let (_, body) = calls.iter().rev().find(|(method, _)| method == "chat.postMessage")
+                .expect("deterministic status reply");
+            let fields: std::collections::HashMap<_, _> = url::form_urlencoded::parse(body.as_bytes()).collect();
+            assert_eq!(fields["thread_ts"], ts);
+            let blocks: Value = serde_json::from_str(&fields["blocks"])?;
+            let expected = if index == 0 { "*Waiting on you" } else { "*Status for #checkout*" };
+            assert!(blocks[0]["text"]["text"].as_str().unwrap().starts_with(expected), "{blocks}");
         }
 
         let delivery = crate::workspace::create_thread_as(
@@ -5152,7 +5185,7 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
         for (index, (question, expected)) in [
             ("What decisions, reviews, or questions are waiting on me?", "Waiting on you"),
             ("What threads and builds are in progress right now?", wait_note),
-            ("Show status for #checkout and what's waiting on me.", wait_note),
+            ("Show status for #checkout and what’s waiting on me.", wait_note),
             ("Help me draft a new decision proposal for #checkout.", wait_note),
         ].into_iter().enumerate() {
             let ts = format!("50.00010{index}");

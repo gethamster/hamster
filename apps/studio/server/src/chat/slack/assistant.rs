@@ -192,11 +192,15 @@ pub(in crate::chat) fn is_suggested_ask(text: &str) -> bool {
     }) {
         return true;
     }
-    let normalized = text.to_ascii_lowercase();
+    let normalized = text.replace('\u{2019}', "'").to_ascii_lowercase();
     [CHANNEL_STATUS_PROMPT, CHANNEL_PROPOSAL_PROMPT].into_iter().any(|(prefix, suffix)| {
         normalized.strip_prefix(&prefix.to_ascii_lowercase())
             .and_then(|tail| tail.strip_suffix(suffix))
-            .is_some_and(|name| sanitize_channel_name(name).as_deref() == Some(name))
+            .is_some_and(|name| {
+                !name.contains('#')
+                    && !name.chars().any(char::is_whitespace)
+                    && sanitize_channel_name(name).as_deref() == Some(name)
+            })
     })
 }
 
