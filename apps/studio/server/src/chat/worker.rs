@@ -1605,8 +1605,18 @@ fn apply_named(state: &AppState, mut message: Message) -> (Message, bool) {
     (message, unsure)
 }
 
+#[cfg(test)]
+pub(super) async fn route_for_test(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: Message,
+) -> AppResult<EventOutcome> {
+    route(state, install, event_id, message).await
+}
+
 /// Acts on one message.
-pub(super) async fn route(
+async fn route(
     state: &AppState,
     install: &Install,
     event_id: &str,
@@ -1809,6 +1819,7 @@ pub(super) async fn route(
     // "What's pending" in a direct message gets the summary of what waits for the
     // member, built here as them. It starts no ask, so it works when the agent cannot answer.
     if message.direct
+        && !message.in_thread
         && super::prompts::asks_pending(&message.text)
         && let Some(grant) = base_grant.as_ref()
     {
@@ -1836,10 +1847,16 @@ pub(super) async fn route(
             .await?;
         return Ok(EventOutcome::Done);
     }
+    let suggested_ask = message.direct
+        && install.provider == super::Provider::Slack
+        && super::slack::assistant::is_suggested_ask(&message.text);
+    const WAITING_FOR_ANSWER: &str =
+        "Open a new message to ask this while this thread is waiting for an answer.";
     // Fast deterministic split-pane status shortcut ("Status for #channel" / "What's waiting on me?"):
     // returns a native Slack `table` block + fail-closed inline action buttons without waiting on Chief.
     if message.direct
         && install.provider == super::Provider::Slack
+        && (!message.in_thread || suggested_ask)
     {
         let ctx = super::slack::assistant::context_for(
             install.id,
@@ -1860,10 +1877,8 @@ pub(super) async fn route(
             .await;
         }
     }
-    let suggested_ask = message.direct && install.provider == super::Provider::Slack
-        && super::slack::assistant::is_suggested_ask(install.id, &message);
     if suggested_ask && ask.as_ref().is_some_and(|row| row.get::<String, _>("state") == "waiting") {
-        say(install, &message, "Open a new message to ask this while this thread is waiting for an answer.").await?;
+        say(install, &message, WAITING_FOR_ANSWER).await?;
         return Ok(EventOutcome::Done);
     }
     // A reply under a prompt answers it, as the member who replied (`prompts`).
@@ -1911,6 +1926,10 @@ pub(super) async fn route(
     .fetch_optional(&state.pool)
     .await?
     {
+        if suggested_ask {
+            say(install, &message, WAITING_FOR_ANSWER).await?;
+            return Ok(EventOutcome::Done);
+        }
         let delivery: Uuid = row.get("delivery_id");
         let question: Uuid = row.get("open_question");
         let delivery_project: Option<Uuid> = row.get("delivery_project");
@@ -2832,7 +2851,9 @@ async fn chief_text_with_turns(
         prefetched_turns,
     )
     .await;
-    if !(message.direct && super::slack::assistant::is_suggested_ask(install.id, message))
+    if !(message.direct
+        && install.provider == super::Provider::Slack
+        && super::slack::assistant::is_suggested_ask(&message.text))
         && let Some(context) = super::prompts::message_context(state, install, message, grant).await?
     {
         return Ok(format!("{context}\n{text}"));

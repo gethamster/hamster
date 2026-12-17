@@ -5126,43 +5126,68 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
                 .await?;
         assert_eq!(chief_replies, 0, "@mention route must not auto-send direct reply");
 
-        let mut results = Vec::new();
-        for (index, (question, expected, waiting)) in [
-            ("What decisions, reviews, or questions are waiting on me?", "Waiting on you", false),
-            ("inbox", "wait for you", false),
-            ("pending", "wait for you", false),
-            ("what needs me", "wait for you", false),
-            ("inbox", "wait for you", true),
-            ("What threads and builds are in progress right now?", "Open a new message to ask this", true),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, text) in ["Pending.", "Inbox.", "What do I need to do?"].into_iter().enumerate() {
             let ts = format!("40.00010{index}");
+            let id = send_card(&format!("ordinary-{index}"), "Can you check this?", &ts).await?;
+            worker::route_for_test(&state, &install, &format!("ev-ordinary-{index}"), dm_event(&ts, text)).await?;
+            let fetched = worker::run(&state, &ana, "messages.get", json!({"messageId": id})).await?;
+            assert_eq!(fetched["replies"][0]["body"], text);
+        }
+
+        let delivery = crate::workspace::create_thread_as(
+            &state,
+            ana.actor_id,
+            crate::workspace::CreateThread {
+                org_id: ana.org_id,
+                project_id: Some(ana.project_id),
+                idea: "Slack delivery question".into(),
+                operation_id: "start-slack-delivery-question".into(),
+                attachment_ids: Vec::new(),
+            },
+        ).await?;
+        let delivery_id = Uuid::parse_str(delivery["id"].as_str().expect("thread id"))?;
+        let delivery_question = Uuid::new_v4();
+        let wait_note = "Open a new message to ask this while this thread is waiting for an answer.";
+        let mut results = Vec::new();
+        for (index, (question, expected)) in [
+            ("What decisions, reviews, or questions are waiting on me?", "Waiting on you"),
+            ("What threads and builds are in progress right now?", wait_note),
+            ("Show status for #checkout and what's waiting on me.", wait_note),
+            ("Help me draft a new decision proposal for #checkout.", wait_note),
+        ].into_iter().enumerate() {
+            let ts = format!("50.00010{index}");
             let id = send_card(&format!("status-{index}"), "Can you check this?", &ts).await?;
-            if waiting {
+            if index == 3 {
+                sqlx::query("INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,open_question,origin_channel,origin_thread) VALUES($1,$2,'workspace',$3,$4,$5,ARRAY[$5],$6,'DUBOB',$3)")
+                    .bind(bob.org_id).bind(install.id).bind(&ts).bind(delivery_id)
+                    .bind(bob.actor_id).bind(delivery_question).execute(&pool).await?;
+            } else if index != 0 {
                 sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,'DUBOB',$2,$3,$4,'ev-waiting','waiting')")
                     .bind(install.id).bind(&ts).bind(bob_link).bind(Uuid::new_v4()).execute(&pool).await?;
             }
 
             slack_calls.lock().await.clear();
             let idempotency_key = format!("ev-status-{index}");
-            worker::route(&state, &install, &idempotency_key, dm_event(&ts, question)).await?;
+            worker::route_for_test(&state, &install, &idempotency_key, dm_event(&ts, question)).await?;
             let fetched = worker::run(&state, &ana, "messages.get", json!({"messageId": id})).await?;
             let calls = slack_calls.lock().await;
             let post = calls.iter().rev().find(|(method, _)| method == "chat.postMessage");
             let fields: std::collections::HashMap<_, _> = post
                 .map(|(_, body)| url::form_urlencoded::parse(body.as_bytes()).collect())
                 .unwrap_or_default();
+            let sent = fetched["replies"].as_array().expect("replies array").len();
             let reply = fields.get("text").or_else(|| fields.get("markdown_text"));
             let valid = fields.get("thread_ts").is_some_and(|value| value == ts.as_str())
-                && reply.is_some_and(|text| text.contains(expected))
-                && fetched["replies"] == json!([]);
+                && reply.is_some_and(|text| text.contains(expected)) && sent == 0;
             if !valid {
-                results.push((question, reply.map(|text| text.to_string()), fetched["replies"].clone()));
+                results.push((question, reply.map(|text| text.to_string()), sent));
             }
         }
         assert!(results.is_empty(), "recognized prompts must stay with the bot: {results:?}");
+        let open_question: Option<Uuid> = sqlx::query_scalar(
+            "SELECT open_question FROM intelligence_channel_threads WHERE resource_id=$1",
+        ).bind(delivery_id).fetch_one(&pool).await?;
+        assert_eq!(open_question, Some(delivery_question));
 
         Ok(())
     })
