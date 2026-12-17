@@ -62,6 +62,7 @@ pub(crate) enum SettingsPage {
     InstanceAlerts,
     InstanceInference,
     InstanceSource,
+    InstanceUpdates,
     InstanceWebSearch,
     OrganizationAgents,
     OrganizationPeople,
@@ -77,6 +78,7 @@ impl SettingsPage {
             Self::InstanceAlerts => "#settings/alerts",
             Self::InstanceInference => "#settings/instance-inference",
             Self::InstanceSource => "#settings/instance-source",
+            Self::InstanceUpdates => "#settings/updates",
             Self::InstanceWebSearch => "#settings/web-search",
             Self::OrganizationAgents => "#settings/organization-agents",
             Self::OrganizationPeople => "#settings/people",
@@ -92,6 +94,7 @@ impl SettingsPage {
             Self::InstanceAlerts => "Settings → Instance → Alerts",
             Self::InstanceInference => "Settings → Instance → Inference",
             Self::InstanceSource => "Settings → Instance → Source",
+            Self::InstanceUpdates => "Settings → Instance → Updates",
             Self::InstanceWebSearch => "Settings → Instance → Web search",
             Self::OrganizationAgents => "Settings → Organization → Agents",
             Self::OrganizationPeople => "Settings → Organization → People",
@@ -255,7 +258,7 @@ const SETTINGS_LINK_ROUTES: &[(&str, &str)] = &[
     ),
     (
         r"Instance[ \t]*(?:→|->|>)[ \t]*Updates",
-        "#settings/updates",
+        SettingsPage::InstanceUpdates.hash(),
     ),
     (
         r"Instance[ \t]*(?:→|->|>)[ \t]*Secrets",
@@ -1004,6 +1007,11 @@ mod tests {
                 SettingsPage::InstanceSource,
                 "#settings/instance-source",
                 "Settings → Instance → Source",
+            ),
+            (
+                SettingsPage::InstanceUpdates,
+                "#settings/updates",
+                "Settings → Instance → Updates",
             ),
             (
                 SettingsPage::InstanceWebSearch,
