@@ -10,6 +10,7 @@ use crate::{
         app::{GitHubAccount, Repository, RepositoryBranches},
         authority::{BinderRow, Binding, Grant, SelectedRepository, binder_columns, binder_join},
         cache::{BranchCacheKey, RepoCacheKey},
+        repositories::{list_live, valid_repository_name},
         tokens,
     },
 };
@@ -132,7 +133,7 @@ pub(crate) async fn list_branches_with(
     let reach_result = crate::github::cache::repositories(repo_cache_key, false, move || {
         let authority = authority.clone();
         let pool = pool.clone();
-        async move { authority.repositories(&pool, installation as u64, actor).await }
+        async move { list_live(&authority, &pool, installation, actor).await }
     })
     .await;
 
@@ -364,7 +365,7 @@ pub(crate) async fn save_with(
                     let listed = crate::github::cache::repositories(key, false, move || {
                         let authority = authority.clone();
                         let pool = pool.clone();
-                        async move { authority.repositories(&pool, id as u64, actor).await }
+                        async move { list_live(&authority, &pool, id, actor).await }
                     })
                     .await
                     .map_err(|error| match error {
@@ -440,6 +441,19 @@ pub(crate) async fn save_with(
             ensure_selected_branch(app, &one, &bind.repository, bind.branch.as_deref()).await?;
         }
     }
+    // What GitHub listed for this choice, when a new choice needed the listing: a repository
+    // that stays takes its current name too.
+    let listed_now = |row: &Current| {
+        reach.iter().flatten().find(|live| {
+            live.id as i64 == row.binder.repository_id && valid_repository_name(&live.full_name)
+        })
+    };
+    let name_now = |row: &Current| {
+        listed_now(row).map_or_else(
+            || row.binder.full_name.clone(),
+            |live| live.full_name.clone(),
+        )
+    };
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -468,12 +482,18 @@ pub(crate) async fn save_with(
         .execute(&mut *tx)
         .await?;
     for (row, branch) in &kept {
-        if let Some(branch) = branch {
-            sqlx::query("UPDATE project_repositories SET base_branch=$4 WHERE org_id=$1 AND project_id=$2 AND repository_id=$3")
+        let live = listed_now(row);
+        if branch.is_some() || live.is_some() {
+            sqlx::query("UPDATE project_repositories SET base_branch=COALESCE($4,base_branch),full_name=COALESCE($5,full_name),default_branch=COALESCE($6,default_branch) WHERE org_id=$1 AND project_id=$2 AND repository_id=$3")
                 .bind(org)
                 .bind(project)
                 .bind(row.binder.repository_id)
                 .bind(branch)
+                .bind(live.map(|live| &live.full_name))
+                .bind(
+                    live.map(|live| &live.default_branch)
+                        .filter(|branch| !branch.is_empty() && branch.len() <= 255),
+                )
                 .execute(&mut *tx)
                 .await?;
         }
@@ -513,15 +533,15 @@ pub(crate) async fn save_with(
             .execute(&mut *tx)
             .await?;
     }
-    let names: Vec<&str> = kept
+    let names: Vec<String> = kept
         .iter()
-        .map(|(row, _)| row.binder.full_name.as_str())
-        .chain(bound.iter().map(|bind| bind.repository.full_name.as_str()))
+        .map(|(row, _)| name_now(row))
+        .chain(bound.iter().map(|bind| bind.repository.full_name.clone()))
         .collect();
     let base_branches: Vec<Value> = kept
         .iter()
         .map(|(row, changed)| {
-            json!({"repository": row.binder.full_name, "branch": changed.as_deref().unwrap_or(&row.branch)})
+            json!({"repository": name_now(row), "branch": changed.as_deref().unwrap_or(&row.branch)})
         })
         .chain(bound.iter().map(|bind| {
             json!({"repository": bind.repository.full_name, "branch": bind.branch.as_deref().unwrap_or(&bind.repository.default_branch)})
@@ -537,6 +557,7 @@ pub(crate) async fn save_with(
     )
     .await?;
     tx.commit().await?;
+    super::changes::cache::invalidate_project(project);
     // What the member reaches is unchanged by choosing among it: the cached listings stay,
     // so the picker reads again at once after a save.
     for id in deselected_our_git {
@@ -725,7 +746,7 @@ pub(crate) async fn github_providers_in(
 
 #[cfg(test)]
 #[path = "github_guard_tests.rs"]
-mod guard_tests;
+pub(super) mod guard_tests;
 
 #[cfg(test)]
 mod branch_tests {

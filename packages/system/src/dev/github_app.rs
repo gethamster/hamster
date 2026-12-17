@@ -297,7 +297,8 @@ mod tests {
                 "issues",
                 "issue_comment",
                 "workflow_run",
-                "check_run"
+                "check_run",
+                "repository"
             ])
         );
         let local_only = super::manifest(&Options::parse(&["--local"], local.clone()).unwrap());

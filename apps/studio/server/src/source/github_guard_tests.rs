@@ -250,7 +250,7 @@ fn a_checkout_without_a_recorded_path_is_listed_by_its_short_name() {
 
 /// A running thread in `project` that `starter` started, with an active environment at
 /// generation 1, and the context its delivery agent calls Studio with.
-async fn running_thread(
+pub(in crate::source) async fn running_thread(
     pool: &PgPool,
     org: Uuid,
     project: Uuid,
