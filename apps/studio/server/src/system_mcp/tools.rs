@@ -512,6 +512,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"id":uuid()}), &["id"]),
         ),
         (
+            super::decision_documents::READ,
+            object(
+                json!({"offset":{"type":"integer","minimum":0},"snapshot":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[],
+            ),
+        ),
+        (
             "collaboration.decisions",
             object(
                 json!({"group":{"type":"string","enum":["mine","waitingOnOthers","recent"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0},"snapshot":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
@@ -2236,6 +2243,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "attention",
             "unlinkedProjectQuestions",
         ],
+        super::decision_documents::READ => &["documents"],
         "collaboration.decisions" => &["mine", "waitingOnOthers", "recent"],
         "team.get" | "team.message" | "team.answer" | "team.retry" | "team.stop" => {
             &THREAD_UNTRUSTED
