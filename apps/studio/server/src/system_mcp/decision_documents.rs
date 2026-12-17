@@ -17,6 +17,13 @@ pub(crate) async fn read(state: &AppState, grant: &Grant, args: &Value) -> AppRe
     let state = events::unscoped(state);
     let project = args["projectOnly"] == true;
     let scope = project.then_some(grant.project_id);
+    let offset = args["offset"].as_u64().unwrap_or_default() as usize;
+    let prior = args["snapshot"].as_str();
+    if (offset > 0 || !args["snapshot"].is_null()) && prior.is_none() {
+        return Err(AppError::Invalid(
+            "Pass the snapshot from the previous decisions page.".into(),
+        ));
+    }
     let mut listed = collect(&state, grant, project).await?;
     let mut documents = listed["documents"]
         .take()
@@ -24,7 +31,6 @@ pub(crate) async fn read(state: &AppState, grant: &Grant, args: &Value) -> AppRe
         .cloned()
         .unwrap_or_default();
     sort_documents(&mut documents, grant.actor_id);
-    let offset = args["offset"].as_u64().unwrap_or_default() as usize;
     let mut cursor_documents = documents.clone();
     for document in &mut cursor_documents {
         if let Some(fields) = document.as_object_mut() {
@@ -43,11 +49,7 @@ pub(crate) async fn read(state: &AppState, grant: &Grant, args: &Value) -> AppRe
     } else {
         String::new()
     };
-    if (offset > 0 && args["snapshot"].is_null())
-        || args["snapshot"]
-            .as_str()
-            .is_some_and(|prior| prior != snapshot)
-    {
+    if prior.is_some_and(|prior| prior != snapshot) {
         return Err(AppError::ConflictWithRecovery {
             message: "Decisions changed while you were viewing them.".into(),
             recovery: format!(
@@ -93,35 +95,44 @@ async fn collect(state: &AppState, grant: &Grant, project_only: bool) -> AppResu
     }))
     .buffer_unordered(8);
     let mut documents = Vec::new();
-    let mut complete = true;
+    let mut checked = 0;
+    let mut first_error = None;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
         match tokio::time::timeout_at(deadline, listings.next()).await {
-            Ok(Some(Ok(listed))) => documents.extend(
-                listed["documents"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .cloned(),
-            ),
+            Ok(Some(Ok(listed))) => {
+                checked += 1;
+                documents.extend(
+                    listed["documents"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
+            }
             Ok(Some(Err(error))) => {
                 if project_only {
                     return Err(error);
                 }
                 tracing::warn!(%error, "Open decisions could not read a project");
-                complete = false;
+                first_error.get_or_insert(error);
             }
             Ok(None) => break,
-            Err(_) if project_only => {
-                return Err(AppError::Unavailable(
-                    "Decisions in this project couldn’t be checked in time. Try opening the list again.".into(),
-                ));
-            }
             Err(_) => {
-                complete = false;
+                first_error.get_or_insert_with(|| {
+                    AppError::Unavailable(
+                        "Decisions couldn't be checked in time. Try opening the list again.".into(),
+                    )
+                });
                 break;
             }
         }
+    }
+    let complete = first_error.is_none();
+    if checked == 0
+        && let Some(error) = first_error
+    {
+        return Err(error);
     }
     let waiting = waiting_count(&documents);
     Ok(json!({"documents": documents, "waitingComplete": complete, "waitingTotal": waiting}))

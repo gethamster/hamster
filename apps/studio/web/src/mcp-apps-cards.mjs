@@ -163,7 +163,7 @@ export function decisionPage(result) {
   const next = object(data.nextRead);
   const valid = Array.isArray(data.documents) && Number.isInteger(data.total)
     && Number.isInteger(data.waitingTotal) && typeof data.waitingComplete === "boolean"
-    && (data.nextRead === null || (next.tool === "read" && text(object(next.arguments).path)));
+    && (data.nextRead == null || (next.tool === "read" && text(object(next.arguments).path)));
   return cardModel("decisions", result.isError || valid ? result : hostRefused());
 }
 

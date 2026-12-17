@@ -1483,10 +1483,10 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Read,
-            "decisions/documents?offset=30&snapshot=example".into(),
+            format!("decisions/documents?offset=30&snapshot={}", "0".repeat(64)),
             None,
             super::super::decision_documents::READ,
-            json!({"offset":30,"snapshot":"example"}),
+            json!({"offset":30,"snapshot":"0".repeat(64)}),
         ),
         (
             Verb::Read,

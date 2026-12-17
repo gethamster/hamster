@@ -130,20 +130,23 @@ export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }
     if (next.kind === "error") {
       setFailure(next);
       if (!restart && next.code === "conflict") setStale(true);
+    } else if (next.kind === "cancelled") {
+      setFailure({ kind: "error", code: "cancelled", message: next.message, hint: "" });
     }
     if (next.kind === "decisions") setFailure(null);
     setLoading(false);
   };
   const denied = failure && ["forbidden", "unauthorized", "not_found"].includes(failure.code);
   if (denied) return <CardFrame full={full}><ErrorState card={failure} /></CardFrame>;
-  const refresh = <Actions actions={[{ label: "Refresh decisions", disabled: loading, busy: loading, busyLabel: "Refreshing…", onClick: () => void load(true) }]} />;
-  if (stale) return <CardFrame full={full}>{failure && <ErrorState card={failure} />}{refresh}</CardFrame>;
+  const refresh = { label: "Refresh decisions", disabled: loading, busy: loading, busyLabel: "Refreshing…", onClick: () => void load(true) };
+  if (stale) return <CardFrame full={full} studioUrl={card.studioUrl}>{failure && <ErrorState card={failure} />}<Actions actions={[refresh, !full && studioAction(card.studioUrl)]} /></CardFrame>;
   const more = nextPath && {
     label: "Load more", busy: loading, disabled: loading, busyLabel: "Loading…", onClick: () => void load(),
   };
-  const recovery = <>{failure && <ErrorState card={failure} />}{!find && !first.waitingComplete && refresh}</>;
+  const incomplete = !find && !first.waitingComplete;
+  const recovery = failure && <ErrorState card={failure} />;
   const paging = more && <Actions actions={[more]} />;
-  if (full && !find) return <DecisionsHome card={displayed} paging={<>{recovery}{paging}</>} onBack={() => {
+  if (full && !find) return <DecisionsHome card={displayed} paging={<>{recovery}{incomplete && <Actions actions={[refresh]} />}{paging}</>} onBack={() => {
     setStale(true);
     void load(true);
   }} />;
@@ -155,6 +158,6 @@ export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }
     {expanded && <Remainder shown={decisions.length} total={first.total} />}
     {recovery}
     {expanded && paging}
-    {!full && <Actions actions={[studioAction(card.studioUrl, rest && card.projectName && !nextPath ? CARD_WORDS.openAll(first.total) : undefined), expand]} />}
+    {!full && <Actions actions={incomplete ? [refresh, expand || studioAction(card.studioUrl)] : [studioAction(card.studioUrl, rest && card.projectName && !nextPath ? CARD_WORDS.openAll(first.total) : undefined), expand]} />}
   </CardFrame>;
 }
