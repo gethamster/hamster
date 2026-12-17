@@ -171,6 +171,16 @@ fn own_words(data: &Value, actor: uuid::Uuid) -> bool {
             && data["data"]["documentId"].is_string()
             && data["data"]["revision"].is_string();
     }
+    // Only the Slack prototype handoff writes this brief, addressed to one receiver.
+    // Its authority comes from the member's explicit 1-click local handoff request.
+    if data["data"]["via"] == "prototype_handoff" {
+        return data["by"]["memberId"] == actor.to_string()
+            && data["data"]["agent"].is_null()
+            && data["data"]["forAgent"] == true
+            && data["data"]["mediaIds"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty());
+    }
     data["by"]["memberId"].as_str() == Some(actor.to_string().as_str())
         && data["data"]["agent"].is_null()
         && crate::workspace::by_person(&data["data"])
@@ -270,6 +280,36 @@ mod tests {
         build["data"]["forAgent"] = json!(false);
         mark_writer("comment", &mut build, me);
         assert_eq!(build["yours"], false);
+
+        // Prototype handoff routes identically to decision: yours=true for the member with
+        // forAgent=true and non-empty mediaIds, false for teammates or missing fields, and
+        // allowed through non-"all" notification profiles.
+        let media_id = uuid::Uuid::new_v4();
+        let mut handoff = by_me(json!({
+            "via": "prototype_handoff", "forAgent": true, "mediaIds": [media_id],
+        }));
+        let (summary, _, _, act) = facts("comment", &handoff, me);
+        assert!(
+            summary.starts_with("You commented on the thread (your own words"),
+            "{summary}"
+        );
+        assert!(act.is_some());
+        mark_writer("comment", &mut handoff, me);
+        assert_eq!(handoff["yours"], true);
+        assert!(super::super::updates::allows_event(
+            "mentions",
+            &json!({"name": "thread.activity", "data": handoff}),
+            Some(&me.to_string()),
+        ));
+        mark_writer("comment", &mut handoff, uuid::Uuid::new_v4());
+        assert_eq!(handoff["yours"], false);
+        handoff["data"]["mediaIds"] = json!([]);
+        mark_writer("comment", &mut handoff, me);
+        assert_eq!(handoff["yours"], false);
+        handoff["data"]["mediaIds"] = json!([media_id]);
+        handoff["data"]["forAgent"] = json!(false);
+        mark_writer("comment", &mut handoff, me);
+        assert_eq!(handoff["yours"], false);
 
         let mut slack = by_me(json!({"via": "slack", "chatProven": true}));
         let (summary, _, _, act) = facts("comment", &slack, me);

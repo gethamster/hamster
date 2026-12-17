@@ -540,7 +540,7 @@ fn external_change_key(change: &str) -> Option<(&str, &str, &str)> {
 
 /// Inserts the attachment (or returns the live one) inside `conn`'s transaction. A thread
 /// keeps at most [`kind::THREAD_ITEMS`] live items and [`kind::THREAD_BYTES`] bytes.
-pub(super) async fn attach_in_tx(
+pub(crate) async fn attach_in_tx(
     conn: &mut PgConnection,
     item: &Item,
     actor: Uuid,

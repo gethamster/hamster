@@ -23,13 +23,16 @@ pub(crate) const DISCONNECTED: &str =
 // Only an active agent connection listening for this project's thread activity.
 // Prefer the member's own session on this thread. A generic notification webhook
 // or a chat account is not an agent that can take a build.
-async fn receiver(
-    pool: &sqlx::PgPool,
+pub(crate) async fn receiver<'e, E>(
+    executor: E,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
-    thread: Uuid,
-) -> AppResult<Option<String>> {
+    thread: Option<Uuid>,
+) -> AppResult<Option<String>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     Ok(sqlx::query_scalar(
         "SELECT s.id FROM agent_connections c
          JOIN mcp_event_subscriptions s ON s.grant_id=c.id
@@ -44,7 +47,7 @@ async fn receiver(
            AND NOT EXISTS (SELECT 1 FROM member_notification_profiles n WHERE n.org_id=c.org_id AND n.member_id=c.actor_id AND n.target=c.id::text AND n.profile='none')
          ORDER BY (SELECT max(j.id) FROM audit_events j WHERE j.org_id=$2 AND j.resource_id=$4 AND j.actor_id=$1 AND j.action='local_session' AND j.data->>'connection'=c.id::text) DESC NULLS LAST,
                   c.last_used_at DESC NULLS LAST,s.last_delivery_at DESC NULLS LAST,s.created_at DESC,s.id LIMIT 1")
-        .bind(actor).bind(org).bind(project).bind(thread).fetch_optional(pool).await?)
+        .bind(actor).bind(org).bind(project).bind(thread).fetch_optional(executor).await?)
 }
 
 pub(crate) async fn choices(
@@ -70,7 +73,7 @@ pub(crate) async fn choices(
     if !access.allows("execute") || !access.allows("comment") {
         return Ok(Value::Null);
     }
-    let local = receiver(&state.pool, actor, org, project, thread)
+    let local = receiver(&state.pool, actor, org, project, Some(thread))
         .await?
         .is_some();
     Ok(json!({"threadId":thread,"local":local}))
@@ -128,7 +131,7 @@ pub(crate) async fn accept(
     }
     let local = if build.destination == Destination::Local {
         Some(
-            receiver(&state.pool, actor, org, project, thread)
+            receiver(&mut *tx, actor, org, project, Some(thread))
                 .await?
                 .ok_or_else(|| invalid(DISCONNECTED))?,
         )
@@ -205,4 +208,105 @@ pub(crate) async fn accept(
         });
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_receiver_handles_some_thread_and_none_thread_filtering() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("build_receiver_opt_thread", |pool| async move {
+            let org = Uuid::new_v4();
+            let project = Uuid::new_v4();
+            let actor = Uuid::new_v4();
+            let thread_a = Uuid::new_v4();
+            let thread_b = Uuid::new_v4();
+            let conn_pinned = Uuid::new_v4();
+            let conn_unpinned = Uuid::new_v4();
+
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Org','org')")
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'a@example.com','Ana')")
+                .bind(actor)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Proj','proj')")
+                .bind(project)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+
+            for (idx, (conn_id, last_used_offset)) in
+                [(conn_pinned, "1 second"), (conn_unpinned, "10 seconds")]
+                    .into_iter()
+                    .enumerate()
+            {
+                sqlx::query(&format!(
+                    "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at,last_used_at)
+                     VALUES($1,$2,$3,$4,'codex','Local agent',$5,now() + interval '1 day', now() - interval '{last_used_offset}')"
+                ))
+                .bind(conn_id)
+                .bind(org)
+                .bind(project)
+                .bind(actor)
+                .bind(format!("hash-{idx}"))
+                .execute(&pool)
+                .await?;
+            }
+
+            // Pinned subscription on thread_a (newer last_used_at).
+            sqlx::query(
+                "INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret)
+                 VALUES('sub_pinned',$1,'thread.activity','client',$2,'https://example.com/hook','sec-1')",
+            )
+            .bind(conn_pinned)
+            .bind(json!({"project": project.to_string(), "threadId": thread_a.to_string()}))
+            .execute(&pool)
+            .await?;
+
+            // Unpinned project-wide subscription (older last_used_at).
+            sqlx::query(
+                "INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret)
+                 VALUES('sub_unpinned',$1,'thread.activity','client',$2,'https://example.com/hook','sec-2')",
+            )
+            .bind(conn_unpinned)
+            .bind(json!({"project": project.to_string()}))
+            .execute(&pool)
+            .await?;
+
+            // Some(thread_a): matches pinned subscription (newer last_used_at).
+            assert_eq!(
+                receiver(&pool, actor, org, project, Some(thread_a)).await?.as_deref(),
+                Some("sub_pinned")
+            );
+            // Some(thread_b): pinned to thread_a does NOT match, falls back to unpinned.
+            assert_eq!(
+                receiver(&pool, actor, org, project, Some(thread_b)).await?.as_deref(),
+                Some("sub_unpinned")
+            );
+            // None: excludes thread-pinned subscriptions, matches only unpinned.
+            let mut tx = pool.begin().await?;
+            assert_eq!(
+                receiver(&mut *tx, actor, org, project, None).await?.as_deref(),
+                Some("sub_unpinned")
+            );
+            tx.rollback().await?;
+
+            // Remove unpinned subscription: None now returns None even though thread_a pinned exists.
+            sqlx::query("DELETE FROM mcp_event_subscriptions WHERE id='sub_unpinned'")
+                .execute(&pool)
+                .await?;
+            assert_eq!(receiver(&pool, actor, org, project, None).await?, None);
+            assert_eq!(
+                receiver(&pool, actor, org, project, Some(thread_a)).await?.as_deref(),
+                Some("sub_pinned")
+            );
+            Ok(())
+        })
+        .await
+    }
 }

@@ -223,7 +223,10 @@ pub(crate) fn allows_event(profile: &str, event: &serde_json::Value, viewer: Opt
         "none" => false,
         _ if event["name"] == "thread.activity"
             && event["data"]["yours"] == true
-            && event["data"]["data"]["via"] == "decision" =>
+            && matches!(
+                event["data"]["data"]["via"].as_str(),
+                Some("decision" | "prototype_handoff")
+            ) =>
         {
             true
         }

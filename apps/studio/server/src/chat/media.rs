@@ -123,12 +123,14 @@ pub(crate) enum Reach {
     Readers,
 }
 
-/// A Chief HTML prototype eligible for an inline Slack `Share externally` action button.
+/// A Chief HTML prototype eligible for inline Slack prototype action buttons
+/// (`Send to local agent`, plus `Share externally` when org sharing is enabled).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SharePrototypeButton {
     pub(crate) project_id: Uuid,
     pub(crate) media_id: Uuid,
     pub(crate) caption: String,
+    pub(crate) share_enabled: bool,
 }
 
 /// A post's media: the text to add below it, the images to show inline, and any Chief HTML

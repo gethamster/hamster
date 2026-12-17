@@ -111,7 +111,7 @@ mod text_preview;
 mod upload;
 
 pub(crate) use access::{
-    Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach,
+    Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach, attach_in_tx,
     attachment_media, attachments, can_read, detach,
 };
 pub(crate) use composer::{
