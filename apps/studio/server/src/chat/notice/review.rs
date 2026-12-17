@@ -1014,6 +1014,7 @@ async fn execute_lifecycle(
         thread: row.get("origin_thread"),
         external,
         starter: row.get("starter"),
+        respondent: None,
         review: None,
         controls: None,
         sync_link,

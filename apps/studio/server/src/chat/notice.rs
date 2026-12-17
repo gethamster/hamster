@@ -412,6 +412,9 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
         let Some(install) = super::install(state, origin.install).await? else {
             continue;
         };
+        if change == "question" {
+            origin.respondent = respondent(&state.pool, origin.install, data).await?;
+        }
         if matches!(change, "submitted" | "held") {
             match review::load(state, &install, &origin, delivery, data).await {
                 Ok(review) => origin.review = review,
@@ -521,6 +524,7 @@ async fn origins(pool: &sqlx::PgPool, delivery: Uuid, key: &str) -> AppResult<Ve
             thread: row.get("origin_thread"),
             external: row.get("external"),
             starter: row.get("starter"),
+            respondent: None,
             review: None,
             controls: None,
             sync_link: None,
@@ -536,6 +540,9 @@ struct Origin {
     thread: String,
     external: bool,
     starter: Option<String>,
+    /// The chat user a question waits on, when that member linked this app: the question
+    /// names them, so it reaches them in the conversation it is asked in.
+    respondent: Option<String>,
     review: Option<review::Review>,
     controls: Option<review::Controls>,
     sync_link: Option<super::thread_list::SyncThreadLink>,
@@ -605,19 +612,43 @@ async fn write<'e>(
     Ok(())
 }
 
-/// Slack edits are silent. Point to older questions in the same thread, or
-/// to a question without a named recipient who could get a direct prompt.
-fn needs_pointer(data: &Value, ts: &str, now: i64) -> bool {
-    data["questions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|q| words(&q["respondentId"]).is_none())
-        || ts
-            .split('.')
-            .next()
-            .and_then(|s| s.parse::<i64>().ok())
-            .is_some_and(|sent| now.saturating_sub(sent) > 15 * 60)
+/// The linked chat user of the member the delivery's first question waits on, if any.
+async fn respondent(pool: &sqlx::PgPool, install: Uuid, data: &Value) -> AppResult<Option<String>> {
+    let Some(member) = data["questions"][0]["respondentId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Ok(None);
+    };
+    Ok(sqlx::query_scalar(
+        "SELECT external_user_id FROM chat_links WHERE install_id=$1 AND actor_id=$2 AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(install)
+    .bind(member)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// The line that sends a person to a question asked on an earlier message. Slack edits are
+/// silent, and a question on a thread started in chat gets no direct message
+/// (`prompts::started_in_chat`): this is how the person it waits on hears of it, by name.
+fn pointer(provider: Provider, respondent: Option<&str>, link: &str) -> String {
+    match respondent {
+        Some(user) => format!(
+            "{} the delivery is waiting for your answer. <{link}|Answer the question>",
+            provider.mention(user)
+        ),
+        None => format!("Delivery is waiting. <{link}|Answer the question>"),
+    }
+}
+
+/// Names the member a question waits on at the start of its message, so a new post reaches them.
+fn address(provider: Provider, respondent: Option<&str>, card: &mut CardElement) {
+    if let Some(user) = respondent
+        && let Some(CardChild::Text { content, .. }) = card.children.first_mut()
+    {
+        *content = format!("{} {content}", provider.mention(user));
+    }
 }
 
 /// An edit failure must never cause a second status post. Only replace a card Slack
@@ -642,6 +673,9 @@ async fn show(
     );
     let interactive =
         change == "question" && super::slack::views::question::render(install, data, &mut live);
+    if interactive {
+        address(provider, origin.respondent.as_deref(), &mut live);
+    }
     let text = if interactive {
         format!("{} needs an answer.", provider.escape(heading(data)))
     } else {
@@ -696,7 +730,6 @@ async fn show(
     if edited
         && interactive
         && let Some(ts) = card.ts.as_deref()
-        && needs_pointer(data, ts, now)
     {
         let link = format!(
             "https://slack.com/archives/{}/p{}",
@@ -707,7 +740,7 @@ async fn show(
             title: None,
             subtitle: None,
             children: vec![CardChild::Text {
-                content: format!("Delivery is waiting. <{link}|Answer the question>"),
+                content: pointer(provider, origin.respondent.as_deref(), &link),
                 style: TextStyle::Plain,
             }],
         };
@@ -721,12 +754,14 @@ async fn show(
             )
             .await?;
     } else if change == "question" && !interactive {
+        let mut prompt = question_prompt(provider, data);
+        address(provider, origin.respondent.as_deref(), &mut prompt);
         provider
             .post_card(
                 install,
                 &origin.conversation,
                 Some(&origin.thread),
-                super::slack::card_blocks(&question_prompt(provider, data), install.app_version),
+                super::slack::card_blocks(&prompt, install.app_version),
                 text,
             )
             .await?;
