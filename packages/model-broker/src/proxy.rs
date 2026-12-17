@@ -583,7 +583,8 @@ async fn admit(
             .await;
             return Err(Denied::OutcomeUnknown);
         }
-        if let Some(wait) = wait {
+        // Only a rate limit's wait reaches the client, so only it is recorded.
+        if rate_limited && let Some(wait) = wait {
             timing.retry_after(wait);
         }
         timing.failure(

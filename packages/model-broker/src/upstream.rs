@@ -9,9 +9,10 @@
 use reqwest::header::HeaderMap;
 use std::time::{Duration, SystemTime};
 
-/// The longest provider wait the broker passes on. A larger value is cut to this; the
-/// client fails the call rather than wait that long.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// The longest provider wait the broker passes on: the native client's whole rate-limit
+/// budget (`apps/agent/src/model_rate_limit.rs`), so no client is told to wait longer than
+/// it ever would. A larger value is cut to this.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
 /// How much of a provider's error body the broker reads for its id and error code.
 const ERROR_BODY_LIMIT: usize = 16 * 1024;
 /// How long the broker waits for a provider's error body before it answers without it.
@@ -283,6 +284,8 @@ mod tests {
         );
         assert_eq!(wait("Wed, 02 Dec 2026 21:00:00 GMT"), Some(Duration::ZERO));
         assert_eq!(wait("99999999"), Some(MAX_RETRY_AFTER));
+        // No longer than the agent's whole rate-limit budget.
+        assert_eq!(MAX_RETRY_AFTER, Duration::from_secs(120));
         assert_eq!(wait("-1"), None);
         assert_eq!(wait("soon"), None);
         assert_eq!(retry_after(&HeaderMap::new(), now), None);
