@@ -74,7 +74,7 @@ async fn this_month(state: &AppState, caller: Caller<'_>) -> AppResult<Resolutio
     {
         return Ok(Resolution::Refused);
     }
-    let month = match load_month(state, caller.actor(), org, None)
+    let month = match load_month(state, caller.actor(), org, None, false)
         .await
         .map_err(crate::authz::listing_failure)
     {
@@ -365,7 +365,7 @@ async fn handler(
         .map_err(crate::authz::listing_failure)
 }
 
-/// One month's usage as the administrator report reads it: the decisions, and on a billed
+/// One month's usage as the administrator report reads it: the decisions when asked for, and on a billed
 /// instance each thread's use with the prices it was charged at.
 struct Month {
     label: String,
@@ -381,7 +381,7 @@ async fn usage(
     org: Uuid,
     month_param: Option<&str>,
 ) -> AppResult<Value> {
-    let month = load_month(state, actor, org, month_param).await?;
+    let month = load_month(state, actor, org, month_param, true).await?;
     let Some((uses, rates)) = month.billed else {
         return Ok(json!({"billed": false, "month": month.label, "decisions": month.decisions}));
     };
@@ -398,6 +398,7 @@ async fn load_month(
     actor: Uuid,
     org: Uuid,
     month_param: Option<&str>,
+    with_decisions: bool,
 ) -> AppResult<Month> {
     let (start, end, label) = window(month_param, Utc::now())?;
     let billed = spend::billed(state);
@@ -409,7 +410,11 @@ async fn load_month(
             .authz
             .check_read_in_tx(&mut tx, actor, org, org, "manage_org")
             .await?;
-        let decisions = decisions(&mut tx, org, start, end).await?;
+        let decisions = if with_decisions {
+            decisions(&mut tx, org, start, end).await?
+        } else {
+            Value::Null
+        };
         let loaded = if billed {
             Some(load_usage(&mut tx, org, start, end).await?)
         } else {
