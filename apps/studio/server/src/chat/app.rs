@@ -126,6 +126,7 @@ async fn start(
         &state,
         org,
         provider,
+        user.user_id,
         input.project_id,
         &created,
         &address.redirect_url,
@@ -147,6 +148,7 @@ async fn save(
     state: &AppState,
     org: Uuid,
     provider: Provider,
+    by: Uuid,
     project: Option<Uuid>,
     created: &super::Created,
     redirect: &str,
@@ -171,6 +173,7 @@ async fn save(
         verification_ref: verification_ref.as_deref(),
         project,
         verified: false,
+        initiated_by: Some(by),
     };
     let saved = wait(state, org, provider, waiting, redirect).await;
     if saved.is_err() {
@@ -196,6 +199,8 @@ pub(super) struct Waiting<'a> {
     pub project: Option<Uuid>,
     /// The provider already checked the app's request URL.
     pub verified: bool,
+    /// The admin who started it, named on the update notices once it is allowed.
+    pub initiated_by: Option<Uuid>,
 }
 
 /// Saves the waiting row, in place of an earlier one, and returns the consent link.
@@ -210,7 +215,7 @@ pub(super) async fn wait(
     let mut tx = state.pool.begin().await?;
     let earlier = drop_pending(&mut tx, org, provider).await?;
     sqlx::query(
-        "INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,verification_reference,state_hash,project_id,expires_at,app_version,verified_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+make_interval(days=>$10),$11,CASE WHEN $12 THEN now() END)",
+        "INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,verification_reference,state_hash,project_id,expires_at,app_version,verified_at,initiated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+make_interval(days=>$10),$11,CASE WHEN $12 THEN now() END,$13)",
     )
     .bind(app.install)
     .bind(org)
@@ -224,6 +229,7 @@ pub(super) async fn wait(
     .bind(PENDING_DAYS)
     .bind(provider.app_version())
     .bind(app.verified)
+    .bind(app.initiated_by)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -335,7 +341,7 @@ async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<(
     };
     // An unknown or expired state finds nothing; there is nothing to show anyone.
     let Some(row) = sqlx::query(
-        "SELECT install_id,org_id,app_id,app_version,client_id,client_reference,verification_reference,project_id,verified_at FROM chat_setups WHERE state_hash=$1 AND provider=$2 AND expires_at>now()",
+        "SELECT install_id,org_id,app_id,app_version,client_id,client_reference,verification_reference,project_id,verified_at,initiated_by FROM chat_setups WHERE state_hash=$1 AND provider=$2 AND expires_at>now()",
     )
     .bind(digest(&token))
     .bind(provider.as_str())
@@ -430,6 +436,15 @@ async fn connect(
         Ok(Some(replaced)) => {
             super::slack::invalidate_install_caches(install);
             revoke_secrets(replaced).await;
+            // An update that needed consent is applied now: edit the admins' update notices,
+            // which `swap` moved to this install.
+            super::slack::update_notice::settle_soon(
+                state,
+                provider,
+                install,
+                row.get("app_version"),
+                row.get("initiated_by"),
+            );
         }
         Ok(None) => revoke_secrets(vec![(install, vec![token_ref])]).await,
         Err(error) => {

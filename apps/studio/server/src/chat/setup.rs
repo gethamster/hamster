@@ -310,6 +310,16 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(&connected.workspace_id)
     .execute(&mut *tx)
     .await?;
+    // The same app's open update DMs move too, so applying the update can still edit them.
+    sqlx::query(
+        "WITH moved AS (UPDATE chat_installs o SET update_notice_messages=NULL FROM chat_installs k WHERE k.id=o.id AND o.id=ANY($2) AND o.workspace_id=$3 AND k.update_notice_messages IS NOT NULL RETURNING k.update_notice_messages) \
+         UPDATE chat_installs SET update_notice_messages=COALESCE(update_notice_messages,'[]'::jsonb) || (SELECT jsonb_agg(e) FROM (SELECT jsonb_array_elements(update_notice_messages) e FROM moved) x) WHERE id=$1 AND EXISTS (SELECT 1 FROM moved)",
+    )
+    .bind(install)
+    .bind(&earlier)
+    .bind(&connected.workspace_id)
+    .execute(&mut *tx)
+    .await?;
     // The same app's people, threads, open questions and cards, channel settings, notices, thread
     // list and decision history move to the new install (an app update re-consents into one), so
     // a button on a card posted before the update still answers it; another workspace's do not.

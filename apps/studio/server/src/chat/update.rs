@@ -70,14 +70,23 @@ async fn update(
         .await?;
     let install: Uuid = row.get("id");
     if !added_permissions {
-        mark_current(
+        if mark_current(
             &state.pool,
             install,
             org,
             provider.as_str(),
             provider.app_version(),
         )
-        .await?;
+        .await?
+        {
+            super::slack::update_notice::settle_soon(
+                &state,
+                provider,
+                install,
+                provider.app_version(),
+                Some(user.user_id),
+            );
+        }
         tracing::info!(%org, %install, app = %app_id, "chat app updated");
         return Ok(Json(json!({ "authorizeUrl": null })));
     }
@@ -114,6 +123,7 @@ async fn update(
             verification_ref: verification_ref.as_deref(),
             project: row.get("project_id"),
             verified: row.get("verified"),
+            initiated_by: Some(user.user_id),
         },
         &redirect,
     )
