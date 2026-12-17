@@ -472,7 +472,7 @@ async fn postgres_chief_prototype_access_fencing_layout_and_chat() -> anyhow::Re
         assert!(
             shared
                 .text
-                .starts_with("\n\n**Interactive prototypes** (sign in to Hamster to open):"),
+                .starts_with("\n\n**Interactive prototypes**:"),
             "{}",
             shared.text
         );

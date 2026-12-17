@@ -2449,7 +2449,7 @@ mod tests {
         .execute(pool)
         .await?;
         let proto_media = crate::chat::media::Section {
-            text: "\n\n**Interactive prototypes** (sign in to Hamster to open):\n• [Thread page layout](https://example.org/api/v1/media/11111111-1111-1111-1111-111111111111)".into(),
+            text: "\n\n**Interactive prototypes**:\n• [Thread page layout](https://example.org/api/v1/media/11111111-1111-1111-1111-111111111111)".into(),
             images: Vec::new(),
             share_prototypes: Vec::new(),
         };
