@@ -197,7 +197,7 @@ try {
   await dialog.waitFor({ state: 'hidden' });
   await page.getByText(/showing 3 of 3$/).waitFor();
   assert.deepEqual(revoked, ['g3']);
-  assert.equal(await page.evaluate(() => document.activeElement?.contains(document.querySelector('table[aria-label="Who has access"]'))), true, 'Focus stays at the table after the row goes');
+  assert.equal(await page.evaluate(() => document.activeElement !== document.body && document.activeElement?.tagName === 'DIV' && !!document.activeElement.querySelector('table[aria-label="Who has access"]')), true, 'Focus stays at the table after the row goes');
   assert.equal(await table.getByRole('button', { name: 'Revoke Read denial for Engineering', exact: true }).count(), 1, 'Revoking a denial says so');
 
   // A first access load that fails shows the reason in place with Try again.
