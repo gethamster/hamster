@@ -594,6 +594,18 @@ CREATE TABLE public.agent_conversation_outputs (
 );
 
 --
+-- Name: agent_conversation_readers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_conversation_readers (
+    conversation_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    added_by uuid NOT NULL,
+    added_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: agent_conversations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1019,6 +1031,20 @@ CREATE TABLE public.chat_ask_audiences (
     fallback boolean DEFAULT true NOT NULL,
     CONSTRAINT chat_ask_audiences_audience_check CHECK ((cardinality(audience) <= 501)),
     CONSTRAINT chat_ask_audiences_creation_operation_check CHECK (((char_length(creation_operation) >= 1) AND (char_length(creation_operation) <= 256)))
+);
+
+--
+-- Name: chat_ask_origins; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ask_origins (
+    agent_conversation_id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_ask_origins_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_ask_origins_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
 );
 
 --
@@ -5086,6 +5112,13 @@ ALTER TABLE ONLY public.agent_conversation_outputs
     ADD CONSTRAINT agent_conversation_outputs_pkey PRIMARY KEY (conversation_id, kind, target_id);
 
 --
+-- Name: agent_conversation_readers agent_conversation_readers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_readers
+    ADD CONSTRAINT agent_conversation_readers_pkey PRIMARY KEY (conversation_id, member_id);
+
+--
 -- Name: agent_conversations agent_conversations_coding_agent_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5392,6 +5425,13 @@ ALTER TABLE ONLY public.chat_ambient_settings
 
 ALTER TABLE ONLY public.chat_ask_audiences
     ADD CONSTRAINT chat_ask_audiences_pkey PRIMARY KEY (org_id, actor_id, creation_operation);
+
+--
+-- Name: chat_ask_origins chat_ask_origins_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_origins
+    ADD CONSTRAINT chat_ask_origins_pkey PRIMARY KEY (agent_conversation_id);
 
 --
 -- Name: chat_ask_participants chat_ask_participants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -9035,6 +9075,34 @@ ALTER TABLE ONLY public.agent_conversation_outputs
     ADD CONSTRAINT agent_conversation_outputs_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
 
 --
+-- Name: agent_conversation_readers agent_conversation_readers_added_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_readers
+    ADD CONSTRAINT agent_conversation_readers_added_by_fkey FOREIGN KEY (added_by) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: agent_conversation_readers agent_conversation_readers_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_readers
+    ADD CONSTRAINT agent_conversation_readers_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id) ON DELETE CASCADE;
+
+--
+-- Name: agent_conversation_readers agent_conversation_readers_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_readers
+    ADD CONSTRAINT agent_conversation_readers_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: agent_conversation_readers agent_conversation_readers_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_readers
+    ADD CONSTRAINT agent_conversation_readers_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
 -- Name: agent_conversations agent_conversations_creator_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9369,6 +9437,20 @@ ALTER TABLE ONLY public.chat_ask_audiences
 
 ALTER TABLE ONLY public.chat_ask_audiences
     ADD CONSTRAINT chat_ask_audiences_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_origins chat_ask_origins_agent_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_origins
+    ADD CONSTRAINT chat_ask_origins_agent_conversation_id_fkey FOREIGN KEY (agent_conversation_id) REFERENCES public.agent_conversations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_origins chat_ask_origins_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_origins
+    ADD CONSTRAINT chat_ask_origins_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_ask_participants chat_ask_participants_install_id_conversation_id_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
