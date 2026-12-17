@@ -284,7 +284,7 @@ fn invariant_3_dm_one_link_prototype_rendering_parity() {
     assert_eq!(
         shared_created.text,
         format!(
-            "\n\n**Interactive prototypes** (sign in to Hamster to open):\n{expected_shared_bullet}"
+            "\n\n**Interactive prototypes**:\n{expected_shared_bullet}"
         )
     );
     assert_eq!(
