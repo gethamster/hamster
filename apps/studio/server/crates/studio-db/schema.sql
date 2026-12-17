@@ -1237,6 +1237,7 @@ CREATE TABLE public.chat_installs (
     alignment_channel text,
     update_notified_version bigint DEFAULT 0 NOT NULL,
     update_notice_messages jsonb,
+    channel_intros text[],
     CONSTRAINT chat_installs_alignment_channel_check CHECK (((alignment_channel IS NULL) OR ((char_length(alignment_channel) >= 1) AND (char_length(alignment_channel) <= 256)))),
     CONSTRAINT chat_installs_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
     CONSTRAINT chat_installs_app_user_id_check CHECK (((char_length(app_user_id) >= 1) AND (char_length(app_user_id) <= 256))),
