@@ -3020,6 +3020,7 @@ pub(crate) async fn project_with_cache(
             // `slack_thread_list_rows` and `slack_thread_list_events` keep retries idempotent.
             if is_permanent_list_error(&error) {
                 tracing::warn!(%error, install = %install.id, "thread list skipped a post");
+                setup::note_refused_token(&state.pool, install.id, &error).await;
             } else {
                 tracing::warn!(%error, install = %install.id, "thread list delivery failed transiently; will retry next sweep");
                 if transient_error.is_none() {
@@ -3033,6 +3034,9 @@ pub(crate) async fn project_with_cache(
     }
     Ok(())
 }
+
+/// What Settings says in place of Slack's raw refusal once the install's token is refused.
+const REFUSED_TOKEN_NOTE: &str = "Slack no longer accepts this app. Reconnect to fix it.";
 
 /// Slack errors that will not clear on a retry and must not wedge the durable sweep cursor.
 pub(crate) fn is_permanent_list_error(error: &AppError) -> bool {
@@ -5958,7 +5962,14 @@ async fn show(
                 AppResult::Ok(pairs.into_iter().collect::<HashMap<_, _>>())
             };
             let (channels_res, notices_res) = tokio::join!(channels_fut, notices_fut);
-            let notices = notices_res?;
+            // A refused token marks the install broken; Settings says so once, above this list.
+            let notices = match notices_res {
+                Err(error) if setup::token_refused(&error) => {
+                    setup::note_refused_token(&state.pool, install.id, &error).await;
+                    HashMap::new()
+                }
+                other => other?,
+            };
             let (options, options_error) = match channels_res {
                 Ok(channels) => (
                     json!(
@@ -5969,6 +5980,10 @@ async fn show(
                     ),
                     None,
                 ),
+                Err(error) if setup::token_refused(&error) => {
+                    setup::note_refused_token(&state.pool, install.id, &error).await;
+                    (json!([]), Some(REFUSED_TOKEN_NOTE.to_owned()))
+                }
                 Err(error) => (json!([]), Some(error.to_string())),
             };
             (options, options_error, notices)

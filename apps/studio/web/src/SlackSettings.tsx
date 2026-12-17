@@ -474,6 +474,15 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const [error, setError] = useState('');
   const [projectId, setProjectId] = useState(projects[0]?.id ?? '');
   const mounted = useRef(true);
+  // The provider's redirect sets `chatInstall=unverified` when Slack sent back an install Hamster did not start.
+  // `chatInstall=stale`: a consent link that expired or was already used, so nothing changed.
+  const [installNote] = useState(() => new URLSearchParams(window.location.search).get('chatInstall'));
+  useEffect(() => {
+    if (!installNote) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('chatInstall');
+    window.history.replaceState(window.history.state, '', url);
+  }, [installNote]);
   useEffect(() => { rememberSettings(cacheKey, settings); }, [cacheKey, settings]);
 
   const load = useCallback((signal?: AbortSignal) => loadChat<{ manifest: unknown }>(orgId, 'slack', signal)
@@ -510,7 +519,13 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   }
   const open = (next: Mode) => { setError(''); setMode(next); };
 
-  const section = (children: ReactNode) => <SettingsSection label="Slack">{children}</SettingsSection>;
+  const finishHere = settings?.install ? <>choose <b>Manage</b>, then <b>Replace credentials</b></> : <>choose <b>Connect</b></>;
+  const unverifiedNote = installNote === 'unverified' ? <p role="status" className="m-0 text-sm">
+    The install started in Slack, so Hamster did not save it. To finish it, {finishHere} here.
+  </p> : installNote === 'stale' ? <p role="status" className="m-0 text-sm">
+    That Slack link is no longer valid, so nothing changed.{settings?.install ? null : <> To connect Slack, choose <b>Connect</b> here.</>}
+  </p> : null;
+  const section = (children: ReactNode) => <SettingsSection label="Slack">{unverifiedNote ? <div className="grid gap-3">{unverifiedNote}{children}</div> : children}</SettingsSection>;
   if (!settings && loadError) return section(<div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><span>{loadError}</span>{retryable && <Button size="sm" variant="secondary" onClick={() => { setLoadError(''); void load(); }}>Try again</Button>}</div>);
   if (!settings) return <SettingsSkeleton label="Loading Slack settings" />;
   // An answer without the app's setup (an older or broken server) shows a message, never a crash.
@@ -674,9 +689,11 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
 
   // ponytail: verifyUrl is set only for an app Studio made; Slack sends it events without a Verify step.
   const reachable = !!install.verifiedAt || !!install.verifyUrl;
+  // Slack refuses the bot token: one warning replaces the healthy row, the hints and Channel routing.
+  const refused = !!install.tokenRefused;
   return section(<div className="grid gap-3">
     <DividedList card>
-      <DetailRow icon={<SlackGlyph size={16} />} title={reachable
+      <DetailRow icon={<SlackGlyph size={16} />} title={reachable && !refused
           ? <span className="flex w-full min-w-0 items-center gap-x-2">
               <span className="min-w-0 truncate">{workspaceName}</span>
               <span className="inline-flex shrink-0 items-center gap-1 font-normal whitespace-nowrap text-muted-foreground">
@@ -685,10 +702,10 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
               </span>
             </span>
           : workspaceName}
-        meta={reachable ? undefined : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
-        actions={<Button size="sm" variant="secondary" disabled={busy} aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button>}
+        meta={refused ? <span role="alert" className="text-destructive">Slack no longer accepts this app. Reconnect to fix it.</span> : reachable ? undefined : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
+        actions={<>{refused && !mode && <Button size="sm" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>}<Button size="sm" variant="secondary" disabled={busy} aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button></>}
         panel={manageForm}>
-        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || !reachable || (reachable && (install.projectId || projects.length > 0) && install.linkedPeople === 0)))) && <div className="grid gap-3">
+        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || (!reachable && !refused) || (reachable && !refused && (install.projectId || projects.length > 0) && install.linkedPeople === 0)))) && <div className="grid gap-3">
           {mode === 'manage' && <div className="flex flex-wrap gap-2">
             {install.updateAvailable && !pending && !updateConsent && <Button size="sm" variant="outline" disabled={busy} onClick={() => open('update')}>Update the Slack app</Button>}
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
@@ -703,10 +720,10 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
             </div>
             {updateNotes}
           </div>}
-          {!reachable && !mode && <div role="status" className="grid gap-2 text-sm">
+          {!reachable && !refused && !mode && <div role="status" className="grid gap-2 text-sm">
             <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
           </div>}
-          {reachable && (install.projectId || projects.length > 0) && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
+          {reachable && !refused && (install.projectId || projects.length > 0) && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
             <span><b>Next:</b> message {appName} in Slack, or add it to a channel:</span>
             <CopyCode text={`/invite @${appName}`} what="Command" />
           </div>}
@@ -714,6 +731,6 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       </DetailRow>
       {pendingRow}
     </DividedList>
-    <SlackChannelRouting key={orgId} orgId={orgId} appName={appName} projects={projects} busy={busy} />
+    {!refused && <SlackChannelRouting key={orgId} orgId={orgId} appName={appName} projects={projects} busy={busy} />}
   </div>);
 }
