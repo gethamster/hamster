@@ -89,27 +89,9 @@ fn task(title: &str, status: &str) -> Value {
     json!({"type":"task_update","id":"chief","title":title,"status":status})
 }
 
-const CONTROLS: &str = "chief_live_controls";
-
-fn stop_button(thread: &str) -> Value {
-    json!({"type":"blocks","blocks":[{
-        "type":"actions","block_id":CONTROLS,"elements":[{
-            "type":"button","action_id":crate::chat::slack::STOP_ANSWER_ACTION_ID,
-            "text":{"type":"plain_text","text":"Stop"},"value":thread
-        }]
-    }]})
-}
-
-// Slack's session control is missing on some channel clients. Add a native button
-// once this turn has a durable owner, so even an immediate click can be honored.
-async fn controls(install: &Install, ask: &Ask, ts: &str) {
-    if !install.provider.private_conversation(&ask.conversation) {
-        let body = json!({"channel":ask.conversation,"ts":ts,"chunks":[stop_button(&ask.thread)]});
-        match api::post_stream_once(&install.token, "chat.appendStream", body).await {
-            Ok(_) => return,
-            Err(error) => tracing::warn!(%error, "Slack could not add the Stop button"),
-        }
-    }
+/// Slack shows its own Stop control while the session is processing, in channels and DMs alike.
+/// Called once this turn has a durable owner, so even an immediate click can be honored.
+async fn controls(install: &Install, ask: &Ask) {
     session(install, &ask.conversation, &ask.thread, "processing").await;
 }
 
@@ -234,14 +216,6 @@ pub(super) async fn stop(
         }
         // A stream from before a restart: a card shows in either mode.
         None => chunks.push(task(title, status)),
-    }
-    if !install.provider.private_conversation(channel) {
-        // Reusing the block ID replaces the button even when the turn needs
-        // input and the next card is a separate message.
-        chunks.push(json!({"type":"blocks","blocks":[{
-            "type":"context","block_id":CONTROLS,
-            "elements":[{"type":"plain_text","text":title}]
-        }]}));
     }
     let body = json!({"channel":channel,"ts":ts,"chunks":chunks,"session_status":"active"});
     if let Err(error) = api::call(&install.token, "chat.stopStream", body).await {
@@ -1190,9 +1164,7 @@ pub(super) async fn follow(
         .execute(&state.pool)
         .await?;
         if attached.rows_affected() == 1 {
-            if let Some(stream) = ts.as_deref() {
-                controls(install, ask, stream).await;
-            }
+            controls(install, ask).await;
             draft.mode = Some(Mode::Plan);
         } else {
             ts = None;
@@ -1394,7 +1366,7 @@ async fn start(
         discard(install, &ask.conversation, &stream).await;
         return Ok(None);
     }
-    controls(install, ask, &stream).await;
+    controls(install, ask).await;
     if let Some(closing) = draft.closing() {
         remember_stream(&stream, closing);
     }
@@ -1483,10 +1455,13 @@ mod tests {
     use axum::{Json, Router};
     use std::sync::{Mutex, atomic::Ordering};
 
+    // Streams no longer carry this button, but messages sent before that still do.
     #[test]
     fn channel_stop_uses_slacks_clicker_and_stream_timestamp() {
-        let mut button = stop_button("1700.1")["blocks"][0]["elements"][0].clone();
-        button["action_ts"] = json!("1700.3");
+        let button = json!({
+            "type":"button","action_id":crate::chat::slack::STOP_ANSWER_ACTION_ID,
+            "text":{"type":"plain_text","text":"Stop"},"value":"1700.1","action_ts":"1700.3"
+        });
         let click = json!({
             "type":"block_actions","user":{"id":"U_MEMBER"},"team":{"id":"T_TEST"},
             "channel":{"id":"C_TEST"},"message":{"ts":"1700.2"},"actions":[button]
@@ -1504,6 +1479,46 @@ mod tests {
                 "user":"U_MEMBER","streaming_message_ts":["1700.2"]
             })
         );
+    }
+
+    /// Slack draws its own Stop for a processing session, so a channel stream adds no button.
+    #[tokio::test]
+    async fn channels_and_dms_only_mark_the_session_processing() {
+        use super::super::working_reply_tests::{test_slack_install, with_mock_slack_api};
+        let calls: Calls = Arc::default();
+        let log = calls.clone();
+        let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let log = log.clone();
+            async move {
+                let fields = url::form_urlencoded::parse(body.as_bytes())
+                    .into_owned()
+                    .collect();
+                log.lock().unwrap().push((uri.path().to_owned(), fields));
+                Json(json!({"ok":true}))
+            }
+        });
+        with_mock_slack_api(router, || async {
+            let install = test_slack_install();
+            for conversation in ["C_TEST", "D_TEST"] {
+                let ask = Ask {
+                    event_id: "a".into(),
+                    install: install.id,
+                    conversation: conversation.into(),
+                    thread: "1700.1".into(),
+                    state: "working",
+                };
+                controls(&install, &ask).await;
+            }
+        })
+        .await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        for ((method, fields), conversation) in calls.iter().zip(["C_TEST", "D_TEST"]) {
+            assert_eq!(method, "/agents.sessions.setStatus");
+            assert_eq!(fields["channel_id"], conversation);
+            assert_eq!(fields["thread_ts"], "1700.1");
+            assert_eq!(fields["status"], "processing");
+        }
     }
 
     #[test]
@@ -1865,6 +1880,9 @@ mod tests {
                                 .collect()
                         };
                     let thread = fields.get("thread_ts").cloned();
+                    if uri.path() == "/conversations.info" {
+                        return Json(json!({"ok":true,"channel":{"id":"C_TEST","is_channel":true}}));
+                    }
                     log.lock().unwrap().push((uri.path().to_owned(), fields));
                     Json(json!({"ok":true,"channel":"D_TEST","ts":"1700.2","messages":[],"message":{"thread_ts":thread}}))
                 }
@@ -2026,6 +2044,7 @@ mod tests {
             log.clear();
         }
         check_terminal_edits(&state, &install, &calls).await?;
+        check_channel_stream(&state, &install, member.link, &calls).await?;
         check_older_app(&state, install, &old_message, &calls).await?;
         harness.run_until_cancelled.store(false, Ordering::SeqCst);
         check_warmup(&state, member.project, member.install).await?;
@@ -2212,6 +2231,63 @@ mod tests {
             );
             log.clear();
         }
+        Ok(())
+    }
+
+    // A channel reply opens, marks the session processing and closes without its own Stop block.
+    async fn check_channel_stream(
+        state: &AppState,
+        install: &Install,
+        link: Uuid,
+        calls: &Calls,
+    ) -> anyhow::Result<()> {
+        calls.lock().unwrap().clear();
+        let invocation: Uuid = sqlx::query_scalar(
+            "UPDATE chat_asks SET state='working',slack_stream_ts=NULL,slack_stream_attached=false
+             WHERE last_event_id='a' RETURNING invocation_id",
+        )
+        .fetch_one(&state.pool)
+        .await?;
+        let ask = Ask {
+            event_id: "a".into(),
+            install: install.id,
+            conversation: "C_TEST".into(),
+            thread: "1700.1".into(),
+            state: "working",
+        };
+        let mut draft = Draft::new(state.config.origin(), Uuid::nil());
+        let ts = start(
+            state,
+            install,
+            &ask,
+            "a",
+            invocation,
+            link,
+            &mut draft,
+            Mode::Plan,
+        )
+        .await?
+        .expect("channel stream opens");
+        stop(install, "C_TEST", "1700.1", &ts, "Answer ready", "complete").await;
+        sqlx::query("UPDATE chat_asks SET state='answered' WHERE last_event_id='a'")
+            .execute(&state.pool)
+            .await?;
+        let mut log = calls.lock().unwrap();
+        let methods = log.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            methods,
+            [
+                "/chat.startStream",
+                "/agents.sessions.setStatus",
+                "/chat.stopStream",
+                "/assistant.threads.setStatus",
+            ]
+        );
+        assert_eq!(log[0].1["recipient_user_id"], "U_MEMBER");
+        assert_eq!(log[1].1["status"], "processing");
+        assert_eq!(log[2].1["session_status"], "active");
+        assert!(!log[2].1["chunks"].contains("blocks"));
+        log.clear();
         Ok(())
     }
 
