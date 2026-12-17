@@ -40,6 +40,27 @@ impl ActivityKey {
     }
 }
 
+/// Records a new entry as observed by one subscription, in the caller's transaction, with the
+/// key a sweep compares: a caller that delivers the entry itself is never repeated by a sweep.
+pub(crate) async fn record_activity_observed(
+    conn: &mut sqlx::PgConnection,
+    subscription: &str,
+    entry: uuid::Uuid,
+) -> crate::error::AppResult<()> {
+    let key = serde_json::to_string(&ActivityKey {
+        entry: entry.to_string(),
+        kind: "comment".into(),
+    })
+    .map_err(anyhow::Error::from)?;
+    sqlx::query("INSERT INTO mcp_event_observations(subscription_id,resource_id,state_key) VALUES($1,$2,$3) ON CONFLICT(subscription_id,resource_id) DO NOTHING")
+        .bind(subscription)
+        .bind(entry)
+        .bind(key)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 pub fn payload(change: &str, status: &Value) -> Value {
     json!({
         "entryId": status["entryId"],

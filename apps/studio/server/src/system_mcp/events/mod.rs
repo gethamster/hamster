@@ -35,8 +35,9 @@ mod sweep;
 pub(crate) mod thread_list_feed;
 pub mod updates;
 
+pub(crate) use activity::record_activity_observed;
+pub(crate) use sweep::{Direct, current_chat_proposal, deliver_activity_now, sweep};
 pub use sweep::{INTERVAL, run};
-pub(crate) use sweep::{current_chat_proposal, sweep};
 
 pub const DISCOVERY_UPDATED: &str = "discovery.updated";
 pub const THREAD_UPDATED: &str = "thread.updated";
@@ -858,6 +859,8 @@ pub async fn handle(
 
 #[cfg(test)]
 mod conformance_tests;
+#[cfg(test)]
+mod direct_tests;
 #[cfg(test)]
 mod liveness_tests;
 #[cfg(test)]

@@ -21,7 +21,7 @@ pub const MAX_BODY: usize = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Waits before each retry after the first attempt: up to three retries.
-const RETRY_WAITS: [Duration; 3] = [
+const RETRY_WAITS: &[Duration] = &[
     Duration::from_secs(2),
     Duration::from_secs(8),
     Duration::from_secs(30),
@@ -258,7 +258,7 @@ enum AddressPolicy {
 #[derive(Debug, Clone)]
 pub struct Sender {
     policy: AddressPolicy,
-    retry_waits: [Duration; 3],
+    retry_waits: &'static [Duration],
 }
 
 impl Default for Sender {
@@ -309,12 +309,21 @@ impl Sender {
             retry_waits: RETRY_WAITS,
         }
     }
+    /// The same sender with these waits before each retry instead: `&[]` tries once. A caller
+    /// that waits on the outcome bounds its wait this way, never by cancelling a POST mid-flight.
+    pub fn with_retry_waits(self, retry_waits: &'static [Duration]) -> Self {
+        Self {
+            retry_waits,
+            ..self
+        }
+    }
+
     /// Tests only: deliver to a loopback HTTP listener without waiting between retries.
     #[cfg(test)]
     pub fn loopback() -> Self {
         Self {
             policy: AddressPolicy::Loopback,
-            retry_waits: [Duration::ZERO; 3],
+            retry_waits: &[Duration::ZERO; 3],
         }
     }
 
@@ -598,7 +607,7 @@ impl Sender {
             );
             return Some(Delivery::TooLarge);
         }
-        let waits = std::iter::once(Duration::ZERO).chain(self.retry_waits);
+        let waits = std::iter::once(Duration::ZERO).chain(self.retry_waits.iter().copied());
         let mut last = Failure::Connect;
         for (attempt, wait) in waits.enumerate() {
             tokio::time::sleep(wait).await;

@@ -64,7 +64,7 @@ fn params(event: &str, arguments: Value, url: &str, secret: &str) -> Value {
 #[derive(Clone, Default)]
 pub(super) struct Callback {
     echo: bool,
-    statuses: Arc<Mutex<Vec<u16>>>,
+    pub(super) statuses: Arc<Mutex<Vec<u16>>>,
     pub(super) seen: Seen,
     pub(super) challenges: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) verifications: Seen,
