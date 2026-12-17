@@ -120,7 +120,7 @@ export function ThreadActivityIndicator({ animate, label, labelVisibility = "vis
   // In the open thread the status is a tab on the composer (the `thread-activity-tab` class squares the composer pill under it); while
   // attachments sit between them, the tab closes into its own box. The
   // live region keeps its place in both forms, so switching to a card does not remount it.
-  return <span data-thread-activity={surface} className={cn("max-w-full gap-2 text-sm text-muted-foreground", collapsible ? "thread-activity-tab flex rounded-t-lg border border-b-0 px-3 py-2 has-[+.chat-composer>.composer-attachments]:mb-2 has-[+.chat-composer>.composer-attachments]:rounded-b-lg has-[+.chat-composer>.composer-attachments]:border-b" : "inline-flex", card && "flex-wrap gap-x-2 gap-y-1", expanded ? "items-start" : "items-center", className)}>
+  return <span data-thread-activity={surface} className={cn("max-w-full gap-2 text-sm text-muted-foreground", collapsible ? "thread-activity-tab flex rounded-t-lg border border-b-0 p-2 has-[+.chat-composer>.composer-attachments]:mb-2 has-[+.chat-composer>.composer-attachments]:rounded-b-lg has-[+.chat-composer>.composer-attachments]:border-b" : "inline-flex", card && "flex-wrap gap-x-2 gap-y-1", expanded ? "items-start" : "items-center", className)}>
     {card ? null : animate
       ? <LoadingPulseMark inline data-thread-activity-mark />
       // The same mark, invisible and still, so the label keeps its box and baseline exactly. The
