@@ -306,6 +306,7 @@ fn minion_authority_excludes_chief_operations() {
         "source.changes.list",
         "source.changes.get",
         "source.changes.comment",
+        "threads.handoff",
         "threads.close",
         "threads.reopen",
         "team.retry",
@@ -702,6 +703,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.retry",
         "team.answer",
         "threads.comment",
+        "threads.handoff",
         "threads.close",
         "threads.reopen",
         "knowledge.read",
@@ -1241,6 +1243,10 @@ pub async fn execute(
     // Chief's comment on a thread, as a person's comment box posts it.
     if capability == "threads.comment" {
         return crate::thread_conversation::operations::native_comment(state, context, &args).await;
+    }
+    // Chief hands a thread to the member's own local agent, on their word.
+    if capability == "threads.handoff" {
+        return crate::thread_conversation::local_handoff::native(state, context, &args).await;
     }
     if capability == "threads.close" {
         return workspace::close_thread(state, context, args).await;
