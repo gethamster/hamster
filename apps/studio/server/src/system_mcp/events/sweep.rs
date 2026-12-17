@@ -30,7 +30,7 @@ use crate::{
     integrations::external_agents,
     knowledge_files::{self, acceptance},
     system_mcp::{links, mcp_apps, tools},
-    webhooks::{Delivery, Secret, Sender},
+    webhooks::{Delivery, Failure, Secret, Sender},
 };
 use chrono::{DateTime, Utc};
 use serde::{Serialize, de::DeserializeOwned};
@@ -622,6 +622,135 @@ async fn sweep_grant(
     Ok(sweeps)
 }
 
+/// One event as a receiver reads it: the Standard Webhooks body every delivery sends.
+fn event_body(id: &str, name: &str, at: DateTime<Utc>, data: &Value) -> String {
+    json!({
+        "eventId": id,
+        "name": name,
+        "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "data": data,
+        "cursor": null,
+    })
+    .to_string()
+}
+
+/// What a direct `thread.activity` delivery came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Direct {
+    /// The receiver was called; only `Delivery::Delivered` means it accepted the event.
+    Sent(Delivery),
+    /// The subscription expired or was removed, its connection was revoked, or it no longer
+    /// reads the entry.
+    NoReceiver,
+    /// The connection's notification profile does not take this entry.
+    Filtered,
+}
+
+/// Delivers one `thread.activity` entry to one subscription now, as a sweep would: the same
+/// read under the connection's revocation guard, the same payload, event ID and signature,
+/// and the same outcome record. The caller recorded the entry as observed in the transaction
+/// that wrote it, so no sweep sends it again. `sender`'s retry waits bound the wait.
+pub async fn deliver_activity_now(
+    state: &AppState,
+    sender: &Sender,
+    subscription: &str,
+    project: Uuid,
+    entry: Uuid,
+) -> AppResult<Direct> {
+    let Some(subscription) = store::by_id(&state.pool, subscription).await? else {
+        return Ok(Direct::NoReceiver);
+    };
+    let guard = agent_access::operation_guard(state, subscription.grant_id).await?;
+    let grant = match agent_access::home_grant(state, subscription.grant_id).await {
+        Ok(grant) => grant,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
+            guard.commit().await?;
+            return Ok(Direct::NoReceiver);
+        }
+        Err(error) => return Err(error),
+    };
+    let covered = agent_access::covering(&state.pool, grant.id).await?;
+    let mut scopes = Scopes::new(state, &grant, covered);
+    let event = match scopes.scope(project).await? {
+        Some(scope) => activity_event(scope, &subscription, entry).await?,
+        None => None,
+    };
+    guard.commit().await?;
+    let Some(event) = event else {
+        return Ok(Direct::NoReceiver);
+    };
+    match super::updates::allows(&state.pool, subscription.grant_id, &event.body).await {
+        Ok(true) => {}
+        Ok(false) => return Ok(Direct::Filtered),
+        // A profile that cannot be read never drops an event: it is sent.
+        Err(error) => {
+            tracing::warn!(%error, "notification profile not read; event sent unfiltered");
+        }
+    }
+    if let Err(error) = crate::chat::worker::post_bridge_event(state, &event.body).await {
+        tracing::warn!(%error, "origin thread did not get the bridge event");
+    }
+    let outcome = send(
+        state.pool.clone(),
+        sender.clone(),
+        vec![event.subscription],
+        event.id,
+        event.body,
+    )
+    .await;
+    Ok(Direct::Sent(outcome))
+}
+
+/// The event a sweep would send this subscription for a new entry: `threads.entry` read under
+/// the project's grant, then the payload `observe` builds for its first observation.
+async fn activity_event(
+    scope: &Scope,
+    subscription: &Subscription,
+    entry: Uuid,
+) -> AppResult<Option<Outgoing>> {
+    let read = external_agents::execute(
+        &scope.state,
+        &scope.grant,
+        "threads.entry",
+        &json!({ "entryId": entry }),
+    )
+    .await;
+    let status = match read {
+        Ok(status) => status,
+        Err(AppError::NotFound | AppError::Forbidden) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let at: DateTime<Utc> =
+        sqlx::query_scalar("SELECT created_at FROM thread_activity WHERE id=$1")
+            .bind(entry)
+            .fetch_one(&scope.state.pool)
+            .await?;
+    let observed = ActivityKey::of(&status);
+    let Some((change, _, mut data)) =
+        <ActivityKey as Observed>::events(None, &observed, &status, at)
+            .into_iter()
+            .next()
+    else {
+        return Ok(None);
+    };
+    let id = event_id(&subscription.id, entry, 1, change);
+    data["project"] = scope.project.clone();
+    describe(&subscription.event, change, &mut data, scope.grant.actor_id);
+    if let Some(thread) = data["threadId"].as_str() {
+        data["studioUrl"] = json!(format!(
+            "{}/threads/{thread}",
+            scope.state.config.public_origin.trim_end_matches('/')
+        ));
+    }
+    finish_summary(&mut data);
+    Ok(Some(Outgoing {
+        subscription: subscription.clone(),
+        body: event_body(&id, &subscription.event, at, &data),
+        id,
+        first_submitted: false,
+    }))
+}
+
 /// One covered project a sweep observes in.
 pub(super) struct Scope {
     /// Studio as this project's grant sees it: project-scoped authorization, as a tool call.
@@ -1131,14 +1260,7 @@ pub(super) async fn observe<K: Observed>(
                     previous.as_ref(),
                     data["sourceChange"]["id"].as_str().unwrap_or_default(),
                 );
-            let body = json!({
-                "eventId": id,
-                "name": subscription.event,
-                "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                "data": &data,
-                "cursor": null,
-            })
-            .to_string();
+            let body = event_body(&id, &subscription.event, at, &data);
             let event = Outgoing {
                 subscription: subscription.clone(),
                 id,
@@ -1176,14 +1298,7 @@ pub(super) async fn observe<K: Observed>(
                 data["summary"] = json!("");
                 data["project"] = scope.project.clone();
                 let id = event_id(&subscription.id, resource, revision, change);
-                let body = json!({
-                    "eventId": id,
-                    "name": subscription.event,
-                    "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    "data": data,
-                    "cursor": null,
-                })
-                .to_string();
+                let body = event_body(&id, &subscription.event, at, &data);
                 events.push(Outgoing {
                     subscription: subscription.clone(),
                     id,
@@ -1225,14 +1340,7 @@ pub(super) async fn observe<K: Observed>(
             .collect();
         let mut data = message::digest(&items, now);
         data["project"] = items[0]["project"].clone();
-        let body = json!({
-            "eventId": id,
-            "name": subscription.event,
-            "timestamp": now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            "data": data,
-            "cursor": null,
-        })
-        .to_string();
+        let body = event_body(&id, &subscription.event, now, &data);
         deliveries.push(PendingDelivery {
             subscription_id: subscription.id.clone(),
             observations,
@@ -1820,13 +1928,13 @@ pub(super) async fn send(
     subscriptions: Vec<Subscription>,
     id: String,
     body: String,
-) {
+) -> Delivery {
     let Some(subscription) = subscriptions.first() else {
-        return;
+        return Delivery::Failed(Failure::Refused);
     };
     let Ok(mut secret) = Secret::parse(&subscription.secret) else {
         tracing::warn!(subscription = %subscription.id, "stored webhook secret is invalid");
-        return;
+        return Delivery::Failed(Failure::Refused);
     };
     // Within the rotation window the secret a refresh replaced signs as well.
     if let Some(previous) = subscription.previous_secret.as_deref() {
@@ -1908,4 +2016,5 @@ pub(super) async fn send(
             }
         }
     }
+    outcome
 }
