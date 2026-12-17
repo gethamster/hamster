@@ -5667,9 +5667,10 @@ async fn postgres_instance_updates_settings_match_the_update_owner() -> anyhow::
 async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_personal_agents", |pool| async move {
-        use crate::settings::tests::{browser_get, web_search_browser_session};
+        use crate::settings::tests::{browser_get, smoke_browser_session};
         use events::tests::{member, state_for};
-        let state = state_for(pool.clone()).await?;
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("personal-agents-fixture".into());
         let caller = member(&state, "Connection owner").await?;
         let other = member(&state, "Other owner").await?;
         let client = WebSearchAgent::new(&state, &caller);
@@ -5690,16 +5691,30 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
             .bind(reach).bind(caller.org_id).bind(caller.actor_id).execute(&pool).await?;
         sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
             .bind(caller.id).bind(caller.org_id).bind(reach).execute(&pool).await?;
-        let identity = uuid::Uuid::new_v4();
-        sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,'https://identity.example.test','agents-fixture')")
-            .bind(identity).bind(caller.actor_id).execute(&pool).await?;
-        let (cookie, _) = web_search_browser_session(&pool, &state, caller.actor_id, identity).await?;
+        let sibling_only = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Sibling only project','sibling-only','tenant-sibling','project-sibling')")
+            .bind(sibling_only).bind(caller.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(sibling_only).bind(caller.org_id).bind(caller.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) SELECT id, org_id, $1 FROM agent_connections WHERE actor_id=$2 AND label='Visible sibling'")
+            .bind(sibling_only).bind(caller.actor_id).execute(&pool).await?;
+        let cookie = smoke_browser_session(&state, caller.actor_id).await?;
         let (status, browser) = browser_get(&crate::router(state.clone()), "/api/v1/agent-connections", &cookie).await?;
         assert_eq!(status.as_u16(), 200, "{browser}");
         let key = "settings/personal/agents/connections";
         let search = client.call("search", "settings/personal?q=agents", None).await?;
         assert_eq!(search["items"][0]["key"], "agents/connections");
+        assert!(!search.to_string().contains("Sibling only project"));
         let entry = client.call("read", key, None).await?;
+        assert!(!entry.to_string().contains("Sibling only project"));
+        assert!(browser.to_string().contains("Sibling only project"));
+        assert_eq!(entry["validValues"], json!({"type":"records","fields":[
+            {"name":"name","kind":{"type":"text"}},
+            {"name":"addedAt","kind":{"type":"text"}},
+            {"name":"lastUsedAt","kind":{"type":"text"}},
+            {"name":"status","kind":{"type":"text"}},
+            {"name":"projects","kind":{"type":"texts"}}
+        ]}));
         assert_eq!(entry["state"], "needs_person");
         assert_eq!(entry["url"], format!("{}/#settings/agents", state.config.origin().trim_end_matches('/')));
         let rows = entry["value"].as_array().unwrap();

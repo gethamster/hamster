@@ -17,19 +17,24 @@ fn hash(value: &str) -> String {
 
 struct SettingFixture {
     key: &'static str,
-    expected: &'static str,
+    expected: Option<&'static str>,
     replacement: Option<&'static str>,
 }
 
 const FIXTURES: &[SettingFixture] = &[
     SettingFixture {
         key: "profile/display-name",
-        expected: "Profile Fixture",
+        expected: Some("Profile Fixture"),
         replacement: Some("Updated Fixture"),
     },
     SettingFixture {
         key: "profile/email",
-        expected: "fixture@example.test",
+        expected: Some("fixture@example.test"),
+        replacement: None,
+    },
+    SettingFixture {
+        key: "agents/connections",
+        expected: None,
         replacement: None,
     },
 ];
@@ -163,8 +168,19 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?;
         assert_eq!(response.status(), StatusCode::OK);
         let page: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await?)?;
-        let before = serde_json::to_value(definition.entry(&state, caller).await?.unwrap())?;
-        assert_eq!(before["value"], fixture.expected);
+        let resolved = definition.entry(&state, caller).await?;
+        let Some(expected) = fixture.expected else {
+            assert!(resolved.is_none());
+            assert_eq!(page["entries"], json!([]));
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(&path).body(Body::empty())?)
+                .await?;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            continue;
+        };
+        let before = serde_json::to_value(resolved.unwrap())?;
+        assert_eq!(before["value"], expected);
         assert!(page["entries"].as_array().unwrap().contains(&before));
         if let Some(replacement) = fixture.replacement {
             let Entries::One {
@@ -178,7 +194,7 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 &state,
                 caller,
                 InputValue::Text(replacement.into()),
-                InputValue::Text(fixture.expected.into()),
+                InputValue::Text(expected.into()),
             )
             .await?;
             let updated = definition.entry(&state, caller).await?.unwrap();
@@ -187,8 +203,8 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
             let stale = change(
                 &state,
                 caller,
-                InputValue::Text(fixture.expected.into()),
-                InputValue::Text(fixture.expected.into()),
+                InputValue::Text(expected.into()),
+                InputValue::Text(expected.into()),
             )
             .await;
             assert!(matches!(stale, Err(AppError::Conflict(_))));
@@ -304,6 +320,25 @@ async fn signed_in(
     tx.commit().await?;
     let (cookie, csrf) = web_search_browser_session(pool, state, user, identity).await?;
     Ok(SignedIn { org, cookie, csrf })
+}
+
+pub(crate) async fn smoke_browser_session(
+    state: &crate::AppState,
+    actor: Uuid,
+) -> anyhow::Result<String> {
+    let token = format!("{:x<43}", Uuid::new_v4().simple().to_string());
+    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'fixture','smoke',now()+interval '1 hour')")
+        .bind(Uuid::new_v4()).bind(actor).bind(hash(&token)).execute(&state.pool).await?;
+    let origin = state.config.origin();
+    let prefix = if origin.starts_with("https://") {
+        "__Host-"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "{prefix}studio-session-{}={token}",
+        &hash(origin)[..12]
+    ))
 }
 
 pub(crate) async fn web_search_browser_session(

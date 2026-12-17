@@ -1,7 +1,6 @@
 //! Studio-owned delegation of existing human permissions to external agents.
 mod client_metadata;
 mod connections;
-pub use connections::settings_connections;
 mod consent;
 mod git_connections;
 mod git_device;
@@ -10,8 +9,8 @@ mod guard;
 mod oauth;
 mod registration;
 pub use connections::{
-    WEB_CLIENT, WEB_CLIENT_LABEL, WEBHOOK_CLIENT, cover, cover_created, create_internal,
-    end_internal, renew_internal,
+    SETTINGS_CONNECTION_KIND, WEB_CLIENT, WEB_CLIENT_LABEL, WEBHOOK_CLIENT, cover, cover_created,
+    create_internal, end_internal, renew_internal, settings_connections,
 };
 #[cfg(test)]
 pub(crate) use git_connections::new_token as new_git_token;
