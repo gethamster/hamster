@@ -5506,20 +5506,38 @@ async fn instance_source_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let app = crate::router(state.clone());
     let admin = WebSearchAgent::new(&state, &grant);
     let outsider = WebSearchAgent::new(&state, &member(&state, "Project owner only").await?);
-    let search = "settings/instance?q=github%20app";
     let key = "settings/instance/source/github-app";
-    assert_eq!(
-        outsider.call("search", search, None).await?["items"],
-        json!([])
-    );
     assert_eq!(
         outsider.call("read", key, None).await?["error"]["code"],
         "not_found"
     );
-    let result = admin.call("search", search, None).await?;
-    assert_eq!(result["items"].as_array().map(Vec::len), Some(1));
-    assert_eq!(result["items"][0]["key"], "source/github-app");
-    for (saved, connections) in [(Some(own(2)), false), (Some(own(3)), true), (None, true)] {
+    for query in ["github%20app", "source"] {
+        let search = format!("settings/instance?q={query}");
+        assert_eq!(
+            outsider.call("search", &search, None).await?["items"],
+            json!([])
+        );
+        let result = admin.call("search", &search, None).await?;
+        assert_eq!(result["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(result["items"][0]["key"], "source/github-app");
+    }
+    let mut external = own(4);
+    external.own = None;
+    let unavailable = "This installation does not offer GitHub App management in Studio.";
+    for (saved, connections, reason) in [
+        (
+            Some(own(2)),
+            false,
+            "Create an App, choose an existing App, or manage App credentials in signed-in Studio.",
+        ),
+        (
+            Some(own(3)),
+            true,
+            "Disconnect GitHub for everyone in signed-in Studio before changing the App.",
+        ),
+        (Some(external), true, unavailable),
+        (None, true, unavailable),
+    ] {
         gateway.hold(saved);
         if connections {
             sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,5,'fixture') ON CONFLICT DO NOTHING")
@@ -5529,6 +5547,7 @@ async fn instance_source_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(status.as_u16(), 200, "{browser}");
         let entry = admin.call("read", key, None).await?;
         assert_eq!(entry["state"], "needs_person", "{entry}");
+        assert_eq!(entry["reason"], reason);
         assert_eq!(
             entry["url"],
             crate::system_mcp::links::SettingsPage::InstanceSource.url(state.config.origin())

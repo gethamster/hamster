@@ -59,6 +59,7 @@ pub(crate) const SETTING: Definition = Definition {
     page: "instance-source",
     label: "GitHub App",
     search_words: &[
+        "source",
         "instance source",
         "github app",
         "connect github",
@@ -130,10 +131,12 @@ async fn setting_status(state: &AppState, github: &GitHub) -> AppResult<Resoluti
         ]
         .into(),
     );
-    let reason = if available {
-        "Connect or disconnect GitHub and enter App credentials in signed-in Studio."
+    let reason = if !available {
+        "This installation does not offer GitHub App management in Studio."
+    } else if installations != 0 || members != 0 {
+        "Disconnect GitHub for everyone in signed-in Studio before changing the App."
     } else {
-        "This installation does not offer GitHub App management in Studio. Open Source to see its status and setup guidance."
+        "Create an App, choose an existing App, or manage App credentials in signed-in Studio."
     };
     Ok(Resolution::NeedsPerson {
         value,
