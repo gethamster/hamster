@@ -17,6 +17,7 @@ mod bindings;
 mod bundle;
 mod catalog;
 mod git;
+pub(crate) mod repository_choice;
 #[cfg(test)]
 pub(crate) use git::tests::conflicting_branches;
 mod git_mirror;
