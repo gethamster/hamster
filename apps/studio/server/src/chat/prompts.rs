@@ -18,6 +18,7 @@
 use super::{Install, Message, install, worker};
 
 mod ended;
+mod settled;
 use crate::{
     AppState, agent_access,
     agent_access::Grant,
@@ -4462,7 +4463,65 @@ pub(crate) async fn answer(
     given: Given,
     operation: &str,
 ) -> AppResult<String> {
-    answer_inner(state, grant, prompt, given, operation, false, None).await
+    answer_inner(
+        state,
+        grant,
+        prompt,
+        given,
+        operation,
+        Returned::Nothing,
+        None,
+    )
+    .await
+}
+
+/// A typed reply's answer to the open `prompt` it is under. `None` when the item was already
+/// settled elsewhere: the prompt is closed and the words go on to Chief as a message in that
+/// conversation, never refused with "already answered".
+async fn answer_reply(
+    state: &AppState,
+    grant: &Grant,
+    prompt: &Prompt,
+    text: String,
+    operation: &str,
+) -> AppResult<Option<String>> {
+    match answer_inner(
+        state,
+        grant,
+        prompt,
+        Given::Text(text),
+        operation,
+        Returned::Elsewhere,
+        None,
+    )
+    .await
+    {
+        Ok(sentence) => Ok(Some(sentence)),
+        Err(AppError::Conflict(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Which outcomes [`answer_inner`] returns as an error to its caller rather than as a sentence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Returned {
+    /// Every outcome is a sentence for the member.
+    Nothing,
+    /// A permission refusal, so a click in a direct conversation can close the card.
+    Forbidden,
+    /// An item settled elsewhere, after its prompt is closed, so a typed reply goes on to Chief.
+    Elsewhere,
+}
+
+impl Returned {
+    /// `Forbidden` in a direct conversation, where a click's refusal closes the card.
+    fn forbidden_when(direct: bool) -> Self {
+        if direct {
+            Self::Forbidden
+        } else {
+            Self::Nothing
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4472,7 +4531,7 @@ async fn answer_inner(
     prompt: &Prompt,
     given: Given,
     operation: &str,
-    propagate_forbidden: bool,
+    returned: Returned,
     sync_context: Option<(&Install, &str)>,
 ) -> AppResult<String> {
     let origin = state.config.origin().trim_end_matches('/');
@@ -4791,7 +4850,11 @@ async fn answer_inner(
         }
         Err(AppError::Conflict(_)) => {
             settle(&state.pool, prompt.id, "closed", json!({"elsewhere": true})).await?;
-            Ok(already(&prompt.detail))
+            let sentence = already(&prompt.detail);
+            if returned == Returned::Elsewhere {
+                return Err(AppError::Conflict(sentence));
+            }
+            Ok(sentence)
         }
         Err(AppError::ConflictWithRecovery { message, .. }) => {
             settle(
@@ -4805,6 +4868,9 @@ async fn answer_inner(
             )
             .await?;
             touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+            if returned == Returned::Elsewhere {
+                return Err(AppError::Conflict(message));
+            }
             Ok(message)
         }
         Err(AppError::NotFound) => {
@@ -4828,7 +4894,9 @@ async fn answer_inner(
                 in_supabuild("Review it", &link)
             ))
         }
-        Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) if propagate_forbidden => {
+        Err(AppError::Forbidden | AppError::ForbiddenBecause(_))
+            if returned == Returned::Forbidden =>
+        {
             Err(AppError::Forbidden)
         }
         Err(AppError::Forbidden | AppError::ForbiddenBecause(_)) => Ok(format!(
@@ -5704,14 +5772,18 @@ pub(crate) async fn reply(
                             .await?,
                         ));
                     }
-                    let sentence = answer(
+                    // Answered elsewhere meanwhile: the words go on to Chief as a message.
+                    let Some(sentence) = answer_reply(
                         state,
                         grant,
                         &only,
-                        Given::Text(message.text.clone()),
+                        message.text.clone(),
                         &format!("chat:{event_id}"),
                     )
-                    .await?;
+                    .await?
+                    else {
+                        return Ok(None);
+                    };
                     if only.detail["setCard"] == true || only.detail["cardTs"].as_str().is_some() {
                         let _ = show_prompt_outcome(state, install, only.id).await;
                     }
@@ -5752,14 +5824,18 @@ pub(crate) async fn reply(
             } else {
                 message.text.clone()
             };
-            let sentence = answer(
+            // Answered elsewhere meanwhile: the words go on to Chief as a message.
+            let Some(sentence) = answer_reply(
                 state,
                 grant,
                 &prompt,
-                Given::Text(answer_text),
+                answer_text,
                 &format!("chat:{event_id}"),
             )
-            .await?;
+            .await?
+            else {
+                return Ok(None);
+            };
             resume_ask(state, &prompt).await?;
             sentence
         }
@@ -5770,8 +5846,9 @@ pub(crate) async fn reply(
 /// What Chief needs to act on a reply under a teammate's message prompt: the message's id,
 /// sender, recipients and words, read as the replier. On a grouped card, every message on it is
 /// context and the newest open one is the one to reply to; the older open ones were read with it,
-/// so they are marked seen here, as the replier. `None` when the reply is not under an open
-/// message prompt, or the replier cannot read any message on it.
+/// so they are marked seen here, as the replier. Under a settled card of the replier's, the card
+/// is context for a new message (`settled`). `None` when the reply is under no such card, or the
+/// replier cannot read any message on it.
 pub(crate) async fn message_context(
     state: &AppState,
     install: &Install,
@@ -5791,6 +5868,9 @@ pub(crate) async fn message_context(
     else {
         return Ok(None);
     };
+    if settled::beside(&prompt, &message.user) {
+        return settled::context(state, install, message, grant, &prompt).await;
+    }
     if correlate(Some(&prompt), &message.user) != Correlated::Open(prompt.id) {
         return Ok(None);
     }
@@ -6349,7 +6429,7 @@ pub(crate) async fn click(
             let _ = show_prompt_outcome(state, install, prompt.id).await;
         }
         if !same_click_event(&prompt.detail, event_id) {
-            worker::tell(install, &message, &already(&prompt.detail)).await?;
+            worker::tell_private(install, &message, &already(&prompt.detail)).await?;
         }
         return Ok(true);
     }
@@ -6403,7 +6483,7 @@ pub(crate) async fn click(
                     &row,
                     Given::Option("ack".into()),
                     &operation,
-                    message.direct,
+                    Returned::forbidden_when(message.direct),
                     None,
                 )
                 .await?;
@@ -6511,7 +6591,7 @@ pub(crate) async fn click(
         &prompt,
         Given::Option(click.option.clone()),
         &format!("chat:{event_id}"),
-        message.direct,
+        Returned::forbidden_when(message.direct),
         Some((install, &click.conversation)),
     )
     .await
@@ -6534,7 +6614,10 @@ pub(crate) async fn click(
                     .await;
                 }
             }
-            if sentence != RECORDED {
+            // A card settled elsewhere meanwhile: only the person who pressed sees the note.
+            if sentence == already(&prompt.detail) {
+                worker::tell_private(install, &message, &sentence).await?;
+            } else if sentence != RECORDED {
                 worker::tell(install, &message, &sentence).await?;
             }
             worker::wake_prompts();
@@ -6789,7 +6872,7 @@ async fn handle_set_conflict(
         let notice = conflict_message
             .map(str::to_owned)
             .unwrap_or_else(|| already(&anchor.detail));
-        worker::tell(install, message, &notice).await?;
+        worker::tell_private(install, message, &notice).await?;
     } else {
         clear_set_pending(&state.pool, &remaining_open, Some(event_id)).await?;
         let restored = restore_set_card(
@@ -6945,7 +7028,7 @@ pub(crate) async fn click_set(
             .await;
         }
         if !same_event {
-            worker::tell(install, &message, &already(&rows[0].0.detail)).await?;
+            worker::tell_private(install, &message, &already(&rows[0].0.detail)).await?;
         }
         return Ok(true);
     }

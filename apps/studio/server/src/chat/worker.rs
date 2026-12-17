@@ -556,6 +556,20 @@ pub(super) async fn tell(install: &Install, message: &Message, text: &str) -> Ap
     }
 }
 
+/// Answers the person who pressed a button so only they see it, also in their DM: a note about
+/// a card that is already settled is never posted as a reply in its thread.
+pub(super) async fn tell_private(
+    install: &Install,
+    message: &Message,
+    text: &str,
+) -> AppResult<()> {
+    let thread = message.in_thread.then_some(message.thread.as_str());
+    install
+        .provider
+        .post_private(install, &message.conversation, &message.user, thread, text)
+        .await
+}
+
 /// A reply under a thread-list parent, posted as that person's comment. A mention does not come here.
 pub(super) async fn list_comment(
     state: &AppState,
