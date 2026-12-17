@@ -59,6 +59,9 @@ pub(super) struct Facts {
     /// The latest session's end reason, when it ended after the ask was delivered.
     pub ended: Option<String>,
     pub last_event: Option<DateTime<Utc>>,
+    /// When a person last answered one of the conversation's questions. An answer wakes a
+    /// turn that waited on it, so silence counts from the answer, not from the question.
+    pub last_answer: Option<DateTime<Utc>>,
     /// Whether the agent has recorded receiving the ask.
     pub received: bool,
     /// Studio's dispatcher still owns the ask (`Delivery::queued`) and the agent has not
@@ -297,6 +300,7 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
     let last_activity = facts
         .last_event
         .into_iter()
+        .chain(facts.last_answer)
         .chain(unconfirmed)
         .chain([facts.asked_at])
         .max()
@@ -386,6 +390,7 @@ pub(super) async fn facts(
            s.ended_reason AS ended, s.ended_at, s.generation AS session_generation, s.created_at AS session_created, \
            (SELECT recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC, e.harness_index DESC LIMIT 1) AS last_event, \
            (SELECT generation FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC, e.harness_index DESC LIMIT 1) AS event_generation, \
+           (SELECT max(i.replied_at) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id) AS last_answer, \
            (SELECT o.result FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state='rejected' AND o.result ? 'reason' ORDER BY o.updated_at DESC LIMIT 1) AS refusal, \
            EXISTS(SELECT 1 FROM model_call_permits p WHERE p.conversation_id=c.id AND p.completion IS NULL AND p.deadline>now()) AS model_open, \
            (SELECT COALESCE(GREATEST(b.revoked_at, w.updated_at), now()) FROM team_workspace_bindings b LEFT JOIN team_workspaces w ON w.project_id=b.project_id \
@@ -427,6 +432,7 @@ pub(super) async fn facts(
         refusal: row.get("refusal"),
         ended,
         last_event: row.get("last_event"),
+        last_answer: row.get("last_answer"),
         received,
         queued: !received && ask.is_some_and(|d| d.queued),
         asked_at: asked_at(ask, created),
@@ -473,6 +479,22 @@ mod tests {
             ..Facts::default()
         };
         assert!(working(&facts).is_none());
+    }
+
+    #[test]
+    fn a_late_answer_restarts_the_silence_clock() {
+        let facts = Facts {
+            delivery: Some(("complete".into(), at(30))),
+            last_event: Some(at(11)),
+            last_answer: Some(at(1)),
+            received: true,
+            asked_at: at(30),
+            ..Facts::default()
+        };
+        assert!(
+            working(&facts).is_none(),
+            "a question answered a minute ago is not a silent ask"
+        );
     }
 
     #[test]
