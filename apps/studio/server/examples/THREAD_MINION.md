@@ -166,7 +166,7 @@ SYSTEM_SERVICE_IDENTITY_FILE=<private sandbox-owner identity JSON> \
 system-agent minion-owner --runtime <private dir> \
   --sandbox-access <access origin> --workspace <tenant> [--sandbox-access-ca <CA PEM, required for https>] \
   --policy <thread-minion.yaml> --workspace-policy <team-workspace.yaml> \
-  [--model-provider vertex-local] --system-url <studio origin> \
+  [--model-provider <installation provider>] --system-url <studio origin> \
   --ingress-listen <addr:port> --ingress-url <owner ingress origin>
 ```
 
@@ -206,8 +206,9 @@ Images contain `/usr/local/share/system-minion/{source,binary}.sha256`.
 Legacy `credentials/<member>/` files are migration inputs, not the storage path
 for new provider connections.
 
-The authored agent uses Vertex through the gateway's configured `vertex-local`
-provider; the workload never receives the provider credential. `policy.yaml` permits the configured model route and denies direct System
+Under `cargo dev` the authored agent reaches its model (Bedrock or OpenRouter)
+through the owner's relay to the stack's model broker (`SYSTEM_AGENT_MODEL_BROKER_URL`);
+the workload never receives the provider credential. `policy.yaml` permits the configured model route and denies direct System
 egress. The guest uses its loopback callback relay.
 
 ## Provider connections

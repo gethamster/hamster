@@ -318,7 +318,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
         </div>
       </aside>
       <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere sm:pe-14" key={`${session.user.id}:${orgId}:${page}`}>
-        <div className="mx-auto w-full max-w-4xl p-4 sm:px-8 sm:pt-6 sm:pb-8">
+        <div className="mx-auto w-full max-w-4xl p-4 pt-(--settings-page-top) [--settings-page-top:var(--space-4)] sm:px-8 sm:pb-8 sm:[--settings-page-top:var(--space-6)]">
           <SettingsLayout>
             <Suspense fallback={<LoadingPulse label="Loading…" />}>
               {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}

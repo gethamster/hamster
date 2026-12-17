@@ -5,27 +5,29 @@
 //! through it with their own tenant Zitadel principals, and access asks Studio to
 //! authorize every operation. The `local` profile relaxes loopback transport only.
 //!
-//! Enrollment uses the platform's provisioner check unchanged: a Google
-//! service-account ID token. Developers impersonate a role-less dev provisioner,
-//! named by `SUPABUILD_SANDBOX_PROVISIONER`, with gcloud.
+//! Enrollment uses the local provisioner token, as a Standalone install does
+//! (`native_sandbox.rs`): one owner-only bearer token in the stack's state, accepted
+//! only by a loopback access in the local profile. No cloud identity is involved.
 use super::{
     layout::{Layout, ports, slot},
-    secrets::{private_dir, private_file},
+    secrets::{private_dir, private_file, token},
 };
 use anyhow::{Context, Result, bail};
 use serde_json::json;
-use std::{env, path::Path, process::Command, time::Duration};
+use std::{env, fs, path::Path, path::PathBuf, time::Duration};
 
 pub fn origin() -> String {
     format!("http://127.0.0.1:{}", ports().sandbox_access)
 }
 
-/// The role-less service account whose ID token enrolls the local workspace.
-pub fn provisioner() -> Result<String> {
-    super::layout::required_setting(
-        "SUPABUILD_SANDBOX_PROVISIONER",
-        "the dev provisioner service account to impersonate",
-    )
+/// The stack's provisioner token, made once and kept with its state. Access keeps only
+/// its digest; enrollment presents it.
+fn provisioner_token_file(layout: &Layout) -> Result<PathBuf> {
+    let file = layout.path("access-provisioner-token");
+    if !file.is_file() {
+        private_file(&file, token()?.as_bytes())?;
+    }
+    Ok(file)
 }
 
 fn identity(variable: &str) -> Result<system_identity::ServiceClient> {
@@ -62,10 +64,9 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
             {"template": "team-workspace", "image": workspace_image, "resources": "owner-4cpu-8gib",
              "policy_file": layout.path("policies/team-workspace.yaml")},
         ],
-        "owner_installation_providers": ["vertex-local"],
+        // Models reach sandboxes through the stack's broker, so the owner attaches none.
         "studio_endpoint_template": format!("http://127.0.0.1:{}/internal/sandbox/authorize", ports().studio),
-        "google_audience": origin(),
-        "provisioner_emails": [provisioner()?],
+        "local_provisioner_token_file": provisioner_token_file(layout)?,
         "state_dir": layout.path("access-state"),
         // Access's own service identity and its policy broker are the network-policy principal.
         "service_identity_file": file("SYSTEM_POLICY_IDENTITY_FILE")?,
@@ -105,33 +106,10 @@ pub fn github_access_mode() -> bool {
     env::var("SUPABUILD_DEV_GITHUB_IN_ACCESS").as_deref() == Ok("1")
 }
 
-/// A Google ID token for the dev provisioner, minted by the developer's gcloud sign-in.
-pub fn provisioner_token() -> Result<String> {
-    let provisioner = provisioner()?;
-    let output = Command::new("gcloud")
-        .args(["auth", "print-identity-token", "--include-email"])
-        .arg(format!("--impersonate-service-account={provisioner}"))
-        .arg(format!("--audiences={}", origin()))
-        .output()
-        .context("gcloud is required to enroll the local workspace")?;
-    if !output.status.success() {
-        bail!(
-            "could not act as the local sandbox provisioner {} ({}). Sign in with \
-             `gcloud auth login` with an account that may impersonate it; see apps/cli/README.md",
-            provisioner,
-            String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .last()
-                .unwrap_or_default()
-                .trim()
-        );
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
-}
-
 /// Enrolls the local tenant: its workspace, the runtime, sandbox-owner and Studio
 /// principals, and their gateway memberships. Retrying is idempotent.
-pub fn enroll(token: &str) -> Result<()> {
+pub fn enroll(layout: &Layout) -> Result<()> {
+    let token = fs::read_to_string(provisioner_token_file(layout)?)?;
     let runtime = identity("SYSTEM_RUNTIME_IDENTITY_FILE")?;
     let owner = identity("SYSTEM_OWNER_IDENTITY_FILE")?;
     let studio = identity("SYSTEM_STUDIO_IDENTITY_FILE")?;
@@ -153,7 +131,7 @@ pub fn enroll(token: &str) -> Result<()> {
             origin(),
             slot().tenant()
         ))
-        .bearer_auth(token)
+        .bearer_auth(token.trim())
         .json(&body)
         .send()?;
     let status = response.status();

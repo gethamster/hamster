@@ -228,7 +228,7 @@ export function ChatComposer({
   return (
     <form
       ref={form}
-      className={cn("chat-composer relative mt-4 [.thread-activity-tab+&]:mt-0", dragging && "chat-composer-dragging")}
+      className={cn("chat-composer @container/composer relative mt-4 [.thread-activity-tab+&]:mt-0", dragging && "chat-composer-dragging")}
       onSubmit={(event) => {
         event.preventDefault();
         // The one place that decides it: while Stop shows, nothing submits (Enter included), so Enter never stops work.
@@ -288,7 +288,7 @@ export function ChatComposer({
         </InputGroupAddon>}
         <InputGroupTextarea
           rows={1}
-          className="min-h-0 px-1.5 py-1.5 text-sm leading-5 pointer-coarse:text-base [&:first-child]:pl-3"
+          className="min-h-0 px-1.5 py-1.5 text-sm leading-5 placeholder:whitespace-nowrap placeholder-shown:mask-r-from-[calc(100%-1.25rem)] pointer-coarse:text-base [&:first-child]:pl-3"
           maxLength={TEXT_LIMIT_BYTES}
           {...textareaProps}
           disabled={disabled || textareaProps?.disabled}
