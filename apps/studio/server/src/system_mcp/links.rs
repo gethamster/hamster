@@ -115,6 +115,7 @@ impl SettingsPage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectSettingsPage {
     Source,
+    Dependencies,
     Variables,
     Access,
 }
@@ -123,6 +124,7 @@ impl ProjectSettingsPage {
     pub(crate) const fn id(self) -> &'static str {
         match self {
             Self::Source => "source",
+            Self::Dependencies => "dependencies",
             Self::Variables => "variables",
             Self::Access => "access",
         }

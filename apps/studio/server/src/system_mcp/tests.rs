@@ -5739,6 +5739,65 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
     }).await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_delivery_dependencies_settings_follow_project_source_authority()
+-> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_DEPENDENCIES_SETTINGS_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let runtime = json!([{"platform":"linux/amd64","base_image":format!("sha256:{}", "a".repeat(64)),"implementation":"b".repeat(64)}]);
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "system_mcp::tests::postgres_delivery_dependencies_settings_follow_project_source_authority", "--ignored", "--nocapture"])
+            .env(CHILD, "1").env("RUST_MIN_STACK", "33554432")
+            .env("STUDIO_DEPENDENCY_PREPARATION_URL", "http://127.0.0.1:9")
+            .env("STUDIO_DEPENDENCY_PREPARATION_TOKEN", "local-fixture-placeholder-not-a-credential")
+            .env("STUDIO_DEPENDENCY_RUNTIMES_JSON", runtime.to_string()).status()?;
+        anyhow::ensure!(
+            status.success(),
+            "Dependencies settings fixture failed: {status}"
+        );
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_delivery_dependencies", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("dependency-browser-fixture".into());
+        let owner = member(&state, "Dependencies owner").await?;
+        let client = WebSearchAgent::new(&state, &owner);
+        let outsider = WebSearchAgent::new(&state, &member(&state, "Other project").await?);
+        for (workspace, status) in [(".", json!({"result":{"outcome":{"status":"succeeded"}}})), ("server", json!({"build":{"state":"failed"},"logTail":"fixture diagnostics"}))] {
+            sqlx::query("INSERT INTO project_dependency_preparations(project_id,repository_id,platform,workspace,ecosystem,fingerprint,source_commit,request,build_id,status) VALUES($1,'repo-fixture','linux/amd64',$2,'rust','fingerprint','commit',$3,'fixture-build',$4)")
+                .bind(owner.project_id).bind(workspace).bind(json!({"source":{"provider":"github","remote":"https://example.test/team/cache.git"}}))
+                .bind(status).execute(&pool).await?;
+        }
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let app = crate::router(state.clone());
+        let path = format!("/api/v1/organizations/{}/projects/{}/dependency-preparations", owner.org_id, owner.project_id);
+        let (status, browser) = browser_get(&app, &path, &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{browser}");
+        assert_eq!(browser["available"], true);
+        assert_eq!(browser["preparations"].as_array().map(Vec::len), Some(2));
+        let key = "settings/project/delivery/dependencies";
+        let result = client.call("search", "settings/project?q=dependencies", None).await?;
+        assert_eq!(result["items"][0]["key"], "delivery/dependencies");
+        let entry = client.call("read", key, None).await?;
+        assert_eq!(entry["state"], "needs_person");
+        assert_eq!(entry["url"], format!("{}/#settings/projects/{}/dependencies", state.config.origin().trim_end_matches('/'), owner.project_id));
+        assert_eq!(entry["value"], json!({"available":true,"caches":[
+            {"repository":"team/cache","workspace":".","ecosystem":"rust","platform":"linux/amd64","state":"ready"},
+            {"repository":"team/cache","workspace":"server","ecosystem":"rust","platform":"linux/amd64","state":"failed"},
+        ]}));
+        assert!(!entry.to_string().contains("fixture diagnostics"));
+        assert_eq!(outsider.call("read", key, None).await?["value"]["caches"], json!([]));
+        let update = client.call("update", &format!("{key}?expectedValue=failed"), Some("rebuild")).await?;
+        assert_eq!(update["error"]["code"], "forbidden");
+        let requested: bool = sqlx::query_scalar("SELECT bool_or(retry_requested) FROM project_dependency_preparations WHERE project_id=$1").bind(owner.project_id).fetch_one(&pool).await?;
+        assert!(!requested);
+        Ok(())
+    }).await
+}
+
 /// One person's agent connection, calling the real routes as that connection does.
 struct WebSearchAgent {
     state: AppState,
