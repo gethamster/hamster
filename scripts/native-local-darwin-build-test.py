@@ -27,6 +27,42 @@ fixtures = module('mac_component_fixtures', 'native-local-darwin-test.py')
 MACHO = fixtures.MACHO
 
 
+def write_trust(distribution, active, bundle, installer):
+    native = distribution / 'native'
+    native.mkdir(exist_ok=True)
+    (native / 'release-active-public-key.pem').write_bytes(active)
+    (native / 'release-public-key.pem').write_bytes(bundle)
+    (distribution / 'install.sh').write_bytes(b"""cat >"$WORK/release-public-key.pem" <<'EOF'\n""" + installer + b'EOF\n')
+
+
+class ReaderTests(unittest.TestCase):
+    def check(self, active=b'old\n', bundle=b'old\n', installer=b'old\n', built=b'old\n'):
+        with tempfile.TemporaryDirectory() as root:
+            write_trust(Path(root), active, bundle, installer)
+            builder.helper.check_reader(hashlib.sha384(built).hexdigest(), Path(root))
+
+    def test_stale_helper(self):
+        with self.assertRaisesRegex(ValueError, 'Rebuild'):
+            self.check(bundle=b'old\nnew\n')
+
+    def test_removed_key_in_binary(self):
+        with self.assertRaisesRegex(ValueError, 'Rebuild'):
+            self.check(built=b'old\nretired\n')
+
+    def test_installer_mismatch(self):
+        with self.assertRaisesRegex(ValueError, 'Align'):
+            self.check(installer=b'new\n')
+
+    def test_empty_active_keys(self):
+        with self.assertRaisesRegex(ValueError, 'Align'):
+            self.check(active=b'', installer=b'')
+
+    def test_rotation_with_historical_anchor(self):
+        active = b'old\nnew\n'
+        bundle = b'archive\n' + active
+        self.check(active, bundle, active, bundle)
+
+
 class RemapTests(unittest.TestCase):
     def test_rust_paths_name_no_home_cargo_home_or_build_folder(self):
         with patch.object(Path, 'home', return_value=Path('/Users/builder')):
@@ -58,6 +94,7 @@ class BuildTests(unittest.TestCase):
         migrations.mkdir(parents=True); (migrations / '001.sql').write_text('SELECT 1;')
         self.manifest = {'schema_version':1,'tracks':{'general-release':{'components':{},'targets':{'local-darwin-arm64':{}},'feature_flags':{}}}}
         (self.source / 'distribution').mkdir()
+        write_trust(self.source / 'distribution', b'old\n', b'old\n', b'old\n')
         (self.source / 'distribution/tracks.json').write_text(json.dumps(self.manifest))
         self.upstream = self.root / 'upstream'; self.upstream.mkdir()
         for args in (['init', '-q'], ['config', 'user.name', 'Fixture'], ['config', 'user.email', 'fixture@example.invalid']):
@@ -81,6 +118,8 @@ class BuildTests(unittest.TestCase):
         self.catalog['applications']['manifest']['applications']['agent']['local']['execution'] = self.execution
 
     def probe(self, command, cwd, env):
+        if command[-1] == '--release-trust-sha384':
+            return hashlib.sha384(b'old\n').hexdigest()
         if command[-1] == '--version':
             if command[0].endswith('/bin/system'): return 'system 1.2.3'
             return 'Python 3.12.13' if 'python' in command[0] else 'fixture version'
