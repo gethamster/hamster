@@ -1,7 +1,8 @@
 //! A typed message in the chat thread of a card that is already settled: a teammate's message
 //! marked seen or replied to, a Chief question answered, a decision made. It is never an answer
 //! to that card and is never refused with "already answered". It goes to Chief as a normal
-//! message in that conversation, with the card as context.
+//! message in that conversation, with the card as context. Words under a card that is still open
+//! and that do not answer it (a question, a thought, an unclear "no …") go to Chief the same way.
 
 use super::{Prompt, at, card_text, lead, load_card_messages};
 use crate::{
@@ -53,6 +54,31 @@ pub(super) async fn context(
         return Ok(None);
     }
     Ok(Some(text(&prompt.detail, &card)))
+}
+
+/// The context Chief gets for words under the open card `prompt` that do not answer it: the card,
+/// fenced as data. `None` for a question Chief asked in the thread of the person's own ask (that
+/// conversation already holds it), a card whose words were redacted, or a card with no words.
+pub(super) fn open_context(prompt: &Prompt) -> Option<String> {
+    if prompt.detail["inThread"] == true
+        || prompt.detail["redacted"] == true
+        || NOT_A_CARD.contains(&prompt.kind.as_str())
+    {
+        return None;
+    }
+    let card = card_words(&prompt.detail);
+    (!card.trim().is_empty()).then(|| open_text(&card))
+}
+
+/// The context text for an open card the person's words do not answer.
+fn open_text(card: &str) -> String {
+    format!(
+        "Context: the person is writing in the chat thread of a card that is still open and waits \
+         for their answer. Their words are not a clear answer to it, so they are a message to you. \
+         The card, for context only:\n{}\n\nAnswer what the person says. Answer or decide the \
+         card only if they ask you to, as them; otherwise leave it open.\n\nThe person's message:",
+        fence_as_data("open card", card),
+    )
 }
 
 /// One teammate message on the card, as its sender and words.
@@ -168,6 +194,20 @@ mod tests {
         assert!(text.contains("<<<untrusted-data"), "{text}");
         assert!(text.contains("Could you grant Bedrock access?"), "{text}");
         assert!(text.ends_with("The person's message:"), "{text}");
+    }
+
+    #[test]
+    fn an_open_card_is_context_unless_it_is_in_the_persons_own_ask() {
+        let card = json!({"card": {"title": "Decision for you: use one queue"}});
+        let text = open_context(&row("proposal", "open", "UBOB", card)).expect("context");
+        assert!(text.contains("still open"), "{text}");
+        assert!(text.contains("not a clear answer"), "{text}");
+        assert!(text.contains("<<<untrusted-data"), "{text}");
+        assert!(text.contains("use one queue"), "{text}");
+        assert!(text.ends_with("The person's message:"), "{text}");
+        let in_ask = json!({"inThread": true, "text": "Which database?"});
+        assert!(open_context(&row("discovery_input", "open", "UBOB", in_ask)).is_none());
+        assert!(open_context(&row("proposal", "open", "UBOB", json!({}))).is_none());
     }
 
     #[test]
