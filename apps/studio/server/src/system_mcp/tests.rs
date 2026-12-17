@@ -5528,7 +5528,7 @@ async fn instance_source_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (
             Some(own(2)),
             false,
-            "Create an App, choose an existing App, or manage App credentials in signed-in Studio.",
+            "Manage the GitHub App and its credentials in signed-in Studio.",
         ),
         (
             Some(own(3)),

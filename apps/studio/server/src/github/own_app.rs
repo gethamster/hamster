@@ -136,7 +136,7 @@ async fn setting_status(state: &AppState, github: &GitHub) -> AppResult<Resoluti
     } else if installations != 0 || members != 0 {
         "Disconnect GitHub for everyone in signed-in Studio before changing the App."
     } else {
-        "Create an App, choose an existing App, or manage App credentials in signed-in Studio."
+        "Manage the GitHub App and its credentials in signed-in Studio."
     };
     Ok(Resolution::NeedsPerson {
         value,
