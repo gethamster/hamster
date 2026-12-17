@@ -1170,6 +1170,12 @@ async fn a_dependency_no_repository_has_is_the_members_question() {
     );
     assert!(result["question"].as_str().unwrap().chars().count() <= 140);
     assert_eq!(result["options"].as_array().unwrap().len(), 3);
+    // Continuing without the repository is offered first; an unknown cause blames no host.
+    assert_eq!(result["options"][0], "Continue without it (recommended)");
+    assert!(
+        !result["context"].as_str().unwrap().contains("administrator"),
+        "{result}"
+    );
 
     // What is not a commit never reaches Git.
     let unusable = Report::parse(

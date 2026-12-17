@@ -1983,15 +1983,18 @@ fn blocked(report: Report) -> Value {
 /// instead of staying marked running with no session. Foundry, 28 November 2026: the sandbox
 /// egress proxy refused Our Git's host for a recovered sandbox, the checkout error left the
 /// tool call as a plain failure, and the thread showed running with no session and no question.
+///
+/// Each cause Git shows (a time limit, no base branch, not found or no access, a refused host)
+/// gets its own question and fix; continuing without the repository is offered first.
 fn checkout_blocked(what: &str, error: &str) -> Value {
-    let mut context = format!(
-        "{what} could not be checked out in this sandbox: {error} The sandbox's repository access is \
-         prepared by Studio; if the host is refused, an administrator has to admit it for sandboxes."
-    );
-    context.truncate(context.floor_char_boundary(600));
+    let cause = checkout_failure::Cause::of(error);
+    let fix = cause.fix();
+    let mut context = format!("{what} could not be checked out in this sandbox: {error}");
+    context.truncate(context.floor_char_boundary(600 - fix.len() - 1));
+    context = format!("{context} {fix}");
     let report = json!({"status":"blocked",
-        "blocked":"A repository this work needs cannot be reached from the sandbox. How should it go on?",
-        "options":["Continue without that repository","Retry after access is fixed","Stop this thread"],
+        "blocked":cause.question(),
+        "options":cause.options(),
         "context":context});
     blocked(Report::parse(&report.to_string()).expect("a blocked report always parses"))
 }
@@ -3334,6 +3337,7 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
     run(&Sandbox { client, root }, &input, CALL_LIMIT).await
 }
 
+mod checkout_failure;
 mod media;
 pub(crate) mod outbox;
 #[cfg(test)]
