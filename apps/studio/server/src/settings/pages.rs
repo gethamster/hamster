@@ -70,6 +70,16 @@ fn dependencies_retry(read: &Value) -> bool {
             .is_some_and(|all| all.iter().any(failed))
 }
 
+/// The actions a custom role can hold, as the role editor offers them: admin rights come only
+/// from the Admin default role.
+fn custom_role_actions(read: &mut Value) {
+    if let Some(actions) = read["actions"].as_array_mut() {
+        actions.retain(|action| {
+            !crate::authz::ADMIN_ONLY_ACTIONS.contains(&action.as_str().unwrap_or_default())
+        });
+    }
+}
+
 /// While the service doesn't answer, the page lists no caches.
 fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
@@ -200,7 +210,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["tiers", "roles", "actions"],
         writes: &[],
         withhold: &[],
-        hidden: None,
+        hidden: Some(custom_role_actions),
         reach: Reach::Grant,
         link: Link::Page(SettingsPage::OrganizationRoles),
     },
@@ -388,9 +398,13 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
         };
     }
     if !page.fields.is_empty() {
-        if let Value::Object(read) = &mut value {
-            read.retain(|field, _| page.fields.contains(&field.as_str()));
-        }
+        let Value::Object(read) = &mut value else {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "Settings page {} answered without its fields",
+                page.key
+            )));
+        };
+        read.retain(|field, _| page.fields.contains(&field.as_str()));
     }
     for pointer in page.withhold {
         withhold(&mut value, pointer.trim_start_matches('/').split('/'));

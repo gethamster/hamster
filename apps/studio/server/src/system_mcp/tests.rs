@@ -6030,7 +6030,15 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
             let entry = connection.call("read", &format!("settings/organization/{page}"), None).await?;
             assert_eq!(entry["state"], "readable", "{entry}");
             let (_, browser) = browser_get(&app, &overview, &cookie).await?;
-            let expected: serde_json::Map<String, Value> = fields.iter().map(|field| (field.to_string(), browser[*field].clone())).collect();
+            let mut expected: serde_json::Map<String, Value> = fields.iter().map(|field| (field.to_string(), browser[*field].clone())).collect();
+            if page == "roles" {
+                let actions = expected["actions"].as_array_mut().unwrap();
+                for admin_only in ["manage_access", "manage_org", "delegate"] {
+                    assert!(actions.contains(&json!(admin_only)), "{admin_only}");
+                }
+                actions.retain(|action| !["manage_access", "manage_org", "delegate"].contains(&action.as_str().unwrap()));
+                assert!(actions.contains(&json!("read")));
+            }
             assert_eq!(entry["value"], Value::Object(expected), "{page}");
             assert!(entry.to_string().contains(shown), "{page}: {entry}");
             for withheld in ["members", "resources", "actorId", "memberCount"] {
