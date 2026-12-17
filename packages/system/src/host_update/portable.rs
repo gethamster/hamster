@@ -18,8 +18,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const PUBLIC_KEY: &str =
-    include_str!("../../../../distribution/native/release-public-key.pem");
+// The publisher can inspect the exact reader bundle without executing an
+// untrusted or foreign-platform binary. Keep the markers outside the PEM.
+static RELEASE_TRUST: &str = concat!(
+    "SYSTEM-RELEASE-TRUST-V1-BEGIN\n",
+    include_str!("../../../../distribution/native/release-public-key.pem"),
+    "SYSTEM-RELEASE-TRUST-V1-END\n"
+);
+pub(crate) const PUBLIC_KEY: &str = RELEASE_TRUST
+    .split_at(RELEASE_TRUST.len() - "SYSTEM-RELEASE-TRUST-V1-END\n".len())
+    .0
+    .split_at("SYSTEM-RELEASE-TRUST-V1-BEGIN\n".len())
+    .1;
 const CONFIG_FILE: &str = "native-update.json";
 
 #[derive(Debug)]
