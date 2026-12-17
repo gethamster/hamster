@@ -143,43 +143,6 @@ impl Canvas {
         self.rect(cx - r, cy - r, r * 2.0, r * 2.0, r, color);
     }
 
-    /// A ring of `width` points around a circle.
-    pub(super) fn ring(&mut self, cx: f32, cy: f32, r: f32, width: f32, color: Rgba) {
-        let s = self.scale;
-        let (cx, cy, r, half) = (cx * s, cy * s, r * s, width * s / 2.0);
-        let reach = r + half + 1.0;
-        for py in ((cy - reach).floor() as i32)..=((cy + reach).ceil() as i32) {
-            for px in ((cx - reach).floor() as i32)..=((cx + reach).ceil() as i32) {
-                let d = ((px as f32 + 0.5 - cx).powi(2) + (py as f32 + 0.5 - cy).powi(2)).sqrt();
-                self.blend(
-                    px,
-                    py,
-                    color,
-                    (0.5 - ((d - r).abs() - half)).clamp(0.0, 1.0),
-                );
-            }
-        }
-    }
-
-    /// A straight line of `width` points with round ends.
-    pub(super) fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Rgba) {
-        let s = self.scale;
-        let (ax, ay, bx, by) = (from.0 * s, from.1 * s, to.0 * s, to.1 * s);
-        let half = width * s / 2.0;
-        let (dx, dy) = (bx - ax, by - ay);
-        let len2 = (dx * dx + dy * dy).max(f32::EPSILON);
-        let (minx, maxx) = (ax.min(bx) - half - 1.0, ax.max(bx) + half + 1.0);
-        let (miny, maxy) = (ay.min(by) - half - 1.0, ay.max(by) + half + 1.0);
-        for py in (miny.floor() as i32)..=(maxy.ceil() as i32) {
-            for px in (minx.floor() as i32)..=(maxx.ceil() as i32) {
-                let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
-                let t = (((fx - ax) * dx + (fy - ay) * dy) / len2).clamp(0.0, 1.0);
-                let d = ((fx - ax - t * dx).powi(2) + (fy - ay - t * dy).powi(2)).sqrt();
-                self.blend(px, py, color, (0.5 - (d - half)).clamp(0.0, 1.0));
-            }
-        }
-    }
-
     pub(super) fn text_width(&self, text: &str, size: f32, weight: Weight) -> f32 {
         let font = weight.font();
         let mut width = 0.0;

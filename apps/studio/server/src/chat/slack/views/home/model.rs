@@ -165,14 +165,6 @@ pub(super) fn chart_age(
     }
 }
 
-/// Coarse freshness label for chart PNGs ("updated < 1 h ago", "updated 3 h ago").
-pub(super) fn chart_freshness(
-    at: chrono::DateTime<chrono::Utc>,
-    now: chrono::DateTime<chrono::Utc>,
-) -> String {
-    format!("updated {} ago", chart_age(at, now))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,11 +185,6 @@ mod tests {
         for mins in [0, 1, 4, 30, 59] {
             let at = now - chrono::Duration::minutes(mins);
             assert_eq!(chart_age(at, now), "< 1 h", "mins={mins}");
-            assert_eq!(
-                chart_freshness(at, now),
-                "updated < 1 h ago",
-                "mins={mins}"
-            );
         }
         assert_eq!(
             chart_age(now - chrono::Duration::minutes(60), now),
@@ -210,10 +197,6 @@ mod tests {
         assert_eq!(
             chart_age(now - chrono::Duration::days(3), now),
             "3 d"
-        );
-        assert_eq!(
-            chart_freshness(now - chrono::Duration::hours(2), now),
-            "updated 2 h ago"
         );
         // Exact mrkdwn ages stay minute-accurate.
         assert_eq!(age(now - chrono::Duration::minutes(4), now), "4 min");

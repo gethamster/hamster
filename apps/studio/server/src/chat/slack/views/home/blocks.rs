@@ -19,8 +19,10 @@ pub(in crate::chat::slack::views) const REVIEW: &str = "hamster_home_review";
 pub(super) const ASK_BLOCK: &str = "hamster_home_ask_block";
 
 /// Rows shown before "Show more", and the most one tab ever shows (Slack allows 100 blocks).
-pub(super) const FIRST: usize = 4;
-pub(super) const MOST: usize = 16;
+pub(super) const FIRST: usize = 6;
+pub(super) const MOST: usize = 24;
+/// Teammates on the team board.
+pub(super) const TEAM: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Tab {
@@ -75,14 +77,20 @@ impl Tab {
     }
 }
 
-/// Uploaded images for this render: the kind icons and each person's avatar.
+/// Uploaded images for this render: each teammate's avatar and the newest evidence image.
 #[derive(Default)]
 pub(super) struct Art {
-    pub(super) kinds: HashMap<&'static str, String>,
     /// By name: a Slack photo URL (`image_url`) or an uploaded file id (`slack_file`).
     pub(super) avatars: HashMap<String, Avatar>,
-    /// By row key: the newest evidence image (file id, caption), shown under the row.
-    pub(super) previews: HashMap<String, (String, String)>,
+    /// The newest evidence image among the shown rows: its row key, file id and caption.
+    pub(super) latest: Option<Preview>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Preview {
+    pub(super) row: String,
+    pub(super) file: String,
+    pub(super) caption: String,
 }
 
 #[derive(Clone, Debug)]
@@ -92,12 +100,6 @@ pub(super) enum Avatar {
 }
 
 impl Art {
-    fn kind(&self, kind: Kind) -> Option<Value> {
-        self.kinds
-            .get(kind.key())
-            .map(|f| images::element(f, kind.label()))
-    }
-
     fn avatar(&self, name: &str) -> Option<Value> {
         self.avatars.get(name).map(|a| match a {
             Avatar::Photo(url) => json!({"type":"image","image_url":url,"alt_text":cut(name, 100)}),
@@ -132,7 +134,7 @@ pub(super) fn tabs(snapshot: &Snapshot, current: Tab) -> Vec<Value> {
         .collect()
 }
 
-/// "✓ Shape › ● *Build* › ○ Review › ○ Live".
+/// "✓ Shape › ● *Build* › ○ Review › ○ Live", for the review modal.
 pub(super) fn strip(stage: usize, stalled: bool) -> String {
     STAGES
         .iter()
@@ -145,6 +147,31 @@ pub(super) fn strip(stage: usize, stalled: bool) -> String {
         })
         .collect::<Vec<_>>()
         .join("  ›  ")
+}
+
+const NEEDS_YOU: &str = ":large_orange_circle: *Needs you*";
+/// One badge per stage, in [`STAGES`] order, in the pulse's colours.
+const STAGE_BADGES: [&str; 4] = [
+    ":white_circle: *Shape*",
+    ":large_blue_circle: *Building*",
+    ":large_purple_circle: *Review*",
+    ":large_green_circle: *Live*",
+];
+
+/// The one stage badge a row carries: where it is, or that it waits on the member.
+pub(super) fn badge(row: &Row, tab: Tab) -> &'static str {
+    let asks = matches!(row.kind, Kind::Decision | Kind::Question | Kind::Message);
+    if row.stalled || (tab == Tab::Needs && asks) {
+        return NEEDS_YOU;
+    }
+    match (row.stage, row.kind) {
+        (Some(stage), _) => STAGE_BADGES[stage.min(STAGE_BADGES.len() - 1)],
+        (None, Kind::Change) => STAGE_BADGES[2],
+        (None, Kind::Shipped) => STAGE_BADGES[3],
+        (None, Kind::Build) => STAGE_BADGES[1],
+        (None, Kind::Thread) => STAGE_BADGES[0],
+        (None, _) => NEEDS_YOU,
+    }
 }
 
 fn overflow(row: &Row) -> Value {
@@ -172,22 +199,18 @@ fn primary(row: &Row) -> Option<Value> {
     })
 }
 
-/// One row: the title with its menu, a byline with icon, avatar and facts, then its button.
-pub(super) fn row(row: &Row, art: &Art, now: chrono::DateTime<chrono::Utc>) -> Vec<Value> {
-    let title = cut(&row.title, 220);
-    let mut blocks = vec![
-        json!({"type":"section","text":mrkdwn(&format!("*{}*", escape(&title))),
-        "accessory":overflow(row)}),
-    ];
-    let mut byline = Vec::new();
-    byline.extend(art.kind(row.kind));
-    let mut words = vec![row.kind.label().to_owned()];
+/// The byline: the badge, then who, what kind, when and the facts that matter.
+fn meta(row: &Row, tab: Tab, now: chrono::DateTime<chrono::Utc>) -> String {
+    let mut words = Vec::new();
     if let Some(person) = &row.person {
-        byline.extend(art.avatar(&person.name));
         words.push(match row.role {
             "" => person.name.clone(),
             role => format!("{} {role}", person.name),
         });
+    }
+    // Building and Shipped already read in the badge.
+    if !matches!(row.kind, Kind::Build | Kind::Shipped) {
+        words.push(row.kind.label().to_owned());
     }
     if let Some(at) = row.at {
         words.push(match row.kind {
@@ -197,32 +220,51 @@ pub(super) fn row(row: &Row, art: &Art, now: chrono::DateTime<chrono::Utc>) -> V
         });
     }
     words.extend(row.facts.iter().cloned());
-    byline.push(mrkdwn(
-        &escape(&words.join("  ·  ")).replace("&lt;br&gt;", ""),
-    ));
-    blocks.push(json!({"type":"context","elements":byline}));
-    if let Some(stage) = row.stage
-        && matches!(row.kind, Kind::Build | Kind::Thread | Kind::Change)
-    {
-        blocks.push(json!({"type":"context","elements":[mrkdwn(&strip(stage, row.stalled))]}));
+    match row.evidence {
+        0 => {}
+        1 => words.push("1 image".to_owned()),
+        n => words.push(format!("{n} images")),
     }
-    if let Some((file, caption)) = art.previews.get(&row.key) {
-        let mut image = images::block(file, caption);
-        let more = if row.evidence > 1 {
-            format!("  ·  {} more in Review", row.evidence - 1)
-        } else {
-            String::new()
-        };
-        image["title"] = plain(&cut(&format!("{caption}{more}"), 200));
-        blocks.push(image);
+    let words = escape(&words.join("  ·  ")).replace("&lt;br&gt;", "");
+    format!("{}   {words}", badge(row, tab))
+}
+
+/// One row in two blocks: the title with its primary button, then the badge and byline with
+/// the row's menu. A row with no primary keeps its menu on the title and a quiet byline.
+pub(super) fn row(row: &Row, tab: Tab, now: chrono::DateTime<chrono::Utc>) -> Vec<Value> {
+    let title = mrkdwn(&format!("*{}*", escape(&cut(&row.title, 220))));
+    let meta = mrkdwn(&meta(row, tab, now));
+    match primary(row) {
+        Some(button) => vec![
+            json!({"type":"section","text":title,"accessory":button}),
+            json!({"type":"section","text":meta,"accessory":overflow(row)}),
+        ],
+        None => vec![
+            json!({"type":"section","text":title,"accessory":overflow(row)}),
+            json!({"type":"context","elements":[meta]}),
+        ],
     }
-    if let Some(button) = primary(row) {
-        blocks.push(json!({"type":"actions","elements":[button]}));
-    }
-    blocks
+}
+
+/// The newest evidence image as a thumbnail and caption, instead of a full-width picture.
+fn latest(preview: &Preview, rows: &[Row]) -> Option<Value> {
+    let row = rows.iter().find(|r| r.key == preview.row)?;
+    let more = if row.evidence > 1 {
+        format!("  ·  {} more in Review", row.evidence - 1)
+    } else {
+        String::new()
+    };
+    let caption = format!(
+        "Latest image  ·  “{}”{more}  ·  _{}_",
+        escape(&cut(&row.title, 120)),
+        escape(&cut(&preview.caption, 160))
+    );
+    Some(json!({"type":"context","elements":[
+        images::element(&preview.file, &preview.caption), mrkdwn(&caption)]}))
 }
 
 /// The rows of one tab: the first few, or more after "Show more", and the button itself.
+/// No dividers between rows: the badge and the bold title already separate them.
 pub(super) fn list(
     rows: &[Row],
     expanded: bool,
@@ -236,21 +278,19 @@ pub(super) fn list(
         return vec![json!({"type":"context","elements":[mrkdwn(tab.empty(complete))]})];
     }
     let wanted = if expanded { MOST } else { FIRST }.min(rows.len());
-    // Whole rows only, keeping one block for the "Show more" or "more in Hamster" line, so a
-    // row is never cut from its button and the list never ends on a divider.
+    // Whole rows only, keeping two blocks for the image line and the "Show more" or "more in
+    // Hamster" line, so a row is never cut from its button.
     let mut blocks = Vec::new();
     let mut shown = 0;
     for r in rows.iter().take(wanted) {
-        let mut next = row(r, art, now);
-        if shown > 0 {
-            next.insert(0, json!({"type":"divider"}));
-        }
-        if shown > 0 && blocks.len() + next.len() + 1 > room {
+        let next = row(r, tab, now);
+        if shown > 0 && blocks.len() + next.len() + 2 > room {
             break;
         }
         blocks.extend(next);
         shown += 1;
     }
+    blocks.extend(art.latest.as_ref().and_then(|p| latest(p, &rows[..shown])));
     let hidden = rows.len() - shown;
     if !expanded && shown == wanted && hidden > 0 {
         blocks.push(
@@ -290,14 +330,18 @@ pub(super) fn ask(project: &str, sent: Option<&str>) -> Vec<Value> {
     blocks
 }
 
-/// Who is on what: an avatar and a short line per teammate.
-pub(super) fn team(team: &[Teammate], art: &Art) -> Vec<Value> {
+/// Who is on what this fortnight: one aligned line per teammate, with the pulse's colours.
+pub(super) fn team_board(team: &[Teammate], art: &Art) -> Vec<Value> {
     if team.is_empty() {
         return Vec::new();
     }
-    let mut elements = Vec::new();
-    for mate in team.iter().take(5) {
-        elements.extend(art.avatar(&mate.person.name));
+    let shown = &team[..team.len().min(TEAM)];
+    let people = if shown.len() == 1 { "person" } else { "people" };
+    let mut blocks = vec![json!({"type":"context","elements":[mrkdwn(&format!(
+        "*TEAM*  ·  this fortnight  ·  {} {people}",
+        shown.len()
+    ))]})];
+    for mate in shown {
         let first = mate
             .person
             .name
@@ -306,27 +350,26 @@ pub(super) fn team(team: &[Teammate], art: &Art) -> Vec<Value> {
             .unwrap_or(&mate.person.name);
         let mut doing = Vec::new();
         if mate.building > 0 {
-            doing.push(format!("{} building", mate.building));
+            doing.push(format!(":large_blue_circle: {} building", mate.building));
         }
         if mate.reviewing > 0 {
-            doing.push(format!("{} in review", mate.reviewing));
-        }
-        if mate.shipped > 0 {
-            doing.push(format!("{} shipped", mate.shipped));
+            doing.push(format!(":large_purple_circle: {} in review", mate.reviewing));
         }
         if doing.is_empty() {
-            doing.push("quiet".to_owned());
+            doing.push(":white_circle: quiet".to_owned());
         }
+        if mate.shipped > 0 {
+            doing.push(format!(":large_green_circle: {} shipped", mate.shipped));
+        }
+        let mut elements: Vec<Value> = art.avatar(&mate.person.name).into_iter().collect();
         elements.push(mrkdwn(&format!(
-            "*{}*  {}",
+            "*{}*   {}",
             escape(first),
-            doing.join(", ")
+            doing.join("   ")
         )));
+        blocks.push(json!({"type":"context","elements":elements}));
     }
-    vec![
-        json!({"type":"context","elements":[mrkdwn("*TEAM*  ·  who is on what this fortnight")]}),
-        json!({"type":"context","elements":elements}),
-    ]
+    blocks
 }
 
 #[cfg(test)]
@@ -353,52 +396,79 @@ mod tests {
     fn a_tab_shows_a_few_rows_then_expands_in_place_within_slacks_limit() {
         let now = chrono::Utc::now();
         let art = Art::default();
-        let collapsed = list(&rows(30), false, &art, now, Tab::Building, true, 100);
+        let collapsed = list(&rows(40), false, &art, now, Tab::Building, true, 100);
         let text = json!(collapsed).to_string();
-        assert!(text.contains("Show 12 more"), "{text}");
+        assert_eq!(collapsed.len(), 2 * FIRST + 1, "two blocks a row");
+        assert!(text.contains("Show 18 more"), "{text}");
         assert!(text.contains("&lt;0&gt;"), "titles are escaped");
-        assert!(text.contains(":large_blue_circle: *Build*"));
-        let expanded = list(&rows(30), true, &art, now, Tab::Building, true, 100);
-        assert!(expanded.len() < 90, "{}", expanded.len());
-        assert!(json!(expanded).to_string().contains("14 more in Hamster."));
-        let empty = list(&[], false, &art, now, Tab::Needs, true, 100);
-        assert!(json!(empty).to_string().contains("caught up"));
+        assert!(text.contains(":large_blue_circle: *Building*"));
+        assert!(!text.contains("\"divider\""), "no divider between rows");
+        assert!(!text.contains("Shape  ›"), "no four-step strip on rows");
+        let expanded = list(&rows(40), true, &art, now, Tab::Building, true, 100);
+        assert_eq!(expanded.len(), 2 * MOST + 1);
+        assert!(json!(expanded).to_string().contains("16 more in Hamster."));
+    }
+
+    #[test]
+    fn every_tab_has_its_own_empty_line() {
+        let now = chrono::Utc::now();
+        let art = Art::default();
+        for (tab, words) in [
+            (Tab::Needs, "caught up"),
+            (Tab::Building, "Nothing is building"),
+            (Tab::Shipped, "Nothing merged"),
+            (Tab::Mine, "no threads"),
+        ] {
+            let empty = list(&[], false, &art, now, tab, true, 100);
+            assert_eq!(empty.len(), 1);
+            assert!(json!(empty).to_string().contains(words), "{tab:?}");
+        }
+        let partial = list(&[], false, &art, now, Tab::Needs, false, 100);
+        assert!(json!(partial).to_string().contains("unavailable"));
     }
 
     #[test]
     fn a_tight_list_drops_whole_rows_and_keeps_each_rows_button() {
         let now = chrono::Utc::now();
         let art = Art::default();
-        let per_row = row(&rows(1)[0], &art, now).len();
-        // Room for two rows, the divider between them and part of a third.
-        let room = 2 * per_row + 1 + 2;
+        // Room for three rows, the closing line and one block to spare.
+        let room = 3 * 2 + 2;
         let tight = list(&rows(30), true, &art, now, Tab::Building, true, room);
         assert!(tight.len() <= room, "{} > {room}", tight.len());
-        let titles = tight
+        let buttons = tight
+            .iter()
+            .filter(|b| b["accessory"]["action_id"] == REVIEW)
+            .count();
+        let menus = tight
             .iter()
             .filter(|b| b["accessory"]["action_id"] == ROW)
             .count();
-        let buttons = tight
-            .iter()
-            .filter(|b| b["elements"][0]["action_id"] == REVIEW)
-            .count();
-        assert_eq!(titles, 2);
-        assert_eq!(buttons, 2, "every shown row keeps its button");
+        assert_eq!((buttons, menus), (3, 3), "every shown row keeps both");
         let last = tight.last().unwrap();
-        assert_ne!(last["type"], "divider");
         assert!(
-            json!(last).to_string().contains("28 more in Hamster."),
+            json!(last).to_string().contains("27 more in Hamster."),
             "{last}"
         );
     }
 
     #[test]
-    fn rows_offer_one_primary_and_an_overflow_menu() {
+    fn a_row_is_two_blocks_with_its_primary_on_the_title() {
         let now = chrono::Utc::now();
-        let blocks = row(&rows(1)[0], &Art::default(), now);
-        assert_eq!(blocks[0]["accessory"]["action_id"], ROW);
-        let options = blocks[0]["accessory"]["options"].as_array().unwrap();
-        let labels: Vec<_> = options
+        let mut r = rows(1).remove(0);
+        r.evidence = 2;
+        r.facts = vec!["checks 2/2".into()];
+        let blocks = row(&r, Tab::Building, now);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["accessory"]["action_id"], REVIEW);
+        assert_eq!(blocks[0]["accessory"]["style"], "primary");
+        assert_eq!(blocks[1]["type"], "section");
+        assert_eq!(blocks[1]["accessory"]["action_id"], ROW);
+        let meta = blocks[1]["text"]["text"].as_str().unwrap();
+        assert!(meta.starts_with(":large_blue_circle: *Building*"), "{meta}");
+        assert!(meta.contains("checks 2/2") && meta.contains("2 images"), "{meta}");
+        let labels: Vec<_> = blocks[1]["accessory"]["options"]
+            .as_array()
+            .unwrap()
             .iter()
             .map(|o| o["text"]["text"].as_str().unwrap())
             .collect();
@@ -406,10 +476,101 @@ mod tests {
             labels,
             ["Open in Hamster", "Snooze until tomorrow", "Ask about this"]
         );
-        assert_eq!(options[0]["url"], "https://h.test/t");
-        let buttons = &blocks.last().unwrap()["elements"];
-        assert_eq!(buttons.as_array().unwrap().len(), 1);
-        assert_eq!(buttons[0]["action_id"], REVIEW);
+
+        // A link primary opens Hamster; a row with no primary keeps its menu on the title.
+        r.primary = Some(Primary::Link("Answer"));
+        let link = row(&r, Tab::Needs, now);
+        assert_eq!(link[0]["accessory"]["action_id"], OPEN);
+        assert_eq!(link[0]["accessory"]["url"], "https://h.test/t");
+        r.primary = None;
+        r.closable = Some(false);
+        let quiet = row(&r, Tab::Mine, now);
+        assert_eq!(quiet[0]["accessory"]["action_id"], ROW);
+        assert_eq!(quiet[1]["type"], "context");
+        assert!(json!(quiet).to_string().contains("Close thread"));
+    }
+
+    #[test]
+    fn each_row_carries_one_stage_badge() {
+        let mut r = rows(1).remove(0);
+        assert_eq!(badge(&r, Tab::Building), STAGE_BADGES[1]);
+        r.stalled = true;
+        assert_eq!(badge(&r, Tab::Building), NEEDS_YOU);
+        r.stalled = false;
+        r.stage = None;
+        r.kind = Kind::Decision;
+        assert_eq!(badge(&r, Tab::Needs), NEEDS_YOU);
+        r.kind = Kind::Change;
+        assert_eq!(badge(&r, Tab::Needs), STAGE_BADGES[2]);
+        r.kind = Kind::Shipped;
+        assert_eq!(badge(&r, Tab::Shipped), STAGE_BADGES[3]);
+        r.kind = Kind::Thread;
+        r.stage = Some(0);
+        assert_eq!(badge(&r, Tab::Mine), STAGE_BADGES[0]);
+    }
+
+    #[test]
+    fn the_newest_image_is_one_thumbnail_line_for_a_shown_row() {
+        let now = chrono::Utc::now();
+        let mut shown = rows(3);
+        shown[1].evidence = 3;
+        let art = Art {
+            latest: Some(Preview {
+                row: "t:1".into(),
+                file: "F1".into(),
+                caption: "Observed log".into(),
+            }),
+            ..Art::default()
+        };
+        let blocks = list(&shown, false, &art, now, Tab::Building, true, 100);
+        let images: Vec<_> = blocks
+            .iter()
+            .filter(|b| json!(b).to_string().contains("\"F1\""))
+            .collect();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["type"], "context", "a thumbnail, not a full image");
+        assert!(json!(images[0]).to_string().contains("2 more in Review"));
+        assert!(!blocks.iter().any(|b| b["type"] == "image"));
+        // An image of a row that is not shown is not drawn.
+        let other = list(&shown[..1], false, &art, now, Tab::Building, true, 100);
+        assert!(!json!(other).to_string().contains("\"F1\""));
+    }
+
+    #[test]
+    fn the_team_board_has_one_aligned_line_per_teammate() {
+        use super::super::model::Person;
+        let team: Vec<Teammate> = ["Max Tuzzolino", "Edwin Chow", "Ava", "Bo", "Cy", "Di"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Teammate {
+                person: Person {
+                    id: None,
+                    name: (*name).into(),
+                },
+                building: if i == 0 { 2 } else { 0 },
+                reviewing: if i == 0 { 1 } else { 0 },
+                shipped: 10 - i,
+            })
+            .collect();
+        let mut art = Art::default();
+        art.avatars
+            .insert("Max Tuzzolino".into(), Avatar::File("FA".into()));
+        let board = team_board(&team, &art);
+        assert_eq!(board.len(), 1 + TEAM);
+        assert!(json!(board[0]).to_string().contains("5 people"));
+        let max = json!(board[1]).to_string();
+        assert!(max.contains("\"FA\"") && max.contains("*Max*"), "{max}");
+        assert!(max.contains(":large_blue_circle: 2 building"));
+        assert!(max.contains(":large_purple_circle: 1 in review"));
+        assert!(json!(board[2]).to_string().contains(":white_circle: quiet"));
+        assert!(team_board(&[], &art).is_empty());
+    }
+
+    #[test]
+    fn a_sent_question_names_hamster() {
+        let sent = json!(ask("System", Some("What changed?"))).to_string();
+        assert!(sent.contains("Sent to Hamster"), "{sent}");
+        assert!(!sent.contains("Chief"));
     }
 
     #[test]
