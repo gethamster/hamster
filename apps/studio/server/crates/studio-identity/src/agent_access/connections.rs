@@ -1,5 +1,8 @@
 use super::*;
-use crate::auth::CurrentUser;
+use crate::{
+    auth::CurrentUser,
+    settings::{Field, SafeValue, ValueKind},
+};
 use axum::{extract::Path, http::StatusCode};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -46,21 +49,22 @@ pub const WEBHOOK_CLIENT: &str = "webhook";
 /// linking again and an install moving project use those routes.
 const STUDIO_HELD_CLIENTS: &[&str] = &["slack", "incident-handoff", WEB_CLIENT, WEBHOOK_CLIENT];
 
+async fn member_connections(state: &AppState, actor: Uuid) -> AppResult<Vec<Connection>> {
+    let held: Vec<&str> = STUDIO_HELD_CLIENTS.to_vec();
+    Ok(sqlx::query_as(&format!(
+        "{PROJECTION} WHERE c.actor_id=$1 AND NOT c.client_id = ANY($2) ORDER BY c.created_at DESC LIMIT 200"
+    ))
+    .bind(actor)
+    .bind(&held)
+    .fetch_all(&state.pool)
+    .await?)
+}
+
 pub(super) async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<Value>> {
-    let held: Vec<String> = STUDIO_HELD_CLIENTS
-        .iter()
-        .map(|id| (*id).to_owned())
-        .collect();
-    let rows: Vec<Connection> = sqlx::query_as(&format!(
-        "{PROJECTION} WHERE c.actor_id=$1 AND NOT c.client_id = ANY($2) ORDER BY c.created_at DESC LIMIT 200"
-    ))
-    .bind(user.user_id)
-    .bind(&held)
-    .fetch_all(&state.pool)
-    .await?;
+    let rows = member_connections(&state, user.user_id).await?;
     let clients: Vec<_> = state
         .config
         .agent_oauth_clients
@@ -87,6 +91,83 @@ pub(super) async fn list(
         "oauthClients": clients,
         "levels": studio_core::notification_levels::connection_levels(),
     })))
+}
+
+const NAME: &str = "name";
+const ADDED: &str = "addedAt";
+const LAST_USED: &str = "lastUsedAt";
+const STATUS: &str = "status";
+const PROJECTS: &str = "projects";
+const TEXT: ValueKind = ValueKind::Text { max_chars: None };
+
+pub const SETTINGS_CONNECTION_KIND: ValueKind = ValueKind::Records {
+    fields: &[
+        Field {
+            name: NAME,
+            kind: TEXT,
+        },
+        Field {
+            name: ADDED,
+            kind: TEXT,
+        },
+        Field {
+            name: LAST_USED,
+            kind: TEXT,
+        },
+        Field {
+            name: STATUS,
+            kind: TEXT,
+        },
+        Field {
+            name: PROJECTS,
+            kind: ValueKind::Texts,
+        },
+    ],
+};
+
+pub async fn settings_connections(state: &AppState, grant: &Grant) -> AppResult<SafeValue> {
+    let covered: std::collections::BTreeSet<_> = covered_projects(state, grant)
+        .await?
+        .into_iter()
+        .map(|project| project.id)
+        .collect();
+    let rows = member_connections(state, grant.actor_id).await?;
+    Ok(SafeValue::Records(
+        rows.into_iter()
+            .filter(|row| row.org_id == grant.org_id && row.status != "revoked")
+            .map(|row| {
+                let mut projects = Vec::new();
+                if covered.contains(&row.project_id) {
+                    projects.push(row.project_name);
+                }
+                for project in row.also_projects.as_array().into_iter().flatten() {
+                    let Some(id) = project["id"]
+                        .as_str()
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                    else {
+                        continue;
+                    };
+                    if covered.contains(&id)
+                        && let Some(name) = project["name"].as_str()
+                    {
+                        projects.push(name.to_owned());
+                    }
+                }
+                [
+                    (NAME, SafeValue::Text(row.label)),
+                    (ADDED, SafeValue::Text(row.created_at.to_rfc3339())),
+                    (
+                        LAST_USED,
+                        row.last_used_at
+                            .map_or(SafeValue::Absent, |time| SafeValue::Text(time.to_rfc3339())),
+                    ),
+                    (STATUS, SafeValue::Text(row.status)),
+                    (PROJECTS, SafeValue::Many(projects)),
+                ]
+                .into()
+            })
+            .collect(),
+    ))
 }
 
 #[derive(Deserialize)]
