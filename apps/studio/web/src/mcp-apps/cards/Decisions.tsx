@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Button } from "@/components/ui/button";
@@ -115,26 +115,32 @@ export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }
     label: showHere ? "Show less" : "Show all", onClick: () => setShowHere(!showHere),
   });
   const expanded = full || inPlace || showHere;
+  const newestRead = useRef(0);
   const load = async (restart = false) => {
+    const read = ++newestRead.current;
     setLoading(true);
     if (!restart) setFailure(null);
     const path = restart ? card.refreshPath : nextPath;
-    const next = decisionPage(await bridge.callTool("read", { path }));
-    if (next.kind === "decisions" && restart) {
-      setFresh({ ...next, projectName: card.projectName, studioUrl: card.studioUrl });
-      setPages([]);
-      setStale(false);
-    } else if (next.kind === "decisions") {
-      setPages(current => [...current, next]);
+    try {
+      const next = decisionPage(await bridge.callTool("read", { path }));
+      if (read !== newestRead.current) return;
+      if (next.kind === "decisions" && restart) {
+        setFresh({ ...next, projectName: card.projectName, studioUrl: card.studioUrl });
+        setPages([]);
+        setStale(false);
+      } else if (next.kind === "decisions") {
+        setPages(current => [...current, next]);
+      }
+      if (next.kind === "error") {
+        setFailure(next);
+        if (!restart && next.code === "conflict") setStale(true);
+      } else if (next.kind === "cancelled") {
+        setFailure({ kind: "error", code: "cancelled", message: next.message, hint: "" });
+      }
+      if (next.kind === "decisions") setFailure(null);
+    } finally {
+      if (read === newestRead.current) setLoading(false);
     }
-    if (next.kind === "error") {
-      setFailure(next);
-      if (!restart && next.code === "conflict") setStale(true);
-    } else if (next.kind === "cancelled") {
-      setFailure({ kind: "error", code: "cancelled", message: next.message, hint: "" });
-    }
-    if (next.kind === "decisions") setFailure(null);
-    setLoading(false);
   };
   const denied = failure && ["forbidden", "unauthorized", "not_found"].includes(failure.code);
   if (denied) return <CardFrame full={full}><ErrorState card={failure} /></CardFrame>;
