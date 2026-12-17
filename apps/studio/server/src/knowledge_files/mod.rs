@@ -1122,7 +1122,13 @@ async fn execute_authorized(
             if args["revision"].is_null() && head(state, grant.project_id).await?.is_none() =>
         {
             authorize(state, grant, "read").await?;
-            empty_read(operation)
+            let mut package = empty_read(operation)?;
+            if operation == "knowledge.context" {
+                package["verdictMode"] = json!(
+                    crate::source::changes::project_verdict_mode(state, grant.project_id).await?
+                );
+            }
+            Ok(package)
         }
         "knowledge.search"
         | "knowledge.list"
@@ -1160,6 +1166,8 @@ async fn execute_authorized(
             // The overlap check (decision 144ffc24): other threads on the same idea, judged by
             // meaning, which Chief names before it opens a thread.
             package["overlap"] = overlap.json();
+            package["verdictMode"] =
+                json!(crate::source::changes::project_verdict_mode(state, grant.project_id).await?);
             Ok(package)
         }
         // Line search for a delivery sandbox's `knowledge search` (`team.knowledge.search`);

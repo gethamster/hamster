@@ -609,6 +609,9 @@ pub(crate) async fn bind(
             "excludedMethods": selection["excludedMethods"],
         },
     });
+    if let Ok(project) = super::request_scope::contract_project(&node.content) {
+        binding["verdictProject"] = json!(project);
+    }
     // Accepted terms pin by content hash like decisions, so delivery speaks the
     // vocabulary of the exact revision it was bound at.
     if let Some(terms) = package["vocabulary"].as_array() {
