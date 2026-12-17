@@ -182,7 +182,7 @@ class SystemBuild:
                                                  artifact_inputs).entries()
         if sorted(entries) != ['agent.json', 'agent.tar.gz']:
             raise ValueError('Mac sandbox agent bundle is incomplete')
-        return json.dumps({'sandbox_agent_bundle_verified': True})
+        return json.dumps({'sandbox_agent_bundle_verified': True, 'p384_studio_session_verified': True})
 
     @function
     def build_sandbox_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,

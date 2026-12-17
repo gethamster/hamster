@@ -68,6 +68,11 @@ def sandbox_bundle(source, source_inputs, source_identity, variables, artifact_i
                              'mkdir /bundle && tar -xzf /output/*.tar.gz -C /bundle --strip-components=2 '
                              '--wildcards "*/sandbox/agent.json" "*/sandbox/agent.tar.gz" '
                              '&& test "$(ls /bundle | tr "\\n" " ")" = "agent.json agent.tar.gz "'])
+            # Probe the binary in the retained inner archive, not the host agent.
+            # A stale executable must not pass by ignoring an unfamiliar argument.
+            .with_exec(['sh', '-ec', 'mkdir /probe && tar -xzf /bundle/agent.tar.gz -C /probe bin/system-agent '
+                        '&& reply=$(/probe/bin/system-agent check-p384-session) '
+                        '&& test "$reply" = "P-384 Studio session verified" && echo "$reply"'])
             .directory('/bundle'))
 
 
