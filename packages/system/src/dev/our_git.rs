@@ -486,8 +486,12 @@ fn run_edge(address: Ipv4Addr, config: &Path) -> Result<()> {
     )
 }
 
-/// How long the edge may take to come up on an address that is not the last one. It is
-/// up in well under a second where it can be; the last address keeps the full wait.
+/// How long the edge may take to come up on an address that is not the last one. The
+/// image is already pulled and the container created when this wait starts, so it only
+/// covers nginx starting: well under a second normally, a few seconds on a Docker VM that
+/// is cold or under load (the Mac had a load of 30 on 18 Dec). 5 s would cut that close;
+/// 15 s keeps a slow start from skipping a good address, and four skipped bridges still
+/// cost less than the single 90 s wait that used to end Our Git.
 const CANDIDATE_WAIT: Duration = Duration::from_secs(15);
 
 /// What publishing the edge on one candidate address found.
@@ -525,24 +529,39 @@ fn publish_edge(candidates: &[Ipv4Addr], config: &Path) -> Result<Ipv4Addr> {
 }
 
 /// Tries the candidates in order and takes the first one a container reaches. A candidate
-/// the edge does not come up on, or that no container reaches (a bridge of another VM tool),
-/// is skipped. The last one, the LAN address, is used as before when none answers. Slot 3,
-/// 18 Dec 2026: the second of five bridges never came up, and giving up there left every
-/// sandbox without Git although later addresses were never tried.
+/// the edge does not start or come up on, or that no container reaches (a bridge of another
+/// VM tool), is skipped. The last one, the LAN address, is used as before when none answers,
+/// and an error there still ends Our Git. Slot 3, 18 Dec 2026: the second of five bridges
+/// never came up, and giving up there left every sandbox without Git although later
+/// addresses were never tried. One edge container serves every try: `run_edge` recreates
+/// it on the next address, so a skipped address leaves nothing behind.
 fn choose(
     candidates: &[Ipv4Addr],
     mut probe: impl FnMut(Ipv4Addr, bool) -> Result<Probe>,
 ) -> Result<Ipv4Addr> {
     for (index, &address) in candidates.iter().enumerate() {
         let last = index + 1 == candidates.len();
-        match probe(address, last)? {
-            Probe::Reached => return Ok(address),
-            Probe::NotReached if last => return Ok(address),
-            Probe::NotReached => eprintln!(
-                "[dev] Containers do not reach {address}; trying the next address for Our Git"
+        let started = Instant::now();
+        let probed = probe(address, last);
+        let took = started.elapsed().as_secs_f64();
+        match probed {
+            Ok(Probe::Reached) => {
+                eprintln!("[dev] Our Git is published on {address} (after {took:.1}s there)");
+                return Ok(address);
+            }
+            Ok(Probe::NotReached) if last => {
+                eprintln!("[dev] Our Git is published on {address}, the last address");
+                return Ok(address);
+            }
+            Err(error) if last => return Err(error),
+            Ok(Probe::NotReached) => eprintln!(
+                "[dev] Containers do not reach {address} ({took:.1}s); trying the next address for Our Git"
             ),
-            Probe::NotUp => eprintln!(
-                "[dev] The Our Git edge did not come up on {address}; trying the next address"
+            Ok(Probe::NotUp) => eprintln!(
+                "[dev] The Our Git edge did not come up on {address} within {took:.1}s; trying the next address"
+            ),
+            Err(error) => eprintln!(
+                "[dev] The Our Git edge could not start on {address} ({took:.1}s): {error:#}; trying the next address"
             ),
         }
     }
@@ -723,6 +742,16 @@ bridgeX: flags=8863<UP> mtu 1500
         assert_eq!(chosen, Some(ips[3]));
         assert_eq!(tried.iter().filter(|(_, last)| *last).count(), 1);
         assert_eq!(tried.last(), Some(&(ips[3], true)));
+        // An edge that cannot even start on an address is skipped the same way.
+        let mut tried = 0;
+        let chosen = choose(&ips, |address, _| {
+            tried += 1;
+            if address == ips[0] {
+                bail!("port already allocated")
+            }
+            Ok(Probe::Reached)
+        });
+        assert_eq!((chosen.ok(), tried), (Some(ips[1]), 2));
         // A failure on the last address still stops Our Git, as it did.
         let mut calls = 0;
         let failed = choose(&ips, |_, last| {
