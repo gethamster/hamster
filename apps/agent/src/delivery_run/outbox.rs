@@ -144,15 +144,27 @@ fn words(body: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Why `text` would show a person the sandbox's insides (an id or a file path, such as
-/// `/sandbox/.coding/restore.json`), or none when it does not. A blocked session's question
-/// is held to this: people read it in Hamster and Slack and cannot open the sandbox.
+/// A path into the sandbox or the machine, never the code a developer may need named: an
+/// absolute or home path with at least two segments, or anything under `.coding/`. A
+/// repository-relative path (`apps/web/page.tsx`), a date (`12/17/2026`) or a list
+/// (`read/write/admin`) is not one.
+fn sandbox_path(word: &str) -> bool {
+    let rooted = ["/", "~/"].iter().any(|start| {
+        word.strip_prefix(start)
+            .is_some_and(|rest| rest.split('/').filter(|s| !s.is_empty()).count() >= 2)
+    });
+    rooted || word.contains(".coding/")
+}
+
+/// Why `text` would show a person the sandbox's insides (an id, or a path into the sandbox
+/// such as `/sandbox/.coding/restore.json`), or none when it does not. A blocked session's
+/// question is held to this: people read it in Hamster and Slack and cannot open the sandbox.
 pub(crate) fn internal(text: &str) -> Option<&'static str> {
     let words = words(text);
     if words.iter().any(|word| uuid(word)) {
         Some("it names an id")
-    } else if words.iter().any(|word| path(word)) {
-        Some("it names a file path")
+    } else if words.iter().any(|word| sandbox_path(word)) {
+        Some("it names a path in the sandbox")
     } else {
         None
     }
@@ -568,18 +580,31 @@ mod tests {
 
     #[test]
     fn a_question_naming_the_sandbox_is_internal_and_a_plain_one_is_not() {
-        assert_eq!(
-            internal("The checkouts are clean, but /sandbox/.coding/restore.json is missing."),
-            Some("it names a file path")
-        );
+        for internal_text in [
+            "The checkouts are clean, but /sandbox/.coding/restore.json is missing.",
+            "Is ~/.cargo/config.toml right?",
+            "The session wrote .coding/report.json twice.",
+        ] {
+            assert_eq!(
+                internal(internal_text),
+                Some("it names a path in the sandbox"),
+                "{internal_text}"
+            );
+        }
         assert_eq!(
             internal("Resume thread 76462f95-1dfe-420b-80c0-2a2ef23f4f32?"),
             Some("it names an id")
         );
+        // Ordinary words, and the code a developer may need named, pass (Edwin's review).
         for plain in [
             "Should the shared conversation open for every linked member?",
             "See https://example.com/a/b/c for the design.",
             "Keep the Next.js page or move it?",
+            "Ship it on 12/17/2026 or after the holiday?",
+            "Give the role read/write/admin or read only?",
+            "Show it in Slack/Hamster/Studio or Slack only?",
+            "Keep apps/web/page.tsx or move it?",
+            "Use /hamster dm on or the Settings page?",
         ] {
             assert_eq!(internal(plain), None, "{plain}");
         }

@@ -137,7 +137,7 @@ fn a_blocked_question_is_about_the_work_and_asks_nothing_the_thread_has() {
     // path in the background shown to him.
     let guide = flat("delivery/session.md");
     for needle in [
-        "never a file path, an id or a detail of this sandbox",
+        "never a path in this sandbox, an id or a detail of it",
         "System returns a question that names one for you to write again",
         "Never ask for what the thread already has",
         "the conversation it started from",

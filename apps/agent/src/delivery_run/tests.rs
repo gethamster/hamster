@@ -4995,8 +4995,8 @@ async fn a_question_that_shows_the_sandbox_goes_back_to_the_session_once() {
         .find(|call| call.starts_with("steer:round-1:turn:2:"))
         .expect("the session is asked to write the question again");
     for needle in [
-        "it names a file path",
-        "no file paths, ids or details of this sandbox",
+        "it names a path in the sandbox",
+        "no paths in the sandbox, ids or details of this sandbox",
         "the conversation it started from",
         "make test data of your own",
     ] {
@@ -5024,4 +5024,57 @@ async fn a_question_still_showing_the_sandbox_is_asked_without_its_background() 
     assert!(result.get("context").is_none(), "{result}");
     assert!(!result.to_string().contains("/sandbox/"), "{result}");
     assert_eq!(result["options"].as_array().map(Vec::len), Some(2));
+}
+
+#[tokio::test]
+async fn a_line_or_answers_still_showing_the_sandbox_are_replaced_with_plain_ones() {
+    // Edwin's review: after the one rewrite, a path in the line or an answer must not reach
+    // the person either.
+    let inside = r#"{"status":"blocked",
+        "blocked":"Should I recreate /sandbox/.coding/restore.json before the live check?",
+        "options":["Recreate /sandbox/.coding/restore.json","Use run 76462f95-1dfe-420b-80c0-2a2ef23f4f32","Skip the live check"]}"#;
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![Report::parse(inside), Report::parse(inside)]);
+    let result = run(&fake, &input("round-1", Some("Fix the access.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert_eq!(fake.count("steer:"), 1, "asked to rewrite once, then asked");
+    assert_eq!(
+        result["question"],
+        "The delivery cannot go on without a decision. How should it continue?"
+    );
+    // One plain answer is left, so two plain ones stand in.
+    assert_eq!(
+        result["options"],
+        json!(["Continue with what can be done", "Stop this thread"])
+    );
+    let text = result.to_string();
+    assert!(
+        !text.contains("/sandbox/") && !text.contains("76462f95"),
+        "{text}"
+    );
+
+    // Plain answers of the session's own are kept.
+    let line_only = r#"{"status":"blocked",
+        "blocked":"Should I recreate /sandbox/.coding/restore.json first?",
+        "options":["Recreate it","Skip the live check"]}"#;
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![Report::parse(line_only), Report::parse(line_only)]);
+    let result = run(&fake, &input("round-1", Some("Fix the access.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(
+        result["options"],
+        json!(["Recreate it", "Skip the live check"])
+    );
+    assert!(!result.to_string().contains("/sandbox/"), "{result}");
 }

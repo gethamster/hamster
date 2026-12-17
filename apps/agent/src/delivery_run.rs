@@ -1963,7 +1963,7 @@ async fn requested_checkout<E: Effects>(
 /// original Slack conversation and second linked member should be used…", with "The restored
 /// checkouts are clean, but /sandbox/.coding/restore.json is missing" as its background. The
 /// conversation was the thread's own origin, and the path meant nothing to him. A question
-/// still unreadable after the rewrite is asked without its background, never with the path.
+/// still unreadable after the rewrite is asked without what names the sandbox, never with it.
 fn unreadable_question(progress: &mut Progress, report: &mut Report) -> Option<Step> {
     let line = report.blocked.as_deref().unwrap_or(&report.summary);
     let why = std::iter::once(line)
@@ -1972,16 +1972,50 @@ fn unreadable_question(progress: &mut Progress, report: &mut Report) -> Option<S
         .find_map(outbox::internal)?;
     if progress.question_retries < QUESTION_RETRIES {
         progress.question_retries += 1;
+        tracing::info!(
+            reason = why,
+            retry = progress.question_retries,
+            "a blocked question named the sandbox's insides; the session writes it again"
+        );
         return Some(Step::Turn(format!(
             "Your question was not sent: {why}. People read it in Hamster and Slack and cannot \
              open this sandbox. Write `blocked`, `options` and `context` again in plain words \
-             about the work: no file paths, ids or details of this sandbox (its files, \
+             about the work: no paths in the sandbox, ids or details of this sandbox (its files, \
              checkouts or recovery). Do not ask for what the thread already has: its request, \
              the conversation it started from, its scope and earlier answers are in your task. \
              A real person's conversation, account or data needed only to check the work live is \
              not a question either: make test data of your own, check with it, and name what \
              you could not check in notChecked. Then write the report again."
         )));
+    }
+    tracing::warn!(
+        reason = why,
+        "a rewritten blocked question still named the sandbox's insides; it is asked without them"
+    );
+    plain_question(report);
+    None
+}
+
+/// The line asked instead of one that still names the sandbox's insides after its rewrite.
+const PLAIN_QUESTION: &str =
+    "The delivery cannot go on without a decision. How should it continue?";
+/// Answers offered when fewer than two of the session's own are plain.
+const PLAIN_OPTIONS: [&str; 2] = ["Continue with what can be done", "Stop this thread"];
+
+/// Keeps only what a person can read: a line, answers and background that name no path in
+/// the sandbox and no id. A line that does is replaced with a plain one, such answers are
+/// dropped (two plain ones stand in when fewer than two remain), and such background goes.
+fn plain_question(report: &mut Report) {
+    let line = report.blocked.as_deref().unwrap_or(&report.summary);
+    if outbox::internal(line).is_some() {
+        report.blocked = Some(PLAIN_QUESTION.to_owned());
+    }
+    let had_options = !report.options.is_empty();
+    report
+        .options
+        .retain(|option| outbox::internal(option).is_none());
+    if had_options && report.options.len() < 2 {
+        report.options = PLAIN_OPTIONS.map(str::to_owned).to_vec();
     }
     if report
         .context
@@ -1990,7 +2024,6 @@ fn unreadable_question(progress: &mut Progress, report: &mut Report) -> Option<S
     {
         report.context = None;
     }
-    None
 }
 
 /// A blocked session's question for a member, in Chief's question shape: the line, its
