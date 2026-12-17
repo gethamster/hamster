@@ -38,6 +38,8 @@ export type ExchangeMessage = { id: string; author: string; authorId?: string; t
 
 export function entryVisibility(entry: Pick<ConversationEntry, 'kind' | 'visibility' | 'data'> | null | undefined): EntryVisibility;
 export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title' | 'viewerId'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown; conversation?: ConversationEntry[] }) | null | undefined): TimelineEvent[];
+/** The timeline's last line when it is a sandbox start with nothing after it, else null. */
+export function trailingSandboxStart(placements: { index: number; event: TimelineEvent }[], messageCount: number): string | null;
 export function exchangeMessages(thread: { viewerId?: string; conversation?: ConversationEntry[] } | null | undefined): ExchangeMessage[];
 /** The side panel id that opens a revision line on its changes, and back. */
 export function revisionRecordId(entryId: string): string;

@@ -79,6 +79,15 @@ function starts(work) {
   }));
 }
 
+/**
+ * The timeline's last line (`timelinePlacements`, in order) when it is a sandbox start with no message or line after
+ * it: while the work moves, that line is still what the sandbox is doing. Anything newer takes over, so null.
+ */
+export function trailingSandboxStart(placements, messageCount) {
+  const last = placements.at(-1);
+  return last && last.index >= messageCount && last.event.key?.startsWith('start:') ? last.event.key : null;
+}
+
 /** The delivery sandbox's last reported pause; earlier pauses are not recorded. */
 function pause(work) {
   const workspace = work?.workspace;

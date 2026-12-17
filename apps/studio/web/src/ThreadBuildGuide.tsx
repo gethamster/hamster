@@ -6,15 +6,17 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './component
 import { Button } from './components/ui/button';
 import { LocalDevelopmentStep } from './LocalDevelopmentStep';
 import { SetupDisclosure } from './components/SetupDisclosure';
+import { Shimmer } from './components/Shimmer';
 
 const modelName = (id: string) => ({
   'gemini-3-pro-preview': 'Gemini 3 Pro',
   'gemini-3-pro': 'Gemini 3 Pro',
 }[id] || id);
 
-/** An observation on the thread's record, never a message from Chief or a model selection. */
-export function ThreadBuildGuide({ orgId, status, work, connectGuideUrl, browserOnly = false }: {
-  orgId: string; browserOnly?: boolean; status?: FirstRunStatus; work?: TeamWorkStatus | null; connectGuideUrl?: string | null;
+/** An observation on the thread's record, never a message from Chief or a model selection. `moving` (the thread's work
+ * is moving now) shimmers "Building with …". */
+export function ThreadBuildGuide({ orgId, status, work, connectGuideUrl, browserOnly = false, moving = false }: {
+  orgId: string; browserOnly?: boolean; status?: FirstRunStatus; work?: TeamWorkStatus | null; connectGuideUrl?: string | null; moving?: boolean;
 }) {
   if (browserOnly || !status || status.localAgentConnected || status.codingSubscription || !work) return null;
   const waiting = work.attention?.waitingFor?.kind === 'coding_subscription';
@@ -23,7 +25,7 @@ export function ThreadBuildGuide({ orgId, status, work, connectGuideUrl, browser
   const coding = work.codingAttempts?.some(attempt => ['claude', 'codex', 'cursor'].includes(attempt.harness) && ['running', 'uncertain_launch', 'exited_unobserved', 'cancel_failed'].includes(attempt.state));
   if (!waiting && (!working || coding || !work.codingModel)) return null;
   return <TimelineRow className="mb-5" icon={<Code2 aria-hidden="true" />} data-testid="thread-build-guide">
-    <p className="m-0 font-medium">{waiting ? 'Waiting for a coding agent' : `Building with ${modelName(work.codingModel!)}`}</p>
+    <p className="m-0 font-medium"><Shimmer active={!waiting && moving}>{waiting ? 'Waiting for a coding agent' : `Building with ${modelName(work.codingModel!)}`}</Shimmer></p>
     {waiting ? <div className="grid gap-3">
       <p className="m-0 text-sm text-muted-foreground">Connect a coding subscription, or build with your local agent.</p>
       <Button variant="secondary" className="justify-self-start" nativeButton={false} role="link" render={<a href="#settings/personal-inference" />}>Connect a coding subscription</Button>

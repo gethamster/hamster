@@ -8,6 +8,7 @@ import { PillPicker } from "./components/PillPicker";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { Switch } from "./components/ui/switch";
 import { Button } from "./components/ui/button";
+import { Shimmer } from "./components/Shimmer";
 
 type ActiveRun = { id: string; state: "queued" | "running"; trigger: string; startedAt: string; deferredReason?: string };
 type Dreaming = {
@@ -88,7 +89,8 @@ function KnowledgeDreaming({ project }: { project: string }) {
         {data?.enabled && <SettingsRow label="Comparisons per review" description="Chief reviews about every 12 hours. This limits new comparisons and changes. Chief retries previously missed comparisons first, up to 32 per review."
           control={<PillPicker ariaLabel="Comparisons per review" value={String(data.comparisons)} disabled={disabled} options={comparisonOptions}
             onChange={value => save.mutate({ enabled: data.enabled, comparisons: Number(value), budget: true })} />} />}
-        {data?.enabled && <SettingsRow label="Manual review" description={runDescription} controlLayout="inline"
+        {data?.enabled && <SettingsRow label="Manual review" controlLayout="inline"
+          description={<Shimmer active={activeRun?.state === "running" && !activeRun.deferredReason && !query.isError}>{runDescription}</Shimmer>}
           control={<Button size="sm" variant="secondary" disabled={disabled || runNow.isPending || Boolean(activeRun) || inCooldown}
             onClick={() => runNow.mutate()}>{runLabel}</Button>} />}
       </DividedList>

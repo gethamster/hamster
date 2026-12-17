@@ -11,6 +11,7 @@ import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { EmptyList } from './components/EmptyList';
+import { Shimmer } from './components/Shimmer';
 import { PillPicker } from './components/PillPicker';
 import { StatusPill, type StatusTone } from './components/StatusPill';
 import { CommitId, DetailHeader, DetailTitle, MetaLine, ReleaseNotice, SectionTitle } from './release-parts';
@@ -25,7 +26,8 @@ import { releasesBuildDetailKey, releasesBuildsKey } from './workspace-query-key
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed', superseded: 'Superseded' };
 const stateTone: Record<ReleaseBuild['state'], StatusTone> = { queued: 'waiting', running: 'waiting', succeeded: 'done', failed: 'attention', superseded: 'ended' };
-function BuildStatus({ state }: { state: ReleaseBuild['state'] }) { return <StatusPill tone={stateTone[state]}>{stateLabel[state]}</StatusPill>; }
+/** `fresh`: the last re-read answered, so a running build's status moves. */
+function BuildStatus({ state, fresh }: { state: ReleaseBuild['state']; fresh: boolean }) { return <StatusPill tone={stateTone[state]} working={fresh && state === 'running'}>{stateLabel[state]}</StatusPill>; }
 function buildTitle(build: ReleaseBuild) {
   return build.change?.title?.trim() || `Build ${build.id.slice(0, 12)}`;
 }
@@ -285,11 +287,11 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       <SettingsActions><Button type="submit" size="sm" disabled={busy || !dirty}>Save settings</Button>{dirty && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setForm(editable(data?.configuration ?? null, !!data?.source)); setChecks(data?.configuration?.requiredChecks.join(', ') ?? 'test'); }}>Discard changes</Button>}</SettingsActions>
     </form>}
     </> : selected ? <>
-      <DetailHeader actions={<>{detail && <BuildStatus state={detail.build.state} />}<Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X /></Button></>}>
+      <DetailHeader actions={<>{detail && <BuildStatus state={detail.build.state} fresh={!detailQuery.isError} />}<Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X /></Button></>}>
         <DetailTitle>{detail ? buildTitle(detail.build) : 'Build details'}</DetailTitle>
         <MetaLine><CommitId sha={selected} length={12} />{detail && <span>{detail.build.source.branch_ref.replace('refs/heads/', '')}</span>}{detail && buildFacts(detail.build) && <span>{buildFacts(detail.build)}</span>}{detail?.build.change?.author && <span>{detail.build.change.author}</span>}{detail && <BuildTimes build={detail.build} finishedAt={detail.result?.completed_at} />}</MetaLine>
       </DetailHeader>
-      {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} repository={repository} /> : !loadError && <LoadingPulse label="Loading build…" />}
+      {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} repository={repository} fresh={!detailQuery.isError} /> : !loadError && <LoadingPulse label="Loading build…" />}
     </> : <>
       <ListToolbar search={<SearchInput label="Search builds" value={query} onChange={setQuery} />} filters={[
         { ariaLabel: 'Filter build status', singularLabel: 'Status', pluralLabel: 'Statuses', values: statuses, onChange: setStatuses, options: Object.entries(stateLabel).map(([value, label]) => ({ value, label })) },
@@ -308,7 +310,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       {data?.available && data.source && <p className="text-sm text-muted-foreground wrap-anywhere">{data.source.name} · {data.source.branch}</p>}
       {data?.configurationEditable !== false && data?.variablesChanged && <p role="status" className="text-sm">Build settings have changed. Open Build settings to apply them.</p>}
       {data?.available && data.configuration && !form && <p className="text-sm text-muted-foreground">Build settings are managed by this installation.</p>}
-      {!!builds.length && <BuildTable builds={builds} onOpen={build => navigateReleases(projectId, { build })} />}
+      {!!builds.length && <BuildTable builds={builds} fresh={!buildsQuery.isError} onOpen={build => navigateReleases(projectId, { build })} />}
       {data?.available && (data.configuration || data.source) && builds.length === 0 && <EmptyList message={(data.builds?.length ?? 0) > 0 ? 'No builds match your filters.' : configuration?.mode === 'disabled' ? 'Builds are off.' : 'No builds yet.'} />}
     </>}
   </section>;
@@ -320,7 +322,7 @@ function BuildSection({ label, title, children }: { label: string; title: string
 }
 const fileLink = 'underline decoration-border underline-offset-4 hover:decoration-current';
 
-function BuildResult({ detail, orgId, projectId, repository }: { detail: BuildDetails; orgId: string; projectId: string; repository: string | null }) {
+function BuildResult({ detail, orgId, projectId, repository, fresh }: { detail: BuildDetails; orgId: string; projectId: string; repository: string | null; fresh: boolean }) {
   const result = detail.result?.outcome;
   const inputs = [
     ...Object.entries(detail.build.configuration?.source_inputs ?? {}).map(([name, revision]) => `${name}${revision.commit_sha ? ` ${revision.commit_sha.slice(0, 7)}` : ''}`),
@@ -340,8 +342,8 @@ function BuildResult({ detail, orgId, projectId, repository }: { detail: BuildDe
     {!!detail.result?.logs?.length && <BuildSection label="Build logs" title="Logs">{detail.result.logs.map(log => <p className="wrap-anywhere" key={log.sha256}>
       <a className={fileLink} href={download(log.sha256)} download={log.name.split('/').pop()}>{log.name}</a></p>)}</BuildSection>}
     {!!(detail.actions?.length || detail.publications.length) && <BuildSection label="Publication and deployment" title="Publication and deployment">
-      {detail.actions?.map(action => <p key={action.id}>{action.phase === 'publication' ? 'Publication' : 'Deployment'} {action.state} · attempt {action.attempt}{action.failure_code ? ` · ${action.failure_code.replaceAll('_', ' ')}` : ''}{action.logs?.map(log => <span key={log.sha256}> · <a className={fileLink} href={download(log.sha256)} download={log.name.split('/').pop()}>{log.name}</a></span>)}</p>)}
-      {detail.publications.map(publication => <p key={publication.id}>Publication {publication.state}{publication.failure_code ? ` · ${publication.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
+      {detail.actions?.map(action => <p key={action.id}><Shimmer active={fresh && action.state === 'running'}>{action.phase === 'publication' ? 'Publication' : 'Deployment'} {action.state}</Shimmer> · attempt {action.attempt}{action.failure_code ? ` · ${action.failure_code.replaceAll('_', ' ')}` : ''}{action.logs?.map(log => <span key={log.sha256}> · <a className={fileLink} href={download(log.sha256)} download={log.name.split('/').pop()}>{log.name}</a></span>)}</p>)}
+      {detail.publications.map(publication => <p key={publication.id}><Shimmer active={fresh && publication.state === 'running'}>Publication {publication.state}</Shimmer>{publication.failure_code ? ` · ${publication.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
     </BuildSection>}
   </div>;
 }
@@ -349,7 +351,7 @@ function BuildResult({ detail, orgId, projectId, repository }: { detail: BuildDe
 /** The build history as a table: Build, Status, Time, Branch, Commit and User. Below the md width each row stacks,
  * the build's title and files first, then its state, time and branch, so the page never scrolls sideways. The
  * `release-table` and `release-when` classes are test hooks. */
-function BuildTable({ builds, onOpen }: { builds: ReleaseBuild[]; onOpen: (id: string) => void }) {
+function BuildTable({ builds, onOpen, fresh }: { builds: ReleaseBuild[]; onOpen: (id: string) => void; fresh: boolean }) {
   return <div className="-mx-2"><Table aria-label="Build history" surface="plain" className="release-table table-fixed @max-4xl/table:block">
     <TableHeader className="@max-4xl/table:hidden"><TableRow>
       <TableHead>Build</TableHead><TableHead className="w-32">Status</TableHead><TableHead className="w-36">Time</TableHead><TableHead className="w-40">Branch</TableHead><TableHead className="w-28">Commit</TableHead><TableHead className="w-32">User</TableHead>
@@ -364,7 +366,7 @@ function BuildTable({ builds, onOpen }: { builds: ReleaseBuild[]; onOpen: (id: s
           </button>
           {!!files.length && <div className="list-row-subtitle mt-0.5 truncate text-xs text-muted-foreground" title={files.join(', ')}>{files.slice(0, 2).join(', ')}{files.length > 2 ? ` · ${files.length - 2} more` : ''}</div>}
         </TableCell>
-        <TableCell className="py-2.5 align-top @max-4xl/table:p-0"><BuildStatus state={build.state} /></TableCell>
+        <TableCell className="py-2.5 align-top @max-4xl/table:p-0"><BuildStatus state={build.state} fresh={fresh} /></TableCell>
         <TableCell className="py-2.5 align-top text-xs text-muted-foreground @max-4xl/table:p-0"><BuildTimes build={build} /></TableCell>
         <TableCell className="truncate py-2.5 align-top text-xs @max-4xl/table:min-w-0 @max-4xl/table:p-0 @max-4xl/table:text-muted-foreground" title={build.source.branch_ref}>{build.source.branch_ref.replace('refs/heads/', '')}</TableCell>
         <TableCell className="py-2.5 align-top @max-4xl/table:hidden"><CommitId sha={build.source.commit_sha} length={12} /></TableCell>
