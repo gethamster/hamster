@@ -59,6 +59,11 @@ pub(super) async fn blocker(
     Ok(None)
 }
 
+/// The direct message sent when the delivery could not start. `receipt` sends Markdown.
+fn start_failed(media_id: Uuid, thread_url: &str) -> String {
+    format!("{START_FAILED}{media_id}`. [Open the thread in Hamster]({thread_url})")
+}
+
 /// The delivery's start message. The sandbox mounts the thread's media read-only, so the
 /// prototype is a file there, not a System MCP read.
 fn cloud_brief(title: &str, media_id: Uuid, note: Option<&str>) -> String {
@@ -125,16 +130,15 @@ pub(in crate::chat::slack::views) async fn submit_cloud(
         find_reusable_thread_pool(state, grant.actor_id, org_id, project_id, media_id).await?;
     let existing_id = existing.as_ref().map(|(id, _)| *id);
     if let Some(block) = blocker(state, grant, org_id, project_id, existing_id).await? {
-        return refuse(block.text(origin, project_id)).await;
+        return refuse(block.markdown(origin, project_id)).await;
     }
 
     let (thread_id, reused_existing) = match existing_id {
         Some(thread_id) => (thread_id, true),
-        None => (
+        None => {
             attach_to_new_thread(state, grant, org_id, project_id, &item, &display_title, event_id)
-                .await?,
-            false,
-        ),
+                .await?
+        }
     };
 
     // The member's own rights within this connection's project, as a decision's build runs.
@@ -157,17 +161,14 @@ pub(in crate::chat::slack::views) async fn submit_cloud(
     match outcome {
         Ok(ThreadStart::Started) => {}
         Ok(ThreadStart::AlreadyHasWork) => {
-            return refuse(CloudBlock::Running(thread_id).text(origin, project_id)).await;
+            return refuse(CloudBlock::Running(thread_id).markdown(origin, project_id)).await;
         }
         Ok(ThreadStart::MemberLacks(_)) => {
-            return refuse(CloudBlock::Permission.text(origin, project_id)).await;
+            return refuse(CloudBlock::Permission.markdown(origin, project_id)).await;
         }
         Err(error) => {
             tracing::warn!(%error, thread_id = %thread_id, "Slack prototype cloud build not started");
-            return refuse(format!(
-                "{START_FAILED}{media_id}`. <{url}|Open the thread in Hamster>"
-            ))
-            .await;
+            return refuse(start_failed(media_id, &url)).await;
         }
     }
 
@@ -199,7 +200,8 @@ pub(in crate::chat::slack::views) async fn submit_cloud(
 }
 
 /// Creates the project thread and attaches the prototype to it, so the delivery sandbox mounts
-/// it. A retry of the same event returns the same thread.
+/// it, and whether an existing thread was reused instead. A retry of the same event returns the
+/// same thread.
 async fn attach_to_new_thread(
     state: &AppState,
     grant: &Grant,
@@ -208,7 +210,7 @@ async fn attach_to_new_thread(
     item: &media::Item,
     title: &str,
     event_id: &str,
-) -> AppResult<Uuid> {
+) -> AppResult<(Uuid, bool)> {
     let media_id = item.id;
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -221,7 +223,7 @@ async fn attach_to_new_thread(
             .await?
     {
         tx.rollback().await?;
-        return Ok(thread_id);
+        return Ok((thread_id, true));
     }
     let thread_id = workspace::create_thread_in_tx(
         state,
@@ -248,12 +250,47 @@ async fn attach_to_new_thread(
     conversation::record_media(&mut tx, media_id).await?;
     tx.commit().await?;
     workspace::log_thread_created(grant.actor_id, org_id, Some(project_id), thread_id);
-    Ok(thread_id)
+    Ok((thread_id, false))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refusal_and_failure_direct_messages_use_markdown_links() {
+        let (project, media, thread) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let origin = "https://hamster.example.com/";
+        let url = format!("https://hamster.example.com/threads/{thread}");
+        let mut messages: Vec<String> = [
+            CloudBlock::Permission,
+            CloudBlock::Running(thread),
+            CloudBlock::Source,
+            CloudBlock::Model,
+        ]
+        .into_iter()
+        .map(|block| block.markdown(origin, project))
+        .collect();
+        messages.push(start_failed(media, &url));
+        for message in &messages {
+            assert!(!message.contains("<http"), "{message}");
+            assert!(!message.contains('|'), "{message}");
+            assert!(!message.lines().any(|l| l.trim_start().starts_with('>')), "{message}");
+        }
+        assert!(messages[1].contains(&format!("[Open its thread in Hamster]({url})")));
+        assert!(messages[2].contains("[project Source settings](https://hamster.example.com/"));
+        assert!(messages[3].contains(
+            "[Settings → Inference](https://hamster.example.com/#settings/personal-inference)"
+        ));
+        assert!(messages[4].contains(&format!("read media/{media}`")));
+        assert!(messages[4].ends_with(&format!("[Open the thread in Hamster]({url})")));
+        // The modal keeps Slack mrkdwn links.
+        assert!(
+            CloudBlock::Running(thread)
+                .text(origin, project)
+                .contains(&format!("<{url}|Open its thread in Hamster>"))
+        );
+    }
 
     #[test]
     fn cloud_brief_points_at_the_mounted_html_not_a_system_mcp_read() {

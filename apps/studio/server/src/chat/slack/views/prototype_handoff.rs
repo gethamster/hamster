@@ -57,9 +57,9 @@ pub(super) fn note(values: &Value) -> Result<Option<&str>, (&'static str, &'stat
 }
 
 const NON_MEMBER_NOTICE: &str =
-    "Only full workspace members can send prototypes to a local agent.";
+    "Only full workspace members can build prototypes from Slack.";
 const NON_PROTOTYPE_NOTICE: &str =
-    "Only HTML prototypes created by Hamster can be sent to a local agent.";
+    "Only HTML prototypes created by Hamster can be built from Slack.";
 const NO_ACCESS_NOTICE: &str =
     "You can't send this prototype. Check your access in Hamster.";
 const NO_CREATE_NOTICE: &str =
@@ -156,20 +156,37 @@ enum CloudBlock {
 }
 
 impl CloudBlock {
+    /// For Block Kit mrkdwn: the modal's blocks.
     fn text(self, origin: &str, project: Uuid) -> String {
+        self.render(origin, project, |label, url| format!("<{url}|{label}>"))
+    }
+
+    /// For a direct message, which `api::post` sends as Markdown.
+    fn markdown(self, origin: &str, project: Uuid) -> String {
+        self.render(origin, project, |label, url| format!("[{label}]({url})"))
+    }
+
+    fn render(self, origin: &str, project: Uuid, link: impl Fn(&str, &str) -> String) -> String {
         let origin = origin.trim_end_matches('/');
         match self {
             Self::Permission => "Cloud sandbox builds need permission to create threads and run work in this project. Ask a project admin for access.".to_owned(),
             Self::Running(thread) => format!(
-                "This prototype already has a cloud delivery. <{}|Open its thread in Hamster>.",
-                thread_url(origin, thread)
+                "This prototype already has a cloud delivery. {}.",
+                link("Open its thread in Hamster", &thread_url(origin, thread))
             ),
             Self::Source => format!(
-                "Cloud sandbox builds need a code repository. Connect one in <{}|project Source settings>.",
-                crate::source::readiness::settings_url(origin, project)
+                "Cloud sandbox builds need a code repository. Connect one in {}.",
+                link(
+                    "project Source settings",
+                    &crate::source::readiness::settings_url(origin, project)
+                )
             ),
             Self::Model => format!(
-                "Cloud sandbox builds need a coding model. Connect a coding subscription in <{origin}/#settings/personal-inference|Settings → Inference>."
+                "Cloud sandbox builds need a coding model. Connect a coding subscription in {}.",
+                link(
+                    "Settings → Inference",
+                    &format!("{origin}/#settings/personal-inference")
+                )
             ),
         }
     }
@@ -816,7 +833,7 @@ async fn confirm_in_slack(state: AppState, install: Install, handoff: Handoff) {
         destination,
     );
     if let Err(error) = api::post_blocks(&install.token, &user, None, &fallback, blocks).await {
-        tracing::debug!(%error, "Slack prototype local handoff receipt DM unavailable");
+        tracing::debug!(%error, "Slack prototype build receipt DM unavailable");
     }
 }
 
