@@ -116,6 +116,7 @@ impl SettingsPage {
 pub(crate) enum ProjectSettingsPage {
     Source,
     Dependencies,
+    Knowledge,
     Variables,
     Access,
 }
@@ -125,6 +126,7 @@ impl ProjectSettingsPage {
         match self {
             Self::Source => "source",
             Self::Dependencies => "dependencies",
+            Self::Knowledge => "knowledge",
             Self::Variables => "variables",
             Self::Access => "access",
         }
