@@ -4568,22 +4568,36 @@ async fn media_section(
         .collect();
     if !created.is_empty() {
         let mut with_reach = Vec::with_capacity(created.len());
+        // One audience check covers every prototype that is on no thread.
+        let mut inline_conversation: Option<bool> = None;
         for item in created {
             let reach = if is_private {
                 Reach::Member
-            } else if !item.thread_ids.is_empty()
-                && super::audience::may_inline(
-                    state,
-                    install,
-                    grant,
-                    conversation,
-                    &item.thread_ids,
-                )
-                .await
-            {
-                Reach::Readers
             } else {
-                Reach::Shared
+                let inline = if !item.thread_ids.is_empty() {
+                    super::audience::may_inline(
+                        state,
+                        install,
+                        grant,
+                        conversation,
+                        &item.thread_ids,
+                    )
+                    .await
+                } else if let Some(inline) = inline_conversation {
+                    inline
+                } else {
+                    let inline = super::audience::may_inline_conversation(
+                        state,
+                        install,
+                        grant,
+                        conversation,
+                        invocation,
+                    )
+                    .await;
+                    inline_conversation = Some(inline);
+                    inline
+                };
+                if inline { Reach::Readers } else { Reach::Shared }
             };
             with_reach.push((item, reach));
         }

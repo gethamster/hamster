@@ -8,6 +8,7 @@
 //! 5. Reader or uploader access (`item.uploader == actor || media::can_read(...)`).
 use super::*;
 use crate::{
+    chat::{audience, thread_list},
     knowledge_files::build,
     media::{self, Kind, State, share_link},
     thread_conversation as conversation,
@@ -152,7 +153,13 @@ fn done_modal(origin: &str, title: &str, thread_id: Uuid, reused_existing: bool)
     })
 }
 
-fn receipt_blocks(origin: &str, title: &str, thread_id: Uuid, reused_existing: bool) -> Vec<Value> {
+fn receipt_blocks(
+    origin: &str,
+    title: &str,
+    thread_id: Uuid,
+    reused_existing: bool,
+    sync_url: Option<&str>,
+) -> Vec<Value> {
     let escaped_title = super::super::escaped(title);
     let url = thread_url(origin, thread_id);
     let verb = if reused_existing {
@@ -160,9 +167,43 @@ fn receipt_blocks(origin: &str, title: &str, thread_id: Uuid, reused_existing: b
     } else {
         "Attached to a new project thread and queued"
     };
+    let follow = sync_url
+        .map(|url| format!(" · <{url}|Follow in Slack>"))
+        .unwrap_or_default();
     vec![mrkdwn_section(&format!(
-        "*{escaped_title}* sent to your local agent.\n{verb}: <{url}|Open thread in Hamster>"
+        "*{escaped_title}* sent to your local agent.\n{verb}: <{url}|Open thread in Hamster>{follow}"
     ))]
+}
+
+/// The reply posted where the button was clicked, in Slack mrkdwn. A title never breaks the line,
+/// its bold or a link, and never notifies a channel.
+fn ack_text(user: &str, title: &str, sync_url: Option<&str>, thread_url: &str) -> String {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = thread_list::mrkdwn_escape_text(&title).replace('*', "∗");
+    let follow = sync_url
+        .map(|url| format!(" · <{url}|Follow in Slack>"))
+        .unwrap_or_default();
+    format!(
+        "<@{user}> sent *{title}* to their local agent{follow} · <{thread_url}|Open in {}>",
+        studio_core::PRODUCT_NAME
+    )
+}
+
+/// Whether the member still needs the direct-message receipt: not on Home only, and not when the
+/// reply already landed in their own direct message.
+fn needs_dm_receipt(home_only: bool, acknowledged_in: Option<&str>) -> bool {
+    !home_only && !acknowledged_in.is_some_and(super::super::private_conversation)
+}
+
+/// The sync thread link a reply in `channel` may show: never in a conversation shared outside the
+/// workspace, and not in the channel that already holds the sync thread.
+fn ack_sync_url<'a>(
+    sync: Option<&'a thread_list::SyncThreadLink>,
+    channel: &str,
+    external: bool,
+) -> Option<&'a str> {
+    sync.filter(|link| !external && link.channel_id != channel)
+        .map(|link| link.permalink.as_str())
 }
 
 fn handoff_body(title: &str, media_id: Uuid, note: Option<&str>) -> String {
@@ -317,6 +358,7 @@ pub(super) async fn form(
                 project: project_id,
                 media: media_id,
                 title,
+                source: clicked_thread(raw),
             },
         },
         "Send to local agent",
@@ -337,6 +379,7 @@ pub(super) async fn submit_view(
     project_id: Uuid,
     media_id: Uuid,
     title: &str,
+    source: Option<(String, String)>,
     values: &Value,
 ) -> AppResult<Response> {
     let note = word(&values[NOTE_FIELD][NOTE_FIELD]["value"]);
@@ -494,24 +537,21 @@ pub(super) async fn submit_view(
         workspace::log_thread_created(grant.actor_id, org_id, Some(project_id), thread_id);
     }
 
-    // Best-effort DM receipt so the member keeps a direct link to the thread after closing the
-    // modal. Never blocks or fails the modal update. Not sent on Home only.
-    let receipt_state = state.clone();
-    let actor = grant.actor_id;
-    let token = install.token.clone();
-    let dm_user = user.to_owned();
-    let url = thread_url(origin, thread_id);
-    let dm_fallback = format!("{display_title} sent to your local agent: {url}");
-    let dm_blocks = receipt_blocks(origin, &display_title, thread_id, reused_existing);
-    tokio::spawn(async move {
-        if !matches!(home_only(&receipt_state, org_id, actor).await, Ok(false)) {
-            return;
-        }
-        if let Err(error) = api::post_blocks(&token, &dm_user, None, &dm_fallback, dm_blocks).await
-        {
-            tracing::debug!(%error, "Slack prototype local handoff receipt DM unavailable");
-        }
-    });
+    // Best effort, after the modal update so Slack's 3-second limit never waits on it: reply where
+    // the button was clicked, then send a DM receipt so the member keeps a direct link.
+    tokio::spawn(confirm_in_slack(
+        state.clone(),
+        install,
+        Handoff {
+            org: org_id,
+            actor: grant.actor_id,
+            user: user.to_owned(),
+            title: display_title.clone(),
+            thread: thread_id,
+            reused_existing,
+            source,
+        },
+    ));
 
     Ok(update_response(done_modal(
         origin,
@@ -519,6 +559,72 @@ pub(super) async fn submit_view(
         thread_id,
         reused_existing,
     )))
+}
+
+/// A committed handoff, as its Slack confirmations show it.
+struct Handoff {
+    org: Uuid,
+    actor: Uuid,
+    user: String,
+    title: String,
+    thread: Uuid,
+    reused_existing: bool,
+    source: Option<(String, String)>,
+}
+
+async fn confirm_in_slack(state: AppState, install: Install, handoff: Handoff) {
+    let Handoff {
+        org,
+        actor,
+        user,
+        title,
+        thread,
+        reused_existing,
+        source,
+    } = handoff;
+    let origin = state.config.origin();
+    let url = thread_url(origin, thread);
+    // No source is named here because the member's own DM may always show the link; the reply in
+    // the clicked conversation is narrowed by `ack_sync_url`.
+    let sync = thread_list::ensure_sync_link(&state, &install, thread, None, false)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, thread_id = %thread, "no Slack sync link for the prototype handoff");
+            None
+        });
+
+    let mut acknowledged_in = None;
+    if let Some((channel, thread_ts)) = &source {
+        let external = audience::conversation_is_external(&install, channel).await;
+        let text = ack_text(
+            &user,
+            &title,
+            ack_sync_url(sync.as_ref(), channel, external),
+            &url,
+        );
+        match api::post_in_thread_raw_mrkdwn(&install.token, channel, thread_ts, &text).await {
+            Ok(()) => acknowledged_in = Some(channel.as_str()),
+            Err(error) => {
+                tracing::warn!(%error, thread_id = %thread, "Slack prototype handoff reply not posted");
+            }
+        }
+    }
+
+    let home_only = home_only(&state, org, actor).await.unwrap_or(true);
+    if !needs_dm_receipt(home_only, acknowledged_in) {
+        return;
+    }
+    let fallback = format!("{title} sent to your local agent: {url}");
+    let blocks = receipt_blocks(
+        origin,
+        &title,
+        thread,
+        reused_existing,
+        sync.as_ref().map(|link| link.permalink.as_str()),
+    );
+    if let Err(error) = api::post_blocks(&install.token, &user, None, &fallback, blocks).await {
+        tracing::debug!(%error, "Slack prototype local handoff receipt DM unavailable");
+    }
 }
 
 #[cfg(test)]
@@ -557,6 +663,93 @@ mod tests {
         assert!(handles(second["action_id"].as_str().unwrap()));
         assert!(!contains_quote_indent(&single));
         assert!(!contains_quote_indent(&second));
+    }
+
+    #[test]
+    fn send_request_keeps_the_clicked_thread_and_reads_open_modals() {
+        let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
+        let legacy = json!({"SendPrototypeLocal": {"project": project, "media": media, "title": "Pricing"}});
+        let Request::SendPrototypeLocal { source, .. } =
+            serde_json::from_value(legacy.clone()).expect("modal opened before the deploy")
+        else {
+            panic!("expected SendPrototypeLocal");
+        };
+        assert_eq!(source, None);
+        let without = Request::SendPrototypeLocal {
+            project,
+            media,
+            title: "Pricing".into(),
+            source: None,
+        };
+        assert_eq!(serde_json::to_value(&without).unwrap(), legacy);
+
+        let reply = json!({"channel": {"id": "C1"}, "message": {"ts": "2.0", "thread_ts": "1.0"}});
+        let root = json!({"channel": {"id": "C1"}, "message": {"ts": "2.0"}});
+        assert_eq!(clicked_thread(&reply), Some(("C1".into(), "1.0".into())));
+        assert_eq!(clicked_thread(&root), Some(("C1".into(), "2.0".into())));
+        assert_eq!(clicked_thread(&json!({"message": {"ts": "2.0"}})), None);
+        assert_eq!(clicked_thread(&json!({"channel": {"id": "C1"}})), None);
+
+        let with = Request::SendPrototypeLocal {
+            project,
+            media,
+            title: "Pricing".into(),
+            source: clicked_thread(&reply),
+        };
+        let round_trip = serde_json::from_value(serde_json::to_value(&with).unwrap()).unwrap();
+        let Request::SendPrototypeLocal { source, .. } = round_trip else {
+            panic!("expected SendPrototypeLocal");
+        };
+        assert_eq!(source, Some(("C1".into(), "1.0".into())));
+    }
+
+    #[test]
+    fn acknowledgement_is_one_unquoted_line_with_working_links() {
+        let url = "https://hamster.example.com/threads/1";
+        let open = format!("<{url}|Open in {}>", studio_core::PRODUCT_NAME);
+        assert_eq!(
+            ack_text("U1", "Pricing", Some("https://slack.com/archives/C/p1"), url),
+            format!(
+                "<@U1> sent *Pricing* to their local agent · <https://slack.com/archives/C/p1|Follow in Slack> · {open}"
+            )
+        );
+        assert_eq!(
+            ack_text("U1", "Pricing", None, url),
+            format!("<@U1> sent *Pricing* to their local agent · {open}")
+        );
+
+        let hostile = ack_text("U1", "A & B\n> <!channel> *x* @here", None, url);
+        assert_eq!(hostile.lines().count(), 1, "{hostile}");
+        assert!(hostile.contains("A &amp; B &gt; &lt;"), "{hostile}");
+        assert!(!hostile.contains("<!channel>"), "{hostile}");
+        assert!(!hostile.contains("@here"), "{hostile}");
+        assert_eq!(hostile.matches('*').count(), 2, "{hostile}");
+        assert!(!contains_quote_indent(&json!(hostile)));
+    }
+
+    #[test]
+    fn acknowledgement_hides_the_sync_link_outside_and_in_its_own_channel() {
+        let sync = thread_list::SyncThreadLink {
+            channel_id: "CSYNC".into(),
+            parent_ts: "1.0".into(),
+            permalink: "https://slack.com/archives/CSYNC/p1".into(),
+            studio_url: String::new(),
+        };
+        let shown = Some(sync.permalink.as_str());
+        assert_eq!(ack_sync_url(Some(&sync), "C1", false), shown);
+        assert_eq!(ack_sync_url(Some(&sync), "D1", false), shown);
+        assert_eq!(ack_sync_url(Some(&sync), "C1", true), None, "shared outside");
+        assert_eq!(ack_sync_url(Some(&sync), "CSYNC", false), None, "already there");
+        assert_eq!(ack_sync_url(None, "C1", false), None, "sync is off");
+    }
+
+    #[test]
+    fn direct_message_receipt_is_not_a_duplicate() {
+        assert!(needs_dm_receipt(false, Some("C1")), "channel reply keeps the receipt");
+        assert!(needs_dm_receipt(false, None), "no reply keeps the receipt");
+        assert!(!needs_dm_receipt(false, Some("D1")), "reply is already in the DM");
+        assert!(!needs_dm_receipt(true, Some("C1")), "Home only");
+        assert!(!needs_dm_receipt(true, None), "Home only");
     }
 
     #[test]
@@ -604,7 +797,21 @@ mod tests {
         );
         assert!(!contains_quote_indent(&done));
 
-        let dm = receipt_blocks("https://hamster.example.com/", "Pricing Simulator", thread, true);
+        let dm = receipt_blocks("https://hamster.example.com/", "Pricing Simulator", thread, true, None);
+        assert!(!json!(&dm).to_string().contains("Follow in Slack"));
+        let synced = receipt_blocks(
+            "https://hamster.example.com/",
+            "Pricing Simulator",
+            thread,
+            true,
+            Some("https://slack.com/archives/CSYNC/p1"),
+        );
+        assert!(
+            json!(&synced).to_string().contains(
+                "|Open thread in Hamster> · <https://slack.com/archives/CSYNC/p1|Follow in Slack>"
+            )
+        );
+        assert!(!contains_quote_indent(&json!(synced)));
         assert!(
             json!(&dm)
                 .to_string()
