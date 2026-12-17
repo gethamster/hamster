@@ -7,7 +7,7 @@ use crate::integrations::conversations::{
     transcripts::{Live, Read},
 };
 use crate::system_mcp::links;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use tokio::time::Instant;
 
@@ -89,18 +89,55 @@ fn task(title: &str, status: &str) -> Value {
     json!({"type":"task_update","id":"chief","title":title,"status":status})
 }
 
-/// Slack shows its own Stop control while the session is processing, in channels and DMs alike.
-/// Called once this turn has a durable owner, so even an immediate click can be honored. The
-/// live reply queues the same call (`feed::Status::Processing`).
-#[cfg(test)]
-async fn controls(install: &Install, ask: &Ask) {
-    session(install, &ask.conversation, &ask.thread, "processing").await;
+/// The block that holds this app's own Stop button; the closing chunk reuses it to replace it.
+const CONTROLS: &str = "chief_live_controls";
+
+/// Streams that carry this app's own Stop button, so `stop` replaces it.
+static STOP_BUTTONS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+fn stop_button(thread: &str) -> Value {
+    json!({"type":"blocks","blocks":[{
+        "type":"actions","block_id":CONTROLS,"elements":[{
+            "type":"button","action_id":crate::chat::slack::STOP_ANSWER_ACTION_ID,
+            "text":{"type":"plain_text","text":"Stop"},"value":thread
+        }]
+    }]})
 }
 
-async fn session(install: &Install, channel: &str, thread: &str, status: &str) {
+/// Slack shows its own Stop control while an agent session is processing, in channels and DMs
+/// alike. Only an app declared as an agent has sessions: manifest 17 turned Agents & AI Apps off,
+/// so Slack refuses the call there (`not_authorized`) and the reply carries a Stop button
+/// instead, which the same cancel path handles. Called once this turn has a durable owner, so
+/// even an immediate click can be honored. The live reply queues it
+/// (`feed::Status::Processing`).
+async fn controls(install: &Install, channel: &str, thread: &str, ts: &str) {
+    if session(install, channel, thread, "processing").await {
+        return;
+    }
+    let body = json!({"channel":channel,"ts":ts,"chunks":[stop_button(thread)]});
+    match api::post_stream_once(&install.token, "chat.appendStream", body).await {
+        Ok(_) => {
+            let mut buttons = STOP_BUTTONS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if buttons.len() >= STREAM_STATE_MAX_ENTRIES {
+                buttons.clear();
+            }
+            buttons.insert(ts.to_owned());
+        }
+        Err(error) => tracing::warn!(%error, "Slack could not add the Stop button"),
+    }
+}
+
+/// Sets the agent session status. Returns whether Slack accepted it.
+async fn session(install: &Install, channel: &str, thread: &str, status: &str) -> bool {
     let body = json!({"channel_id":channel,"thread_ts":thread,"status":status});
-    if let Err(error) = api::call(&install.token, "agents.sessions.setStatus", body).await {
-        tracing::debug!(%error, "Slack session status unavailable");
+    match api::call(&install.token, "agents.sessions.setStatus", body).await {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::debug!(%error, "Slack session status unavailable");
+            false
+        }
     }
 }
 
@@ -219,11 +256,23 @@ pub(super) async fn stop(
         // A stream from before a restart: a card shows in either mode.
         None => chunks.push(task(title, status)),
     }
+    let had_button = STOP_BUTTONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(ts);
+    if had_button {
+        // Reusing the block ID replaces the button even when the turn needs input and the next
+        // card is a separate message.
+        chunks.push(json!({"type":"blocks","blocks":[{
+            "type":"context","block_id":CONTROLS,
+            "elements":[{"type":"plain_text","text":title}]
+        }]}));
+    }
     let body = json!({"channel":channel,"ts":ts,"chunks":chunks,"session_status":"active"});
     if let Err(error) = api::call(&install.token, "chat.stopStream", body).await {
         // Slack itself ends the stream on Stop. Always release the session as well.
         tracing::debug!(%error, "Slack stream already closed or unavailable");
-        session(install, channel, thread, "active").await;
+        let _ = session(install, channel, thread, "active").await;
     }
     clear_working_status(install, channel, thread).await;
 }
@@ -1169,7 +1218,9 @@ pub(super) async fn follow(
         .execute(&state.pool)
         .await?;
         if attached.rows_affected() == 1 {
-            statuses.send(feed::Status::Processing);
+            if let Some(stream) = ts.as_deref() {
+                statuses.send(feed::Status::Processing(stream.to_owned()));
+            }
             draft.mode = Some(Mode::Plan);
         } else {
             ts = None;
@@ -1418,7 +1469,7 @@ async fn start(
         discard(install, &ask.conversation, &stream).await;
         return Ok(None);
     }
-    statuses.send(feed::Status::Processing);
+    statuses.send(feed::Status::Processing(stream.clone()));
     if let Some(closing) = draft.closing() {
         remember_stream(&stream, closing);
     }
@@ -1552,14 +1603,7 @@ mod tests {
         with_mock_slack_api(router, || async {
             let install = test_slack_install();
             for conversation in ["C_TEST", "D_TEST"] {
-                let ask = Ask {
-                    event_id: "a".into(),
-                    install: install.id,
-                    conversation: conversation.into(),
-                    thread: "1700.1".into(),
-                    state: "working",
-                };
-                controls(&install, &ask).await;
+                controls(&install, conversation, "1700.1", "1700.2").await;
             }
         })
         .await;
@@ -1571,6 +1615,83 @@ mod tests {
             assert_eq!(fields["thread_ts"], "1700.1");
             assert_eq!(fields["status"], "processing");
         }
+    }
+
+    /// Manifest 17 turned Agents & AI Apps off, so Slack refuses agent sessions and draws no
+    /// Stop. The reply carries the app's own Stop button, and closing replaces it.
+    #[tokio::test]
+    async fn without_agent_sessions_the_reply_carries_its_own_stop() {
+        use super::super::working_reply_tests::{test_slack_install, with_mock_slack_api};
+        let calls: Calls = Arc::default();
+        let log = calls.clone();
+        let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let log = log.clone();
+            async move {
+                let path = uri.path().to_owned();
+                // Streams post JSON; other calls post a form.
+                let fields: HashMap<String, String> = match serde_json::from_str::<Value>(&body) {
+                    Ok(Value::Object(object)) => object
+                        .into_iter()
+                        .map(|(k, v)| (k, v.as_str().map_or_else(|| v.to_string(), str::to_owned)))
+                        .collect(),
+                    _ => url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect(),
+                };
+                log.lock().unwrap().push((path.clone(), fields));
+                if path == "/agents.sessions.setStatus" {
+                    Json(json!({"ok":false,"error":"missing_scope"}))
+                } else {
+                    Json(json!({"ok":true}))
+                }
+            }
+        });
+        with_mock_slack_api(router, || async {
+            let install = test_slack_install();
+            for conversation in ["C_TEST", "D_TEST"] {
+                controls(&install, conversation, "1700.1", "1700.9").await;
+            }
+            let draft = Draft {
+                mode: Some(Mode::Plan),
+                ..Draft::default()
+            };
+            remember_stream("1700.9", draft.closing().unwrap());
+            stop(
+                &install,
+                "D_TEST",
+                "1700.1",
+                "1700.9",
+                "Answer ready",
+                "complete",
+            )
+            .await;
+        })
+        .await;
+        let calls = calls.lock().unwrap();
+        let methods = calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            methods,
+            [
+                "/agents.sessions.setStatus",
+                "/chat.appendStream",
+                "/agents.sessions.setStatus",
+                "/chat.appendStream",
+                "/chat.stopStream",
+                "/assistant.threads.setStatus",
+            ],
+        );
+        for (append, conversation) in [(&calls[1].1, "C_TEST"), (&calls[3].1, "D_TEST")] {
+            assert_eq!(append["channel"], conversation);
+            assert_eq!(append["ts"], "1700.9");
+            assert!(append["chunks"].contains(crate::chat::slack::STOP_ANSWER_ACTION_ID));
+            assert!(append["chunks"].contains(CONTROLS));
+        }
+        let closed = &calls[4].1["chunks"];
+        assert!(
+            closed.contains(CONTROLS) && closed.contains("context"),
+            "{closed}"
+        );
+        assert!(!closed.contains(crate::chat::slack::STOP_ANSWER_ACTION_ID));
     }
 
     #[test]
