@@ -665,6 +665,58 @@ export function mediaFromMeta(meta, studioOrigin = "") {
 const CHANGE_STATES = new Set(Object.keys(changeLabels));
 const count = value => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 
+/** The server orders obligations and supplies the available actions. Actions open a
+ * confirmation in Studio. Nothing in a contract can supply a tool or an action URL. */
+function verdictPanel(data, studioOrigin) {
+  const status = object(data.verdict);
+  const words = THREAD_WORDS.verdict;
+  const state = text(status.verdict);
+  const labels = words.states;
+  if (!Object.hasOwn(labels, state)) return null;
+  const url = value => studioOrigin && isStudioUrl(text(value), studioOrigin) ? text(value) : "";
+  const change = url(data.studioUrl);
+  const evidence = change && `${change}?tab=evidence`;
+  const actions = list(status.actions);
+  const rows = list(status.obligations).map(object)
+    .filter(row => text(row.id) && text(row.name) && typeof row.status === "string" && Object.hasOwn(words.obligation, row.status))
+    .map(row => {
+      const source = object(row.source);
+      const id = text(row.id);
+      const evidenceUrl = url(row.evidence_url);
+      return {
+        id, name: text(row.name), state: row.status, label: words.obligation[row.status],
+        value: text(row.value), claim: text(row.claim), evidenceUrl,
+        requestUrl: evidence && row.status === "passed" && actions.includes(`request_evidence:${id}`)
+          ? `${evidence}&obligation=${encodeURIComponent(id)}&action=request_evidence` : "",
+        source: text(source.title) && typeof source.kind === "string" && Object.hasOwn(words.source, source.kind)
+          ? { label: words.source[source.kind], title: text(source.title), url: url(source.url) } : null,
+      };
+    });
+  const run = object(status.run);
+  const merge = object(status.merge);
+  const mode = object(status.mode).setting;
+  const fixing = count(merge.fixes_running);
+  const fixingNow = state === "failed" && status.next === "chief_sent_back";
+  let summary = text(status.summary);
+  if (state === "out_of_date" && text(run.commit) && text(run.current_commit) && run.commit !== run.current_commit) {
+    summary = words.stale(run.commit.slice(0, 7), run.current_commit.slice(0, 7));
+  } else if (fixingNow && fixing) {
+    summary = mode === "enforce" ? words.sentBack(fixing) : words.fixing(fixing);
+    if (merge.on_merge === "chief_stops_fixes_and_opens_follow_up_thread") summary += " " + words.followUp;
+  }
+  if (mode === "enforce" && merge.allowed === false) summary = [summary, words.waits].filter(Boolean).join(" ");
+  return {
+    state, label: fixingNow ? words.inProgress : state === "failed" && status.next === "needs_you" ? words.needsYou : labels[state],
+    tone: state === "passed" ? "done" : fixingNow || ["not_run", "running", "out_of_date"].includes(state) ? "waiting" : "attention",
+    summary, rows, evidence, locked: object(status.contract).locked === true,
+    reviewInStudio: merge.allowed === false || fixing > 0,
+    mode: mode === "enforce" ? words.enforce : mode === "report_only" ? words.report : "",
+    retryUrl: evidence && actions.includes("try_again") ? `${evidence}&action=refresh` : "",
+    reviseUrl: evidence && actions.includes("revise_contract") ? `${evidence}&action=revise_contract` : "",
+    followUpUrl: url(object(merge.follow_up_thread).url),
+  };
+}
+
 /** The thread's Source change (`sourceChange`) as the card shows it, or null. Its Studio link must be Studio's own. */
 export function sourceChange(value, studioOrigin) {
   const data = object(value);
@@ -696,6 +748,7 @@ export function sourceChange(value, studioOrigin) {
     deletions: count(data.deletions),
     project: text(data.project),
     studioUrl: studioOrigin && isStudioUrl(studioUrl, studioOrigin) ? studioUrl : "",
+    verdict: verdictPanel(data, studioOrigin),
   };
 }
 
@@ -706,7 +759,8 @@ export function changeRows(changes) {
   return changes.map(change => {
     const repository = repositoryLabel(change.repository);
     const title = change.title || change.branch || repository;
-    return { id: change.id, title, subtitle: spread && title !== repository ? repository : "", label: change.label, studioUrl: change.studioUrl };
+    const subtitle = [spread && title !== repository && repository, change.verdict?.summary].filter(Boolean).join(" · ");
+    return { id: change.id, title, subtitle, label: change.label, studioUrl: change.verdict?.evidence || change.studioUrl };
   });
 }
 
@@ -729,6 +783,9 @@ export function threadCard(data, meta) {
   }
   const change = sourceChange(source.sourceChange, studioOrigin);
   const changes = list(source.sourceChanges).map(value => sourceChange(value, studioOrigin)).filter(Boolean);
+  const focus = object(source.verdictFocus);
+  const selected = text(focus.changeId) ? changes.find(item => item.id === focus.changeId) ?? (change?.id === focus.changeId ? change : null) : change;
+  const verdict = selected?.verdict;
   // The one-time approval for the change's step, which only the card sees (`_meta`, never the model): submitting and
   // approving send it back.
   const approval = object(object(meta)["supabuild/approval"]);
@@ -751,6 +808,9 @@ export function threadCard(data, meta) {
     previewUrl: list(source.previews).map(object).map(item => text(item.url)).find(url => studioOrigin && isStudioUrl(url, studioOrigin)) ?? "",
     change,
     changes,
+    verdict: verdict ? { ...verdict, contract: focus.contract === true,
+      title: changes.length > 1 ? selected.title || selected.repository : displayTitle(source, "Untitled thread"),
+      row: verdict.rows.find(row => row.id === focus.obligationId) ?? null } : null,
     approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change) },
     media: mediaFromMeta(meta, studioOrigin),
     studioOrigin,
@@ -766,6 +826,20 @@ export function threadCard(data, meta) {
 
 /** The thread card's words for the change review and its notes, in one place. */
 export const THREAD_WORDS = {
+  verdict: {
+    states: { failed: "Failed", passed: "Passed", needs_evidence: "Needs evidence", not_run: "Not run", running: "Running",
+      out_of_date: "Out of date", unavailable: "Unavailable", error: "Error", no_contract: "No contract", merged_with_failures: "Merged with failures" },
+    obligation: { fixing: "Fixing", failed: "Failed", needs_evidence: "Needs evidence", passed: "Passed", running: "Running", not_run: "Not run" },
+    source: { ask: "Comes from the request", decision: "Comes from a decision", guidance: "Comes from guidance", rule: "Comes from a rule", knowledge: "Comes from knowledge" },
+    inProgress: "In progress", needsYou: "Needs you", report: "Verdict is set to report-only.", enforce: "Verdict is set to enforce.",
+    stale: (previous, current) => `Result is for ${previous}. Latest is ${current}.`,
+    fixing: n => `${n} ${n === 1 ? "fix" : "fixes"} still running.`,
+    sentBack: n => `Chief sent ${n} failed ${n === 1 ? "obligation" : "obligations"} back to the thread.`,
+    followUp: "If you merge now, Chief stops the fixes and opens a follow-up thread.",
+    waits: "Merge waits for the contract to pass.", openFollowUp: "Open follow-up thread",
+    title: "Verdict", contract: "Contract", locked: "Locked", open: "Open in Studio", evidence: "Open evidence",
+    revise: "Revise contract", request: "Ask for more evidence", retry: "Try again",
+  },
   delivered: "Delivered",
   media: (images, videos) => [images > 0 && `${images} ${images === 1 ? "image" : "images"}`, videos > 0 && `${videos} ${videos === 1 ? "video" : "videos"}`].filter(Boolean).join(" · "),
   files: (count, additions, deletions) => `${count} ${count === 1 ? "file" : "files"} +${additions} \u2212${deletions}`,
@@ -820,6 +894,8 @@ export function changeStep(change) {
  * widget `_meta`) offers the change's Studio page instead of a button that would be refused. */
 export function changeAct(card) {
   const { act } = changeStep(card.change);
+  // Studio shows the merge warning for active fixes and the reason a contract blocks approval.
+  if (act === "approve" && card.change?.verdict?.reviewInStudio) return "";
   return act && card.approvals[act] ? act : "";
 }
 

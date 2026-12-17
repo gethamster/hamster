@@ -1177,11 +1177,19 @@ try {
     await frame.locator(`${state.result ? 'body[data-status="ready"] ' : ''}#root > *`).first().waitFor();
     if (state.result) assert.ok((await frame.locator('#root').innerText()).trim(), `${captions[index]} renders its card`);
   }
+  const stateFrame = (surface, state) => {
+    const index = SURFACES.flatMap(item => item.states.map(entry => `${item.id}/${entry.id}`)).indexOf(`${surface}/${state}`);
+    assert.ok(index >= 0, `${surface}/${state} is in the MCP index`);
+    return page.frameLocator('.mcp-index-states iframe').nth(index);
+  };
   // Rows under a standing's section carry no pill repeating it.
-  const stateFrame = caption => page.frameLocator('.mcp-index-states iframe').nth(captions.indexOf(caption));
-  const grouped = stateFrame('Decisions · You may decide');
+  const grouped = stateFrame('decisions', 'proposals');
   assert.ok(await grouped.locator('.mcp-apps-section .mcp-apps-rows > *').count() > 0, 'the decisions card groups its rows');
   assert.equal(await grouped.locator('.mcp-apps-section .status-pill').count(), 0, 'grouped rows repeat no section name');
+  const verdict = stateFrame('thread', 'verdict');
+  assert.equal(await verdict.locator('.status-pill').innerText(), 'In progress');
+  assert.deepEqual(await verdict.locator('[data-slot="item-title"]').allTextContents(), ['Reports export offline', 'Postgres tests pass']);
+  assert.equal(await verdict.getByRole('button', { name: 'Open in Studio' }).count(), 1);
   console.log('PASS: the MCP canvas shows the bots, the vocabulary and every card state');
 
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Brand', exact: true }).click();

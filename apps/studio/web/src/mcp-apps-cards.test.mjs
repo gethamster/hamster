@@ -462,6 +462,65 @@ const delivered = (sourceChange, extra = {}, approvals = STEP_APPROVALS) => card
 });
 const plan = card => threadActionPlan(card).map(action => `${action.primary ? "*" : ""}${action.label}`);
 
+test("Verdict keeps the thread’s order and selects a readable source and explicit review links, including on text-only hosts", () => {
+  const fixture = JSON.parse(readFileSync(new URL("./mcp-apps/fixtures/thread-verdict.shaped.json", import.meta.url), "utf8")
+    .replaceAll("{origin}", ORIGIN).replaceAll("{project}", PROJECT));
+  const data = fixture.structuredContent;
+  const { sourceChange } = data;
+  const root = `${sourceChange.studioUrl}?tab=evidence`;
+  const card = (focus = {}) => cardModel("thread", withStructuredContent({
+    content: [{ type: "text", text: JSON.stringify({ ...data, verdictFocus: { changeId: sourceChange.id, ...focus } }) }],
+  }));
+  const status = card();
+  assert.equal(status.verdict.label, "In progress");
+  assert.deepEqual(status.verdict.rows.map(r => r.label), ["Fixing", "Needs evidence", "Passed"]);
+  assert.equal(status.verdict.summary, "1 fix still running.");
+  assert.equal(status.verdict.evidence, root);
+  assert.equal(changeAct(status), "", "a Verdict action never grants a Git approval");
+  const check = card({ obligationId: "offline-export" }).verdict.row;
+  assert.equal(check.value, "2 of 3 reports exported");
+  assert.equal(check.evidenceUrl, `${root}&obligation=offline-export`);
+  assert.equal(check.source.label, "Comes from a decision");
+  assert.ok(check.source.url.endsWith("?version=abc123"));
+  assert.equal(check.requestUrl, "");
+  assert.equal(card({ obligationId: "workspace" }).verdict.row.requestUrl, `${root}&obligation=workspace&action=request_evidence`);
+  assert.equal(card({ contract: true }).verdict.reviseUrl, `${root}&action=revise_contract`);
+  sourceChange.verdict.obligations[0].source.url = "https://other.example/knowledge";
+  sourceChange.verdict.obligations[0].evidence_url = "javascript:open()";
+  const blocked = card({ obligationId: "offline-export" }).verdict.row;
+  assert.equal(blocked.source.url, "");
+  assert.equal(blocked.evidenceUrl, "");
+  assert.equal(card({ changeId: "absent" }).verdict, null);
+});
+
+test("even a signed approval leaves enforced failures and active fixes for Studio to review", () => {
+  const card = merge => delivered(change("pending", { verdict: { verdict: "failed", merge } }));
+  assert.equal(changeAct(card({ allowed: true, fixes_running: 1 })), "");
+  assert.equal(changeAct(card({ allowed: false })), "");
+  assert.equal(changeAct(card({ allowed: true, fixes_running: 0 })), "approve");
+});
+
+test("Verdict uses the selected repository without granting its review step, and distinguishes stale results from an enforced failure", () => {
+  const id = `submission:${DOC}`;
+  const studioUrl = `${ORIGIN}/projects/${PROJECT}/changes/${id}`;
+  const other = change("pending", { id: "other" });
+  const view = verdict => delivered(null, {
+    sourceChanges: [other, change("pending", { id, studioUrl, verdict })],
+    verdictFocus: { changeId: id },
+  });
+  const stale = view({ verdict: "out_of_date", run: { commit: "abcdef012", current_commit: "123456789" }, actions: ["try_again"] });
+  assert.equal(stale.verdict.summary, "Result is for abcdef0. Latest is 1234567.");
+  assert.equal(stale.verdict.retryUrl, `${studioUrl}?tab=evidence&action=refresh`);
+  assert.equal(stale.change, null);
+  assert.equal(changeAct(stale), "");
+  const blocked = view({ verdict: "failed", next: "needs_you", mode: { setting: "enforce" }, merge: { allowed: false } });
+  assert.equal(blocked.verdict.label, "Needs you");
+  assert.match(blocked.verdict.summary, /Merge waits/);
+  assert.equal(blocked.verdict.mode, "Verdict is set to enforce.");
+  assert.equal(blocked.verdict.retryUrl, "");
+  assert.equal(blocked.verdict.reviseUrl, "");
+});
+
 test("a delivered thread's media comes from widget-only image data, a Before / After pair on one row; never an image URL", () => {
   const card = delivered(change("available"));
   assert.deepEqual(card.media.rows.map(row => row.map(image => image.name)), [["Before · Home page", "After · Home page"], ["On a phone"]]);
