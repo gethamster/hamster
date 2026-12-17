@@ -22,6 +22,8 @@ mod accepted;
 pub(crate) mod cache;
 pub(crate) mod external;
 mod github;
+#[allow(dead_code)] // Wired to the review worker in the next implementation step.
+mod verdict_refresh;
 mod verdict_list;
 mod verdict_sources;
 pub(crate) mod verdict_usage;
