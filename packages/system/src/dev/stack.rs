@@ -286,6 +286,9 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<C
         "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
         "STUDIO_VERTEX_BINDING_JSON",
         "STUDIO_VERTEX_POLICY_JSON",
+        // An installation (platform) model: Bedrock or OpenRouter, with the hosted settings above.
+        "STUDIO_BEDROCK_BINDING_JSON",
+        "STUDIO_OPENROUTER_BINDING_JSON",
     ];
     if !model_settings
         .iter()
