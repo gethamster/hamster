@@ -242,7 +242,7 @@ mod tests {
                 (json!(false), json!(false), json!(null), json!(null), json!(null))
             );
             let install = Uuid::new_v4();
-            // Linked with no saved profile is Home only: no direct messages until the member opts in.
+            // Linked with no saved profile is Balanced: direct messages on.
             // Without app_id (an app not made by Hamster), openInSlackUrl stays null.
             sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','Acme Slack','UBOT','token-ref',5,$3)")
                 .bind(install).bind(bob.org_id).bind(bob.project_id).execute(&pool).await?;
@@ -267,9 +267,9 @@ mod tests {
                 json!({
                     "installed": true,
                     "linked": true,
-                    "enabled": false,
+                    "enabled": true,
                     "adminEnabled": true,
-                    "profile": "none",
+                    "profile": "balanced",
                     "projectName": "Events",
                     "workspaceName": "Acme Slack",
                     "appName": expected_app_name,

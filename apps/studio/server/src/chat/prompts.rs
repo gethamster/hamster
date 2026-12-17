@@ -12,9 +12,9 @@
 //!   the member who replied. Proposals and pending changes with a known `headSha` carry inline
 //!   action buttons alongside their Studio link.
 //! - **Limits.** At most [`HOURLY`] prompts per member and hour; past that, one message says more
-//!   wait. Only a saved Slack profile of `balanced` or `all` gets prompts: with none saved, or
-//!   `none` (`/hamster dm off`), the member is on Home only. The organization's direct-message
-//!   switch is not a gate. An unlinked chat user gets nothing.
+//!   wait. No saved Slack profile is Balanced. A saved `none` (Home only, `/hamster dm off`)
+//!   sends nothing: the work shows on the app's Home. The organization's direct-message switch
+//!   is not a gate. An unlinked chat user gets nothing.
 use super::{Install, Message, install, worker};
 
 mod ended;
@@ -1020,10 +1020,10 @@ pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL";
 
 /// Slack profile `all` for this link: only an explicit saved row.
 const SLACK_ALL: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='all')";
-/// Direct messages are opt-in: only a saved Slack profile of `balanced` or `all` gets them. No
-/// saved profile is Home only, as `none` is: the work shows on the app's Home, and the Chat tab
-/// holds only what the person asked for.
-pub(crate) const SLACK_OPTED_IN: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile IN ('balanced','all'))";
+/// Direct messages reach the member unless they saved Home only (`none`): no saved profile is
+/// Balanced. On Home only the work shows on the app's Home, and the Messages tab holds only what
+/// the person asked for.
+pub(crate) const SLACK_OPTED_IN: &str = "NOT EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='none')";
 
 const REVIEW_RECIPIENT: &str = "(CASE WHEN p.kind='review' THEN CASE WHEN p.detail ? 'firstRecipient' \
     THEN COALESCE(p.detail->>'firstRecipient'=$3::text,false) ELSE COALESCE(( \
@@ -7657,9 +7657,9 @@ pub(crate) async fn ask_set_in_thread(
     Ok(true)
 }
 
-/// `/hamster dm on|off`: whether prompts reach this chat user. Off stores profile `none`. On
-/// stores `balanced`, unless `all` or `balanced` is saved: that stays, and prompts turn on.
-/// `None` when the chat user is not linked.
+/// `/hamster dm on|off`: whether prompts reach this chat user. Off stores profile `none`. On from
+/// `none` stores `balanced`; any other profile stays, and prompts turn on. `None` when the chat
+/// user is not linked.
 pub(crate) async fn set_dm(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -7716,9 +7716,8 @@ async fn write_slack(
         SlackWrite::Profile(profile) => (profile != "none", Some(profile.to_owned())),
         SlackWrite::Switch(false) => (false, Some("none".to_owned())),
         SlackWrite::Switch(true) => {
-            // No saved profile is Home only, so turning direct messages on must save one.
-            let opted_in = matches!(current.as_deref(), Some("balanced" | "all"));
-            (true, (!opted_in).then(|| "balanced".to_owned()))
+            // On from Home only saves Balanced; a saved All or Balanced stays.
+            (true, (current.as_deref() == Some("none")).then(|| "balanced".to_owned()))
         }
     };
     sqlx::query("UPDATE chat_links SET dm_prompts=$2 WHERE install_id=$1 AND external_user_id=$3 AND revoked_at IS NULL")

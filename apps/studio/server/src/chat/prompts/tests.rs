@@ -352,7 +352,7 @@ async fn app(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Uuid> {
     Ok(install)
 }
 
-/// A link for a member who chose Balanced direct messages, unless a Slack profile is saved.
+/// A link for a member who saved Balanced direct messages, unless a Slack profile is saved.
 async fn link(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -364,7 +364,7 @@ async fn link(
     link_only(pool, install, user, grant).await
 }
 
-/// A link for a member who saved no Slack profile: Home only.
+/// A link for a member who saved no Slack profile: Balanced by default.
 async fn link_only(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -592,6 +592,8 @@ async fn postgres_an_unlinked_member_gets_nothing_and_a_lapsed_link_is_told_once
         // On Home only the link ends the same way, without a direct message.
         let cara = events::member(&state, "Cara").await?;
         link_only(&pool, install, "U2", &cara).await?;
+        sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) SELECT org_id,$2,'slack','none' FROM chat_installs WHERE id=$1")
+            .bind(install).bind(cara.actor_id).execute(&pool).await?;
         sqlx::query(
             "UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1",
         )
@@ -2472,10 +2474,9 @@ fn an_update_that_asks_nothing_is_one_short_line() {
     assert_eq!(text(&no_link, None), TEST_TEXT);
 }
 
-/// Direct messages are opt-in: choosing Slack starts Balanced, also with the app's switch off.
-/// A linked person who chose nothing is Home only and gets none. An explicit All profile records
-/// a short line for an event that asks nothing of them. `read updates` shows Slack only for the
-/// person who chose it.
+/// A linked person receives Balanced direct messages with the app's switch off, without a Slack
+/// where-choice. A saved Home only (`none`) does not. An explicit All profile records a short
+/// line for an event that asks nothing of them. `read updates` shows Slack, and the offer is gone.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message()
@@ -2492,8 +2493,8 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         crate::system_mcp::events::chat::ensure(&state).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 5, "a link is enough");
         assert!(
-            updates::open(&pool, bob.org_id, bob.actor_id).await?,
-            "Home only sends no updates, so the offer is open"
+            !updates::open(&pool, bob.org_id, bob.actor_id).await?,
+            "Slack already reaches a linked person, so the offer is not open"
         );
 
         updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
@@ -2515,7 +2516,7 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         };
         let asked = proposal(Uuid::new_v4()).to_string();
         for (profile, reaches) in [
-            (None, false),
+            (None, true),
             (Some("balanced"), true),
             (Some("all"), true),
             (Some("none"), false),
@@ -2562,7 +2563,7 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         assert_eq!(prompts(&pool).await?, [("notice".to_owned(), "open".to_owned())], "once");
 
         // A decline is recorded only while the step is open; a choice replaces it.
-        // Cara is on Home only, so her step is open.
+        // Cara saved Home only above, so her step is open.
         crate::system_mcp::events::chat::ensure(&state).await?;
         assert_eq!(subscriptions(&pool, &cara).await?, 5, "kept for her Home");
         assert!(updates::open(&pool, cara.org_id, cara.actor_id).await?);

@@ -432,18 +432,22 @@ mod tests {
             link_user(&pool, managed_id, org_id, project_id, admin_expired_conn, "U_ADMIN_ECONN", false, false, true).await?;
             link_user(&pool, managed_id, org_id, project_id, editor.actor_id, "U_MEMBER", false, false, false).await?;
 
+            // No saved profile is Balanced: the linked admin gets the notice as a direct message.
+            let admins = linked_org_admins(&pool, managed_id).await?;
+            assert_eq!(admins, vec!["U_ADMIN_OK".to_owned()]);
             // Home only: no admin gets direct messages, so the notice waits for Home to show it.
-            assert!(linked_org_admins(&pool, managed_id).await?.is_empty());
             sqlx::query(
                 "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) \
-                 SELECT DISTINCT i.org_id,l.actor_id,'slack','balanced' FROM chat_links l \
+                 SELECT DISTINCT i.org_id,l.actor_id,'slack','none' FROM chat_links l \
                  JOIN chat_installs i ON i.id=l.install_id WHERE l.install_id=$1",
             )
             .bind(managed_id)
             .execute(&pool)
             .await?;
-            let admins = linked_org_admins(&pool, managed_id).await?;
-            assert_eq!(admins, vec!["U_ADMIN_OK".to_owned()]);
+            assert!(linked_org_admins(&pool, managed_id).await?.is_empty());
+            sqlx::query("UPDATE member_notification_profiles SET profile='balanced' WHERE profile='none'")
+                .execute(&pool)
+                .await?;
 
             // 4. Atomic multi-pod claim: first succeeds, second returns false.
             assert!(claim_install_for_notice(&pool, managed_id, MANIFEST_VERSION).await?);

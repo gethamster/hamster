@@ -448,9 +448,13 @@ pub(crate) fn invalidate_install_caches(install_id: Uuid) {
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 16;
-/// The first manifest that enables Slack's native agent split pane (`features.assistant_view`,
-/// `assistant:write`, `assistant_thread_started`, and `assistant_thread_context_changed`).
+pub(crate) const MANIFEST_VERSION: i64 = 17;
+/// The first manifest without Slack's agent split pane: direct messages use the classic Messages
+/// tab again. It drops `features.assistant_view`, `assistant:write`, `assistant_thread_started`,
+/// and `assistant_thread_context_changed`, which Slack accepts only together.
+const MANIFEST_VERSION_CLASSIC_MESSAGES: i64 = 17;
+/// The only manifest with Slack's agent split pane (`features.assistant_view`). An app still on it
+/// keeps its split-pane calls and events until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ASSISTANT: i64 = 16;
 const MANIFEST_VERSION_HOME: i64 = 15;
 /// The first app subscribed to the native Stop button.
@@ -474,7 +478,7 @@ pub(crate) const MANIFEST_VERSION_FILES: i64 = 8;
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
 
-const BOT_SCOPES: [&str; 19] = [
+const BOT_SCOPES: [&str; 18] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -500,8 +504,6 @@ const BOT_SCOPES: [&str; 19] = [
     // Since version 11: unfurl Hamster links pasted in Slack (`link_shared` + `chat.unfurl`).
     "links:read",
     "links:write",
-    // Since version 14: Slack's native agent split pane status, titles, and suggested prompts.
-    "assistant:write",
 ];
 
 /// Whether this install's app was made from a manifest that includes `files:read`.
@@ -550,10 +552,11 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
     if installed < MANIFEST_VERSION_HOME && latest >= MANIFEST_VERSION_HOME {
         notes.push("See your work in Slack Home and send requests from shortcuts or messages.");
     }
-    if installed < MANIFEST_VERSION_ASSISTANT && latest >= MANIFEST_VERSION_ASSISTANT {
+    if installed == MANIFEST_VERSION_ASSISTANT && latest >= MANIFEST_VERSION_CLASSIC_MESSAGES {
         notes.push(concat!(
+            "Direct messages with ",
             studio_core::product_name!(),
-            " works in Slack's agent split pane with suggested prompts and live thinking status."
+            " move back to Slack's Messages tab."
         ));
     }
     if notes.is_empty() {
@@ -583,10 +586,6 @@ fn manifest(app: &AppAddress) -> Value {
             {"type":"message","name":"Send to Hamster","callback_id":views::MESSAGE,"description":"Use this message to ask Chief, start a thread or propose a change"}
         ],
         "app_home": {"home_tab_enabled":true,"messages_tab_enabled": true, "messages_tab_read_only_enabled": false},
-        "assistant_view": {
-            "assistant_description": concat!("Ask Chief about your team's decisions, threads, and code in ", studio_core::product_name!(), "."),
-            "suggested_prompts": assistant::default_manifest_prompts(),
-        },
         "slash_commands": [{
             "command": "/hamster",
             "url": command_url,
@@ -603,8 +602,6 @@ fn manifest(app: &AppAddress) -> Value {
         "reaction_added",
         "agent_session_stopped",
         "app_home_opened",
-        "assistant_thread_started",
-        "assistant_thread_context_changed",
     ];
     if let Some(host) = app.public_host.as_deref().filter(|h| !h.is_empty()) {
         features["unfurl_domains"] = json!([host]);
@@ -4284,18 +4281,13 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        // Version 16 enables Slack's native agent split pane (`assistant_view` + `assistant:write`
-        // + `assistant_thread_started` / `assistant_thread_context_changed`) atop v15 Home + shortcuts.
-        assert_eq!(MANIFEST_VERSION, 16);
+        // Version 17 drops Slack's agent split pane (`assistant_view` + `assistant:write` +
+        // `assistant_thread_*`): direct messages use the classic Messages tab.
+        assert_eq!(MANIFEST_VERSION, 17);
         assert_eq!(m["features"]["app_home"]["home_tab_enabled"], true);
-        assert!(m["features"]["assistant_view"]["assistant_description"].is_string());
-        assert_eq!(
-            m["features"]["assistant_view"]["suggested_prompts"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
+        assert_eq!(m["features"]["app_home"]["messages_tab_enabled"], true);
+        assert_eq!(m["features"]["app_home"]["messages_tab_read_only_enabled"], false);
+        assert!(m["features"].get("assistant_view").is_none());
         let events = m["settings"]["event_subscriptions"]["bot_events"]
             .as_array()
             .unwrap();
@@ -4321,25 +4313,15 @@ mod tests {
                 .contains(&json!("slack#/entities/task"))
         );
         assert!(local_m["features"].get("rich_previews").is_none());
-        assert_eq!(BOT_SCOPES.len(), 19);
+        assert_eq!(BOT_SCOPES.len(), 18);
         assert!(
-            m["oauth_config"]["scopes"]["bot"]
+            !m["oauth_config"]["scopes"]["bot"]
                 .as_array()
                 .unwrap()
                 .contains(&json!("assistant:write"))
         );
-        assert!(
-            m["settings"]["event_subscriptions"]["bot_events"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("assistant_thread_started"))
-        );
-        assert!(
-            m["settings"]["event_subscriptions"]["bot_events"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("assistant_thread_context_changed"))
-        );
+        assert!(!events.contains(&json!("assistant_thread_started")));
+        assert!(!events.contains(&json!("assistant_thread_context_changed")));
         assert!(
             m["oauth_config"]["scopes"]["bot"]
                 .as_array()
@@ -4402,14 +4384,16 @@ mod tests {
         assert!(v7_to_v12.iter().any(|n| n.contains("Hamster links")));
         assert!(v7_to_v12.iter().any(|n| n.contains("side panel")));
         let from_v11 = super::update_notes(11, MANIFEST_VERSION);
-        assert_eq!(from_v11.len(), 4);
+        assert_eq!(from_v11.len(), 3);
         assert!(from_v11[0].contains("side panel"));
         assert!(from_v11[1].contains("Stop"));
         assert!(from_v11[2].contains("Slack Home"));
-        assert!(from_v11[3].contains("split pane"));
-        let v15_to_v16 = super::update_notes(15, MANIFEST_VERSION);
-        assert_eq!(v15_to_v16.len(), 1);
-        assert!(v15_to_v16[0].contains("split pane"));
+        // An app on v15 never had the split pane: nothing to tell beyond the sync line.
+        let v15_to_v17 = super::update_notes(15, MANIFEST_VERSION);
+        assert_eq!(v15_to_v17.len(), 1);
+        assert!(v15_to_v17[0].contains("stay in sync"));
+        let v16_to_v17 = super::update_notes(16, MANIFEST_VERSION);
+        assert!(v16_to_v17[0].contains("Messages tab"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
@@ -4456,12 +4440,17 @@ mod tests {
             )),
             "expected streaming note with product name: {all_notes:?}"
         );
-        assert!(
-            all_notes.contains(&concat!(
+        assert_eq!(
+            super::update_notes(MANIFEST_VERSION_ASSISTANT, MANIFEST_VERSION),
+            vec![concat!(
+                "Direct messages with ",
                 studio_core::product_name!(),
-                " works in Slack's agent split pane with suggested prompts and live thinking status."
-            )),
-            "expected split-pane note with product name: {all_notes:?}"
+                " move back to Slack's Messages tab."
+            )]
+        );
+        assert!(
+            !all_notes.iter().any(|n| n.contains("split pane")),
+            "an app that never had the split pane is not told about it: {all_notes:?}"
         );
 
         for installed in 0..=MANIFEST_VERSION {
