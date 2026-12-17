@@ -1596,7 +1596,20 @@ pub(super) async fn execute(
                 .is_some_and(|v| !v.is_null());
             let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
                 Some(earlier) => {
-                    continuation(state, grant, &json!({ "invocationId": earlier }), &send).await?
+                    let id =
+                        continuation(state, grant, &json!({ "invocationId": earlier }), &send)
+                            .await?;
+                    // A follow-up from outside a chat app (MCP) makes a Slack-started
+                    // conversation more than the Slack conversation (`readers`).
+                    if crate::chat::Provider::parse(&grant.client_id).is_none() {
+                        super::super::conversations::readers::record_continued_elsewhere(
+                            &state.pool,
+                            id,
+                            grant.actor_id,
+                        )
+                        .await?;
+                    }
+                    id
                 }
                 None => {
                     let id = super::super::conversations::ensure(

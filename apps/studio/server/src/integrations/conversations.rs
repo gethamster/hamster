@@ -32,6 +32,7 @@ mod delivery_lock_smoke;
 pub(crate) mod fake_harness;
 pub(crate) mod host_context;
 pub(crate) mod questions;
+pub(crate) mod reader_tool;
 pub(crate) mod readers;
 #[cfg(test)]
 mod readers_smoke;
@@ -710,6 +711,9 @@ async fn message(
     Json(input): Json<Message>,
 ) -> AppResult<Response> {
     let started = std::time::Instant::now();
+    // A message typed in Hamster makes a Slack-started conversation more than the Slack
+    // conversation: the channel's members no longer open it by being there (`readers`).
+    readers::record_continued_elsewhere(&state.pool, id, user.user_id).await?;
     let result = if admission::requested(&headers) {
         admission::accept(&state, user.user_id, id, &input).await
     } else {

@@ -1043,6 +1043,7 @@ CREATE TABLE public.chat_ask_origins (
     conversation_id text NOT NULL,
     thread_id text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    continued_elsewhere_at timestamp with time zone,
     CONSTRAINT chat_ask_origins_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
     CONSTRAINT chat_ask_origins_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
 );

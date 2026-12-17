@@ -1252,7 +1252,7 @@ pub async fn execute(
     }
     // The starter of a Chief conversation lets a named teammate open it, or asks why they cannot.
     if capability == "conversation.readers" {
-        return crate::integrations::conversations::readers::execute_native(state, context, args)
+        return crate::integrations::conversations::reader_tool::execute_native(state, context, args)
             .await;
     }
     if capability == "threads.close" {

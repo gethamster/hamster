@@ -8,13 +8,16 @@
 //! - they can read the conversation's project;
 //! - the ask came from a Slack channel thread (`chat_ask_origins`), never a direct message;
 //! - their Slack account is linked to their Hamster account on that Slack app;
-//! - they are a member of the Slack channel or group conversation.
+//! - they are a member of the Slack channel or group conversation (a public channel too:
+//!   anyone who joins it reads the thread in Slack);
+//! - the starter has not continued it outside Slack (in Hamster or over MCP), which would
+//!   make it more than the Slack conversation.
 //!
 //! A conversation one person started on their own (web Chief, a direct message, MCP) stays
 //! theirs alone.
 //!
-//! The starter can also add a member through Chief (`agent_conversation_readers`); an added
-//! member still needs the project. Either way a reader only reads: sending, stopping and the
+//! The starter can also add a member through Chief (`agent_conversation_readers`), and
+//! remove them again; an added member still needs the project. Either way a reader only reads: sending, stopping and the
 //! conversation's other actions stay the starter's. [`super::authorized`] then applies the
 //! per-reader source checks it applies to the starter.
 
@@ -23,11 +26,28 @@ use crate::{
     error::{AppError, AppResult},
 };
 use sqlx::Row;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 /// The most channel members the check lists. A larger channel is not verified and stays
 /// closed; the starter can still add someone through Chief.
 const MAX_CHANNEL_MEMBERS: usize = 1000;
+/// How long a channel membership answer is reused before Slack is asked again, so opening
+/// and refreshing a conversation does not call Slack each time.
+const MEMBERSHIP_FRESH: Duration = Duration::from_secs(5 * 60);
+/// How old an answer may be and still stand in when Slack cannot answer (rate limit or
+/// outage), so access does not flap on one failed call.
+const MEMBERSHIP_STALE: Duration = Duration::from_secs(30 * 60);
+/// Most answers kept; the oldest half is dropped beyond it.
+const MEMBERSHIP_ENTRIES: usize = 10_000;
+
+type MembershipKey = (Uuid, String, String);
+static MEMBERSHIP: LazyLock<Mutex<HashMap<MembershipKey, (bool, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Why a member who did not start a Chief conversation may read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +74,8 @@ pub(crate) enum Refusal {
     NotInChannel,
     /// Slack did not confirm the channel's members (an error, or too many to list).
     ChannelUnverified,
+    /// The starter continued the conversation outside Slack.
+    ContinuedOutsideSlack,
 }
 
 impl Refusal {
@@ -66,6 +88,7 @@ impl Refusal {
             Self::NotLinked => "slack_not_linked",
             Self::NotInChannel => "not_in_slack_channel",
             Self::ChannelUnverified => "slack_channel_unverified",
+            Self::ContinuedOutsideSlack => "continued_outside_slack",
         }
     }
 
@@ -89,6 +112,9 @@ impl Refusal {
             }
             Self::ChannelUnverified => {
                 "Slack did not confirm the channel's members (the channel is too large or Slack did not answer), so Hamster keeps the conversation closed."
+            }
+            Self::ContinuedOutsideSlack => {
+                "The member who started this conversation continued it in Hamster, so it is no longer only the Slack conversation and only they can open it unless they add someone."
             }
         }
     }
@@ -134,7 +160,7 @@ async fn slack_thread(
     id: Uuid,
 ) -> AppResult<Result<Access, Refusal>> {
     let Some(origin) = sqlx::query(
-        "SELECT o.install_id,o.conversation_id,i.revoked_at IS NULL AS live FROM chat_ask_origins o JOIN chat_installs i ON i.id=o.install_id WHERE o.agent_conversation_id=$1 AND i.org_id=$2",
+        "SELECT o.install_id,o.conversation_id,o.continued_elsewhere_at IS NOT NULL AS elsewhere,i.revoked_at IS NULL AS live FROM chat_ask_origins o JOIN chat_installs i ON i.id=o.install_id WHERE o.agent_conversation_id=$1 AND i.org_id=$2",
     )
     .bind(id)
     .bind(org)
@@ -148,6 +174,9 @@ async fn slack_thread(
     if !origin.get::<bool, _>("live") {
         return Ok(Err(Refusal::ChatAppRemoved));
     }
+    if origin.get::<bool, _>("elsewhere") {
+        return Ok(Err(Refusal::ContinuedOutsideSlack));
+    }
     let Some(user) = sqlx::query_scalar::<_, String>(
         "SELECT l.external_user_id FROM chat_links l JOIN agent_connections c ON c.id=l.connection_id WHERE l.install_id=$1 AND l.actor_id=$2 AND l.revoked_at IS NULL AND c.revoked_at IS NULL AND c.expires_at>now() ORDER BY l.created_at DESC LIMIT 1",
     )
@@ -158,19 +187,75 @@ async fn slack_thread(
     else {
         return Ok(Err(Refusal::NotLinked));
     };
-    let Some(install) = crate::chat::install(state, install_id).await? else {
-        return Ok(Err(Refusal::ChatAppRemoved));
-    };
-    match crate::chat::is_conversation_member(&install, &channel, &user, MAX_CHANNEL_MEMBERS).await
-    {
-        Ok(Some(true)) => Ok(Ok(Access::SlackThread)),
-        Ok(Some(false)) => Ok(Err(Refusal::NotInChannel)),
-        Ok(None) => Ok(Err(Refusal::ChannelUnverified)),
-        Err(error) => {
-            tracing::info!(%error, conversation = %id, "Chief conversation kept closed: Slack channel members unknown");
-            Ok(Err(Refusal::ChannelUnverified))
+    let key = (install_id, channel, user);
+    let member = match cached(&key, MEMBERSHIP_FRESH) {
+        Some(member) => Some(member),
+        None => {
+            let Some(install) = crate::chat::install(state, install_id).await? else {
+                return Ok(Err(Refusal::ChatAppRemoved));
+            };
+            match crate::chat::is_conversation_member(&install, &key.1, &key.2, MAX_CHANNEL_MEMBERS)
+                .await
+            {
+                Ok(Some(member)) => {
+                    remember(key.clone(), member);
+                    Some(member)
+                }
+                Ok(None) => None,
+                Err(error) => {
+                    tracing::info!(%error, conversation = %id, "Slack channel members unknown; using the last answer if recent");
+                    cached(&key, MEMBERSHIP_STALE)
+                }
+            }
         }
+    };
+    Ok(match member {
+        Some(true) => Ok(Access::SlackThread),
+        Some(false) => Err(Refusal::NotInChannel),
+        None => Err(Refusal::ChannelUnverified),
+    })
+}
+
+fn cached(key: &MembershipKey, within: Duration) -> Option<bool> {
+    let answers = MEMBERSHIP
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    answers
+        .get(key)
+        .filter(|(_, at)| at.elapsed() < within)
+        .map(|(member, _)| *member)
+}
+
+fn remember(key: MembershipKey, member: bool) {
+    let mut answers = MEMBERSHIP
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if answers.len() >= MEMBERSHIP_ENTRIES {
+        let mut ages: Vec<Instant> = answers.values().map(|(_, at)| *at).collect();
+        ages.sort_unstable();
+        let cutoff = ages[ages.len() / 2];
+        answers.retain(|_, (_, at)| *at > cutoff);
     }
+    answers.insert(key, (member, Instant::now()));
+}
+
+/// Records that `sender` sent the Chief conversation `id` a message from outside the chat
+/// app. When they started it, the Slack channel's members no longer open it by being there
+/// from then on ([`access`]). Anyone else's message (refused anyway) and a conversation with
+/// no Slack origin change nothing.
+pub(crate) async fn record_continued_elsewhere(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    sender: Uuid,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE chat_ask_origins SET continued_elsewhere_at=now() WHERE agent_conversation_id=$1 AND continued_elsewhere_at IS NULL AND EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.creator_id=$2)",
+    )
+    .bind(id)
+    .bind(sender)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Records that the Chief ask `invocation` came from the Slack channel thread `thread` of
@@ -245,138 +330,33 @@ pub(crate) async fn add(
     .await?
     .rows_affected();
     // The same checks a read makes, as the new reader: a conversation that used something
-    // they cannot see stays closed to them, and the row is not kept.
-    match super::authorized(state, member, id, "read").await {
+    // they cannot see stays closed to them. Unless that check passes, the row is not kept,
+    // also when the check itself fails.
+    let checked = super::authorized(state, member, id, "read").await;
+    if checked.is_err() && inserted == 1 {
+        remove(state, id, member).await?;
+    }
+    match checked {
         Ok(_) => Ok(AddOutcome::Added {
             before: before.err(),
             already: None,
         }),
-        Err(AppError::Forbidden | AppError::NotFound) => {
-            if inserted == 1 {
-                sqlx::query(
-                    "DELETE FROM agent_conversation_readers WHERE conversation_id=$1 AND member_id=$2",
-                )
-                .bind(id)
-                .bind(member)
-                .execute(&state.pool)
-                .await?;
-            }
-            Ok(AddOutcome::SourcesHidden)
-        }
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(AddOutcome::SourcesHidden),
         Err(error) => Err(error),
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AddInput {
-    member_id: Uuid,
-    /// Only say whether they can open it, and why not; add nobody.
-    #[serde(default)]
-    check_only: bool,
-    #[serde(default)]
-    #[allow(dead_code)]
-    operation_id: Option<String>,
-}
-
-fn refusal(refusal: Refusal) -> serde_json::Value {
-    serde_json::json!({"code": refusal.code(), "reason": refusal.reason()})
-}
-
-/// Chief's `conversation.readers`: lets the member `memberId` open the conversation Chief is
-/// in, when the member who started it asks. Every answer carries what Studio found, so Chief
-/// says the real reason and never guesses: `canOpen`, `added`, and when they could not open
-/// it until now or still cannot, `couldNotOpen` or `refused` with a `code` and `reason`.
-pub(crate) async fn execute_native(
-    state: &AppState,
-    context: &crate::intelligence::ExecutionContext,
-    args: serde_json::Value,
-) -> AppResult<serde_json::Value> {
-    use serde_json::json;
-    let input: AddInput = serde_json::from_value(args)
-        .map_err(|_| AppError::Invalid("Name the member to add with memberId.".into()))?;
-    let id = context.conversation_id.ok_or(AppError::Forbidden)?;
-    let row = sqlx::query(
-        "SELECT c.org_id,c.creator_id,c.project_id,(c.thread_id IS NULL AND NOT c.isolated AND NOT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=c.id)) AS chief FROM agent_conversations c WHERE c.id=$1",
+/// Removes `member` from the readers the starter added to `id`. Whether they were one.
+pub(crate) async fn remove(state: &AppState, id: Uuid, member: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "DELETE FROM agent_conversation_readers WHERE conversation_id=$1 AND member_id=$2",
     )
     .bind(id)
-    .fetch_optional(&state.pool)
+    .bind(member)
+    .execute(&state.pool)
     .await?
-    .ok_or(AppError::NotFound)?;
-    let org: Uuid = row.get("org_id");
-    let project: Option<Uuid> = row.get("project_id");
-    let url = format!(
-        "{}/#system&conversation={id}",
-        state.config.origin().trim_end_matches('/')
-    );
-    if org != context.organization_id {
-        return Err(AppError::Forbidden);
-    }
-    if !row.get::<bool, _>("chief") {
-        return Ok(
-            json!({"added": false, "refused": {"code": "not_a_chief_conversation", "reason": "This is a thread's delivery or a background run, not a Chief conversation: people follow a thread on the thread itself."}}),
-        );
-    }
-    if row.get::<Uuid, _>("creator_id") != context.actor_id {
-        return Ok(
-            json!({"added": false, "refused": {"code": "not_the_starter", "reason": "Only the member who started this conversation can add someone to it."}}),
-        );
-    }
-    let member = sqlx::query(
-        "SELECT u.name,(m.active AND u.active AND authz_member_valid($1,u.id)) AS active FROM users u JOIN memberships m ON m.user_id=u.id AND m.org_id=$1 WHERE u.id=$2",
-    )
-    .bind(org)
-    .bind(input.member_id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some(member) = member.filter(|m| m.get::<bool, _>("active")) else {
-        return Ok(
-            json!({"added": false, "refused": {"code": "not_a_member", "reason": "They are not an active member of this Hamster instance. An admin can invite them."}}),
-        );
-    };
-    let who = json!({"id": input.member_id, "name": member.get::<Option<String>, _>("name")});
-    if input.member_id == context.actor_id {
-        return Ok(json!({"member": who, "canOpen": true, "added": false, "conversationUrl": url}));
-    }
-    if input.check_only {
-        return Ok(
-            match access(state, input.member_id, org, id, project).await? {
-                Ok(why) => {
-                    json!({"member": who, "canOpen": true, "added": false, "because": access_reason(why), "conversationUrl": url})
-                }
-                Err(why) => {
-                    json!({"member": who, "canOpen": false, "added": false, "refused": refusal(why), "conversationUrl": url})
-                }
-            },
-        );
-    }
-    Ok(
-        match add(state, context.actor_id, org, id, project, input.member_id).await? {
-            AddOutcome::Added {
-                already: Some(why), ..
-            } => {
-                json!({"member": who, "canOpen": true, "added": false, "because": access_reason(why), "conversationUrl": url})
-            }
-            AddOutcome::Added { before, .. } => {
-                json!({"member": who, "canOpen": true, "added": true, "couldNotOpen": before.map(refusal), "conversationUrl": url})
-            }
-            AddOutcome::Refused(why) => {
-                json!({"member": who, "canOpen": false, "added": false, "refused": refusal(why), "conversationUrl": url})
-            }
-            AddOutcome::SourcesHidden => {
-                json!({"member": who, "canOpen": false, "added": false, "refused": {"code": "sources_hidden", "reason": "This conversation draws on records they cannot read in Hamster, so it stays closed to them."}, "conversationUrl": url})
-            }
-        },
-    )
-}
-
-fn access_reason(access: Access) -> &'static str {
-    match access {
-        Access::Added => "The member who started this conversation already added them.",
-        Access::SlackThread => {
-            "They are a linked member in the Slack conversation it came from and can read its project."
-        }
-    }
+    .rows_affected()
+        == 1)
 }
 
 #[cfg(test)]
@@ -392,6 +372,7 @@ mod tests {
             Refusal::NotLinked,
             Refusal::NotInChannel,
             Refusal::ChannelUnverified,
+            Refusal::ContinuedOutsideSlack,
         ];
         let codes: std::collections::HashSet<_> = all.iter().map(|r| r.code()).collect();
         assert_eq!(codes.len(), all.len());
