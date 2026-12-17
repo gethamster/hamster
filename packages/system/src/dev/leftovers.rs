@@ -13,7 +13,7 @@ use std::{
 };
 
 /// Ports the stack's own processes bind; Postgres and RustFS are containers.
-fn process_ports() -> [u16; 7] {
+fn process_ports() -> [u16; 9] {
     let ports = ports();
     [
         ports.gateway,
@@ -23,6 +23,8 @@ fn process_ports() -> [u16; 7] {
         ports.sandbox_access,
         ports.web,
         ports.model_broker,
+        ports.model_broker_tls,
+        ports.studio_tls,
     ]
 }
 

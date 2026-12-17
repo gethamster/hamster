@@ -219,10 +219,6 @@ fn configured_identity(variable: &str) -> Result<system_identity::ServiceClient>
 }
 
 pub fn cli(layout: &Layout, args: &[&str]) -> Result<String> {
-    cli_with(layout, args, &[])
-}
-
-fn cli_with(layout: &Layout, args: &[&str], extra: &[(&str, &str)]) -> Result<String> {
     let output = Command::new(&layout.openshell)
         .args(["--color", "never", "-g", &slot().gateway()])
         .args(args)
@@ -231,7 +227,6 @@ fn cli_with(layout: &Layout, args: &[&str], extra: &[(&str, &str)]) -> Result<St
         .envs(layout.openshell_env())
         // The operator configures installation providers in the enrolled tenant workspace.
         .env("OPENSHELL_WORKSPACE", slot().tenant())
-        .envs(extra.iter().copied())
         .stdin(Stdio::null())
         .output()?;
     if !output.status.success() {
@@ -249,7 +244,6 @@ pub fn ensure_profiles(layout: &Layout) -> Result<()> {
     let examples = layout.examples().join("thread-minion");
     let profiles = cli(layout, &["provider", "profile", "list"])?;
     for (id, file) in [
-        ("google-vertex-ai", "google-vertex-ai.profile.yaml"),
         ("claude-subscription", "claude-subscription.profile.yaml"),
         ("openrouter", "openrouter.profile.yaml"),
         ("tuara", "tuara.profile.yaml"),
@@ -274,137 +268,6 @@ pub fn ensure_profiles(layout: &Layout) -> Result<()> {
         }
     }
     Ok(())
-}
-
-pub fn has_provider(layout: &Layout, name: &str) -> Result<bool> {
-    let providers = cli(layout, &["provider", "list"])?;
-    Ok(providers
-        .lines()
-        .any(|line| line.split_whitespace().next() == Some(name)))
-}
-
-/// Local model credentials stay in OpenShell, which refreshes the authorized-user ADC grant.
-fn gcloud_config() -> Result<(String, String)> {
-    let home = env::var("HOME").context("HOME is required for Google ADC")?;
-    let config = env::var("CLOUDSDK_CONFIG").unwrap_or_else(|_| format!("{home}/.config/gcloud"));
-    Ok((home, config))
-}
-
-/// Replace the gateway's ADC refresh material with the developer's current ADC.
-fn reseed_vertex(layout: &Layout) -> Result<()> {
-    let (_, config) = gcloud_config()?;
-    let adc: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(std::path::Path::new(&config).join("application_default_credentials.json"))
-            .context("Google ADC is missing; run `gcloud auth application-default login`")?,
-    )?;
-    let field = |name: &str| {
-        adc[name].as_str().map(str::to_owned).with_context(|| {
-            format!("Google ADC has no {name}; run `gcloud auth application-default login`")
-        })
-    };
-    let (client_id, client_secret, refresh_token) = (
-        field("client_id")?,
-        field("client_secret")?,
-        field("refresh_token")?,
-    );
-    cli_with(
-        layout,
-        &[
-            "provider",
-            "refresh",
-            "configure",
-            "vertex-local",
-            "--credential-key",
-            "GOOGLE_VERTEX_AI_TOKEN",
-            "--strategy",
-            "oauth2-refresh-token",
-            "--material",
-            &format!("client_id={client_id}"),
-            "--secret-material-env",
-            "client_secret=SUPABUILD_ADC_CLIENT_SECRET",
-            "--secret-material-env",
-            "refresh_token=SUPABUILD_ADC_REFRESH_TOKEN",
-        ],
-        &[
-            ("SUPABUILD_ADC_CLIENT_SECRET", &client_secret),
-            ("SUPABUILD_ADC_REFRESH_TOKEN", &refresh_token),
-        ],
-    )?;
-    Ok(())
-}
-
-/// The Google Cloud project the local stack calls Vertex in.
-pub fn vertex_project() -> Result<String> {
-    super::layout::required_setting(
-        "GOOGLE_CLOUD_PROJECT",
-        "the Google Cloud project to call Vertex in",
-    )
-}
-
-pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
-    let project = vertex_project()?;
-    if has_provider(layout, "vertex-local")? {
-        cli(
-            layout,
-            &[
-                "provider",
-                "update",
-                "vertex-local",
-                "--config",
-                &format!("VERTEX_AI_PROJECT_ID={project}"),
-                "--config",
-                "VERTEX_AI_REGION=global",
-            ],
-        )?;
-        let rotate = [
-            "provider",
-            "refresh",
-            "rotate",
-            "vertex-local",
-            "--credential-key",
-            "GOOGLE_VERTEX_AI_TOKEN",
-        ];
-        let refreshed = cli(layout, &rotate).or_else(|_| {
-            reseed_vertex(layout)?;
-            cli(layout, &rotate)
-        });
-        if refreshed.is_err() {
-            eprintln!(
-                "[dev] Vertex credential refresh failed; Studio remains available for setup, but model access is not ready."
-            );
-        }
-        return Ok(refreshed.is_ok());
-    }
-    let (home, config) = gcloud_config()?;
-    if !std::path::Path::new(&config)
-        .join("application_default_credentials.json")
-        .is_file()
-    {
-        return Ok(false);
-    }
-    let created = cli_with(
-        layout,
-        &[
-            "provider",
-            "create",
-            "--name",
-            "vertex-local",
-            "--type",
-            "google-vertex-ai",
-            "--from-gcloud-adc",
-            "--config",
-            &format!("VERTEX_AI_PROJECT_ID={project}"),
-            "--config",
-            "VERTEX_AI_REGION=global",
-        ],
-        &[("HOME", &home), ("CLOUDSDK_CONFIG", &config)],
-    );
-    if created.is_err() {
-        eprintln!(
-            "[dev] Vertex authorization failed; Studio remains available for setup, but model access is not ready."
-        );
-    }
-    Ok(created.is_ok())
 }
 
 #[cfg(test)]
