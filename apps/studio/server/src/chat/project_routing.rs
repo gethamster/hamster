@@ -940,9 +940,8 @@ pub(crate) async fn cited_project_cue(
 /// 1. Unions current-turn `intelligence_context_sources` (`observed_at >= turn_started_at`) with
 ///    projects of any Studio threads, knowledge docs, or projects linked in `result`.
 /// 2. When both are empty (e.g. a zero-tool-call follow-up summarizing an earlier turn), checks
-///    earlier `intelligence_context_sources` on the same `conversation_id`: if that conversation
-///    spanned multiple readable projects, labels the subset mentioned in the reply (or the full
-///    earlier-cited set) instead of falsely falling back to `Project: <home>`.
+///    earlier `intelligence_context_sources` on the same `conversation_id` and labels the ones
+///    the reply names. A reply that names none (small talk) gets no footer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn cited_project_cue_for_reply(
     state: &AppState,
@@ -1028,17 +1027,9 @@ pub(crate) async fn cited_project_cue_for_reply(
         for id in earlier_ids {
             push_readable(id, &mut earlier);
         }
-        if earlier.len() >= 2 {
-            let reply_text = result["result"]["text"].as_str().unwrap_or_default();
-            let mentioned = mentioned_projects(reply_text, &earlier);
-            cited = if mentioned.is_empty() {
-                earlier
-            } else {
-                mentioned
-            };
-        } else if earlier.len() == 1 {
-            cited = earlier;
-        }
+        // Only a reply that names the earlier projects reuses them ("thanks!" names none).
+        let reply_text = result["result"]["text"].as_str().unwrap_or_default();
+        cited = mentioned_projects(reply_text, &earlier);
     }
 
     let multi_project = cited.len() > 1;
@@ -1907,6 +1898,19 @@ mod tests {
                     multi_project: true,
                 }
             );
+            // A small-talk follow-up in the same conversation names no project: no footer.
+            let thanks_cue = cited_project_cue_for_reply(
+                &state,
+                member,
+                org,
+                conv_id,
+                system,
+                followup_start,
+                &json!({"result": {"text": "Anytime!"}}),
+                "https://foundry.tryhamster.com",
+            )
+            .await?;
+            assert_eq!(thanks_cue, ProjectCue::default());
 
             // Follow-up linking resources in both Platform and System resolves both projects
             // directly from the reply links even with zero new tool calls.

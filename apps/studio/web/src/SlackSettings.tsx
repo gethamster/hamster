@@ -22,7 +22,7 @@ import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
 import { apiSession } from './api';
-import { PRODUCT_NAME } from "./product-name.mjs";
+import { PRODUCT_NAME } from './product-name.mjs';
 import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatAlignmentChannel, loadChatThreadList, resumeChatApp, saveChatAlignmentChannel, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ChatThreadList, type ProjectThreadListMode } from './chat';
 import { SetupGuideLink } from './components/SetupGuideLink';
 import { settingsQueryKey } from './workspace-query-keys.mjs';
