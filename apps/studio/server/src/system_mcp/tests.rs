@@ -6183,6 +6183,102 @@ async fn postgres_organization_people_and_sign_in_settings_show_their_reads() ->
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_AGENTS_SETTINGS_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "system_mcp::tests::postgres_organization_agents_settings_show_the_agents_page_reads", "--ignored", "--nocapture"])
+            .env(CHILD, "1").env("RUST_MIN_STACK", "33554432")
+            .env("STUDIO_SECRETS_KEYS", "fixture:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+            .env_remove("STUDIO_SECRETS_KEYS_FILE")
+            .status()?;
+        anyhow::ensure!(status.success(), "Agents settings fixture failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_organization_agents", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const TOKEN: &str = "xoxb-agents-fixture-token";
+        let listed = std::sync::Arc::new(AtomicUsize::new(0));
+        let slack = axum::Router::new().route("/conversations.list", axum::routing::post({
+            let listed = listed.clone();
+            move || {
+                listed.fetch_add(1, Ordering::SeqCst);
+                async { axum::Json(json!({"ok": true, "channels": [{"id": "C1", "name": "agents-list", "is_private": true, "is_member": true}]})) }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move { let _ = axum::serve(listener, slack).await; });
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base) };
+
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("agents-browser-fixture".into());
+        crate::variables::sealed::register(&pool);
+        let owner = member(&state, "Agents owner").await?;
+        let install = uuid::Uuid::new_v4();
+        let reference = crate::variables::sealed::store(install, uuid::Uuid::new_v4(), TOKEN).await?;
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','Agents workspace','UBOT',$3,1,$4)")
+            .bind(install).bind(owner.org_id).bind(&reference).bind(owner.project_id).execute(&pool).await?;
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let app = crate::router(state.clone());
+        let org = format!("/api/v1/admin/organizations/{}", owner.org_id);
+        let mut page = std::collections::BTreeMap::new();
+        for (name, path) in [("status", "/chat/slack"), ("threadList", "/chat/slack/thread-list"), ("alignmentChannel", "/chat/slack/alignment-channel"), ("externalSharing", "/media/external-sharing")] {
+            let (status, read) = browser_get(&app, &format!("{org}{path}"), &cookie).await?;
+            assert_eq!(status.as_u16(), 200, "{name}: {read}");
+            page.insert(name, read);
+        }
+        assert_eq!(page["threadList"]["options"][0]["name"], "agents-list");
+        let connection = WebSearchAgent::new(&state, &owner);
+        let before = listed.load(Ordering::SeqCst);
+        for query in ["slack", "thread list", "external sharing"] {
+            let found = connection.call("search", &format!("settings/organization?q={query}"), None).await?;
+            assert_eq!(found["items"][0]["key"], "agents", "{query}: {found}");
+        }
+        assert_eq!(listed.load(Ordering::SeqCst), before, "search reached Slack");
+
+        let agents = connection.call("read", "settings/organization/agents", None).await?;
+        assert_eq!(agents["state"], "readable", "{agents}");
+        assert!(agents.get("changes").is_none(), "{agents}");
+        let mut value = agents["value"].clone();
+        let object = value.as_object_mut().unwrap();
+        assert_eq!(object.remove("threadList").unwrap(), page["threadList"]);
+        assert_eq!(object.remove("alignmentChannel").unwrap(), page["alignmentChannel"]);
+        assert_eq!(object.remove("externalSharing").unwrap(), json!({"enabled": page["externalSharing"]["enabled"], "canManage": true}));
+        assert_eq!(value, page["status"]);
+        assert_eq!(agents["value"]["install"]["workspaceName"], "Agents workspace");
+        assert_eq!(agents["value"]["install"]["projectId"], json!(owner.project_id));
+        assert!(!agents.to_string().contains(TOKEN) && !agents.to_string().contains(&reference), "{agents}");
+        assert_eq!(agents["url"], format!("{}/#settings/organization-agents?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
+
+        let plain = WebSearchAgent::new(&state, &viewer(&state, &owner, "Agents viewer").await?);
+        assert_eq!(plain.call("search", "settings/organization?q=slack", None).await?["items"], json!([]));
+        assert_eq!(plain.call("read", "settings/organization/agents", None).await?["error"]["code"], "not_found");
+
+        // Channel choices name each project, so a connection reaching only some gets the link.
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Uncovered agents project','uncovered-agents')")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+        let narrow = connection.call("read", "settings/organization/agents", None).await?;
+        assert_eq!(narrow["state"], "needs_person", "{narrow}");
+        assert!(narrow.get("value").is_none() && !narrow.to_string().contains("agents-list"), "{narrow}");
+        sqlx::query("DELETE FROM projects WHERE slug='uncovered-agents'").execute(&pool).await?;
+
+        // With no app installed the page shows only its setup and sharing, and so does the entry.
+        sqlx::query("UPDATE chat_installs SET revoked_at=now() WHERE id=$1").bind(install).execute(&pool).await?;
+        let bare = connection.call("read", "settings/organization/agents", None).await?;
+        assert_eq!(bare["state"], "readable", "{bare}");
+        assert_eq!(bare["value"]["install"], Value::Null);
+        assert_eq!(bare["value"]["threadList"], Value::Null);
+        assert_eq!(bare["value"]["alignmentChannel"], Value::Null);
+        assert_eq!(bare["value"]["externalSharing"]["canManage"], true);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_organization_usage_settings_run_the_usage_page_route() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_organization_usage", |pool| async move {
         use crate::settings::tests::{browser_get, smoke_browser_session};
