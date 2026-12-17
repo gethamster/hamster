@@ -363,7 +363,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::settings::UPDATE,
             object(
-                json!({"scope":{"type":"string"},"setting":{"type":"string","maxLength":160},"value":{"type":"string","maxLength":400000},"expectedValue":{"type":"string"},"operationId":key()}),
+                json!({"scope":{"type":"string"},"setting":{"type":"string","maxLength":160},"value":{"type":"string","maxLength":400000},"expectedValue":{"type":"string"}}),
                 &["scope", "setting"],
             ),
         ),

@@ -34,6 +34,8 @@ pub(super) struct Page {
     /// Fields of the read the page shows the person but keeps from agents, as JSON pointers
     /// where `*` stands for every element of an array.
     withhold: &'static [&'static str],
+    /// What else the page leaves off screen in the state its read reports.
+    hidden: Option<fn(&mut Value)>,
     reach: Reach,
     link: Link,
 }
@@ -43,52 +45,52 @@ struct Write {
     name: &'static str,
     path: &'static str,
     body: Option<&'static str>,
-    /// Whether the page, as its read shows it, offers this change to the person now.
-    offered: fn(&Value) -> Offer,
-}
-
-/// Whether the page offers a change, mirroring when the page shows its button.
-#[derive(PartialEq)]
-enum Offer {
-    Yes,
-    /// The person may not make it.
-    NotAllowed,
-    /// The person may, but the page's state rules it out for now.
-    NotNow,
+    /// Whether the page, as its read shows it, shows this change's button to the person now.
+    offered: fn(&Value) -> bool,
 }
 
 /// Rebuild caches: the person may approve, the service answers, and a cache failed.
-fn dependencies_retry(read: &Value) -> Offer {
+fn dependencies_retry(read: &Value) -> bool {
     let failed = |preparation: &Value| {
         let status = &preparation["status"];
         let outcome = &status["result"]["outcome"]["status"];
-        let outcome = if outcome.is_null() { &status["build"]["state"] } else { outcome };
+        let outcome = if outcome.is_null() {
+            &status["build"]["state"]
+        } else {
+            outcome
+        };
         outcome == "failed"
     };
-    if read["permissions"]["retry"] != true {
-        Offer::NotAllowed
-    } else if read["available"] == true && read["preparations"].as_array().is_some_and(|all| all.iter().any(failed)) {
-        Offer::Yes
-    } else {
-        Offer::NotNow
+    read["permissions"]["retry"] == true
+        && read["available"] == true
+        && read["preparations"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(failed))
+}
+
+/// While the service doesn't answer, the page lists no caches.
+fn dependencies_unavailable(read: &mut Value) {
+    if read["available"] != true {
+        read["preparations"] = json!([]);
     }
 }
 
 /// Check for updates: the updater supports it and is neither busy nor waiting on recovery.
-fn updates_check(read: &Value) -> Offer {
+fn updates_check(read: &Value) -> bool {
     let supported = read["supported_actions"]
         .as_array()
         .is_none_or(|actions| actions.iter().any(|action| action == "check"));
     let phase = read["status"]["phase"].as_str().unwrap_or_default();
-    if !supported {
-        Offer::NotAllowed
-    } else if !read["pending"].is_null()
-        || ["checking", "downloading", "restarting", "verifying", "recovery_required"].contains(&phase)
-    {
-        Offer::NotNow
-    } else {
-        Offer::Yes
-    }
+    supported
+        && read["pending"].is_null()
+        && ![
+            "checking",
+            "downloading",
+            "restarting",
+            "verifying",
+            "recovery_required",
+        ]
+        .contains(&phase)
 }
 
 /// How search learns that the person can open a page without changing anything.
@@ -128,6 +130,7 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/admin/organizations/{org}/usage",
         writes: &[],
         withhold: &[],
+        hidden: None,
         reach: Reach::WholeOrganization,
         link: Link::Page(SettingsPage::OrganizationUsage),
     },
@@ -148,6 +151,7 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/admin/organizations/{org}/github",
         writes: &[],
         withhold: &["/githubWaitingAuthorizations"],
+        hidden: None,
         reach: Reach::WholeOrganization,
         link: Link::Page(SettingsPage::OrganizationSource),
     },
@@ -157,11 +161,15 @@ pub(super) const PAGES: &[Page] = &[
         label: "Delivery dependencies",
         search_words: &[
             "dependencies",
+            "dependency cache",
             "dependency caches",
             "cache",
             "caches",
             "preparations",
+            "preparation",
             "packages",
+            "rebuild caches",
+            "cache status",
         ],
         who: Who::Route,
         router: crate::dependency_preparations::router,
@@ -173,6 +181,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: dependencies_retry,
         }],
         withhold: &["/preparations/*/status/logTail"],
+        hidden: Some(dependencies_unavailable),
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Dependencies),
     },
@@ -204,6 +213,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: updates_check,
         }],
         withhold: &["/status/error"],
+        hidden: None,
         reach: Reach::Grant,
         link: Link::Page(SettingsPage::InstanceUpdates),
     },
@@ -249,7 +259,8 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
         needs_person(&mut entry, WHOLE_ORGANIZATION);
         return Ok(entry);
     }
-    let (status, mut value) = call(state, caller, page.router, Method::GET, page.read, None).await?;
+    let (status, mut value) =
+        call(state, caller, page.router, Method::GET, page.read, None).await?;
     if !status.is_success() {
         return match refusal(status, &value) {
             AppError::ReauthenticationRequired | AppError::Unauthorized => {
@@ -263,11 +274,14 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
     for pointer in page.withhold {
         withhold(&mut value, pointer.trim_start_matches('/').split('/'));
     }
+    if let Some(hidden) = page.hidden {
+        hidden(&mut value);
+    }
     withhold_secrets(&mut value);
     let changes: Vec<_> = page
         .writes
         .iter()
-        .filter(|write| (write.offered)(&value) == Offer::Yes)
+        .filter(|write| (write.offered)(&value))
         .map(|write| format!("{}/{}", page.key, write.name))
         .collect();
     if !changes.is_empty() {
@@ -283,12 +297,13 @@ pub(super) async fn update(
     caller: Caller<'_>,
     key: &str,
     value: Option<&str>,
-    operation: Option<&str>,
 ) -> Option<AppResult<Value>> {
     let (page, write) = find_write(caller, key)?;
-    Some(change(state, caller, key, page, write, value, operation).await)
+    Some(change(state, caller, key, page, write, value).await)
 }
 
+/// The page's own write, as the person's button sends it: the route decides, exactly as it
+/// does when the person presses the button again.
 async fn change(
     state: &AppState,
     caller: Caller<'_>,
@@ -296,56 +311,23 @@ async fn change(
     page: &Page,
     write: &Write,
     value: Option<&str>,
-    operation: Option<&str>,
 ) -> AppResult<Value> {
     if value.is_some() {
         return Err(AppError::Invalid("This change takes no value.".into()));
     }
-    let operation = operation
-        .filter(|id| studio_core::operation_ids::validate_operation(id).is_ok())
-        .ok_or_else(|| AppError::Invalid("Add ?key=<key>, a stable ID for this one change.".into()))?;
     let grant = grant(caller)?;
     if !reaches(state, grant, page).await? {
         return Err(AppError::Forbidden);
     }
-    let mut subject = super::audit_subject(page.scope.as_str(), key);
-    if page.scope == Scope::Project {
-        subject.insert("project".into(), json!(project(caller, grant)));
-    }
-    let applied: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT data->>'scope', data->>'setting', data->>'project' FROM audit_events \
-         WHERE org_id=$1 AND action='agent.operation' AND actor_id=$2 AND data->>'grantId'=$3 \
-         AND data->>'operation'=$4 AND data->>'operationId'=$5 AND (data->>'succeeded')::bool LIMIT 1",
+    let (status, mut answer) = call(
+        state,
+        caller,
+        page.router,
+        Method::POST,
+        write.path,
+        write.body,
     )
-    .bind(grant.org_id)
-    .bind(grant.actor_id)
-    .bind(grant.id.to_string())
-    .bind(super::UPDATE)
-    .bind(operation)
-    .fetch_optional(&state.pool)
     .await?;
-    if let Some(applied) = applied {
-        if offer(state, caller, page, write).await? == Offer::NotAllowed {
-            return Err(AppError::Forbidden);
-        }
-        let field = |name: &str| subject.get(name).and_then(Value::as_str).map(str::to_owned);
-        return if applied == (field("scope"), field("setting"), field("project")) {
-            Ok(json!({"key": key, "changed": true, "replayed": true}))
-        } else {
-            Err(AppError::Conflict("This key was already used for another change.".into()))
-        };
-    }
-    match offer(state, caller, page, write).await? {
-        Offer::Yes => {}
-        Offer::NotAllowed => return Err(AppError::Forbidden),
-        Offer::NotNow => {
-            return Err(AppError::Conflict(
-                "The page doesn't offer this change right now. Read it again for its changes.".into(),
-            ));
-        }
-    }
-    let (status, mut answer) =
-        call(state, caller, page.router, Method::POST, write.path, write.body).await?;
     if !status.is_success() {
         return Err(match refusal(status, &answer) {
             AppError::Unauthorized => AppError::ReauthenticationRequired,
@@ -357,8 +339,8 @@ async fn change(
         state,
         grant,
         super::UPDATE,
-        &json!({"operationId": operation}),
-        subject,
+        &Value::Null,
+        super::audit_subject(page.scope.as_str(), key),
         true,
     )
     .await
@@ -369,15 +351,6 @@ async fn change(
     Ok(json!({"key": key, "changed": true, "answer": answer}))
 }
 
-/// Whether the page offers this change to the person now, as their browser would show it.
-async fn offer(state: &AppState, caller: Caller<'_>, page: &Page, write: &Write) -> AppResult<Offer> {
-    if !opens(state, caller, page).await? {
-        return Ok(Offer::NotAllowed);
-    }
-    let (status, value) = call(state, caller, page.router, Method::GET, page.read, None).await?;
-    Ok(if status.is_success() { (write.offered)(&value) } else { Offer::NotAllowed })
-}
-
 /// Whether the person can open the page, without changing anything: the route's own answer
 /// when its read has no side effects, else the action its handler checks. A page that fails
 /// for another reason still opens: its read reports why.
@@ -385,7 +358,8 @@ async fn opens(state: &AppState, caller: Caller<'_>, page: &Page) -> AppResult<b
     let grant = grant(caller)?;
     match page.who {
         Who::Route => {
-            let (status, body) = call(state, caller, page.router, Method::GET, page.read, None).await?;
+            let (status, body) =
+                call(state, caller, page.router, Method::GET, page.read, None).await?;
             Ok(match status {
                 StatusCode::FORBIDDEN => body["code"] == "reauthentication_required",
                 StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND => false,
@@ -411,14 +385,6 @@ fn grant<'a>(caller: Caller<'a>) -> AppResult<&'a Grant> {
     match caller.authority {
         Authority::Agent(grant) => Ok(grant),
         Authority::Browser(_) => Err(AppError::NotFound),
-    }
-}
-
-/// The project a project page runs for: the one the agent named, else the connection's own.
-fn project(caller: Caller<'_>, grant: &Grant) -> uuid::Uuid {
-    match caller.target {
-        Target::Project(project) => project,
-        _ => grant.project_id,
     }
 }
 
@@ -469,7 +435,10 @@ async fn call(
 ) -> AppResult<(StatusCode, Value)> {
     let person = caller.person(state).await?;
     let grant = grant(caller)?;
-    let project = project(caller, grant);
+    let project = match caller.target {
+        Target::Project(project) => project,
+        _ => grant.project_id,
+    };
     let path = path
         .replace("{org}", &grant.org_id.to_string())
         .replace("{project}", &project.to_string());
@@ -514,7 +483,9 @@ fn withhold<'a>(value: &mut Value, mut path: impl Iterator<Item = &'a str> + Clo
     };
     let last = path.clone().next().is_none();
     match (value, step) {
-        (Value::Array(items), "*") => items.iter_mut().for_each(|item| withhold(item, path.clone())),
+        (Value::Array(items), "*") => items
+            .iter_mut()
+            .for_each(|item| withhold(item, path.clone())),
         (Value::Object(fields), name) if last => {
             fields.remove(name);
         }
@@ -547,7 +518,14 @@ fn withhold_secrets(value: &mut Value) {
 }
 
 fn secret(name: &str) -> bool {
-    const NAMES: &[&str] = &["password", "secret", "token", "code", "usercode", "recoveryurl"];
+    const NAMES: &[&str] = &[
+        "password",
+        "secret",
+        "token",
+        "code",
+        "usercode",
+        "recoveryurl",
+    ];
     const ENDINGS: &[&str] = &["secret", "token", "password", "privatekey", "apikey"];
     let name: String = name
         .chars()
@@ -569,13 +547,16 @@ mod tests {
             "client_secret": "fixture", "api_key": "fixture", "user_code": "ABCD", "max_tokens": 9,
         });
         withhold_secrets(&mut answer);
-        assert_eq!(answer, json!({
-            "token": {"present": true}, "tokens": 12, "clientSecret": {"present": false},
-            "total": {"tokens": 3}, "rows": [{"accessToken": {"present": true}, "name": "kept"}],
-            "code": 7,
-            "client_secret": {"present": true}, "api_key": {"present": true},
-            "user_code": {"present": true}, "max_tokens": 9,
-        }));
+        assert_eq!(
+            answer,
+            json!({
+                "token": {"present": true}, "tokens": 12, "clientSecret": {"present": false},
+                "total": {"tokens": 3}, "rows": [{"accessToken": {"present": true}, "name": "kept"}],
+                "code": 7,
+                "client_secret": {"present": true}, "api_key": {"present": true},
+                "user_code": {"present": true}, "max_tokens": 9,
+            })
+        );
     }
 
     #[test]
@@ -586,17 +567,24 @@ mod tests {
         ], "status": {"error": "diagnostics", "phase": "checked"}});
         withhold(&mut answer, "preparations/*/status/logTail".split('/'));
         withhold(&mut answer, "status/error".split('/'));
-        assert_eq!(answer, json!({"preparations": [
+        assert_eq!(
+            answer,
+            json!({"preparations": [
             {"status": {"state": "failed"}},
             {"status": {"state": "ready"}},
-        ], "status": {"phase": "checked"}}));
+        ], "status": {"phase": "checked"}})
+        );
     }
 
     #[test]
     fn page_keys_and_changes_are_distinct() {
         let mut keys = std::collections::BTreeSet::new();
         for page in PAGES {
-            assert!(keys.insert((page.scope.as_str(), page.key.to_owned())), "{}", page.key);
+            assert!(
+                keys.insert((page.scope.as_str(), page.key.to_owned())),
+                "{}",
+                page.key
+            );
             for write in page.writes {
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
             }

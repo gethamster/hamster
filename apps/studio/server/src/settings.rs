@@ -185,10 +185,9 @@ pub async fn update(
     key: &str,
     value: Option<&str>,
     expected: Option<&str>,
-    operation: Option<&str>,
 ) -> AppResult<serde_json::Value> {
     caller.recheck(state).await?;
-    if let Some(changed) = pages::update(state, caller, key, value, operation).await {
+    if let Some(changed) = pages::update(state, caller, key, value).await {
         return changed;
     }
     let (setting, removal) = key

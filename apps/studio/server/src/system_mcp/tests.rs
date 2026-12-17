@@ -5630,7 +5630,7 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         assert_eq!(status.as_u16(), 200, "{browser}");
         assert_eq!(outsider.call("search", "settings/instance?q=updates", None).await?["items"], json!([]));
         assert_eq!(outsider.call("read", key, None).await?["error"]["code"], "not_found");
-        assert_eq!(outsider.call("update", "settings/instance/updates/check?key=outsider-check", None).await?["error"]["code"], "forbidden");
+        assert_eq!(outsider.call("update", "settings/instance/updates/check", None).await?["error"]["code"], "forbidden");
         assert!(!path.join("request.json").exists());
         for query in ["updates", "release%20track", "update%20policy", "installed%20release", "available%20release", "update%20status", "version", "upgrade", "releases"] {
             let result = admin.call("search", &format!("settings/instance?q={query}"), None).await?;
@@ -5645,31 +5645,21 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         assert!(!entry.to_string().contains("Internal fixture diagnostics"));
         assert_eq!(entry["url"], crate::system_mcp::links::SettingsPage::InstanceUpdates.url(state.config.origin()));
         assert_eq!(entry["changes"], json!(["updates/check"]));
-        let refused = admin.call("update", "settings/instance/updates/automatic?key=automatic-1", None).await?;
+        let refused = admin.call("update", "settings/instance/updates/automatic", None).await?;
         assert_eq!(refused["error"]["code"], "not_found", "{refused}");
-        let valued = admin.call("update", "settings/instance/updates/check?key=check-0", Some("install")).await?;
+        let valued = admin.call("update", "settings/instance/updates/check", Some("install")).await?;
         assert_eq!(valued["error"]["code"], "invalid_input", "{valued}");
-        let keyless = admin.call("update", "settings/instance/updates/check", None).await?;
-        assert_eq!(keyless["error"]["code"], "invalid_input", "{keyless}");
         assert!(!path.join("request.json").exists());
-        let checked = admin.call("update", "settings/instance/updates/check?key=check-1", None).await?;
+        let checked = admin.call("update", "settings/instance/updates/check", None).await?;
         assert_eq!(checked["changed"], true, "{checked}");
         let request: Value = serde_json::from_str(&std::fs::read_to_string(path.join("request.json"))?)?;
         assert_eq!(request["action"], json!({"action": "check"}));
         assert_eq!(checked["answer"]["requestId"], request["id"]);
-        // The updater takes the request; the same key again applies nothing more.
-        std::fs::remove_file(path.join("request.json"))?;
-        let replayed = admin.call("update", "settings/instance/updates/check?key=check-1", None).await?;
-        assert_eq!(replayed["replayed"], true, "{replayed}");
-        assert!(!path.join("request.json").exists());
-        let elsewhere = admin.call("update", "settings/instance/updates/check?key=check-2", None).await?;
-        assert_eq!(elsewhere["changed"], true, "{elsewhere}");
-        let request: Value = serde_json::from_str(&std::fs::read_to_string(path.join("request.json"))?)?;
-        let again = admin.call("update", "settings/instance/updates/check?key=check-3", None).await?;
+        let again = admin.call("update", "settings/instance/updates/check", None).await?;
         assert_eq!(again["error"]["code"], "conflict", "{again}");
         let audits: Vec<(bool,)> = sqlx::query_as("SELECT (data->>'succeeded')::bool FROM audit_events WHERE action='agent.operation' AND actor_id=$1 AND data->>'setting'='updates/check' ORDER BY created_at")
             .bind(admin_grant.actor_id).fetch_all(&pool).await?;
-        assert_eq!(audits, [(false,), (false,), (true,), (true,), (false,)]);
+        assert_eq!(audits, [(false,), (true,), (false,)]);
         let busy = admin.call("read", key, None).await?;
         assert_eq!(busy["value"]["pending"], request["id"]);
         assert!(busy.get("changes").is_none(), "{busy}");
@@ -5798,7 +5788,7 @@ async fn postgres_delivery_dependencies_settings_run_the_dependencies_page_route
         assert_eq!(browser["available"], true);
         assert_eq!(browser["preparations"].as_array().map(Vec::len), Some(4));
         let key = "settings/project/delivery/dependencies";
-        for query in ["dependencies", "cache", "caches", "preparations", "packages"] {
+        for query in ["dependencies", "cache", "caches", "preparation", "preparations", "packages", "rebuild%20caches", "cache%20status"] {
             let result = client.call("search", &format!("settings/project?q={query}"), None).await?;
             assert_eq!(result["items"][0]["key"], "delivery/dependencies", "{query}: {result}");
         }
@@ -5825,32 +5815,25 @@ async fn postgres_delivery_dependencies_settings_run_the_dependencies_page_route
             .bind(sibling).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
         sqlx::query("INSERT INTO project_dependency_preparations(project_id,repository_id,platform,workspace,ecosystem,fingerprint,source_commit,request,build_id,status) VALUES($1,'sibling-repo','linux/amd64','.','rust','fingerprint','commit','{}','fixture-build',$2)")
             .bind(sibling).bind(json!({"result":{"outcome":{"status":"failed"}}})).execute(&pool).await?;
-        let aimed = client.call("update", "projects/sibling/settings/project/delivery/dependencies/retry?key=retry-sibling", None).await?;
+        let aimed = client.call("update", "projects/sibling/settings/project/delivery/dependencies/retry", None).await?;
         assert_eq!(aimed["error"]["code"], "not_found", "{aimed}");
-        let retried = client.call("update", "settings/project/delivery/dependencies/retry?key=retry-1", None).await?;
+        let retried = client.call("update", "settings/project/delivery/dependencies/retry", None).await?;
         assert_eq!(retried["changed"], true, "{retried}");
         let requested = |project: uuid::Uuid| sqlx::query_scalar::<_, bool>("SELECT bool_or(retry_requested) FROM project_dependency_preparations WHERE project_id=$1").bind(project);
         assert!(requested(owner.project_id).fetch_one(&pool).await?);
         assert!(!requested(sibling).fetch_one(&pool).await?);
-        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
-            .bind(owner.id).bind(owner.org_id).bind(sibling).execute(&pool).await?;
-        let reused = client.call("update", "projects/sibling/settings/project/delivery/dependencies/retry?key=retry-1", None).await?;
-        assert_eq!(reused["error"]["code"], "conflict", "{reused}");
-        assert!(!requested(sibling).fetch_one(&pool).await?);
-        let replayed = client.call("update", "settings/project/delivery/dependencies/retry?key=retry-1", None).await?;
-        assert_eq!(replayed["replayed"], true, "{replayed}");
-        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'agent.operation',$4)")
-            .bind(owner.org_id).bind(owner.actor_id).bind(owner.project_id)
-            .bind(json!({"grantId": owner.id, "operation": "delivery.publish", "operationId": "shared-key", "succeeded": true}))
-            .execute(&pool).await?;
-        let shared = client.call("update", "settings/project/delivery/dependencies/retry?key=shared-key", None).await?;
-        assert_eq!(shared["changed"], true, "{shared}");
-        assert!(shared.get("replayed").is_none(), "{shared}");
         sqlx::query("UPDATE project_dependency_preparations SET status='{\"result\":{\"outcome\":{\"status\":\"succeeded\"}}}' WHERE project_id=$1")
             .bind(owner.project_id).execute(&pool).await?;
         assert!(client.call("read", key, None).await?.get("changes").is_none());
-        let healthy = client.call("update", "settings/project/delivery/dependencies/retry?key=retry-healthy", None).await?;
-        assert_eq!(healthy["error"]["code"], "conflict", "{healthy}");
+        sqlx::query("UPDATE project_dependency_preparations SET status='{\"result\":{\"outcome\":{\"status\":\"failed\"}}}' WHERE project_id=$1")
+            .bind(owner.project_id).execute(&pool).await?;
+        unsafe { std::env::set_var("STUDIO_DEPENDENCY_RUNTIMES_JSON", "[]") };
+        let (_, unavailable) = browser_get(&app, &path, &cookie).await?;
+        assert_eq!(unavailable["available"], false, "{unavailable}");
+        assert!(unavailable["preparations"].as_array().is_some_and(|all| !all.is_empty()));
+        let hidden = client.call("read", key, None).await?;
+        assert_eq!(hidden["value"]["preparations"], json!([]), "{hidden}");
+        assert!(hidden.get("changes").is_none(), "{hidden}");
         let reader = viewer(&state, &owner, "Source denied").await?;
         let role = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Dependency source denial',ARRAY['git_read'])")
@@ -5865,14 +5848,8 @@ async fn postgres_delivery_dependencies_settings_run_the_dependencies_page_route
         assert_eq!(browser_get(&app, &path, &reader_cookie).await?.0.as_u16(), 403);
         assert_eq!(reader_client.call("search", "settings/project?q=dependencies", None).await?["items"], json!([]));
         assert_eq!(reader_client.call("read", key, None).await?["error"]["code"], "not_found");
-        let retry = reader_client.call("update", "settings/project/delivery/dependencies/retry?key=retry-2", None).await?;
+        let retry = reader_client.call("update", "settings/project/delivery/dependencies/retry", None).await?;
         assert_eq!(retry["error"]["code"], "forbidden", "{retry}");
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'deny')")
-            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).bind(role).execute(&pool).await?;
-        let revoked = client.call("update", "settings/project/delivery/dependencies/retry?key=retry-1", None).await?;
-        assert_eq!(revoked["error"]["code"], "forbidden", "{revoked}");
-        let other = client.call("update", "settings/project/delivery/dependencies/retry?key=shared-key", None).await?;
-        assert_eq!(other["error"]["code"], "forbidden", "{other}");
         Ok(())
     }).await
 }

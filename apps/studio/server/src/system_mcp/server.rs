@@ -1969,7 +1969,6 @@ impl SystemMcp {
                     key,
                     call.arguments["value"].as_str(),
                     call.arguments["expectedValue"].as_str(),
-                    call.arguments["operationId"].as_str(),
                 )
                 .await
             }

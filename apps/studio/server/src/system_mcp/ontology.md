@@ -794,9 +794,9 @@ Search, read or update a setting as the person behind this connection. `scope` i
 |---|---|---|---|
 | search | `settings/<scope>?q=<words>` | none | Finds settings this connection can discover. |
 | read | `settings/<scope>/<setting>` | none | Reads one setting using its key from search. |
-| update | `settings/<scope>/<setting>?expectedValue=<last value>[&key=<key>]` | new value as plain text for a single setting; JSON form for a row | Changes one writable setting. If the saved value changed, read it again. A page change from `changes` takes `?key=<key>` instead, and no body. |
+| update | `settings/<scope>/<setting>?expectedValue=<last value>` | new value as plain text for a single setting; JSON form for a row | Changes one writable setting. If the saved value changed, read it again. |
 
-A page entry's `value` is what that Settings page shows this person. When its `state` is `needs_person`, give the person its `url` instead. Each key in its `changes` is a change the page offers this person; make one only after the person confirms.
+A page entry's `value` is what that Settings page shows this person. When its `state` is `needs_person`, give the person its `url` instead. Each key in its `changes` is a change the page offers this person now: after the person confirms, update that key with no body and no `expectedValue`.
 
 For a Project Variables row, put the last read revision in `expectedValue` and send the whole row form as JSON. Confirm with the person before saving or removing a row. When `canRemove` is true, remove it with `update settings/project/<setting>/removal?expectedValue=<revision>` and no body. Removing a secret revokes it. A stale revision is refused; read the row again. Creation stays on the existing Variables path, and secret values are never sent through Settings.
 
