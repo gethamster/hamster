@@ -42,6 +42,7 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
             &PERSONAL_AGENTS,
             &crate::dependency_preparations::settings::SETTING,
             &crate::knowledge_files::DREAMING_SETTING,
+            &crate::team_work::usage::SETTING,
         ])
         .chain(test_definitions())
 }
