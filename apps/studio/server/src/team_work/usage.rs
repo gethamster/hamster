@@ -102,7 +102,8 @@ async fn this_month(state: &AppState, caller: Caller<'_>) -> AppResult<Resolutio
     Ok(Resolution::NeedsPerson {
         value: SafeValue::Fields(fields),
         reason: "The breakdown by project, member and thread is in signed-in Studio.",
-        url: crate::system_mcp::links::SettingsPage::OrganizationUsage.url(state.config.origin()),
+        url: crate::system_mcp::links::SettingsPage::OrganizationUsage
+            .organization_url(state.config.origin(), org),
     })
 }
 

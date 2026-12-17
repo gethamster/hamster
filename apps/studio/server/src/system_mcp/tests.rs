@@ -5977,8 +5977,9 @@ async fn postgres_organization_usage_settings_summarize_the_usage_page() -> anyh
         assert_eq!(
             entry["url"],
             format!(
-                "{}/#settings/usage",
-                state.config.origin().trim_end_matches('/')
+                "{}/#settings/usage?organization={}",
+                state.config.origin().trim_end_matches('/'),
+                owner.org_id
             )
         );
         assert_eq!(

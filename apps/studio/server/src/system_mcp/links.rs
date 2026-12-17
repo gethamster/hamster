@@ -109,6 +109,10 @@ impl SettingsPage {
         let origin = origin.trim_end_matches('/');
         format!("{origin}/{}", self.hash())
     }
+    /// The page as `organization` shows it, so Studio opens that organization rather than the last one used.
+    pub(crate) fn organization_url(self, origin: &str, organization: Uuid) -> String {
+        format!("{}?organization={organization}", self.url(origin))
+    }
     pub(crate) fn control_url(self, origin: &str, control: &str) -> String {
         format!("{}?control={control}", self.url(origin))
     }
@@ -979,6 +983,16 @@ mod tests {
         assert_eq!(
             artifacts[1],
             json!({"id":"b","kind":"decision","review":"pending"})
+        );
+    }
+
+    #[test]
+    fn organization_pages_name_their_organization() {
+        let organization = Uuid::nil();
+        assert_eq!(
+            SettingsPage::OrganizationUsage
+                .organization_url("https://studio.example/", organization),
+            format!("https://studio.example/#settings/usage?organization={organization}")
         );
     }
 
