@@ -1,7 +1,7 @@
 //! Rebuild from live, member-scoped records on open, on every click and when something the
-//! member follows changes. Home leads with a pulse image drawn for this person and project,
-//! then one tab of rows at a time (Needs you, Building, Shipped, My threads), an ask box and
-//! who is on what. Images are uploaded to Slack and named as `slack_file`, because Slack
+//! member follows changes. Home leads with a short pulse band drawn for this person and
+//! project, then one tab of two-block rows at a time (Needs you, Building, Shipped, My
+//! threads), an ask box, the team board and one footer line. Images are uploaded to Slack and named as `slack_file`, because Slack
 //! cannot fetch from a private instance.
 mod art;
 pub(super) mod blocks;
@@ -54,10 +54,6 @@ pub(super) fn handles(key: &str) -> bool {
     ) || key.starts_with(&format!("{TAB}:"))
         || key.starts_with(&format!("{SUGGEST}:"))
 }
-
-/// Blocks Home can add after the list: the divider, the ask box with its suggestions and
-/// sent line, the team strip, the direct-message setting and the updated line.
-const LIST_FOOTER: usize = 12;
 
 /// A snoozed row stays off Home until this long after the click.
 const SNOOZE: Duration = Duration::from_secs(24 * 3600);
@@ -667,72 +663,124 @@ async fn render_view(
         person: &first,
         offset: slack.offset,
     };
-    let shown = &tab.rows(snapshot)[..tab.rows(snapshot).len().min(if expanded {
+    let rows = tab.rows(snapshot);
+    let shown = &rows[..rows.len().min(if expanded {
         blocks::MOST
     } else {
         blocks::FIRST
     })];
-    let (pulse, chart, mut pictures, previews) = tokio::join!(
+    let (pulse, mut pictures, latest) = tokio::join!(
         art::pulse(install, &header, snapshot, merges),
-        art::tab_chart(install, tab, snapshot, merges, slack.offset),
-        art::art(state, install, shown, &snapshot.team),
-        art::previews(state, install, person.org, person.actor, project.id, shown),
+        art::art(state, install, &snapshot.team),
+        art::latest(state, install, person.org, person.actor, project.id, shown),
     );
-    pictures.previews = previews;
+    pictures.latest = latest;
+    compose(&Page {
+        origin: state.config.origin(),
+        app_version: install.app_version,
+        connection: person.connection,
+        project,
+        projects,
+        default_project,
+        snapshot,
+        profile,
+        show_update_notice,
+        tab,
+        expanded,
+        question,
+        pulse,
+        art: &pictures,
+        now: chrono::Utc::now(),
+        offset: slack.offset,
+    })
+}
 
+/// Everything one Home render shows, gathered before any block is chosen.
+struct Page<'a> {
+    origin: &'a str,
+    app_version: i64,
+    connection: Uuid,
+    project: &'a project_routing::ProjectCandidate,
+    projects: &'a [project_routing::ProjectCandidate],
+    default_project: Uuid,
+    snapshot: &'a model::Snapshot,
+    profile: &'a str,
+    show_update_notice: bool,
+    tab: Tab,
+    expanded: bool,
+    question: Option<&'a str>,
+    pulse: Option<Value>,
+    art: &'a blocks::Art,
+    now: chrono::DateTime<chrono::Utc>,
+    offset: i32,
+}
+
+/// Home in Block Kit: the pulse band, the tab bar, one scope line, the rows, then the ask box,
+/// the team board and one footer line with the direct-message setting.
+fn compose(page: &Page<'_>) -> Value {
+    let Page {
+        project,
+        projects,
+        snapshot,
+        tab,
+        ..
+    } = *page;
     let mut blocks = Vec::new();
-    blocks.extend(pulse);
+    blocks.extend(page.pulse.clone());
     let mut controls = blocks::tabs(snapshot, tab);
     if projects.len() > 1 {
         controls.push(project_menu(projects, project.id));
     }
     let mut menu = vec![json!({"text":plain("Refresh"),"value":"refresh"})];
-    if project.id != default_project && projects.len() > 1 {
+    if project.id != page.default_project && projects.len() > 1 {
         menu.push(json!({"text":plain("Make this my DM project"),"value":format!("default:{}", project.id)}));
     }
-    menu.push(
-        json!({"text":plain("Open Hamster"),"value":"open:hamster","url":state.config.origin()}),
-    );
+    menu.push(json!({"text":plain("Open Hamster"),"value":"open:hamster","url":page.origin}));
     controls.push(json!({"type":"overflow","action_id":MENU,"options":menu}));
     blocks.push(json!({"type":"actions","block_id":"hamster_home_tabs","elements":controls}));
     // An org admin on an outdated managed install sees the update card under the tabs.
-    if show_update_notice {
+    if page.show_update_notice {
         blocks.extend(super::super::update_notice::home_blocks(
-            state.config.origin(),
-            install.app_version,
+            page.origin,
+            page.app_version,
             super::super::MANIFEST_VERSION,
         ));
     }
-    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":subtitle(tab, snapshot, project.id == default_project)}]}));
-    blocks.extend(chart);
-    let now = chrono::Utc::now();
-    let rows = tab.rows(snapshot);
-    // Leave room for the fixed blocks around the list (Slack allows 100).
-    let room = 100usize.saturating_sub(LIST_FOOTER + blocks.len());
+    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn",
+        "text":subtitle(tab, snapshot, project.id == page.default_project, page.now)}]}));
+    let footer = footer(page);
+    let ask = blocks::ask(&project.name, page.question);
+    let team = blocks::team_board(&snapshot.team, page.art);
+    // Leave room for the fixed blocks after the list (Slack allows 100).
+    let room = 100usize.saturating_sub(blocks.len() + 1 + ask.len() + team.len() + 1);
     blocks.extend(blocks::list(
-        rows,
-        expanded,
-        &pictures,
-        now,
+        tab.rows(snapshot),
+        page.expanded,
+        page.art,
+        page.now,
         tab,
         snapshot.complete,
         room,
     ));
     blocks.push(json!({"type":"divider"}));
-    blocks.extend(blocks::ask(&project.name, question));
-    blocks.extend(blocks::team(&snapshot.team, &pictures));
+    blocks.extend(ask);
+    blocks.extend(team);
+    blocks.push(footer);
+    json!({"type":"home","blocks":blocks,"private_metadata":
+        json!({"project":project.id,"connection":page.connection,"tab":tab.key(),"expanded":page.expanded}).to_string()})
+}
+
+/// One line for the direct-message setting and when Home was drawn.
+fn footer(page: &Page<'_>) -> Value {
     let levels = vec![
         option("All updates", "all"),
         option("Balanced", "balanced"),
         option("Home only", "none"),
     ];
-    blocks.push(json!({"type":"divider"}));
-    blocks.push(json!({"type":"section","text":plain("Direct messages"),"accessory":select(PROFILE,levels,Some(profile))}));
-    let at = (now + chrono::Duration::seconds(i64::from(slack.offset))).format("%H:%M");
-    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":format!("Updated {at}  ·  redraws when your work changes")}]}));
-    blocks.truncate(100);
-    json!({"type":"home","blocks":blocks,"private_metadata":
-        json!({"project":project.id,"connection":person.connection,"tab":tab.key(),"expanded":expanded}).to_string()})
+    let at = (page.now + chrono::Duration::seconds(i64::from(page.offset))).format("%H:%M");
+    json!({"type":"section","text":{"type":"mrkdwn",
+        "text":format!("*Direct messages*\nUpdated {at}  ·  redraws when your work changes")},
+        "accessory":select(PROFILE,levels,Some(page.profile))})
 }
 
 async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -> AppResult<Value> {
@@ -931,26 +979,27 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     .await)
 }
 
-fn subtitle(tab: Tab, snapshot: &model::Snapshot, default: bool) -> String {
-    let now = chrono::Utc::now();
+/// The one line under the tabs: how many, how old, and whether this is the DM project.
+fn subtitle(
+    tab: Tab,
+    snapshot: &model::Snapshot,
+    default: bool,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
     let rows = tab.rows(snapshot);
+    let n = rows.len();
     let line = match tab {
         Tab::Needs => match rows.iter().filter_map(|r| r.at).min() {
-            Some(at) => format!(
-                "*Needs you*  ·  {} waiting, the oldest for {}",
-                rows.len(),
-                model::age(at, now)
-            ),
-            None => format!("*Needs you*  ·  {} waiting", rows.len()),
+            Some(at) => format!("*{n}* waiting  ·  oldest *{}*", model::age(at, now)),
+            None => format!("*{n}* waiting"),
         },
-        Tab::Building => format!("*Building*  ·  {} in flight across the project", rows.len()),
+        Tab::Building => format!("*{n}* in flight across the project"),
         Tab::Shipped => format!(
-            "*Shipped*  ·  {} {} merged in the last {} days",
-            rows.len(),
-            if rows.len() == 1 { "thread" } else { "threads" },
+            "*{n}* {} merged in the last {} days",
+            if n == 1 { "thread" } else { "threads" },
             data::DAYS
         ),
-        Tab::Mine => format!("*My threads*  ·  {} you own or joined", rows.len()),
+        Tab::Mine => format!("*{n}* you own or joined"),
     };
     if default {
         format!("{line}  ·  your DM project")
@@ -1104,6 +1153,187 @@ mod tests {
         .expect("hash_conflict abort must not error");
         assert_eq!(res, None);
         assert_eq!(calls, 1);
+    }
+
+    fn candidate(name: &str) -> project_routing::ProjectCandidate {
+        project_routing::ProjectCandidate {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            slug: name.to_lowercase(),
+            description: None,
+            repositories: Vec::new(),
+            recent_threads: Vec::new(),
+        }
+    }
+
+    /// The fullest Home: every tab full, the update card, a sent question, a team and images.
+    fn crowded() -> model::Snapshot {
+        use charts::Kind;
+        use model::{Person, Primary, Row, Teammate};
+        let now = chrono::Utc::now();
+        let row = |tab: &str, i: usize, kind: Kind| {
+            let mut r = Row::new(
+                format!("{tab}:{i}"),
+                kind,
+                &format!("{tab} > row {i}"),
+                "https://h.test/t".into(),
+            );
+            r.person = Some(Person {
+                id: None,
+                name: "Ava Stone".into(),
+            });
+            r.at = Some(now - chrono::Duration::hours(i as i64 + 1));
+            r.facts = vec!["> quoted fact".into(), "checks 2/2".into()];
+            r.primary = Some(Primary::Review);
+            r.stage = Some(i % 4);
+            r.evidence = 1;
+            r.thread = Some(Uuid::new_v4());
+            r.closable = Some(i.is_multiple_of(2));
+            r
+        };
+        let many = |tab: &str, kind| (0..60).map(|i| row(tab, i, kind)).collect();
+        model::Snapshot {
+            needs: many("needs", Kind::Decision),
+            building: many("building", Kind::Build),
+            shipped: many("shipped", Kind::Shipped),
+            mine: many("mine", Kind::Thread),
+            team: (0..9)
+                .map(|i| Teammate {
+                    person: Person {
+                        id: None,
+                        name: format!("Mate {i}"),
+                    },
+                    building: i,
+                    reviewing: 1,
+                    shipped: 3,
+                })
+                .collect(),
+            complete: true,
+        }
+    }
+
+    fn page<'a>(
+        snapshot: &'a model::Snapshot,
+        projects: &'a [project_routing::ProjectCandidate],
+        art: &'a blocks::Art,
+        tab: Tab,
+        expanded: bool,
+    ) -> Page<'a> {
+        Page {
+            origin: "https://h.test",
+            app_version: 1,
+            connection: Uuid::nil(),
+            project: &projects[0],
+            projects,
+            default_project: projects[1].id,
+            snapshot,
+            profile: "balanced",
+            show_update_notice: true,
+            tab,
+            expanded,
+            question: Some("What > changed?"),
+            pulse: Some(json!({"type":"image","slack_file":{"id":"FP"},"alt_text":"pulse"})),
+            art,
+            now: chrono::Utc::now(),
+            offset: 0,
+        }
+    }
+
+    #[test]
+    fn every_tab_stays_under_slacks_block_limit_with_its_controls_and_footer() {
+        let snapshot = crowded();
+        let projects: Vec<_> = (0..120).map(|i| candidate(&format!("P{i}"))).collect();
+        let art = blocks::Art {
+            latest: Some(blocks::Preview {
+                row: "needs:0".into(),
+                file: "FE".into(),
+                caption: "Evidence".into(),
+            }),
+            ..blocks::Art::default()
+        };
+        for tab in Tab::ALL {
+            for expanded in [false, true] {
+                let view = compose(&page(&snapshot, &projects, &art, tab, expanded));
+                let all = view["blocks"].as_array().unwrap();
+                assert!(all.len() < 100, "{tab:?} {expanded}: {}", all.len());
+                let text = view.to_string();
+                assert_eq!(crate::chat::slack::markdown::find_quote_indent(&view), None);
+                assert!(!text.contains("Chief"), "{tab:?}");
+                // The pulse leads, then the tab bar with the project picker and menu.
+                assert_eq!(all[0]["slack_file"]["id"], "FP");
+                let tabs = all[1]["elements"].as_array().unwrap();
+                assert_eq!(all[1]["block_id"], "hamster_home_tabs");
+                assert_eq!(tabs[4]["action_id"], SWITCH);
+                assert_eq!(tabs[5]["action_id"], MENU);
+                assert!(text.contains("Make this my DM project"));
+                // The footer is last and keeps the direct-message setting.
+                let last = all.last().unwrap();
+                assert_eq!(last["accessory"]["action_id"], PROFILE);
+                assert_eq!(last["accessory"]["initial_option"]["value"], "balanced");
+                assert!(text.contains(ASK_BLOCK) && text.contains("Sent to Hamster"));
+                assert!(text.contains("*TEAM*"));
+                let rows = all
+                    .iter()
+                    .filter(|b| b["accessory"]["action_id"] == REVIEW)
+                    .count();
+                let want = if expanded { blocks::MOST } else { blocks::FIRST };
+                assert_eq!(rows, want, "{tab:?} {expanded}");
+                assert_eq!(
+                    all.iter().filter(|b| b["type"] == "divider").count(),
+                    2,
+                    "one under the update card, one above the ask box"
+                );
+                assert!(!all.iter().any(|b| b["type"] == "image" && b != &all[0]));
+            }
+        }
+        let needs = compose(&page(&snapshot, &projects, &art, Tab::Needs, false)).to_string();
+        assert!(needs.contains("\"FE\""), "the newest image shows as a thumbnail");
+        let metadata: Value = serde_json::from_str(
+            compose(&page(&snapshot, &projects, &art, Tab::Shipped, true))["private_metadata"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(metadata["tab"], "shipped");
+        assert_eq!(metadata["expanded"], true);
+        assert_eq!(metadata["project"], json!(projects[0].id));
+    }
+
+    #[test]
+    fn an_empty_home_is_short_and_says_so() {
+        let snapshot = model::Snapshot {
+            complete: true,
+            ..model::Snapshot::default()
+        };
+        let projects = [candidate("System"), candidate("Platform")];
+        let art = blocks::Art::default();
+        let mut quiet = page(&snapshot, &projects, &art, Tab::Needs, false);
+        quiet.show_update_notice = false;
+        quiet.question = None;
+        quiet.pulse = None;
+        quiet.default_project = projects[0].id;
+        let view = compose(&quiet);
+        let all = view["blocks"].as_array().unwrap();
+        let text = view.to_string();
+        assert!(text.contains("caught up") && text.contains("your DM project"));
+        assert!(!text.contains("Make this my DM project"));
+        assert!(!text.contains("*TEAM*"));
+        assert_eq!(all[0]["block_id"], "hamster_home_tabs");
+        // Tabs, scope line, empty line, divider, ask box and suggestions, footer.
+        assert_eq!(all.len(), 7, "{view}");
+    }
+
+    #[test]
+    fn the_scope_line_counts_and_ages_the_tab() {
+        let snapshot = crowded();
+        let now = chrono::Utc::now();
+        let needs = subtitle(Tab::Needs, &snapshot, true, now);
+        assert!(needs.starts_with("*60* waiting  ·  oldest *2 d*"), "{needs}");
+        assert!(needs.ends_with("your DM project"));
+        assert_eq!(
+            subtitle(Tab::Mine, &snapshot, false, now),
+            "*60* you own or joined"
+        );
     }
 
     #[test]
@@ -1285,7 +1515,11 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .flat_map(|b| b["elements"].as_array().cloned().unwrap_or_default())
+            .flat_map(|b| {
+                let mut found = b["elements"].as_array().cloned().unwrap_or_default();
+                found.push(b["accessory"].clone());
+                found
+            })
             .find(|e| e["action_id"] == REVIEW)
             .and_then(|e| e["value"].as_str().map(str::to_owned))
             .expect("owner's decision row");
@@ -1358,7 +1592,11 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .flat_map(|b| b["elements"].as_array().cloned().unwrap_or_default())
+            .flat_map(|b| {
+                let mut found = b["elements"].as_array().cloned().unwrap_or_default();
+                found.push(b["accessory"].clone());
+                found
+            })
             .filter(|e| e["action_id"] == REVIEW)
             .filter_map(|e| e["value"].as_str().map(str::to_owned))
             .find(|key| key.starts_with("d:"))

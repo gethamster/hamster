@@ -1,11 +1,12 @@
-//! Draws and uploads this render's images: the pulse, the tab chart, kind icons and avatars.
-//! A person linked to Slack shows their Slack photo; anyone else gets drawn initials.
+//! Draws and uploads this render's images: the pulse, teammates' avatars and the newest
+//! evidence image. A person linked to Slack shows their Slack photo; anyone else gets drawn
+//! initials.
 use super::super::{Install, api};
-use super::blocks::{Art, Avatar, Tab};
-use super::charts::{self, Kind};
-use super::data::{DAYS, Merge};
+use super::blocks::{Art, Avatar, Preview, TEAM};
+use super::charts;
+use super::data::Merge;
 use super::images;
-use super::model::{Person, Row, Snapshot, Teammate, chart_age, chart_freshness};
+use super::model::{Person, Row, Snapshot, Teammate, chart_age};
 use crate::AppState;
 use crate::media::TargetRef;
 use chrono::{DateTime, Datelike, Duration, FixedOffset, Utc};
@@ -90,11 +91,10 @@ pub(super) async fn profile(install: &Install, user: &str) -> Profile {
     profile
 }
 
-fn people(shown: &[Row], team: &[Teammate]) -> BTreeSet<(String, Option<Uuid>)> {
-    shown
-        .iter()
-        .filter_map(|r| r.person.as_ref())
-        .chain(team.iter().take(5).map(|m| &m.person))
+fn people(team: &[Teammate]) -> BTreeSet<(String, Option<Uuid>)> {
+    team.iter()
+        .take(TEAM)
+        .map(|m| &m.person)
         .map(|Person { id, name }| (name.clone(), *id))
         .collect()
 }
@@ -114,37 +114,9 @@ async fn upload_cached(
     }
 }
 
-/// Uploads the kind icons and avatars this view uses (scoped to the active tab's shown rows
-/// and the top 5 teammates shown in the team strip).
-pub(super) async fn art(
-    state: &AppState,
-    install: &Install,
-    shown: &[Row],
-    team: &[Teammate],
-) -> Art {
-    let icons = futures::future::join_all(Kind::ALL.iter().map(|kind| async move {
-        let icon = charts::kind_icon_cached(*kind);
-        let name = format!("{}.png", kind.key());
-        let file = match images::png_cached(
-            &install.token,
-            install.id,
-            icon.sha256,
-            &icon.bytes,
-            &name,
-            kind.label(),
-        )
-        .await
-        {
-            Ok(file) => Some(file),
-            Err(error) => {
-                tracing::warn!(%error, name, "Slack Home image was not uploaded");
-                None
-            }
-        };
-        file.map(|f| (kind.key(), f))
-    }))
-    .await;
-    let people: Vec<_> = people(shown, team).into_iter().collect();
+/// Uploads the avatars of the teammates on the team board.
+pub(super) async fn art(state: &AppState, install: &Install, team: &[Teammate]) -> Art {
+    let people: Vec<_> = people(team).into_iter().collect();
     let ids: Vec<Uuid> = people.iter().filter_map(|(_, id)| *id).collect();
     let linked: HashMap<Uuid, String> = if ids.is_empty() {
         HashMap::new()
@@ -176,9 +148,8 @@ pub(super) async fn art(
     }))
     .await;
     Art {
-        kinds: icons.into_iter().flatten().collect(),
         avatars: avatars.into_iter().flatten().collect(),
-        previews: HashMap::new(),
+        latest: None,
     }
 }
 
@@ -276,136 +247,32 @@ pub(super) async fn pulse(
     Some(images::block(&file, &alt))
 }
 
-/// The chart above a tab's rows: the pipeline for Building, the timeline for Shipped.
-pub(super) async fn tab_chart(
-    install: &Install,
-    tab: Tab,
-    snapshot: &Snapshot,
-    merges: &[Merge],
-    offset: i32,
-) -> Option<Value> {
-    let now = Utc::now();
-    let (png, alt) = match tab {
-        Tab::Building if !snapshot.building.is_empty() => {
-            let builds: Vec<charts::Build> = snapshot
-                .building
-                .iter()
-                .take(6)
-                .map(|r| charts::Build {
-                    title: r.title.clone(),
-                    stage: r.stage.unwrap_or(1),
-                    detail: [
-                        r.person.as_ref().map(|p| p.name.clone()),
-                        r.at.map(|at| chart_freshness(at, now)),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-                })
-                .collect();
-            let alt = builds
-                .iter()
-                .map(|b| format!("{}: {}", b.title, charts::STAGES[b.stage.min(3)]))
-                .collect::<Vec<_>>()
-                .join("; ");
-            let png = tokio::task::spawn_blocking(move || charts::pipeline_cached(builds))
-                .await
-                .ok()?;
-            (png, alt)
-        }
-        Tab::Shipped if !merges.is_empty() => {
-            let today = local(now, offset);
-            let mut counts: HashMap<&str, usize> = HashMap::new();
-            for m in merges {
-                *counts.entry(&m.author.name).or_default() += 1;
-            }
-            let mut ranked: Vec<(&str, usize)> = counts.into_iter().collect();
-            ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-            // One distinct colour per author, the busiest first.
-            let colour: HashMap<&str, charts::Rgba> = ranked
-                .iter()
-                .enumerate()
-                .map(|(i, (name, _))| (*name, charts::palette(i)))
-                .collect();
-            let days = per_day(merges, today, DAYS, offset)
-                .into_iter()
-                .map(|(day, merged)| {
-                    (
-                        day.day().to_string(),
-                        merged
-                            .iter()
-                            .map(|m| colour[m.author.name.as_str()])
-                            .collect(),
-                    )
-                })
-                .collect();
-            let people: Vec<_> = ranked
-                .iter()
-                .map(|(name, n)| {
-                    (
-                        name.split_whitespace().next().unwrap_or(name).to_owned(),
-                        colour[name],
-                        *n,
-                    )
-                })
-                .collect();
-            let alt = format!("{} changes merged in the last {DAYS} days", merges.len());
-            let input = charts::Shipped {
-                days,
-                total: merges.len(),
-                people,
-            };
-            let png = tokio::task::spawn_blocking(move || charts::shipped_cached(input))
-                .await
-                .ok()?;
-            (png, alt)
-        }
-        _ => return None,
-    };
-    let file = upload_cached(install, &png, &format!("{}.png", tab.key()), &alt).await?;
-    Some(images::block(&file, &alt))
-}
-
-/// Uploads the newest evidence image of each shown row that has one, keyed by row.
-pub(super) async fn previews(
+/// Uploads the newest evidence image of the first shown row that has one.
+pub(super) async fn latest(
     state: &AppState,
     install: &Install,
     org_id: Uuid,
     actor_id: Uuid,
     project_id: Uuid,
     rows: &[Row],
-) -> HashMap<String, (String, String)> {
-    let thread_ids: Vec<Uuid> = rows
-        .iter()
-        .filter(|r| r.evidence > 0)
-        .filter_map(|r| r.thread)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if thread_ids.is_empty() {
-        return HashMap::new();
-    }
-    let submissions = super::review::submission_targets_for_threads(state, &thread_ids).await;
-    let found =
-        futures::future::join_all(rows.iter().filter(|r| r.evidence > 0).filter_map(|row| {
-            let thread = row.thread?;
-            let mut targets = vec![TargetRef::Thread(thread)];
-            targets.extend(row.change.clone().map(TargetRef::Change));
-            if let Some(subs) = submissions.get(&thread) {
-                targets.extend(subs.iter().cloned());
-            }
-            let targets = super::review::unique(targets);
-            Some(async move {
-                let files = super::review::evidence_files(
-                    state, install, org_id, actor_id, project_id, &targets, 1,
-                )
-                .await;
-                files.into_iter().next().map(|file| (row.key.clone(), file))
-            })
-        }))
-        .await;
-    found.into_iter().flatten().collect()
+) -> Option<Preview> {
+    // ponytail: first row with evidence only; Home shows one thumbnail, Review shows the rest.
+    let row = rows.iter().find(|r| r.evidence > 0 && r.thread.is_some())?;
+    let thread = row.thread?;
+    let mut targets = vec![TargetRef::Thread(thread)];
+    targets.extend(row.change.clone().map(TargetRef::Change));
+    targets.extend(super::review::submission_targets(state, thread).await);
+    let targets = super::review::unique(targets);
+    let (file, caption) =
+        super::review::evidence_files(state, install, org_id, actor_id, project_id, &targets, 1)
+            .await
+            .into_iter()
+            .next()?;
+    Some(Preview {
+        row: row.key.clone(),
+        file,
+        caption,
+    })
 }
 
 #[cfg(test)]
@@ -413,12 +280,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn people_scopes_to_shown_rows_and_top_five_team() {
-        let mut shown_row = Row::new("t:1".into(), Kind::Build, "Shown", "https://h.test".into());
-        shown_row.person = Some(Person {
-            id: Some(Uuid::new_v4()),
-            name: "Shown Person".into(),
-        });
+    fn people_are_the_top_five_teammates() {
         let team: Vec<Teammate> = (0..7)
             .map(|i| Teammate {
                 person: Person {
@@ -430,16 +292,9 @@ mod tests {
                 shipped: 0,
             })
             .collect();
-        let names: BTreeSet<String> = people(&[shown_row], &team)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert!(names.contains("Shown Person"));
-        for i in 0..5 {
-            assert!(names.contains(&format!("Mate {i}")));
-        }
-        assert!(!names.contains("Mate 5"));
-        assert!(!names.contains("Mate 6"));
+        let names: BTreeSet<String> = people(&team).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names.len(), 5);
+        assert!(names.contains("Mate 4") && !names.contains("Mate 5"));
     }
 
     #[test]

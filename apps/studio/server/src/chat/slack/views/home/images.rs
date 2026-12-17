@@ -164,15 +164,15 @@ mod tests {
     #[tokio::test]
     async fn png_cached_hits_memory_and_clears_on_forget() {
         let install = Uuid::new_v4();
-        let icon = super::super::charts::kind_icon_cached(super::super::charts::Kind::Build);
+        let icon = super::super::charts::avatar_cached("Ava Stone");
         remember((install, icon.sha256), "F_ICON_1");
         let file = png_cached(
             "invalid-token",
             install,
             icon.sha256,
             &icon.bytes,
-            "build.png",
-            "Building",
+            "avatar.png",
+            "Ava Stone",
         )
         .await
         .expect("warm cache hit must not call Slack");
@@ -181,7 +181,7 @@ mod tests {
         forget(install);
         assert!(
             remembered(&(install, icon.sha256)).is_none(),
-            "forget must evict cached kind icon so next upload recovers"
+            "forget must evict the cached avatar so the next upload recovers"
         );
         // Re-populating (as a fresh upload does) restores the warm path.
         remember((install, icon.sha256), "F_ICON_2");
@@ -190,8 +190,8 @@ mod tests {
             install,
             icon.sha256,
             &icon.bytes,
-            "build.png",
-            "Building",
+            "avatar.png",
+            "Ava Stone",
         )
         .await
         .expect("recovered cache hit");
