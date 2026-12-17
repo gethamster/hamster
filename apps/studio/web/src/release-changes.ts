@@ -63,6 +63,11 @@ export type ReleaseChange = {
   previousHeads?: { headSha: string; at: string; rewritten: boolean }[];
   mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean; canReject?: boolean;
   checks: VerdictCheck[];
+  /** A repair policy and a completed follow-up each need an explicit workflow record. */
+  verdict?: {
+    run?: { current_commit?: string };
+    merge?: { on_merge?: string | null; merged?: boolean; follow_up_thread?: { url: string; obligations: string[] } };
+  };
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
   /** Whether the head merges with the base branch as it is now: read with the review. */

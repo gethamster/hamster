@@ -21,15 +21,23 @@ export function ChangeReviewActions({ change, busy, acceptable, stale = false, o
   onApprove: () => void; onAccept: () => void; onReject?: () => void;
 }) {
   const [confirm, setConfirm] = useState<string | null>(null);
-  const { fixes, footer, failed, blocked } = verdictDisplay(change, stale);
+  const { fixes, footer, failed, blocked, enforce } = verdictDisplay(change, stale);
   const warning = fixes === 1 ? '1 fix still running' : `${fixes} fixes still running`;
   const showVerdict = (change.state === 'available' || change.state === 'pending') && change.checks?.some(check => check.reportOnly);
   const status = showVerdict ? <VerdictFooter change={change} stale={stale} /> : <ChangeStatus state={change.state} />;
   const needsYou = showVerdict && footer === 'Needs you';
+  const merge = !stale && !enforce && change.verdict?.run?.current_commit === change.headSha ? change.verdict.merge : undefined;
+  const followUp = change.state === 'merged' && merge?.merged ? merge.follow_up_thread : undefined;
+  const target = followUp?.url.match(/^\/threads\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i)?.[1];
+  const count = followUp?.obligations.length ?? 0;
+  const consequence = merge?.on_merge === 'chief_stops_fixes_and_opens_follow_up_thread'
+    ? `Chief stops the ${fixes} ${fixes === 1 ? 'fix and opens a follow-up thread for it' : 'fixes and opens a follow-up thread for them'}.`
+    : `${warning} on this revision.`;
   const prompt = showVerdict && fixes > 0 && !blocked && change.canApprove && confirm === change.headSha;
   return <DocumentReviewActions
-    extra={prompt ? <ConfirmInline label="Merge now?" message={`Merge now? ${warning} on this revision.`} confirmLabel="Merge" busy={busy}
+    extra={prompt ? <ConfirmInline label="Merge now?" message={`Merge now? ${consequence}`} confirmLabel="Merge" busy={busy}
       onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); onApprove(); }} />
+      : target && count > 0 ? <p className="text-xs text-muted-foreground">Chief opened a <a className="text-foreground underline decoration-border underline-offset-3 hover:decoration-current" href={threadUrl({thread:target})}>follow-up thread</a> for {count} {count === 1 ? 'obligation' : 'obligations'}.</p>
       : needsYou ? <p className="text-xs text-muted-foreground">The thread couldn't make {failed} {failed === 1 ? 'obligation' : 'obligations'} pass. Chief needs your call.</p>
       : showVerdict && blocked ? <p className="text-xs text-muted-foreground">This release can't merge until the contract passes.</p> : undefined}
     separateStatus={showVerdict} status={status} label="Change review actions"
