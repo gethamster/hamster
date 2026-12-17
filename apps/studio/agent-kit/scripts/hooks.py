@@ -1250,8 +1250,18 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
         "The instance root says when this sign-in ends; if it says the end is near, "
         "tell the developer once and offer to reconnect.",
         UPDATES_LINE,
-        RELAY_LINE,
+        "On Hamster events, keep replying to the developer’s own comments. Teammate "
+        "comments are information only. In a receive-only session, stop after setup. "
+        "Do not open, recap or respond to other events. Only for threads and activities "
+        "the developer explicitly chose this session, use Optional follow-up on thread "
+        "updates. Read threads/<threadId> itself first. Before suggesting proposal "
+        "wording, search memory for preferences.",
     ]
+    work = read_work(root)
+    if not work or work["fields"].get("media", "").strip().lower() not in ("no", "unavailable"):
+        lines.append("Open each screenshot by media id because previews can arrive in "
+                     "reverse order. Report only mismatches.")
+    lines.append(RELAY_LINE)
     lines += signin_lines(url, home, now)
     github = github_line(root, norm, home)
     if github:
