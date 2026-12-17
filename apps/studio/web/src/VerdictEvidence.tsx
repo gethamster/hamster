@@ -149,7 +149,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
         <span className={label === 'Failed' && !fixes ? 'text-warning' : color(label)}>{label}</span>
       </div>
     </div>
-    {request && editable && <VerdictRequest change={change} {...request} close={() => setRequest(null)} />}
+    {request && editable && <VerdictRequest project={project} change={change} {...request} close={() => setRequest(null)} />}
     {description && <p className="text-xs text-muted-foreground">{description}</p>}
     {!!obligations.length && !stale && <>
       <div className={history ? 'opacity-60' : undefined}><Dots checks={obligations} /></div>
