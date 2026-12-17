@@ -21,10 +21,14 @@ use crate::{
     AppState,
     auth::{
         CurrentUser,
-        identity::{IdentityConfig, installation_admin, require_recent_authentication},
+        identity::{
+            IdentityConfig, installation_admin, installation_administrator,
+            require_recent_authentication,
+        },
     },
     error::{AppError, AppResult},
     sandbox_access::SandboxAccess,
+    system_mcp::links::SettingsPage,
 };
 use axum::{
     Json,
@@ -38,12 +42,108 @@ use std::{
     collections::{BTreeSet, HashMap},
     sync::Arc,
 };
+use studio_identity::settings::{
+    Authority, Caller, Definition, Entries, Field, Resolution, SafeValue, Scope, ValueKind,
+    Visibility,
+};
 use system_github_authority::{self as authority, wire};
 use uuid::Uuid;
 
 #[cfg(test)]
 #[path = "own_app_tests.rs"]
 mod tests;
+
+pub(crate) const SETTING: Definition = Definition {
+    key: "source/github-app",
+    scope: Scope::Instance,
+    page: "instance-source",
+    label: "GitHub App",
+    search_words: &[
+        "source",
+        "instance source",
+        "github app",
+        "connect github",
+        "disconnect github",
+    ],
+    entries: Entries::One {
+        kind: ValueKind::Fields {
+            fields: &[
+                Field {
+                    name: "app",
+                    kind: ValueKind::Text { max_chars: None },
+                },
+                Field {
+                    name: "own",
+                    kind: ValueKind::Boolean,
+                },
+                Field {
+                    name: "managementAvailable",
+                    kind: ValueKind::Boolean,
+                },
+                Field {
+                    name: "connectionsPresent",
+                    kind: ValueKind::Boolean,
+                },
+            ],
+        },
+        visibility: Visibility::Hidden,
+        resolve: |state, caller| Box::pin(read_setting(state, caller)),
+        change: None,
+    },
+};
+
+async fn read_setting(state: &AppState, caller: Caller<'_>) -> AppResult<Resolution> {
+    let is_admin = match caller.authority {
+        Authority::Browser(user) => match IdentityConfig::from_env()? {
+            Some(identity) => installation_admin(&state.pool, &user, &identity.issuer).await?,
+            None => false,
+        },
+        Authority::Agent(grant) => installation_administrator(&state.pool, grant.actor_id).await?,
+    };
+    if !is_admin {
+        return Ok(Resolution::Refused);
+    }
+    setting_status(state, GitHub::get()?).await
+}
+
+async fn setting_status(state: &AppState, github: &GitHub) -> AppResult<Resolution> {
+    let app = in_use(github).await?;
+    let available = management_available(github, app.as_deref());
+    let (installations, members) = page_connections(state, github, app.as_deref()).await?;
+    let value = SafeValue::Fields(
+        [
+            (
+                "app",
+                app.as_ref()
+                    .map_or(SafeValue::Absent, |app| SafeValue::Text(app.slug.clone())),
+            ),
+            (
+                "own",
+                app.as_ref()
+                    .and_then(|app| app.own())
+                    .map_or(SafeValue::Absent, SafeValue::Boolean),
+            ),
+            ("managementAvailable", SafeValue::Boolean(available)),
+            (
+                "connectionsPresent",
+                SafeValue::Boolean(installations != 0 || members != 0),
+            ),
+        ]
+        .into(),
+    );
+    let reason = if !available {
+        "This installation does not offer GitHub App management in Studio."
+    } else if installations != 0 || members != 0 {
+        "Disconnect GitHub for everyone in signed-in Studio before changing the App."
+    } else {
+        "Manage the GitHub App and its credentials in signed-in Studio."
+    };
+    Ok(Resolution::NeedsPerson {
+        value,
+        reason,
+        url: SettingsPage::InstanceSource.url(state.config.origin()),
+    })
+}
 
 /// Where GitHub returns the code for an App created from the manifest.
 const CREATED: &str = "/api/v1/admin/github/app/created";
@@ -120,13 +220,17 @@ async fn in_use(github: &GitHub) -> AppResult<Option<Arc<GitHubApp>>> {
     }
 }
 
+fn management_available(github: &GitHub, app: Option<&GitHubApp>) -> bool {
+    github.access().is_some() && app.is_some_and(|app| app.own().is_some())
+}
+
 /// `app`, and whether this Studio can take its own App instead: it learns its
 /// App from a sandbox access that says whether the App is the tenant's own. A
 /// sandbox access older than tenant Apps never says, and a Studio whose App is
 /// in its own settings has no one to ask: `own` is null.
 fn status(github: &GitHub, app: Option<&GitHubApp>) -> Value {
     json!({
-        "available": github.access().is_some() && app.is_some_and(|app| app.own().is_some()),
+        "available": management_available(github, app),
         "app": app.map(|app| json!({"slug": app.slug, "own": app.own()})),
         "callbackUrl": format!("{}/api/v1/github/callback", github.origin()),
     })
@@ -162,13 +266,19 @@ async fn page(
     github: &GitHub,
     app: Option<&GitHubApp>,
 ) -> AppResult<Json<Value>> {
-    // Only a sandbox access that can hold the tenant's own App is asked for
-    // its links: where no change of App is offered, Studio's rows are shown.
+    let counted = page_connections(state, github, app).await?;
+    Ok(answer(github, app, counted))
+}
+
+async fn page_connections(
+    state: &AppState,
+    github: &GitHub,
+    app: Option<&GitHubApp>,
+) -> AppResult<(i64, usize)> {
     let access = github
         .access()
-        .filter(|_| app.is_some_and(|app| app.own().is_some()));
-    let counted = connected(&state.pool, access).await?;
-    Ok(answer(github, app, counted))
+        .filter(|_| management_available(github, app));
+    connected(&state.pool, access).await
 }
 
 /// [`status`] of `app` with the installations and members `counted`.
