@@ -90,7 +90,7 @@ pub(crate) fn hosted_transport() -> AppResult<bool> {
 /// - the hosted transport with the installation's Bedrock or Vertex binding, so calls can reserve
 ///   the coding budget class;
 /// - no hosted transport at all (a self-hosted install with its own provider keys or a
-///   local model), where the session calls the thread's Delivery model with the credential
+///   local model), where the session calls the thread's model (the Discovery choice) with the credential
 ///   placed in the sandbox, as the delivery agent's own calls do.
 ///
 /// Native Vertex (sandbox credentials) and a broker without an installation binding admit none.
@@ -203,8 +203,8 @@ pub(super) fn installation_default() -> AppResult<Option<Value>> {
     }))
 }
 
-/// Delivery is a thread's work, Discovery is all other agent work in a project (Chief), and
-/// each falls back to Default (`system`).
+/// Delivery is a thread's work, Discovery is all other agent work in a project (Chief). Both
+/// run on the Discovery model ([`settings_role`]), which falls back to Default (`system`).
 pub(crate) async fn selected(
     state: &AppState,
     context: &ExecutionContext,
@@ -236,13 +236,23 @@ async fn work_scope(
     Ok((role, private))
 }
 
+/// The Settings job whose saved model serves `work`. A thread's delivery agent has no job of
+/// its own: it runs on the Discovery model, so a saved Delivery row (from before the job was
+/// removed) is never read. Its reasoning level and budget still follow the work.
+pub(crate) fn settings_role(work: &'static str) -> &'static str {
+    match work {
+        "delivery" => "discovery",
+        other => other,
+    }
+}
+
 async fn selected_with_scope(
     state: &AppState,
     context: &ExecutionContext,
 ) -> AppResult<(Option<Selection>, &'static str, bool)> {
     let mut conn = state.pool.acquire().await?;
     let (role, private) = work_scope(&mut conn, context).await?;
-    let selection = for_scope(&mut conn, context, private, role)
+    let selection = for_scope(&mut conn, context, private, settings_role(role))
         .await?
         .map(|selection| Selection {
             work: role,
@@ -260,7 +270,7 @@ pub(crate) async fn selected_on(
     context: &ExecutionContext,
 ) -> AppResult<Option<Selection>> {
     let (role, private) = work_scope(conn, context).await?;
-    Ok(for_scope(conn, context, private, role)
+    Ok(for_scope(conn, context, private, settings_role(role))
         .await?
         .map(|selection| Selection {
             work: role,
@@ -606,7 +616,7 @@ mod hosted_coding_tests {
     }
 
     /// The hosted transport with a Vertex binding admits the built-in coding session, and
-    /// so does an install with no hosted transport, where the session runs on the Delivery
+    /// so does an install with no hosted transport, where the session runs on the thread's
     /// model with the sandbox's credential. Native Vertex (sandbox credentials) and a
     /// broker without a Vertex binding admit none.
     #[test]

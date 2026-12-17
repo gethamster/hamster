@@ -180,9 +180,9 @@ async fn run(arguments: Arguments, events: events::Events) -> i32 {
             tracing::warn!(error = %format!("{error:#}"), "the built-in coding session could not start");
             events.failed(
                 Some(&arguments.session),
-                "The built-in coding session could not reach the Delivery model in this thread. \
-                 Connect a coding subscription in Studio Settings, or ask an organization admin \
-                 to check the Delivery model in Studio Settings.",
+                "The built-in coding session could not reach this thread's model (the Discovery \
+                 model). Connect a coding subscription in Studio Settings, or ask an organization \
+                 admin to check the Discovery model in Studio Settings.",
             );
             return 1;
         }

@@ -54,13 +54,16 @@ pub(crate) async fn choice(
     .await?)
 }
 
-/// Records the member's choice; a destination replaces a decline.
+/// Records the member's choice; a destination replaces a decline. Choosing Slack is the member's
+/// own yes to direct messages, so it also turns them on: a saved All stays, anything else is
+/// Balanced. An account linked later starts with that profile.
 pub(crate) async fn choose(
     pool: &sqlx::PgPool,
     org: Uuid,
     member: Uuid,
     choice: &str,
 ) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO member_update_choices(org_id,member_id,choice) VALUES($1,$2,$3) \
          ON CONFLICT (org_id,member_id) DO UPDATE SET choice=EXCLUDED.choice,updated_at=now()",
@@ -68,8 +71,28 @@ pub(crate) async fn choose(
     .bind(org)
     .bind(member)
     .bind(choice)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if choice == "slack" {
+        sqlx::query(
+            "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,'slack','balanced') \
+             ON CONFLICT (org_id,member_id,target) DO UPDATE SET profile=EXCLUDED.profile,updated_at=now() \
+             WHERE member_notification_profiles.profile='none'",
+        )
+        .bind(org)
+        .bind(member)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE chat_links l SET dm_prompts=true FROM chat_installs i \
+             WHERE i.id=l.install_id AND i.org_id=$1 AND l.actor_id=$2 AND l.revoked_at IS NULL AND NOT l.dm_prompts",
+        )
+        .bind(org)
+        .bind(member)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -114,25 +137,19 @@ pub(crate) async fn save_profile(
     Ok(())
 }
 
-/// Slack with no saved profile. Direct messages off is still `none`. A Slack where-choice
-/// does not raise this to All.
-pub(crate) const DEFAULT_SLACK_PROFILE: &str = "balanced";
+/// Slack with no saved profile: Home only. Work shows on the app's Home, and direct messages
+/// start only when the member saves Balanced or All (`prompts::SLACK_OPTED_IN`).
+pub(crate) const DEFAULT_SLACK_PROFILE: &str = "none";
 
-/// Slack's effective profile. An explicit row wins. With no row, prompts off is none and
-/// anything else is [`DEFAULT_SLACK_PROFILE`], including a Slack where-choice.
+/// Slack's effective profile: the saved row, else [`DEFAULT_SLACK_PROFILE`].
 pub(crate) async fn effective_slack(
     pool: &sqlx::PgPool,
     org: Uuid,
     member: Uuid,
-    dm_prompts: bool,
 ) -> AppResult<String> {
-    if let Some(profile) = saved_profile(pool, org, member, "slack").await? {
-        return Ok(profile);
-    }
-    if !dm_prompts {
-        return Ok("none".into());
-    }
-    Ok(DEFAULT_SLACK_PROFILE.into())
+    Ok(saved_profile(pool, org, member, "slack")
+        .await?
+        .unwrap_or_else(|| DEFAULT_SLACK_PROFILE.into()))
 }
 
 /// A connection whose member never chose a profile keeps the reach it had before profiles:
@@ -272,13 +289,14 @@ type DestinationRow = (
 );
 
 async fn destinations(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult<Vec<Destination>> {
-    let rows: Vec<DestinationRow> = sqlx::query_as(
+    let rows: Vec<DestinationRow> = sqlx::query_as(&format!(
         "SELECT s.grant_id,c.label,c.client_id,s.origin,s.url,s.last_delivery_at,s.last_delivery_error FROM mcp_event_subscriptions s \
          JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL \
-         AND c.client_id NOT IN ($4,$5) AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) \
+         AND c.client_id NOT IN ($4,$5) AND s.event=$3 AND {} AND (s.expires_at IS NULL OR s.expires_at>now()) \
          ORDER BY s.last_delivery_at DESC NULLS LAST,s.created_at",
-    )
+        super::chat::DELIVERS.as_str()
+    ))
     .bind(member)
     .bind(org)
     .bind(MESSAGE_UPDATED)
@@ -369,16 +387,7 @@ pub(crate) async fn state(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppRe
     let destinations = destinations(pool, org, member).await?;
     let choice = choice(pool, org, member).await?;
     let slack = slack(pool, org, member).await?;
-    let prompts: Option<bool> = sqlx::query_scalar(
-        "SELECT l.dm_prompts FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE i.org_id=$1 AND l.actor_id=$2 AND i.provider='slack' AND i.revoked_at IS NULL AND l.revoked_at IS NULL \
-         ORDER BY l.created_at DESC LIMIT 1",
-    )
-    .bind(org)
-    .bind(member)
-    .fetch_optional(pool)
-    .await?;
-    let slack_profile = effective_slack(pool, org, member, prompts.unwrap_or(true)).await?;
+    let slack_profile = effective_slack(pool, org, member).await?;
     let stored: Vec<(String, String)> = sqlx::query_as(
         "SELECT target,profile FROM member_notification_profiles WHERE org_id=$1 AND member_id=$2",
     )
@@ -443,8 +452,12 @@ pub(crate) async fn state(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppRe
     }
     // Chosen, but the link or the first sweep is still to come.
     let slack_chosen = choice.as_deref() == Some("slack");
-    if slack_chosen && !shown.iter().any(|d| d["kind"] == "slack") {
-        let linked = slack.as_ref().is_some_and(|(_, linked)| *linked);
+    let linked = slack.as_ref().is_some_and(|(_, linked)| *linked);
+    // A linked member on Home only has no direct messages to wait for.
+    if slack_chosen
+        && !(linked && slack_profile == "none")
+        && !shown.iter().any(|d| d["kind"] == "slack")
+    {
         shown.push(json!({
             "kind": "slack",
             "profile": slack_profile,

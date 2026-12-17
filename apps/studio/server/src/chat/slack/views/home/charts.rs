@@ -356,16 +356,18 @@ pub(super) enum Kind {
     Build,
     Shipped,
     Thread,
+    Message,
 }
 
 impl Kind {
-    pub(super) const ALL: [Kind; 6] = [
+    pub(super) const ALL: [Kind; 7] = [
         Self::Decision,
         Self::Change,
         Self::Question,
         Self::Build,
         Self::Shipped,
         Self::Thread,
+        Self::Message,
     ];
 
     fn index(self) -> usize {
@@ -376,6 +378,7 @@ impl Kind {
             Self::Build => 3,
             Self::Shipped => 4,
             Self::Thread => 5,
+            Self::Message => 6,
         }
     }
 
@@ -387,6 +390,7 @@ impl Kind {
             Self::Build => "Building",
             Self::Shipped => "Shipped",
             Self::Thread => "Thread",
+            Self::Message => "Message",
         }
     }
 
@@ -398,6 +402,7 @@ impl Kind {
             Self::Build => "build",
             Self::Shipped => "shipped",
             Self::Thread => "thread",
+            Self::Message => "message",
         }
     }
 }
@@ -497,7 +502,7 @@ pub(super) fn avatar_cached(name: &str) -> Arc<CachedPng> {
     })
 }
 
-static KIND_ICONS: LazyLock<[CachedPng; 6]> = LazyLock::new(|| {
+static KIND_ICONS: LazyLock<[CachedPng; 7]> = LazyLock::new(|| {
     Kind::ALL.map(|kind| {
         let bytes = render_kind_icon(kind);
         let sha256 = Sha256::digest(&bytes).into();
@@ -526,6 +531,7 @@ fn render_kind_icon(kind: Kind) -> Vec<u8> {
         Kind::Build => rgb(0x16a3a3),
         Kind::Shipped => rgb(0x2bac76),
         Kind::Thread => rgb(0x6b7385),
+        Kind::Message => rgb(0xd6457a),
     };
     c.rect(0.0, 0.0, 48.0, 48.0, 12.0, tile);
     match kind {
@@ -556,6 +562,11 @@ fn render_kind_icon(kind: Kind) -> Vec<u8> {
             c.rect(12.0, 14.0, 24.0, 4.0, 2.0, white);
             c.rect(12.0, 22.0, 18.0, 4.0, 2.0, white);
             c.rect(12.0, 30.0, 21.0, 4.0, 2.0, white);
+        }
+        Kind::Message => {
+            // A speech bubble with its tail.
+            c.rect(11.0, 13.0, 26.0, 18.0, 5.0, white);
+            c.line((18.0, 30.0), (18.0, 36.0), 4.0, white);
         }
     }
     c.png()

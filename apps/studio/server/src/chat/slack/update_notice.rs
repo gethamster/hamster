@@ -80,7 +80,8 @@ pub(crate) fn home_blocks(origin: &str, installed: i64, latest: i64) -> Vec<Valu
     blocks
 }
 
-/// Returns the distinct Slack user IDs of active linked org admins for `install_id` in one query.
+/// Returns the distinct Slack user IDs of active linked org admins for `install_id` who get
+/// direct messages, in one query. An admin on Home only sees the update card on Home instead.
 ///
 /// Fails closed on revoked installs, manual installs (`app_id IS NULL`), revoked links,
 /// revoked or expired `agent_connections`, and org-admin permission checks.
@@ -88,7 +89,7 @@ pub(crate) async fn linked_org_admins(
     pool: &sqlx::PgPool,
     install_id: Uuid,
 ) -> AppResult<Vec<String>> {
-    let users: Vec<String> = sqlx::query_scalar(
+    let users: Vec<String> = sqlx::query_scalar(&format!(
         "SELECT DISTINCT l.external_user_id \
          FROM chat_installs i \
          JOIN chat_links l \
@@ -105,8 +106,11 @@ pub(crate) async fn linked_org_admins(
            AND i.revoked_at IS NULL \
            AND i.app_id IS NOT NULL \
            AND authz_permission_valid(i.org_id, l.actor_id, i.org_id, 'manage_org', false, ARRAY[]::uuid[]) \
+           AND {} AND {} \
          ORDER BY l.external_user_id",
-    )
+        crate::chat::prompts::REACHES,
+        crate::chat::prompts::SLACK_OPTED_IN
+    ))
     .bind(install_id)
     .fetch_all(pool)
     .await?;
@@ -171,7 +175,7 @@ pub(crate) async fn notify_pending(state: &AppState) -> AppResult<usize> {
 
         let admins = linked_org_admins(&state.pool, install_id).await?;
         if admins.is_empty() {
-            // Do not burn update_notified_version until at least one org admin is linked.
+            // Do not burn update_notified_version until at least one org admin gets direct messages.
             continue;
         }
         if !claim_install_for_notice(&state.pool, install_id, latest).await? {
@@ -428,6 +432,16 @@ mod tests {
             link_user(&pool, managed_id, org_id, project_id, admin_expired_conn, "U_ADMIN_ECONN", false, false, true).await?;
             link_user(&pool, managed_id, org_id, project_id, editor.actor_id, "U_MEMBER", false, false, false).await?;
 
+            // Home only: no admin gets direct messages, so the notice waits for Home to show it.
+            assert!(linked_org_admins(&pool, managed_id).await?.is_empty());
+            sqlx::query(
+                "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) \
+                 SELECT DISTINCT i.org_id,l.actor_id,'slack','balanced' FROM chat_links l \
+                 JOIN chat_installs i ON i.id=l.install_id WHERE l.install_id=$1",
+            )
+            .bind(managed_id)
+            .execute(&pool)
+            .await?;
             let admins = linked_org_admins(&pool, managed_id).await?;
             assert_eq!(admins, vec!["U_ADMIN_OK".to_owned()]);
 

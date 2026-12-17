@@ -5234,7 +5234,7 @@ async fn postgres_a_member_chooses_each_jobs_model_through_their_agent() -> anyh
     studio_db::test_util::isolated("mcp_models", models_per_job).await
 }
 
-/// A member's agent reads Settings → Personal → Inference (Models tab), sets and clears their own Delivery model, and is
+/// A member's agent reads Settings → Personal → Inference (Models tab), sets and clears their own Discovery model (a Delivery choice is refused), and is
 /// refused the instance's defaults without the installation administrator role, a model the
 /// provider does not take, and another member's provider.
 async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
@@ -5271,8 +5271,23 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }
     };
     let set = |scope: &str, id: uuid::Uuid| {
-        format!("models/defaults/delivery?scope={scope}&connection={id}")
+        format!("models/defaults/discovery?scope={scope}&connection={id}")
     };
+    // Delivery has no job of its own: it runs on the Discovery model.
+    let delivery = call(
+        "update",
+        format!("models/defaults/delivery?scope=personal&connection={connection}"),
+        Some("openai/test-model:free"),
+    )
+    .await?;
+    assert_eq!(delivery["error"]["code"], "invalid_input", "{delivery}");
+    assert!(
+        delivery["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("runs on the Discovery model"),
+        "{delivery}"
+    );
 
     let saved = call(
         "update",
@@ -5285,7 +5300,7 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(read["canManageInstance"], false, "{read}");
     assert_eq!(
         read["defaults"],
-        json!([{"role":"delivery","scope":"personal","connectionId":connection,"modelId":"openai/test-model:free"}]),
+        json!([{"role":"discovery","scope":"personal","connectionId":connection,"modelId":"openai/test-model:free"}]),
         "{read}"
     );
 
@@ -5316,7 +5331,7 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
         chief["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("system, discovery, delivery or decisions"),
+            .contains("system, discovery or decisions"),
         "{chief}"
     );
 
@@ -5349,7 +5364,7 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(instance["saved"], true, "{instance}");
     let cleared = call(
         "update",
-        "models/defaults/delivery/removal?scope=instance".into(),
+        "models/defaults/discovery/removal?scope=instance".into(),
         None,
     )
     .await?;
@@ -5357,7 +5372,7 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     let cleared = call(
         "update",
-        "models/defaults/delivery/removal?scope=personal".into(),
+        "models/defaults/discovery/removal?scope=personal".into(),
         None,
     )
     .await?;

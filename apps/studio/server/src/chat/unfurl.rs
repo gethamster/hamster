@@ -8746,6 +8746,15 @@ mod tests {
                         .bind(cid)
                         .execute(&pool)
                         .await?;
+                        // These members chose direct messages.
+                        sqlx::query(
+                            "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) \
+                             VALUES($1,$2,'slack','balanced') ON CONFLICT DO NOTHING",
+                        )
+                        .bind(org)
+                        .bind(actor)
+                        .execute(&pool)
+                        .await?;
                     }
 
                     let install = Install {

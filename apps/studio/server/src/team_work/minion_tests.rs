@@ -910,7 +910,7 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     })
     .await??;
     // A self-hosted install (no hosted transport) offers the built-in coding session on the
-    // thread's Delivery model.
+    // thread's model (the Discovery choice).
     let desired = Box::pin(environment(&state, thread))
         .await?
         .expect("thread environment");

@@ -15,15 +15,16 @@ export type NotificationLevelInfo = { value: NotificationProfile; label: string;
 export const levelMeaning = (levels: NotificationLevelInfo[] | undefined, value: NotificationProfile) =>
   levels?.find(level => level.value === value)?.meaning ?? '';
 
-/** All, Balanced, or None, each with what it sends when the server says. The same control on the Slack row and each agent connection. */
-export function NotificationLevel({ id, levels, value, disabled, onChange }: {
+/** All, Balanced, or None, each with what it sends when the server says. The same control on the Slack row and each agent connection; `noneLabel` is the Slack row's own name for None. */
+export function NotificationLevel({ id, levels, value, disabled, noneLabel = 'None', onChange }: {
   id: string;
+  noneLabel?: string;
   levels?: NotificationLevelInfo[];
   value: NotificationProfile;
   disabled?: boolean;
   onChange: (profile: NotificationProfile) => void;
 }) {
   return <PillPicker ariaLabel="Notifications" id={id} value={value} disabled={disabled}
-    options={NOTIFICATION_LEVELS.map(level => ({ ...level, description: levelMeaning(levels, level.value) || undefined }))}
+    options={NOTIFICATION_LEVELS.map(level => ({ ...level, label: level.value === 'none' ? noneLabel : level.label, description: levelMeaning(levels, level.value) || undefined }))}
     onChange={next => { const level = NOTIFICATION_LEVELS.find(item => item.value === next); if (level) onChange(level.value); }} />;
 }

@@ -1370,6 +1370,47 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
     }
 
+    #[test]
+    fn studio_has_reader_sentences_for_harness_failures() {
+        use adam_protocol::FailureCode::*;
+
+        let table = web_file("src/turn-failures.json");
+        for code in [
+            SessionEffectOutcomeUnknown,
+            ModelReplyEmpty,
+            ModelCallOutcomeUnknown,
+            ModelCallUnavailable,
+            ModelCallFailed,
+            ModelReplyUnusable,
+            ModelReplyFiltered,
+            ModelCallNotStarted,
+            ModelRequestRefused,
+            ModelCallRejected,
+            ModelConfigurationInvalid,
+            ModelAccessRefused,
+        ] {
+            match code {
+                SessionEffectOutcomeUnknown
+                | ModelReplyEmpty
+                | ModelCallOutcomeUnknown
+                | ModelCallUnavailable
+                | ModelCallFailed
+                | ModelReplyUnusable
+                | ModelReplyFiltered
+                | ModelCallNotStarted
+                | ModelRequestRefused
+                | ModelCallRejected
+                | ModelConfigurationInvalid
+                | ModelAccessRefused => {}
+            }
+            let row = &table["failures"][code.as_str()];
+            assert!(
+                row["reason"].is_string() && row["next"].is_string(),
+                "{code:?}"
+            );
+        }
+    }
+
     /// Studio admits a reservation: a receipt for the call it was asked for.
     struct Admit;
     impl Respond for Admit {

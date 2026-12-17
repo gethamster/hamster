@@ -1844,10 +1844,10 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Update,
-            format!("models/defaults/delivery?scope=personal&connection={I}"),
+            format!("models/defaults/discovery?scope=personal&connection={I}"),
             Some("anthropic/claude-sonnet-5-5"),
             "models.save",
-            json!({"job":"delivery","scope":"personal","connectionId":I,"body":"anthropic/claude-sonnet-5-5"}),
+            json!({"job":"discovery","scope":"personal","connectionId":I,"body":"anthropic/claude-sonnet-5-5"}),
         ),
         (
             Verb::Update,

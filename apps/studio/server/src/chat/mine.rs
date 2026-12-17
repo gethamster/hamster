@@ -32,14 +32,14 @@ struct Choice {
     profile: Option<String>,
 }
 
-/// The member's Slack link in the organization's app: (install, chat user, own setting).
+/// The member's Slack link in the organization's app: (install, chat user).
 async fn own_link(
     state: &AppState,
     org: Uuid,
     member: Uuid,
-) -> AppResult<Option<(Uuid, String, bool)>> {
+) -> AppResult<Option<(Uuid, String)>> {
     Ok(sqlx::query_as(
-        "SELECT i.id,l.external_user_id,l.dm_prompts FROM chat_installs i \
+        "SELECT i.id,l.external_user_id FROM chat_installs i \
          JOIN chat_links l ON l.install_id=i.id AND l.actor_id=$2 AND l.revoked_at IS NULL \
          WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL AND i.project_id IS NOT NULL \
          ORDER BY l.created_at DESC LIMIT 1",
@@ -98,18 +98,17 @@ async fn view(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Value> {
         .as_ref()
         .and_then(|i| open_in_slack_url(i.app_id.as_deref(), &i.workspace_id));
     Ok(match own_link(state, org, member).await? {
-        Some((_, _, enabled)) => {
+        Some(_) => {
             let profile = crate::system_mcp::events::updates::effective_slack(
                 &state.pool,
                 org,
                 member,
-                enabled,
             )
             .await?;
             json!({
                 "installed": installed,
                 "linked": true,
-                "enabled": enabled,
+                "enabled": profile != "none",
                 "adminEnabled": true,
                 "profile": profile,
                 "projectName": project_name,
@@ -169,7 +168,7 @@ async fn apply(
     enabled: Option<bool>,
     profile: Option<&str>,
 ) -> AppResult<Value> {
-    let Some((install, chat_user, _)) = own_link(state, org, member).await? else {
+    let Some((install, chat_user)) = own_link(state, org, member).await? else {
         return Err(AppError::Invalid(
             concat!(
                 "Your Slack account is not linked. In Slack, send /hamster updates to the ",
@@ -243,7 +242,7 @@ mod tests {
                 (json!(false), json!(false), json!(null), json!(null), json!(null))
             );
             let install = Uuid::new_v4();
-            // Default dm_prompts_enabled is false, yet direct messages stay enabled for linked members.
+            // Linked with no saved profile is Home only: no direct messages until the member opts in.
             // Without app_id (an app not made by Hamster), openInSlackUrl stays null.
             sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','Acme Slack','UBOT','token-ref',5,$3)")
                 .bind(install).bind(bob.org_id).bind(bob.project_id).execute(&pool).await?;
@@ -268,9 +267,9 @@ mod tests {
                 json!({
                     "installed": true,
                     "linked": true,
-                    "enabled": true,
+                    "enabled": false,
                     "adminEnabled": true,
-                    "profile": "balanced",
+                    "profile": "none",
                     "projectName": "Events",
                     "workspaceName": "Acme Slack",
                     "appName": expected_app_name,
@@ -307,8 +306,7 @@ mod tests {
             assert!(matches!(set(&state, ana.org_id, ana.actor_id, true).await, Err(AppError::Invalid(_))));
             assert!(matches!(set(&state, bob.org_id, ana.actor_id, true).await, Err(AppError::Invalid(_))));
             assert!(!sqlx::query_scalar::<_, bool>("SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'").fetch_one(&pool).await?);
-            // Off ends the member's chat subscriptions, so a sender is not told a DM went out
-            // (`reach` reads those subscriptions); on from Studio starts them again.
+            // Off keeps the member's chat subscriptions: they also redraw the member's Slack Home.
             let chat_subscriptions = || async {
                 sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat'")
                     .bind(bob.id).fetch_one(&pool).await
@@ -317,10 +315,11 @@ mod tests {
             set(&state, bob.org_id, bob.actor_id, true).await?;
             crate::system_mcp::events::chat::ensure(&state).await?;
             assert!(chat_subscriptions().await? > 0);
+            let subscribed = chat_subscriptions().await?;
             set(&state, bob.org_id, bob.actor_id, false).await?;
-            assert_eq!(chat_subscriptions().await?, 0, "Studio off ends them at once");
+            assert_eq!(chat_subscriptions().await?, subscribed, "Studio off keeps them");
             crate::system_mcp::events::chat::ensure(&state).await?;
-            assert_eq!(chat_subscriptions().await?, 0, "and the sweep does not restart them");
+            assert_eq!(chat_subscriptions().await?, subscribed, "and so does the sweep");
             // The retired dm_prompts_enabled column does not gate adminEnabled.
             assert_eq!(view(&state, bob.org_id, bob.actor_id).await?["adminEnabled"], true);
             Ok(())
