@@ -46,26 +46,30 @@ export function AccessGrants({ grants, name, email, scope, busy, onRevoke }: {
         {roles.map(item => <option key={item} value={item}>{item}</option>)}
       </NativeSelect>
     </div>
-    <Table aria-label="Who has access" responsive="stacked" className="rounded-lg">
-      <TableHeader><TableRow>
-        <TableHead>Person</TableHead><TableHead>Access</TableHead><TableHead>Expires</TableHead><TableHead aria-label="Actions" className="w-0" />
+    {/* The same card as the Settings rows above it: hairline border, panel radius, subtle fill, rows inset from its edge. */}
+    <div className="card-surface overflow-hidden rounded-panel border bg-surface-subtle">
+    <Table aria-label="Who has access" surface="plain" responsive="stacked">
+      <TableHeader className="bg-surface-subtle!"><TableRow className="[&>th]:h-9 [&>th]:text-xs">
+        <TableHead className="pl-(--card-inset)">Person</TableHead><TableHead>Access</TableHead><TableHead>Expires</TableHead><TableHead aria-label="Actions" className="w-0 pr-(--card-inset)" />
       </TableRow></TableHeader>
-      {!groups.length && <TableBody><TableRow><TableCell colSpan={4} className="text-muted-foreground">No access matches these filters.</TableCell></TableRow></TableBody>}
+      {!groups.length && <TableBody><TableRow><TableCell colSpan={4} className="px-(--card-inset) text-muted-foreground">No access matches these filters.</TableCell></TableRow></TableBody>}
       {groups.map((group, index) => <TableBody key={group.key}>
         {group.grants.map((grant, row) => <TableRow key={grant.id}
-          className={cn(row === 0 && index > 0 && '[&>*]:border-t [&>*]:border-t-stroke-strong group-data-[responsive=stacked]/table:@max-xl/table:border-t! group-data-[responsive=stacked]/table:@max-xl/table:border-t-stroke-strong group-data-[responsive=stacked]/table:@max-xl/table:[&>*]:border-t-0')}>
+          className={cn('[&>td]:border-b-border/50 group-data-[responsive=stacked]/table:@max-xl/table:px-(--card-inset)',
+            row === 0 && index > 0 && '[&>*]:border-t [&>*]:border-t-border group-data-[responsive=stacked]/table:@max-xl/table:border-t! group-data-[responsive=stacked]/table:@max-xl/table:border-t-border group-data-[responsive=stacked]/table:@max-xl/table:[&>*]:border-t-0')}>
           {row === 0 && <TableHead scope="rowgroup" rowSpan={group.grants.length}
-            className="border-b-0! align-top font-normal text-foreground group-data-[responsive=stacked]/table:@max-xl/table:h-auto group-data-[responsive=stacked]/table:@max-xl/table:w-full group-data-[responsive=stacked]/table:@max-xl/table:p-0"><SubjectCell subject={group} /></TableHead>}
+            className="border-b-0! pl-(--card-inset) align-top font-normal text-foreground group-data-[responsive=stacked]/table:@max-xl/table:h-auto group-data-[responsive=stacked]/table:@max-xl/table:w-full group-data-[responsive=stacked]/table:@max-xl/table:p-0"><SubjectCell subject={group} /></TableHead>}
           <TableCell>
             {/* Stacked rows lose the row span: a later grant of the same person names them again. */}
             {row > 0 && <span aria-hidden="true" className="hidden text-xs text-muted-foreground group-data-[responsive=stacked]/table:@max-xl/table:block">{group.name}</span>}
             <AccessCell grant={grant} scope={scope(grant)} />
           </TableCell>
           <TableCell className="whitespace-nowrap"><ExpiresCell value={grant.expires_at} /></TableCell>
-          <TableCell className="w-0 group-data-[responsive=stacked]/table:@max-xl/table:w-auto">{grant.depth === 0 && grant.canRevoke && <RevokeGrant grant={grant} subject={group.name} busy={busy} onRevoke={revoke} />}</TableCell>
+          <TableCell className="w-0 pr-(--card-inset) group-data-[responsive=stacked]/table:@max-xl/table:w-auto group-data-[responsive=stacked]/table:@max-xl/table:pr-0">{grant.depth === 0 && grant.canRevoke && <RevokeGrant grant={grant} subject={group.name} busy={busy} onRevoke={revoke} />}</TableCell>
         </TableRow>)}
       </TableBody>)}
     </Table>
+    </div>
     <p aria-live="polite" className="m-0 px-(--card-inset) text-xs text-muted-foreground">{accessSummary(grants, shown.length)}</p>
   </div>;
 }
