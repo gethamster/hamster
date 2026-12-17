@@ -12,6 +12,7 @@ pub(super) struct SlowCall {
     started: Instant,
     prepared: Option<Duration>,
     finished: bool,
+    pub(super) stage: &'static str,
     conversation: Uuid,
     capability: String,
     kind: Option<String>,
@@ -27,6 +28,7 @@ impl SlowCall {
             started: Instant::now(),
             prepared: None,
             finished: false,
+            stage: "callback identity",
             conversation,
             capability: capability.to_owned(),
             kind: kind(arguments),
@@ -36,6 +38,17 @@ impl SlowCall {
     /// Authorization and context are ready; the capability itself starts now.
     pub(super) fn prepared(&mut self) {
         self.prepared = Some(self.started.elapsed());
+    }
+
+    // A fast 503 otherwise leaves only the HTTP status in the request log.
+    pub(super) fn unavailable(&self, error: &crate::error::AppError) {
+        tracing::warn!(
+            conversation = %self.conversation,
+            capability = %self.capability,
+            stage = self.stage,
+            reason = %error,
+            "agent callback unavailable"
+        );
     }
 
     pub(super) fn finished(&mut self) {

@@ -582,10 +582,27 @@ enum Attempt {
 fn reservation_error(error: anyhow::Error) -> Attempt {
     if studio_unavailable(&error) {
         tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
-        return Attempt::Unavailable(budgets::error(RESERVATION_UNAVAILABLE));
+        let replacement = crate::minion::binding()
+            .ok()
+            .flatten()
+            .is_some_and(|binding| binding.kind == "thread" && binding.generation > 1);
+        return Attempt::Unavailable(reservation_unavailable(&error, replacement));
     }
     Attempt::Failed(budgets::studio_error(error))
 }
+/// A replacement can outlive Studio's restart window. Only a 503 before
+/// admission can hand the unsent turn back to the harness for a fresh attempt.
+/// A provider call, an explicit denial and an unknown outcome never come here.
+fn reservation_unavailable(error: &anyhow::Error, replacement: bool) -> ModelError {
+    let retry = replacement
+        && error
+            .downcast_ref::<crate::client::CapabilityError>()
+            .is_some_and(|e| {
+                e.status == reqwest::StatusCode::SERVICE_UNAVAILABLE && e.retryable != Some(false)
+            });
+    ModelError::call_failed(RESERVATION_UNAVAILABLE, FailureEffect::None, retry, None)
+}
+
 const RESERVATION_UNAVAILABLE: &str =
     "Studio did not answer, so the model call did not start. Try again in a few minutes.";
 
@@ -2222,6 +2239,12 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                 panic!("relay {status} was not waited out");
             };
             assert_eq!(error.to_string(), RESERVATION_UNAVAILABLE);
+            assert!(not_started(&error));
+            let replacement = HarnessError::from(reservation_unavailable(&refused(status), true));
+            assert_eq!(
+                classify_model_call_error(&replacement) == ModelCallErrorClass::Retry,
+                status == 503
+            );
         }
         for status in [400, 403, 409, 500] {
             assert!(!studio_unavailable(&refused(status)), "{status}");

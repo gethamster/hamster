@@ -9,7 +9,7 @@ use sqlx::Row;
 use uuid::Uuid;
 mod retained;
 
-/// Most records one call's result, or one conversation, may cite as context sources.
+/// Most records in one result, and in a conversation a member can start afresh.
 const SOURCE_LIMIT: usize = 250;
 
 fn references(value: &Value, ids: &mut std::collections::BTreeSet<Uuid>) {
@@ -104,7 +104,23 @@ pub async fn capture(
     .bind(conversation)
     .fetch_one(&mut *tx)
     .await?;
-    if count > SOURCE_LIMIT as i64 {
+    // A delivery has one conversation for the life of its thread. Its scope and
+    // successive knowledge search pages can exceed one page together. Keep every
+    // source for revalidation, including after the sandbox is replaced. Check the
+    // owning work only on overflow, never a thread id supplied in a tool result.
+    if count > SOURCE_LIMIT as i64
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1 AND org_id=$2
+             AND thread_id=$3 AND actor_id=$4 AND grant_id=$5)",
+        )
+        .bind(conversation)
+        .bind(context.organization_id)
+        .bind(context.resource_id)
+        .bind(context.actor_id)
+        .bind(context.external_grant_id)
+        .fetch_one(&mut *tx)
+        .await?
+    {
         return Err(AppError::Invalid(format!(
             "This conversation now cites {count} records. One conversation can cite at most {SOURCE_LIMIT}. Start a new conversation to continue."
         )));
