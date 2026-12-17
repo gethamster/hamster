@@ -1,6 +1,7 @@
 import { isOrganizationPage } from "./admin/admin-types";
 import { canonicalSettingsPage, consumeSettingsLinkReturn, recordSettingsLinkReturn, setSettingsBeneathHash, settingsPageFromHash, settingsTabFromHash, type SettingsPage, type SettingsTab } from "./settings-route";
 import { effectiveHash, syncTrackedUrl } from "./navigation.mjs";
+import { settingsLinkPage } from "./project-selection.mjs";
 export { canonicalSettingsPage, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, settingsTabFromHash, type SettingsPage, type SettingsTab } from "./settings-route";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -194,15 +195,16 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
     // and sync page + sub-tab state even when SettingsPanel is already open on the same page slug.
     const remember = (event: HashChangeEvent) => {
       recordSettingsLinkReturn(effectiveHash(new URL(event.oldURL)));
-      const nextPage = settingsPageFromHash();
+      const nextPage = settingsLinkPage(session.organizations, window.location.hash, settingsPageFromHash());
       if (nextPage !== null) {
         if (nextPage) setPage(nextPage);
+        if (nextPage === "appearance" && location.hash.split("?")[0] !== "#settings/appearance") replaceHash("#settings/appearance");
         setTab(settingsTabFromHash());
       }
     };
     window.addEventListener("hashchange", remember);
     return () => window.removeEventListener("hashchange", remember);
-  }, []);
+  }, [session.organizations]);
   useEffect(() => {
     if (!open) return;
     const fromLink = settingsPageFromHash() !== null;

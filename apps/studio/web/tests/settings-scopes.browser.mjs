@@ -586,12 +586,17 @@ try {
   read = usageRead('org-2');
   await page.goto(`${server.resolvedUrls.local[0]}#settings/usage?organization=org-2`);
   await read;
-  const usageReads = [];
-  page.on('request', request => { if (new URL(request.url()).pathname === '/api/v1/admin/organizations/org-1/usage') usageReads.push(request.url()); });
-  await page.goto(`${server.resolvedUrls.local[0]}#settings/usage?organization=elsewhere`);
+  await page.goto(`${server.resolvedUrls.local[0]}#settings/appearance`);
   await page.reload();
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
-  await page.waitForURL(/#settings\/appearance$/);
+  const usageReads = [];
+  page.on('request', request => { if (/^\/api\/v1\/admin\/organizations\/[^/]+\/usage$/.test(new URL(request.url()).pathname)) usageReads.push(request.url()); });
+  for (const reload of [false, true, false]) {
+    await page.goto(`${server.resolvedUrls.local[0]}#settings/usage?organization=elsewhere`);
+    if (reload) await page.reload();
+    await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
+    await page.waitForURL(/#settings\/appearance$/);
+  }
   assert.deepEqual(usageReads, []);
   assert.deepEqual(errors, []);
   console.log('Project section switcher, scoped links, selected-project Access, member and owner pages, empty state and narrow layout passed.');
