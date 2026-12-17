@@ -6,6 +6,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { LoadingPulse } from './components/LoadingPulse';
+import { Shimmer } from './components/Shimmer';
 import { EvidenceDialog } from './components/EvidenceDialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import { Choice, Field, formClass } from './admin/AdminControls';
@@ -217,7 +218,7 @@ export function SystemUpdates() {
       {available && <SettingsStatus label={available.no_change ? 'This installation is up to date.' : 'An update is available.'}
         action={supports('install') && !available.no_change && <Button size="sm" disabled={busy || status?.phase === 'recovery_required'} onClick={() => void act({ action: 'install', release_id: available.release_id, catalog_sha256: available.catalog_sha256 })}>Download and install</Button>} />}
       {(operationMessage || statusError && !updateFailed(status!.phase)) && <div role="status" aria-live="polite" className="grid gap-1 text-sm">
-        {operationMessage && <p>{operationMessage}</p>}
+        {operationMessage && <p><Shimmer active={!!runningPhase}>{operationMessage}</Shimmer></p>}
         {runningPhase && status?.services.length ? <p>Services: {status.services.join(', ')}</p> : null}
         {statusError && !updateFailed(status!.phase) && <p>{statusError}</p>}
         {runningPhase && status?.phase !== 'checking' && <p>{PRODUCT_NAME} may reconnect while its service updates. You can return to Settings to see the result.</p>}

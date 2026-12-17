@@ -31,7 +31,7 @@ export type PeopleAdding = {
  * panel. The thread page shows it in its side panel or mobile drawer, apart from the conversation. Compact previews
  * may omit Media and followed documents.
  */
-export function ThreadWork({ thread, onOpenArtifact, onOpenGuidance, onOpenRelease, onStartDelivery, adding, panel = false, drawMedia, view = "all" }: {
+export function ThreadWork({ thread, onOpenArtifact, onOpenGuidance, onOpenRelease, onStartDelivery, adding, panel = false, drawMedia, view = "all", working = false }: {
   thread: WorkThread;
   onOpenArtifact: (id: string) => void;
   /** Reads an accepted document in the side panel; without it the guidance it follows is not listed. */
@@ -45,6 +45,8 @@ export function ThreadWork({ thread, onOpenArtifact, onOpenGuidance, onOpenRelea
   drawMedia?: (tile: MediaTileImage) => MediaTileImage;
   /** The work panel gives artifacts and people their own tabs. */
   view?: "all" | "artifacts" | "people";
+  /** The thread's work is moving now, so its delivery sandbox's status shimmers. */
+  working?: boolean;
 }) {
   const own = new Set([...(thread.records?.artifacts ?? []).map(artifact => artifact.fileId), ...(thread.knowledgeProposals ?? []).map(proposal => proposal.fileId)]);
   const guidance = panel && onOpenGuidance && thread.projectId ? (thread.acceptedKnowledge ?? []).filter(record => !own.has(record.fileId)) : [];
@@ -53,7 +55,7 @@ export function ThreadWork({ thread, onOpenArtifact, onOpenGuidance, onOpenRelea
   const releases = [...(thread.records?.releases ?? [])].sort((a, b) => b.revision - a.revision);
   const media = panel ? (thread.media ?? []).map(item => mediaTile(item)?.image).filter((tile): tile is MediaTileImage => !!tile).map(drawMedia ?? (tile => tile)) : [];
   return <div className="thread-work grid min-w-0 grid-cols-1 gap-4">
-    {view !== "people" && <ThreadArtifactList thread={thread} onOpenArtifact={onOpenArtifact} onStartDelivery={onStartDelivery}
+    {view !== "people" && <ThreadArtifactList thread={thread} onOpenArtifact={onOpenArtifact} onStartDelivery={onStartDelivery} working={working}
       hasRelated={!!(releases.length || media.length || followed.length)}>
       {releases.map(release => <li key={release.id}><ListRow icon={<Rocket size={18} aria-hidden="true" />}
         title={release.title || `Version ${release.revision}`} singleLine onClick={onOpenRelease} /></li>)}

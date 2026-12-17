@@ -11,7 +11,7 @@ import { workEnded } from "./thread-activity.mjs";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
-import { activeHolds, exchangeMessages, helpWaiting, mergeJoins, remainingWork, shownMessages, timelineEvents, timelinePlacements, type HelpState, type MessageAbout, type Pickup, type TimelineEvent } from "./thread-timeline.mjs";
+import { activeHolds, exchangeMessages, helpWaiting, mergeJoins, remainingWork, shownMessages, timelineEvents, timelinePlacements, trailingSandboxStart, type HelpState, type MessageAbout, type Pickup, type TimelineEvent } from "./thread-timeline.mjs";
 import { PickupNotes } from "./components/PickupNotes";
 import { foldedNodes } from "./TimelineFold";
 import { AboutPill, ClampedText } from "./components/MessageAbout";
@@ -241,8 +241,10 @@ export function Detail({
     ? timelinePlacements(displayedConversation.messages, displayedEventsRaw)
       .map(placed => timed ? placed : { ...placed, index: displayedConversation.messages.length })
     : [];
+  // While the work moves and nothing newer is on the timeline, the sandbox's start line shimmers; once it stops, it is still.
+  const workingStart = activity.animate ? trailingSandboxStart(events, displayedConversation.messages.length) : null;
   const eventsAt = (index: number) => events.filter(placed => placed.index === index)
-    .map(placed => ({ at: placed.event.at, event: placed.event, node: <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={openDocument} answering={{ threadId: thread.id, command, currentUserId }} /> }));
+    .map(placed => ({ at: placed.event.at, event: placed.event, node: <TimelineEventLine key={placed.event.key} event={placed.event} working={placed.event.key === workingStart} onOpenArtifact={openDocument} answering={{ threadId: thread.id, command, currentUserId }} /> }));
   // Each app preview the thread's agent declared sits at its time, like the start images.
   const previews = conversation.id === thread.id && effectiveFilter === "all"
     ? previewPlacements(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.previews)
@@ -740,7 +742,7 @@ export function Detail({
     return true;
   }
   /** The thread's work lives in its panel, apart from the conversation. */
-  const threadWork = (panel: boolean, adding?: { initiallyOpen: boolean }) => <ThreadWork thread={thread} panel={panel} view={view === "people" ? "people" : "artifacts"}
+  const threadWork = (panel: boolean, adding?: { initiallyOpen: boolean }) => <ThreadWork thread={thread} panel={panel} view={view === "people" ? "people" : "artifacts"} working={activity.animate}
     onOpenArtifact={openDocument}
     onOpenGuidance={openDocument}
     onOpenRelease={thread.revision > 0 ? () => navigate("release") : undefined}
@@ -1230,7 +1232,7 @@ export function Detail({
                 );
               })()}
               {placedAt(displayedConversation.messages.length)}
-              {conversation.id === thread.id && <ThreadBuildGuide browserOnly={browserOnly} orgId={thread.orgId} status={firstRun} work={thread.teamWork} connectGuideUrl={connectGuideUrl} />}
+              {conversation.id === thread.id && <ThreadBuildGuide browserOnly={browserOnly} orgId={thread.orgId} status={firstRun} work={thread.teamWork} connectGuideUrl={connectGuideUrl} moving={activity.animate} />}
               {/* Messages on their way are sent now; one separator covers them when the last message is older. */}
               {bubbles.length > 0 && timed && <ChatTimestamp at={new Date().toISOString()} previousAt={displayedConversation.messages.at(-1)?.at} />}
               {bubbles.map((message, index) => (

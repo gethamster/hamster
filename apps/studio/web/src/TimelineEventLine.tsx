@@ -14,6 +14,7 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusRegion } from "./components/StatusRegion";
+import { Shimmer } from "./components/Shimmer";
 
 const ICONS = {
   origin: MessagesSquare, person: UserPlus, sandbox: Box, result: CircleCheck, knowledge: FileText, question: MessageCircleQuestion, conversation: MessageSquare,
@@ -27,8 +28,9 @@ const ENTRY_ICONS: Record<string, typeof Box> = {
 /**
  * One line of the thread's timeline among its messages: what happened and a link or a
  * disclosure where there is more. Lines are quieter than messages, so the conversation stays first.
+ * `working` shimmers a sandbox line while the work in that sandbox is still moving: its detail, else its title.
  */
-export function TimelineEventLine({ event, onOpenArtifact, answering }: { event: TimelineEvent; onOpenArtifact: (id: string) => void; answering?: QuestionAnswering }) {
+export function TimelineEventLine({ event, onOpenArtifact, answering, working = false }: { event: TimelineEvent; onOpenArtifact: (id: string) => void; answering?: QuestionAnswering; working?: boolean }) {
   const entry = "entry" in event ? event.entry : undefined;
   const Icon = event.kind === "change" ? changeIcon(event.state) : (entry && ENTRY_ICONS[entry]) || ICONS[event.kind];
   // System activity reads muted; people's words, proposals and outcomes in full ink, at the same size.
@@ -47,7 +49,7 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
     <TimelineRow icon={<Icon aria-hidden="true" />} system={!!system}
       data-kind={event.kind} data-level={system ? "system" : "full"} data-quiet={"quiet" in event && event.quiet ? "true" : undefined}>
         <p className="timeline-event-line m-0 wrap-anywhere" title={event.at ? exactTime(event.at, event.kind === "change" ? event.since : null) : undefined}>
-          <span dir="auto">{event.kind === "question" ? "The delivery sandbox asked a question" : event.text}</span>
+          <Shimmer active={working && !("detail" in event && event.detail)}><span dir="auto">{event.kind === "question" ? "The delivery sandbox asked a question" : event.text}</span></Shimmer>
           {event.kind === "change" && <> · {link(event.change, null, event.href)}</>}
           {event.kind === "change" && event.status && <> · <span>{event.status}</span></>}
           {event.kind === "knowledge" && <> · {link(event.change, event.artifactId, event.href)}</>}
@@ -62,7 +64,7 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
           <ClampedText lines={1}>{plainLines(event.description)}</ClampedText>
         </div>}
         {event.kind === "change" && event.results.length > 0 && <ChangeResults results={event.results} onOpenArtifact={onOpenArtifact} />}
-        {(event.kind === "sandbox" || event.kind === "person") && event.detail && <p className={DETAIL} title={event.title}>{event.detail}</p>}
+        {(event.kind === "sandbox" || event.kind === "person") && event.detail && <p className={DETAIL} title={event.title}><Shimmer active={working}>{event.detail}</Shimmer></p>}
         {(event.kind === "knowledge" || event.kind === "conversation") && event.detail && <p className={DETAIL}>{event.detail}</p>}
         {/* A comment's, review note's or decision reason's own words. */}
         {event.kind === "conversation" && event.quote && <div className={QUOTE}><MarkdownView compact frontmatter={false} content={event.quote} /></div>}

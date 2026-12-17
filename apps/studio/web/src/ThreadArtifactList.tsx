@@ -48,19 +48,21 @@ export function ThreadQuestions({ work, members = [], answering }: { work?: Team
 }
 
 /** Everything produced by the thread, followed by its related artifact rows. */
-export function ThreadArtifactList({ thread, onOpenArtifact, onStartDelivery, children, hasRelated = false }: {
+export function ThreadArtifactList({ thread, onOpenArtifact, onStartDelivery, children, hasRelated = false, working = false }: {
   thread: Pick<ThreadDetail, "id" | "projectId" | "records" | "knowledgeProposals" | "teamWork" | "title">;
   onOpenArtifact: (id: string) => void;
   onStartDelivery?: () => void;
   children?: ReactNode;
   hasRelated?: boolean;
+  /** The thread's work is moving now, so its delivery sandbox's status shimmers. */
+  working?: boolean;
 }) {
   const changes = threadChanges(thread);
   const artifacts = threadArtifacts(thread);
   return <section className="min-w-0" aria-label="Artifacts">
     {changes.length || artifacts.length || hasRelated ? <DividedList aria-label="Artifacts">
       {changes.map(change => <li key={change.key}><ChangeRow change={change} /></li>)}
-      {artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} onOpenArtifact={onOpenArtifact} />)}
+      {artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} onOpenArtifact={onOpenArtifact} working={working} />)}
       {children}
     </DividedList> : <EmptyList message="Nothing produced yet." action={onStartDelivery ? { label: "Start delivery", onClick: onStartDelivery } : undefined} />}
   </section>;
@@ -71,10 +73,11 @@ function ChangeRow({ change }: { change: ChangeArtifact }) {
     href={change.href} trailing={<StatusPill tone={change.tone ?? undefined}>{change.label}</StatusPill>} />;
 }
 
-function ArtifactRow({ artifact, thread, onOpenArtifact }: {
+function ArtifactRow({ artifact, thread, onOpenArtifact, working }: {
   artifact: ThreadArtifact;
   thread: Pick<ThreadDetail, "projectId" | "teamWork">;
   onOpenArtifact: (id: string) => void;
+  working: boolean;
 }) {
   if (artifact.kind === "knowledge") {
     const Icon = knowledgeIcon(artifact.type);
@@ -85,12 +88,13 @@ function ArtifactRow({ artifact, thread, onOpenArtifact }: {
         onClick={artifact.artifactId ? () => onOpenArtifact(artifact.artifactId!) : undefined} href={artifact.href ?? undefined} />
     </li>;
   }
-  return <SandboxRow artifact={artifact} work={thread.teamWork} />;
+  return <SandboxRow artifact={artifact} work={thread.teamWork} working={working} />;
 }
 
 /** A preview has its own destination; otherwise stored details stay behind the shared disclosure. */
-function SandboxRow({ artifact, work }: { artifact: Extract<ThreadArtifact, { kind: "sandbox" }>; work?: TeamWorkStatus }) {
-  const status = artifact.status ? <StatusPill>{artifact.status}</StatusPill> : undefined;
+function SandboxRow({ artifact, work, working }: { artifact: Extract<ThreadArtifact, { kind: "sandbox" }>; work?: TeamWorkStatus; working: boolean }) {
+  const running = working && work?.state === "running" && work.workspace?.phase !== "suspended";
+  const status = artifact.status ? <StatusPill working={running}>{artifact.status}</StatusPill> : undefined;
   // Its size and whether it can run Docker, as Settings > Delivery names them: "Large, with Docker".
   const shape = artifact.shape ?? undefined;
   if (artifact.href) return <li><ListRow icon={<Box size={18} aria-hidden="true" />} title={artifact.title}

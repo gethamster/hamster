@@ -13,6 +13,7 @@ import { SettingsNote, SettingsStatus } from "./components/SettingsSection";
 import { ListToolbar } from "./components/ListToolbar";
 import { SearchInput } from "./components/SearchInput";
 import { StatusPill } from "./components/StatusPill";
+import { Shimmer } from "./components/Shimmer";
 import { ChevronRight, Package } from "lucide-react";
 import { STATES, STATE_LABELS, countStates, ecosystemLabel, folderLabel, groupPreparations, platformLabel, preparationKey, preparationState,
   type Preparation, type PreparationGroup, type PreparationState } from "./dependency-groups";
@@ -32,6 +33,8 @@ export function DependencyPreparations({ orgId, projectId, tabs }: { orgId: stri
   const [state, setState] = useState<PreparationState | "all">("all");
   // A retry whose outcome is not known, said until a read issued after it (`after`, a count of reads issued) answers.
   const [uncertain, setUncertain] = useState<{ message: string; after: number } | null>(null);
+  // Whether the latest re-read answered: a build shown as running moves only while it did.
+  const [fresh, setFresh] = useState(true);
   const reads = useRef(0);
   const base = `/api/v1/organizations/${orgId}/projects/${projectId}/dependency-preparations`;
   // A ref, because the poll closure outlives this render.
@@ -43,9 +46,10 @@ export function DependencyPreparations({ orgId, projectId, tabs }: { orgId: stri
       try {
         const issued = ++reads.current;
         const next = await request<Listing>(base, { signal: controller.signal });
-        if (!controller.signal.aborted) { setListing(next); setError(""); setUncertain(current => current && issued > current.after ? null : current); }
+        if (!controller.signal.aborted) { setListing(next); setError(""); setFresh(true); setUncertain(current => current && issued > current.after ? null : current); }
       } catch (failure) {
         if (controller.signal.aborted) return;
+        setFresh(false);
         const outcome = failedReadOutcome(failure, { shown: !!shown.current, started: false });
         if (outcome === "refused") { setListing(null); setError(userMessage(failure, "Couldn’t load preparation status. Refresh the page.")); }
         else if (outcome === "in-place") setError(userMessage(failure, "Couldn’t load preparation status. Refresh the page."));
@@ -88,17 +92,20 @@ export function DependencyPreparations({ orgId, projectId, tabs }: { orgId: stri
     {listing?.available && preparations.length === 0 && <SettingsStatus label="No dependency caches" description="Caches are prepared automatically for connected repositories with supported dependency files." />}
     {!!preparations.length && <SettingsNote>New threads reuse these caches to install dependencies faster.{canRebuild && " Rebuilding refreshes all dependency caches for this project."}</SettingsNote>}
     {!!preparations.length && !groups.length && <SettingsStatus label="No matching dependency caches" description="Change the search or choose another state." />}
-    {groups.length === 1 && !filtering ? <CacheList key={groups[0].id} group={groups[0]} />
+    {groups.length === 1 && !filtering ? <CacheList key={groups[0].id} group={groups[0]} fresh={fresh} />
       : !!groups.length && <div className="grid gap-1">
         {/* Several repositories start closed: their counts say where to look, and a state or search opens the matches. */}
-        {groups.map(group => <RepositoryGroup key={`${group.id}:${state}:${!!search}`} group={group} openByDefault={groups.length === 1 || !!search || state !== "all"} />)}
+        {groups.map(group => <RepositoryGroup key={`${group.id}:${state}:${!!search}`} group={group} fresh={fresh} openByDefault={groups.length === 1 || !!search || state !== "all"} />)}
       </div>}
     {uncertain && <p className="uncertain-line text-sm text-destructive" role="alert">{uncertain.message}</p>}
   </section>;
 }
 
+/** A cache whose build is running now: it moves only while the page's reads answer (`fresh`). */
+const building = (item: Preparation, fresh: boolean) => fresh && preparationState(item) === "preparing" && item.status.build?.state === "running";
+
 /** One repository's caches, with what needs a look counted on its row. */
-function RepositoryGroup({ group, openByDefault }: { group: PreparationGroup; openByDefault: boolean }) {
+function RepositoryGroup({ group, openByDefault, fresh }: { group: PreparationGroup; openByDefault: boolean; fresh: boolean }) {
   const [chosen, setChosen] = useState<boolean | null>(null);
   const open = chosen ?? openByDefault;
   const attention = STATES.filter(key => key !== "ready" && group.counts[key] > 0);
@@ -108,32 +115,33 @@ function RepositoryGroup({ group, openByDefault }: { group: PreparationGroup; op
       <span className="min-w-0 truncate font-medium" title={group.name}>{group.name}</span>
       <span className="text-sm text-muted-foreground tabular-nums">{group.items.length}</span>
       <span className="ml-auto flex min-w-0 flex-wrap justify-end gap-1 max-sm:ml-6 max-sm:basis-full max-sm:justify-start empty:hidden">
-        {attention.map(key => <StatusPill key={key} tone={key === "failed" ? "attention" : key === "preparing" ? "waiting" : "ended"}>{`${group.counts[key]} ${STATE_LABELS[key].toLowerCase()}`}</StatusPill>)}
+        {attention.map(key => <StatusPill key={key} tone={key === "failed" ? "attention" : key === "preparing" ? "waiting" : "ended"}
+          working={key === "preparing" && group.items.some(item => building(item, fresh))}>{`${group.counts[key]} ${STATE_LABELS[key].toLowerCase()}`}</StatusPill>)}
       </span>
     </CollapsibleTrigger>
-    <CollapsibleContent>{open && <CacheList group={group} />}</CollapsibleContent>
+    <CollapsibleContent>{open && <CacheList group={group} fresh={fresh} />}</CollapsibleContent>
   </Collapsible>;
 }
 
 /** A repository's caches, the first page at once and the rest on request. */
-function CacheList({ group }: { group: PreparationGroup }) {
+function CacheList({ group, fresh }: { group: PreparationGroup; fresh: boolean }) {
   const [all, setAll] = useState(false);
   const shown = all ? group.items : group.items.slice(0, PAGE);
   return <div className="grid gap-2">
-    <DividedList card aria-label={`${group.name} dependency caches`}>{shown.map(item => <CacheRow key={preparationKey(item)} item={item} />)}</DividedList>
+    <DividedList card aria-label={`${group.name} dependency caches`}>{shown.map(item => <CacheRow key={preparationKey(item)} item={item} fresh={fresh} />)}</DividedList>
     {shown.length < group.items.length && <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => setAll(true)}>
       Show {group.items.length - shown.length} more
     </Button>}
   </div>;
 }
 
-function CacheRow({ item }: { item: Preparation }) {
+function CacheRow({ item, fresh }: { item: Preparation; fresh: boolean }) {
   const outcome = item.status.result?.outcome;
   const state = preparationState(item);
   const label = state === "ready" ? "Ready for new threads" : state === "failed" ? "Preparation failed. Threads install dependencies normally."
     : state === "unsupported" ? "Not supported. Threads install dependencies normally." : item.status.build?.state === "queued" ? "Queued for preparation…" : "Preparing dependency cache…";
   return <DetailRow icon={<Package size={16} />} title={`${ecosystemLabel(item)} dependencies`} meta={`Folder: ${folderLabel(item)} · ${platformLabel(item)}`}>
-    <p className="text-sm">{label}</p>
+    <p className="text-sm"><Shimmer active={building(item, fresh)}>{label}</Shimmer></p>
     {outcome?.reason && <p className="text-sm">{outcome.reason}</p>}
     {(item.status.logTail || outcome?.code) && <EvidenceDialog label={item.status.logTail ? "Preparation log" : "Preparation details"}>
       {outcome?.code && <p>Build stopped: {outcome.code.replaceAll("_", " ")}.</p>}

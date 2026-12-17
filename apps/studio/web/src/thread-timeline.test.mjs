@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeHolds, entryVisibility, exchangeMessages, helpWaiting, openingMessage, remainingWork, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { activeHolds, entryVisibility, exchangeMessages, helpWaiting, openingMessage, remainingWork, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements, trailingSandboxStart } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -638,4 +638,17 @@ test('GitHub PR lifecycle entries collapse to one line with raisedBy, since, rel
     ['closed', 'Sam Chen closed', null, 'Drop old cache'],
     ['draft', 'Alex Rivera', 'Draft', 'WIP token rotation'],
   ]);
+});
+
+test('a sandbox start shimmers only while it is the last line on the timeline', () => {
+  const starts = [
+    { sandboxId: 'sb-1', source: 'thread-image', reason: 'standard-image', at: '2026-11-21T13:18:00Z' },
+    { sandboxId: 'sb-2', source: 'thread-image', reason: 'standard-image', at: '2026-11-21T14:02:00Z' },
+  ];
+  const events = timelineEvents({ id: 't', projectId: 'p', title: 'Bind checkout', members, teamWork: { state: 'running', startImages: starts } });
+  const earlier = [{ id: 'm1', at: '2026-11-21T13:00:00Z' }];
+  assert.equal(trailingSandboxStart(timelinePlacements(earlier, events), earlier.length), 'start:sb-2');
+  const later = [...earlier, { id: 'm2', at: '2026-11-21T14:05:00Z' }];
+  assert.equal(trailingSandboxStart(timelinePlacements(later, events), later.length), null);
+  assert.equal(trailingSandboxStart([], 0), null);
 });
