@@ -290,6 +290,9 @@ fn entry(page: &Page) -> Value {
 fn needs_person(entry: &mut Value, state: &AppState, caller: Caller<'_>, page: &Page, reason: &str) {
     let origin = state.config.origin();
     let url = match (&page.link, caller.target) {
+        (Link::Page(page), Target::Organization(organization)) => {
+            page.organization_url(origin, organization)
+        }
         (Link::Page(page), _) => page.url(origin),
         (Link::Project(page), Target::Project(project)) => page.url(origin, project),
         (Link::Project(_), _) => crate::system_mcp::links::settings(origin, None),

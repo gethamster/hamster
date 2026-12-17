@@ -6050,7 +6050,7 @@ async fn postgres_organization_usage_settings_run_the_usage_page_route() -> anyh
             .bind(sibling).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
         let narrow = connection.call("read", key, None).await?;
         assert_eq!(narrow["state"], "needs_person", "{narrow}");
-        assert_eq!(narrow["url"], format!("{}/#settings/usage", state.config.origin().trim_end_matches('/')));
+        assert_eq!(narrow["url"], format!("{}/#settings/usage?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
         assert!(narrow.get("value").is_none(), "{narrow}");
         let found = connection.call("search", "settings/organization?q=usage", None).await?;
         assert_eq!(found["items"][0]["state"], "needs_person", "{found}");
