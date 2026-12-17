@@ -43,6 +43,17 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
             &crate::dependency_preparations::settings::SETTING,
             &crate::knowledge_files::DREAMING_SETTING,
         ])
+        .chain(test_definitions())
+}
+
+#[cfg(test)]
+fn test_definitions() -> &'static [Definition] {
+    tests::DEFINITIONS
+}
+
+#[cfg(not(test))]
+fn test_definitions() -> &'static [Definition] {
+    &[]
 }
 
 const PERSONAL_AGENTS: Definition = Definition {
