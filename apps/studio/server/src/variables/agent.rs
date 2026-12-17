@@ -40,7 +40,7 @@ pub(crate) async fn create(
         consumers,
         expected_revision: None,
     };
-    save_in(state, actor, org, project, input, Mode::Create(id)).await
+    save_in(state, actor, org, project, input, Mode::Create(id), None).await
 }
 
 /// Changes the value of the plain variable `id` at `revision`, and its consumers when given.
@@ -52,6 +52,7 @@ pub(crate) async fn update(
     (id, revision): (Uuid, i64),
     value: &str,
     consumers: Option<&[String]>,
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<Value> {
     authorize(state, actor, org, project).await?;
     let row = sqlx::query("SELECT name,environment,consumers FROM project_variables WHERE id=$1 AND project_id=$2 AND kind='variable'")
@@ -67,7 +68,7 @@ pub(crate) async fn update(
         consumers,
         expected_revision: Some(revision),
     };
-    match save_in(state, actor, org, project, input, Mode::Update(id)).await? {
+    match save_in(state, actor, org, project, input, Mode::Update(id), grant).await? {
         Saved::Written(row) => Ok(row),
         Saved::Replayed(_) | Saved::Taken { .. } => Err(AppError::Internal(anyhow::anyhow!(
             "a variable update by id reported a create outcome"
@@ -82,8 +83,9 @@ pub(crate) async fn remove(
     org: Uuid,
     project: Uuid,
     (id, revision): (Uuid, i64),
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<()> {
-    remove_in(state, actor, org, project, id, revision).await
+    remove_in(state, actor, org, project, id, revision, grant).await
 }
 
 /// Revokes and deletes the secret `id` at `revision`.
@@ -93,8 +95,9 @@ pub(crate) async fn remove_secret(
     org: Uuid,
     project: Uuid,
     (id, revision): (Uuid, i64),
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<()> {
-    secrets::remove_in(state, actor, org, project, id, revision).await
+    secrets::remove_in(state, actor, org, project, id, revision, grant).await
 }
 
 fn parse(names: &[String]) -> AppResult<BTreeSet<Consumer>> {

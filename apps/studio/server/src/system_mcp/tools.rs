@@ -363,8 +363,8 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::settings::UPDATE,
             object(
-                json!({"scope":{"type":"string"},"setting":{"type":"string","maxLength":160},"value":{"type":"string","maxLength":4096},"expectedValue":{"type":"string"}}),
-                &["scope", "setting", "value", "expectedValue"],
+                json!({"scope":{"type":"string"},"setting":{"type":"string","maxLength":160},"value":{"type":"string","maxLength":400000},"expectedValue":{"type":"string"}}),
+                &["scope", "setting", "expectedValue"],
             ),
         ),
         (
@@ -1644,6 +1644,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("conflict", _) if route.entity() == "feedback" => "Retry with the original report and trace ID, or use a new key for a new report.".into(),
         ("conflict", _) if route.entity() == "source" => concat!("Nothing changed. Do what the message says in ", studio_core::product_name!(), ", then read source again.").into(),
         ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),
+        ("conflict", _) if route.entity() == "settings" => "Nothing changed. Read the setting again for its current value or row revision before retrying.".into(),
         ("conflict", _) if ["variables", "secrets"].contains(&route.entity()) => "Nothing changed. Read variables for the current id, kind and revision, then call again with that revision. A secret is removed with secrets/<secretId>/removal. A create with a new name needs a new key.".into(),
         ("conflict", _) => "Read the current state (read threads/<threadId>, read discovery/<invocationId> or read knowledge/<documentId>) and retry with up-to-date input, or a new key if this one named a different change.".into(),
         ("gone", _) => "That conversation has ended. Start a new ask: create discovery?key=<new key> with the request in body.".into(),
@@ -2309,7 +2310,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
         crate::settings::SEARCH => &["items"],
-        crate::settings::READ | crate::settings::UPDATE => &["value"],
+        crate::settings::READ | crate::settings::UPDATE => &["label", "value"],
         "memory.recall" | "memory.search" => &["items"],
         // Names and words a member wrote: a message never instructs the reader's agent.
         "teammates.list" => &["teammates"],

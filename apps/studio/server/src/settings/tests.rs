@@ -55,37 +55,35 @@ async fn setting_secrets_only_project_presence() -> anyhow::Result<()> {
         page: "fixture",
         label: "Credential",
         search_words: &[],
-        kind: ValueKind::Secret,
-        visibility: Visibility::Hidden,
-        resolve: |_, _| {
-            Box::pin(async {
-                Ok(Resolution::Readable {
-                    value: SafeValue::SecretPresence { present: true },
+        entries: Entries::One {
+            kind: ValueKind::Secret,
+            visibility: Visibility::Hidden,
+            resolve: |_, _| {
+                Box::pin(async {
+                    Ok(Resolution::Readable {
+                        value: SafeValue::SecretPresence { present: true },
+                    })
                 })
-            })
+            },
+            change: None,
         },
-        change: None,
     };
     let entry = definition.entry(&state, caller).await?.unwrap();
     assert_eq!(
         serde_json::to_value(entry)?["value"],
         json!({"present": true})
     );
-    definition.resolve = |_, _| {
-        Box::pin(async {
-            Ok(Resolution::Readable {
-                value: SafeValue::Text("never-returned".into()),
-            })
-        })
-    };
     assert!(matches!(
-        definition.entry(&state, caller).await,
+        definition.entry_for(Resolution::Readable {
+            value: SafeValue::Text("never-returned".into())
+        }),
         Err(AppError::Internal(_))
     ));
-    definition.resolve = |_, _| Box::pin(async { Ok(Resolution::Refused) });
-    assert!(definition.entry(&state, caller).await?.is_none());
-    definition.visibility = Visibility::NameAndReason("Sign in to read this setting.");
-    let unavailable = serde_json::to_value(definition.entry(&state, caller).await?)?;
+    assert!(definition.entry_for(Resolution::Refused)?.is_none());
+    if let Entries::One { visibility, .. } = &mut definition.entries {
+        *visibility = Visibility::NameAndReason("Sign in to read this setting.");
+    }
+    let unavailable = serde_json::to_value(definition.entry_for(Resolution::Refused)?)?;
     assert_eq!(unavailable["state"], "name_only");
     assert!(unavailable.get("value").is_none());
     Ok(())
@@ -169,9 +167,13 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(before["value"], fixture.expected);
         assert!(page["entries"].as_array().unwrap().contains(&before));
         if let Some(replacement) = fixture.replacement {
-            let change = definition
-                .change
-                .expect("writable fixture has an owner operation");
+            let Entries::One {
+                change: Some(change),
+                ..
+            } = definition.entries
+            else {
+                panic!("writable fixture has an owner operation");
+            };
             change(
                 &state,
                 caller,
@@ -194,7 +196,7 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
         } else {
             assert_eq!(before["state"], "readable");
             assert!(
-                definition.change.is_none(),
+                matches!(definition.entries, Entries::One { change: None, .. }),
                 "read-only fixture must not expose a write"
             );
         }
@@ -462,4 +464,45 @@ async fn web_search_owner(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let (status, _) = browser_get(&app, "/api/v1/web-search", "studio-session-stale=none").await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     Ok(())
+}
+
+#[test]
+fn row_forms_require_the_whole_typed_form_and_never_accept_secret_input() {
+    use studio_identity::settings::Field;
+    const FIELDS: &[Field] = &[
+        Field {
+            name: "value",
+            kind: ValueKind::Text { max_chars: Some(3) },
+        },
+        Field {
+            name: "consumers",
+            kind: ValueKind::Choices {
+                options: &["delivery", "build"],
+                min: 1,
+                max: 2,
+            },
+        },
+    ];
+    let check = |value: Value| {
+        form(
+            ValueKind::Fields { fields: FIELDS },
+            Some(serde_json::from_value(value).unwrap()),
+        )
+    };
+    assert!(check(json!({"value":"abc","consumers":["build"]})).is_ok());
+    assert!(check(json!({"value":"abc"})).is_err());
+    assert!(check(json!({"value":"abcd","consumers":["build"]})).is_err());
+    assert!(check(json!({"value":"abc","consumers":["build","build"]})).is_err());
+    assert!(check(json!({"value":"abc","consumers":["build"],"secret":"hidden"})).is_err());
+    const SECRET: &[Field] = &[Field {
+        name: "secret",
+        kind: ValueKind::Secret,
+    }];
+    assert!(
+        form(
+            ValueKind::Fields { fields: SECRET },
+            Some(serde_json::from_value(json!({"secret":"hidden"})).unwrap())
+        )
+        .is_err()
+    );
 }

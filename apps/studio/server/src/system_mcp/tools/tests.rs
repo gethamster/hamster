@@ -1395,6 +1395,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"scope":"instance","setting":"web-search/provider","expectedValue":"auto","value":"off"}),
         ),
         (
+            Verb::Update,
+            "settings/project/variables/example/removal?expectedValue=2".into(),
+            None,
+            "settings.update",
+            json!({"scope":"project","setting":"variables/example/removal","expectedValue":"2"}),
+        ),
+        (
             Verb::Read,
             format!("threads/{D}/conversation?limit=5"),
             None,
@@ -4396,5 +4403,22 @@ fn thread_comment_milestone_routes_valid_values_and_rejects_unknown() {
             message.contains(allowed),
             "error should list allowed milestone {allowed}: {message}"
         );
+    }
+}
+
+#[test]
+fn row_settings_accept_variable_sized_forms_and_mark_person_written_fields() {
+    let (_, schema) = super::schemas()
+        .into_iter()
+        .find(|(name, _)| *name == "settings.update")
+        .unwrap();
+    let form = json!({"value":"x".repeat(65_536),"consumers":[]}).to_string();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(
+        &json!({"scope":"project","setting":"variables/example","value":form,"expectedValue":"1"})
+    ));
+    for operation in ["settings.read", "settings.update"] {
+        assert!(super::untrusted(operation).contains(&"label"));
+        assert!(super::untrusted(operation).contains(&"value"));
     }
 }

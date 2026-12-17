@@ -5931,3 +5931,233 @@ async fn web_search_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
     }
     anyhow::Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_variable_rows_match_the_variables_route() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_VARIABLE_ROWS_TEST_CHILD";
+    const TEST: &str = "system_mcp::tests::postgres_variable_rows_match_the_variables_route";
+    if std::env::var_os(CHILD).is_none() {
+        for mode in ["ready", "unavailable"] {
+            let mut child = std::process::Command::new(std::env::current_exe()?);
+            child
+                .args(["--exact", TEST, "--ignored", "--nocapture"])
+                .env(CHILD, mode)
+                .env("RUST_MIN_STACK", "33554432")
+                .env_remove("STUDIO_SECRETS_KEYS_FILE")
+                .env_remove("STUDIO_PROJECT_SECRETS_PROJECT")
+                .env_remove("STUDIO_PROJECT_SECRETS_SECRET");
+            if mode == "ready" {
+                child.env(
+                    "STUDIO_SECRETS_KEYS",
+                    "fixture:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+                );
+            } else {
+                child.env_remove("STUDIO_SECRETS_KEYS");
+            }
+            let status = child.status()?;
+            anyhow::ensure!(
+                status.success(),
+                "Variables fixture in {mode} mode failed: {status}"
+            );
+        }
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_variable_rows", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Variables owner").await?;
+        let stranger = member(&state, "Variables stranger").await?;
+        let call = |grant: &Grant, verb: &'static str, path: &str, body: Option<&str>| {
+            let (state, grant) = (state.clone(), grant.clone());
+            let mut arguments = json!({"path": path});
+            if let Some(body) = body {
+                arguments["body"] = json!(body);
+            }
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let response = call_as(state, grant, Some(guard), verb, arguments).await?;
+                anyhow::Ok(response["result"]["structuredContent"].clone())
+            }
+        };
+
+        let variable = uuid::Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO project_variables(id,project_id,name,kind,value,consumers) \
+             VALUES($1,$2,'API_ORIGIN','variable','https://example.test',ARRAY['build'])",
+        )
+        .bind(variable)
+        .bind(owner.project_id)
+        .execute(&pool)
+        .await?;
+        let row = format!("settings/project/variables/{variable}");
+        let revision = |n: i64| format!("variables/{variable}?revision={n}");
+        let unknown = call(&owner, "update", "settings/project/unknown?expectedValue=bad", Some("bad")).await?;
+        assert_eq!(unknown["error"]["code"], "not_found", "{unknown}");
+        let invalid_removal = call(&owner, "update", &format!("{row}/removal?expectedValue=1"), Some("not JSON")).await?;
+        assert_eq!(invalid_removal["error"]["message"], "Provide only expectedValue when removing a row.", "{invalid_removal}");
+
+
+        // Both routes answer a stale write with the page's own conflict, word for word.
+        let variables_stale = call(&owner, "update", &revision(2), Some("stale")).await?;
+        let settings_stale = call(
+            &owner,
+            "update",
+            &format!("{row}?expectedValue=2"),
+            Some(r#"{"value":"stale","consumers":["build"]}"#),
+        )
+        .await?;
+        assert_eq!(
+            variables_stale["error"]["code"], "conflict",
+            "{variables_stale}"
+        );
+        assert_eq!(
+            settings_stale["error"]["code"], "conflict",
+            "{settings_stale}"
+        );
+        assert_eq!(
+            variables_stale["error"]["message"], settings_stale["error"]["message"],
+            "both routes word a stale write the same way"
+        );
+
+        assert!(settings_stale["error"]["recovery"].as_str().unwrap().contains("Read the setting again"));
+
+        // One save on each route; the row and the audit trail are the writer's own.
+        let first = call(&owner, "update", &revision(1), Some("https://first.test")).await?;
+        assert_eq!(first["variable"]["revision"], json!(2), "{first}");
+        let read = call(&owner, "read", &row, None).await?;
+        assert_eq!(read["revision"], json!(2), "{read}");
+        assert_eq!(read["value"]["value"], "https://first.test", "{read}");
+        let second = call(
+            &owner,
+            "update",
+            &format!("{row}?expectedValue=2"),
+            Some(r#"{"value":"https://second.test","consumers":["build"]}"#),
+        )
+        .await?;
+        assert_eq!(second["revision"], json!(3), "{second}");
+        assert_eq!(second["value"]["value"], "https://second.test", "{second}");
+        let saved: Vec<Value> = sqlx::query_scalar(
+            "SELECT data FROM audit_events WHERE org_id=$1 AND resource_id=$2 \
+             AND action='project.variable.save' ORDER BY id",
+        )
+        .bind(owner.org_id)
+        .bind(owner.project_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(saved.len(), 2, "one save writes one audit event: {saved:?}");
+        let (from_variables, from_settings) = (&saved[0], &saved[1]);
+        assert_eq!(from_variables["revision"], json!(2), "{from_variables}");
+        assert_eq!(from_settings["revision"], json!(3), "{from_settings}");
+        assert_eq!(from_variables["name"], from_settings["name"]);
+        assert_eq!(from_variables["environment"], from_settings["environment"]);
+        assert_eq!(from_variables["consumers"], from_settings["consumers"]);
+        assert_eq!(
+            from_variables
+                .as_object()
+                .map(|data| data.keys().cloned().collect::<Vec<_>>()),
+            from_settings
+                .as_object()
+                .map(|data| data.keys().cloned().collect::<Vec<_>>()),
+            "one writer, one audit shape"
+        );
+
+        // A caller outside the project is refused by both routes, and neither writes.
+        let stranger_read = call(&stranger, "read", &row, None).await?;
+        let stranger_update = call(&stranger, "update", &revision(3), Some("nope")).await?;
+        assert_eq!(
+            stranger_read["error"]["code"], "not_found",
+            "{stranger_read}"
+        );
+        assert_eq!(
+            stranger_update["error"]["code"], "not_found",
+            "{stranger_update}"
+        );
+        let stored: String = sqlx::query_scalar("SELECT value FROM project_variables WHERE id=$1")
+            .bind(variable)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(stored, "https://second.test");
+        let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation'='settings.update' AND data->>'succeeded'='true'").bind(owner.id.to_string()).fetch_one(&pool).await?;
+        assert_eq!(audited, 1);
+        sqlx::query("ALTER TABLE audit_events ADD CONSTRAINT variables_fixture_rejects_success CHECK (action <> 'agent.operation' OR data->>'operation' <> 'settings.update' OR data->>'succeeded' <> 'true') NOT VALID").execute(&pool).await?;
+        let refused = call(&owner, "update", &format!("{row}?expectedValue=3"), Some(r#"{"value":"rolled back","consumers":["build"]}"#)).await?;
+        assert!(refused.get("error").is_some(), "{refused}");
+        let read = call(&owner, "read", &row, None).await?;
+        assert_eq!(read["revision"], 3);
+        assert_eq!(read["value"]["value"], "https://second.test");
+        sqlx::query("ALTER TABLE audit_events DROP CONSTRAINT variables_fixture_rejects_success").execute(&pool).await?;
+        let wide = json!({"value":"é".repeat(32_768),"consumers":["build"]}).to_string();
+        let too_wide = json!({"value":"é".repeat(32_769),"consumers":["build"]}).to_string();
+        let refused = call(&owner, "update", &format!("{row}?expectedValue=3"), Some(&too_wide)).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        let saved = call(&owner, "update", &format!("{row}?expectedValue=3"), Some(&wide)).await?;
+        assert_eq!(saved["revision"], 4);
+        let removed = call(&owner, "update", &format!("{row}/removal?expectedValue=4"), None).await?;
+        assert_eq!(removed["removed"], true);
+        for path in [format!("{row}/removal?expectedValue=4"), format!("variables/{variable}/removal?revision=4")] {
+            let retry = call(&owner, "update", &path, None).await?;
+            assert_eq!(retry["error"]["code"], "conflict", "{retry}");
+        }
+
+        use crate::variables::sealed;
+        let deletes: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='project.variable.delete' AND resource_id=$1 AND data->>'name'='API_ORIGIN'")
+            .bind(owner.project_id).fetch_one(&pool).await?;
+        assert_eq!(deletes, 1);
+
+        let ready = std::env::var(CHILD)? == "ready";
+        sealed::register(&pool);
+        assert_eq!(sealed::available(), ready);
+        let fixture_keys = sealed::test_keys("fixture:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=");
+        for settings_path in [false, true] {
+            let secret = uuid::Uuid::new_v4();
+            let credential = uuid::Uuid::new_v4();
+            let reference = sealed::store_with(&pool, &fixture_keys, owner.project_id, credential, "fictional fixture", None).await?;
+            sqlx::query("INSERT INTO project_variables(id,project_id,name,kind,secret_reference) VALUES($1,$2,$3,'secret',$4)")
+                .bind(secret).bind(owner.project_id).bind(if settings_path { "SETTINGS_SECRET" } else { "LEGACY_SECRET" }).bind(&reference).execute(&pool).await?;
+            let key = format!("settings/project/variables/{secret}");
+            let read = call(&owner, "read", &key, None).await?;
+            assert_eq!(read["value"], json!({"present":true}));
+            assert_eq!(read["canRemove"], ready);
+            let legacy = |n| format!("secrets/{secret}/removal?revision={n}");
+            let settings = |n| format!("{key}/removal?expectedValue={n}");
+            for path in [legacy(2), settings(2)] {
+                let reply = call(&owner, "update", &path, None).await?;
+                assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+            }
+            let exists = || async {
+                let row: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM project_variables WHERE id=$1)").bind(secret).fetch_one(&pool).await?;
+                let ciphertext: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM app_secrets WHERE id=$1)").bind(credential).fetch_one(&pool).await?;
+                anyhow::Ok((row, ciphertext))
+            };
+            let target = if settings_path { settings(1) } else { legacy(1) };
+            let stranger_reply = call(&stranger, "update", &target, None).await?;
+            let unknown_target = target.replace(&secret.to_string(), &uuid::Uuid::new_v4().to_string());
+            let unknown_reply = call(&stranger, "update", &unknown_target, None).await?;
+            assert_eq!(stranger_reply["error"], unknown_reply["error"]);
+            assert_eq!(exists().await?, (true, true));
+            if ready {
+                sqlx::query("ALTER TABLE audit_events ADD CONSTRAINT variables_fixture_deny_secret_delete CHECK (action <> 'project.secret.delete') NOT VALID").execute(&pool).await?;
+                assert!(call(&owner, "update", &target, None).await?.get("error").is_some());
+                assert_eq!(exists().await?, (true, true), "late audit failure must keep both rows");
+                sqlx::query("ALTER TABLE audit_events DROP CONSTRAINT variables_fixture_deny_secret_delete").execute(&pool).await?;
+                let reply = call(&owner, "update", &target, None).await?;
+                assert_eq!(reply["removed"], true, "{reply}");
+                assert_eq!(exists().await?, (false, false));
+                let op = if settings_path { "settings.update" } else { "secrets.remove" };
+                let operations: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation'=$2 AND data->>'succeeded'='true'")
+                    .bind(owner.id.to_string()).bind(op).fetch_one(&pool).await?;
+                assert_eq!(operations, if settings_path { 4 } else { 1 });
+            } else {
+                let reply = call(&owner, "update", &target, None).await?;
+                assert_eq!(reply["error"]["message"], "Project credential storage is unavailable.", "{reply}");
+                assert_eq!(exists().await?, (true, true));
+            }
+            let events: Vec<Value> = sqlx::query_scalar("SELECT data FROM audit_events WHERE org_id=$1 AND actor_id=$2 AND resource_id=$3 AND action='project.secret.delete' AND data->>'id'=$4")
+                .bind(owner.org_id).bind(owner.actor_id).bind(owner.project_id).bind(secret.to_string()).fetch_all(&pool).await?;
+            assert_eq!(events, if ready { vec![json!({"id":secret,"revision":1})] } else { vec![] });
+        }
+        anyhow::Ok(())
+    })
+    .await
+}
