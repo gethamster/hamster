@@ -142,3 +142,62 @@ pub(super) async fn queue_current(
         Ok(false)
     }
 }
+
+/// Claim a queued check only while its target is still the open review head.
+/// The caller commits before dispatching; a second caller cannot claim the same job.
+pub(super) async fn claim(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    submission: uuid::Uuid,
+) -> Result<Option<Target>, sqlx::Error> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT j.desired_head,j.freeze_id FROM verdict_refresh_jobs j \
+         JOIN source_submissions s ON s.id=j.submission_id \
+         WHERE j.submission_id=$1 AND j.running_head IS NULL \
+           AND s.state='pending' AND s.head_sha=j.desired_head \
+         FOR UPDATE OF s,j SKIP LOCKED",
+    )
+    .bind(submission)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((head, freeze)) = row else {
+        return Ok(None);
+    };
+    sqlx::query("UPDATE verdict_refresh_jobs SET running_head=$2,running_freeze_id=$3,updated_at=now() WHERE submission_id=$1")
+        .bind(submission).bind(&head).bind(&freeze).execute(&mut **tx).await?;
+    Ok(Some(Target { head, freeze }))
+}
+
+/// Release precisely the claimed check. A late completion cannot release a newer claim;
+/// a newer desired head stays queued, while an ended review retains no queued work.
+pub(super) async fn finish_claim(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    submission: uuid::Uuid,
+    target: &Target,
+) -> Result<bool, sqlx::Error> {
+    let row: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT j.desired_head,j.freeze_id,s.state,s.head_sha FROM verdict_refresh_jobs j \
+         JOIN source_submissions s ON s.id=j.submission_id WHERE j.submission_id=$1 \
+           AND j.running_head=$2 AND j.running_freeze_id=$3 FOR UPDATE OF s,j",
+    )
+    .bind(submission)
+    .bind(&target.head)
+    .bind(&target.freeze)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((desired, freeze, state, current)) = row else {
+        return Ok(false);
+    };
+    if state != "pending"
+        || desired != current
+        || (desired == target.head && freeze == target.freeze)
+    {
+        sqlx::query("DELETE FROM verdict_refresh_jobs WHERE submission_id=$1")
+            .bind(submission)
+            .execute(&mut **tx)
+            .await?;
+    } else {
+        sqlx::query("UPDATE verdict_refresh_jobs SET running_head=NULL,running_freeze_id=NULL,updated_at=now() WHERE submission_id=$1")
+            .bind(submission).execute(&mut **tx).await?;
+    }
+    Ok(true)
+}
