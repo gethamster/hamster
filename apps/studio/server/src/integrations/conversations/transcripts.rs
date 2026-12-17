@@ -626,20 +626,42 @@ pub(crate) enum Read {
     Lost,
 }
 
-/// Reads a conversation's session as it runs: events are stored the moment they arrive and
-/// handed to the caller, so nothing has to re-read the harness or the stored transcript to
-/// learn what happened. Follows Adam's leased stream from Studio's cursor and continues from
-/// the cursor when a lease ends.
+/// Reads a conversation's session as it runs and hands each event to the caller the moment it
+/// arrives, so nothing has to re-read the harness or the stored transcript to learn what
+/// happened. Follows Adam's leased stream from Studio's cursor and continues from the cursor
+/// when a lease ends.
+///
+/// Pieces of text (`*.appended`) reach the caller with no database write in between. They are
+/// saved once, in the same transaction as the event that ends them (the completed message, a
+/// tool call or the end of the turn), so every other event is stored before the caller sees it
+/// and the stored transcript keeps every event in order. Pieces still held when the read ends
+/// are saved then; a crash before that loses nothing, because the next copy reads them from the
+/// harness at the stored cursor.
 pub(crate) struct Live {
     state: AppState,
     conversation: Conversation,
     actor: Uuid,
     generation: i64,
     session: String,
+    /// Next harness index to read.
     cursor: i64,
     lost: bool,
     response: Option<reqwest::Response>,
     pending: Vec<u8>,
+    /// Events read but not yet handed to the caller.
+    ready: std::collections::VecDeque<Value>,
+    /// Pieces handed to the caller and not yet stored, from harness index `cursor - unread -
+    /// held.len()`.
+    held: Vec<Value>,
+}
+
+/// Streamed pieces of a model step: text, reasoning and tool input as the model writes them.
+/// Each later event (`message.completed`, the call itself) carries what they add up to.
+pub(crate) fn is_piece(event: &Value) -> bool {
+    matches!(
+        event["type"].as_str(),
+        Some("message.appended" | "reasoning.appended" | "action.input.appended")
+    )
 }
 
 /// Pause before reopening a read the harness closed, so a closing harness is not hammered.
@@ -680,6 +702,8 @@ impl Live {
             lost,
             response: None,
             pending: Vec::new(),
+            ready: std::collections::VecDeque::new(),
+            held: Vec::new(),
         }))
     }
 
@@ -688,7 +712,11 @@ impl Live {
     pub(crate) async fn next(&mut self, deadline: tokio::time::Instant) -> AppResult<Read> {
         use tokio::time::timeout_at;
         loop {
+            if let Some(read) = self.take_ready().await? {
+                return Ok(read);
+            }
             if self.lost {
+                self.save_held().await?;
                 return Ok(Read::Lost);
             }
             if self.response.is_none() {
@@ -714,7 +742,7 @@ impl Live {
                     )
                     .await?;
                     self.lost = true;
-                    return Ok(Read::Lost);
+                    continue;
                 }
                 if !response.status().is_success() {
                     return Err(AppError::Unavailable(
@@ -748,19 +776,88 @@ impl Live {
             if events.is_empty() {
                 return Ok(Read::Quiet);
             }
-            store(
-                &self.state.pool,
-                self.conversation.id,
-                self.conversation.dream_run,
-                self.generation,
-                self.cursor,
-                &events,
-                self.conversation.minion.as_ref().map(|route| route.binding),
-            )
-            .await?;
             self.cursor += events.len() as i64;
-            return Ok(Read::Events(events));
+            self.ready.extend(events);
         }
+    }
+
+    /// The next run of events read and not yet handed over: a run of pieces at once, or a run
+    /// of other events once they are stored together with the pieces before them.
+    async fn take_ready(&mut self) -> AppResult<Option<Read>> {
+        let Some(first) = self.ready.front() else {
+            return Ok(None);
+        };
+        let pieces = is_piece(first);
+        let run = self
+            .ready
+            .iter()
+            .position(|event| is_piece(event) != pieces)
+            .unwrap_or(self.ready.len());
+        let events: Vec<Value> = self.ready.drain(..run).collect();
+        if pieces {
+            self.held.extend(events.iter().cloned());
+            return Ok(Some(Read::Events(events)));
+        }
+        let mut batch = std::mem::take(&mut self.held);
+        batch.extend(events.iter().cloned());
+        self.store_batch(&batch).await?;
+        Ok(Some(Read::Events(events)))
+    }
+
+    /// Harness index of the first event not yet stored.
+    fn stored_cursor(&self) -> i64 {
+        self.cursor - self.ready.len() as i64 - self.held.len() as i64
+    }
+
+    async fn store_batch(&mut self, batch: &[Value]) -> AppResult<()> {
+        let start = self.stored_cursor() - (batch.len() - self.held.len()) as i64;
+        store(
+            &self.state.pool,
+            self.conversation.id,
+            self.conversation.dream_run,
+            self.generation,
+            start,
+            batch,
+            self.conversation.minion.as_ref().map(|route| route.binding),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Stores the pieces handed over and not yet saved.
+    async fn save_held(&mut self) -> AppResult<()> {
+        if self.held.is_empty() {
+            return Ok(());
+        }
+        let batch = std::mem::take(&mut self.held);
+        self.store_batch(&batch).await
+    }
+}
+
+impl Drop for Live {
+    /// A read that ends mid-message (its caller returned or was dropped) still saves the pieces
+    /// it handed over, off the caller's path.
+    fn drop(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let start = self.stored_cursor();
+        let batch = std::mem::take(&mut self.held);
+        let pool = self.state.pool.clone();
+        let conversation = self.conversation.id;
+        let dream_run = self.conversation.dream_run;
+        let generation = self.generation;
+        let route = self.conversation.minion.as_ref().map(|route| route.binding);
+        runtime.spawn(async move {
+            if let Err(error) =
+                store(&pool, conversation, dream_run, generation, start, &batch, route).await
+            {
+                tracing::debug!(%error, "streamed pieces left for the next transcript copy");
+            }
+        });
     }
 }
 
