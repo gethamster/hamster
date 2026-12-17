@@ -3558,7 +3558,8 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
         // Already marked shown so Step 6 show_next does not double-edit.
         assert!(!show_next(&state).await?);
 
-        // Second click (double-click) tells the user it was already answered and makes no extra edit.
+        // Second click (double-click) tells only the user it was already answered, as an
+        // ephemeral note, never a reply in the card's thread, and makes no extra edit.
         let second = Click {
             user: "UBOB".into(),
             conversation: "DUBOB".into(),
@@ -3567,17 +3568,26 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
             option: format!("accept:{revision}"),
         };
         assert!(click(&state, &install, second, "action:1.0:2:UBOB").await?);
-        let posts: Vec<String> = calls
-            .lock()
-            .await
-            .iter()
-            .filter(|(m, _)| m == "chat.postMessage")
-            .map(|(_, b)| b.clone())
-            .collect();
+        let said = |method: &'static str| {
+            let calls = calls.clone();
+            async move {
+                calls
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|(m, _)| m == method)
+                    .map(|(_, b)| b.clone())
+                    .filter(|b| b.contains("already+answered") || b.contains("already answered"))
+                    .collect::<Vec<String>>()
+            }
+        };
+        let notes = said("chat.postEphemeral").await;
         assert!(
-            posts.iter().any(|b| b.contains("already+answered+by+%3C%40UBOB%3E") || b.contains("already answered by <@UBOB>")),
-            "expected already-answered reply: {posts:?}"
+            notes.iter().any(|b| b.contains("already+answered+by+%3C%40UBOB%3E") || b.contains("already answered by <@UBOB>")),
+            "expected an ephemeral already-answered note: {notes:?}"
         );
+        let replies = said("chat.postMessage").await;
+        assert!(replies.is_empty(), "already-answered must not be a thread reply: {replies:?}");
         Ok(())
     })
     .await
@@ -4958,7 +4968,7 @@ async fn postgres_cold_start_click_preserves_pending_prompt_and_suppresses_same_
             .lock()
             .await
             .iter()
-            .filter(|(m, _)| m == "chat.postMessage")
+            .filter(|(m, _)| m == "chat.postMessage" || m == "chat.postEphemeral")
             .map(|(_, b)| b.clone())
             .collect();
         assert!(
@@ -4974,11 +4984,12 @@ async fn postgres_cold_start_click_preserves_pending_prompt_and_suppresses_same_
             option: "opt_a".into(),
         };
         assert!(click(&state, &install_val, separate_click, "ev-other-2").await?);
+        // Only the person who pressed sees it: an ephemeral note, not a thread reply.
         let posts_after_other: Vec<String> = calls
             .lock()
             .await
             .iter()
-            .filter(|(m, _)| m == "chat.postMessage")
+            .filter(|(m, _)| m == "chat.postEphemeral")
             .map(|(_, b)| b.clone())
             .collect();
         assert_eq!(posts_after_other.len(), 1, "{posts_after_other:?}");
@@ -7003,6 +7014,7 @@ async fn postgres_revised_proposal_stays_open_and_missing_prompt_settles_with_50
 }
 
 mod burst;
+mod settled;
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL and knowledge storage"]
