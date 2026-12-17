@@ -1,6 +1,7 @@
 //! Studio-owned delegation of existing human permissions to external agents.
 mod client_metadata;
 mod connections;
+pub use connections::settings_connections;
 mod consent;
 mod git_connections;
 mod git_device;

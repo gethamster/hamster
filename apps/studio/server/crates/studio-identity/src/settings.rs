@@ -161,12 +161,16 @@ pub enum ValueKind {
         max: usize,
     },
     Boolean,
+    Texts,
     Secret,
     Address {
         max_bytes: usize,
     },
     TextBytes {
         max_bytes: usize,
+    },
+    Records {
+        fields: &'static [Field],
     },
     Fields {
         fields: &'static [Field],
@@ -191,6 +195,7 @@ pub enum SafeValue {
     Many(Vec<String>),
     SecretPresence { present: bool },
     Fields(BTreeMap<&'static str, SafeValue>),
+    Records(Vec<BTreeMap<&'static str, SafeValue>>),
 }
 
 pub enum Resolution {

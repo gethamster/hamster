@@ -46,21 +46,22 @@ pub const WEBHOOK_CLIENT: &str = "webhook";
 /// linking again and an install moving project use those routes.
 const STUDIO_HELD_CLIENTS: &[&str] = &["slack", "incident-handoff", WEB_CLIENT, WEBHOOK_CLIENT];
 
+async fn member_connections(state: &AppState, actor: Uuid) -> AppResult<Vec<Connection>> {
+    let held: Vec<&str> = STUDIO_HELD_CLIENTS.to_vec();
+    Ok(sqlx::query_as(&format!(
+        "{PROJECTION} WHERE c.actor_id=$1 AND NOT c.client_id = ANY($2) ORDER BY c.created_at DESC LIMIT 200"
+    ))
+    .bind(actor)
+    .bind(&held)
+    .fetch_all(&state.pool)
+    .await?)
+}
+
 pub(super) async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<Value>> {
-    let held: Vec<String> = STUDIO_HELD_CLIENTS
-        .iter()
-        .map(|id| (*id).to_owned())
-        .collect();
-    let rows: Vec<Connection> = sqlx::query_as(&format!(
-        "{PROJECTION} WHERE c.actor_id=$1 AND NOT c.client_id = ANY($2) ORDER BY c.created_at DESC LIMIT 200"
-    ))
-    .bind(user.user_id)
-    .bind(&held)
-    .fetch_all(&state.pool)
-    .await?;
+    let rows = member_connections(&state, user.user_id).await?;
     let clients: Vec<_> = state
         .config
         .agent_oauth_clients
@@ -87,6 +88,40 @@ pub(super) async fn list(
         "oauthClients": clients,
         "levels": studio_core::notification_levels::connection_levels(),
     })))
+}
+
+pub async fn settings_connections(
+    state: &AppState,
+    grant: &Grant,
+) -> AppResult<crate::settings::SafeValue> {
+    use crate::settings::SafeValue;
+    let rows = member_connections(state, grant.actor_id).await?;
+    Ok(SafeValue::Records(
+        rows.into_iter()
+            .filter(|row| row.org_id == grant.org_id && row.status != "revoked")
+            .map(|row| {
+                let mut projects = vec![row.project_name];
+                if let Some(also) = row.also_projects.as_array() {
+                    projects.extend(
+                        also.iter()
+                            .filter_map(|project| project["name"].as_str().map(String::from)),
+                    );
+                }
+                [
+                    ("name", SafeValue::Text(row.label)),
+                    ("addedAt", SafeValue::Text(row.created_at.to_rfc3339())),
+                    (
+                        "lastUsedAt",
+                        row.last_used_at
+                            .map_or(SafeValue::Absent, |time| SafeValue::Text(time.to_rfc3339())),
+                    ),
+                    ("status", SafeValue::Text(row.status)),
+                    ("projects", SafeValue::Many(projects)),
+                ]
+                .into()
+            })
+            .collect(),
+    ))
 }
 
 #[derive(Deserialize)]

@@ -39,8 +39,66 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
             &crate::variables::rows::VARIABLES,
             &crate::github::own_app::SETTING,
             &crate::system_updates::SETTING,
+            &PERSONAL_AGENTS,
         ])
 }
+
+const CONNECTION_TEXT: ValueKind = ValueKind::Text { max_chars: None };
+
+const PERSONAL_AGENTS: Definition = Definition {
+    key: "agents/connections",
+    scope: studio_identity::settings::Scope::Personal,
+    page: "agents",
+    label: "Agent connections",
+    search_words: &[
+        "agents",
+        "my agents",
+        "connected clients",
+        "agent project reach",
+        "last used",
+    ],
+    entries: Entries::One {
+        kind: ValueKind::Records {
+            fields: &[
+                studio_identity::settings::Field {
+                    name: "name",
+                    kind: CONNECTION_TEXT,
+                },
+                studio_identity::settings::Field {
+                    name: "addedAt",
+                    kind: CONNECTION_TEXT,
+                },
+                studio_identity::settings::Field {
+                    name: "lastUsedAt",
+                    kind: CONNECTION_TEXT,
+                },
+                studio_identity::settings::Field {
+                    name: "status",
+                    kind: CONNECTION_TEXT,
+                },
+                studio_identity::settings::Field {
+                    name: "projects",
+                    kind: ValueKind::Texts,
+                },
+            ],
+        },
+        visibility: studio_identity::settings::Visibility::Hidden,
+        resolve: |state, caller| {
+            Box::pin(async move {
+                let Authority::Agent(grant) = caller.authority else {
+                    return Ok(Resolution::Refused);
+                };
+                Ok(Resolution::NeedsPerson {
+                    value: crate::agent_access::settings_connections(state, grant).await?,
+                    reason: "Manage agent connections in signed-in Studio.",
+                    url: crate::system_mcp::links::SettingsPage::PersonalAgents
+                        .url(state.config.origin()),
+                })
+            })
+        },
+        change: None,
+    },
+};
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|ch: char| !ch.is_alphanumeric())
