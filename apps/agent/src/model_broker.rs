@@ -2555,13 +2555,19 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         );
         assert!(error.to_string().contains("rate limiting"), "{error}");
         let error = HarnessError::from(error);
+        assert_ne!(classify_model_call_error(&error), ModelCallErrorClass::Retry);
+        // Foundry, 17 December 2026: this failed as `model_call_not_started`, which every
+        // reader showed as "Hamster could not start the model call … ask the people who run
+        // this installation", not retryable. It is now the provider's rate limit, for the
+        // person, and a later message can succeed.
+        let failure = describe_model_call_failure(&error);
+        assert_eq!(failure.recovery, ModelCallRecovery::Person);
+        assert_ne!(failure.code.as_str(), "model_call_not_started");
+        assert!(failure.retryable);
+        let details = adam_harness::model_call_error::extract_model_call_error_details(&error);
         assert_eq!(
-            classify_model_call_error(&error),
-            ModelCallErrorClass::Terminal
-        );
-        assert_eq!(
-            describe_model_call_failure(&error).recovery,
-            ModelCallRecovery::Stop
+            details["personFacingReason"],
+            crate::model_rate_limit::PROVIDER_RATE_LIMITED_REASON
         );
 
         // A wait longer than the budget is not waited: the call fails at once and says so.

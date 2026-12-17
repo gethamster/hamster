@@ -40,6 +40,85 @@ pub(crate) fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Durati
     Some(wait.min(MAX_RETRY_AFTER))
 }
 
+/// The wait a provider asks for: its `Retry-After`, else the reset of the limit it reports
+/// as used up in `X-RateLimit-Remaining` and `X-RateLimit-Reset`.
+///
+/// OpenRouter answers its own limits (free models, key management) with a 429 that carries
+/// `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, the reset in
+/// milliseconds since the Unix epoch, and no `Retry-After`
+/// (https://openrouter.ai/docs/api-reference/limits). Before this, the broker read only
+/// `Retry-After`, so such a 429 reached the agent with no wait and it backed off on its own
+/// schedule, not the provider's.
+pub(crate) fn provider_wait(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+    retry_after(headers, now).or_else(|| rate_limit_reset(headers, now))
+}
+
+/// The wait until `X-RateLimit-Reset` when `X-RateLimit-Remaining` says nothing is left (or
+/// is absent). The reset is a Unix time in milliseconds, as OpenRouter sends it, or in
+/// seconds, as some providers do; any other value, a repeated header, or a limit with calls
+/// left is no wait. A reset in the past is no wait left.
+fn rate_limit_reset(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+    let single = |name: &str| {
+        let mut values = headers.get_all(name).iter();
+        let value = values.next()?.to_str().ok()?.trim().to_owned();
+        values.next().is_none().then_some(value)
+    };
+    if headers.contains_key("x-ratelimit-remaining") {
+        let remaining = single("x-ratelimit-remaining")?.parse::<f64>().ok()?;
+        if remaining > 0.0 {
+            return None;
+        }
+    }
+    let reset = single("x-ratelimit-reset")?.parse::<u64>().ok()?;
+    let at = match reset {
+        1_000_000_000_000.. => std::time::UNIX_EPOCH + Duration::from_millis(reset),
+        1_000_000_000.. => std::time::UNIX_EPOCH + Duration::from_secs(reset),
+        _ => return None,
+    };
+    Some(
+        at.duration_since(now)
+            .unwrap_or_default()
+            .min(MAX_RETRY_AFTER),
+    )
+}
+
+/// The rate-limit headers of a provider's error answer, as the broker logs them, so an
+/// incident shows whether the provider said how long to wait. Each is its value when it is a
+/// short plain number or HTTP date, `-` when it is absent, and `?` when it is anything else;
+/// no other header and none of the body is read.
+pub(crate) struct RateLimitHeaders {
+    pub retry_after: String,
+    pub limit: String,
+    pub remaining: String,
+    pub reset: String,
+}
+
+impl RateLimitHeaders {
+    pub(crate) fn read(headers: &HeaderMap) -> Self {
+        let value = |name: &str| match headers.get(name) {
+            None => "-".to_owned(),
+            Some(value) => value
+                .to_str()
+                .ok()
+                .map(str::trim)
+                .filter(|value| {
+                    !value.is_empty()
+                        && value.len() <= 40
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b" .,:-".contains(&b))
+                })
+                .map_or_else(|| "?".to_owned(), str::to_owned),
+        };
+        Self {
+            retry_after: value("retry-after"),
+            limit: value("x-ratelimit-limit"),
+            remaining: value("x-ratelimit-remaining"),
+            reset: value("x-ratelimit-reset"),
+        }
+    }
+}
+
 /// Whether a provider's error status is a rate limit the client should wait out: a 429,
 /// or a 503 that says how long to wait. OpenRouter answers 503 when no provider meets the
 /// routing requirements and sends `Retry-After` with it when providers gave a retry hint.
@@ -150,6 +229,74 @@ mod tests {
             retry_after(&headers(&[("retry-after", "1"), ("retry-after", "2")]), now),
             None
         );
+    }
+
+    /// OpenRouter's own 429 (https://openrouter.ai/docs/api-reference/limits) has no
+    /// `Retry-After`: its wait is the reset of the limit it reports used up, in milliseconds.
+    #[test]
+    fn reads_the_reset_of_a_used_up_rate_limit_when_there_is_no_retry_after() {
+        let now = std::time::UNIX_EPOCH + Duration::from_millis(1_797_542_400_000);
+        let openrouter = |remaining: &str, reset: &str| {
+            provider_wait(
+                &headers(&[
+                    ("x-ratelimit-limit", "20"),
+                    ("x-ratelimit-remaining", remaining),
+                    ("x-ratelimit-reset", reset),
+                ]),
+                now,
+            )
+        };
+        assert_eq!(
+            openrouter("0", "1797542430000"),
+            Some(Duration::from_secs(30))
+        );
+        // Seconds since the epoch, as some providers send it.
+        assert_eq!(openrouter("0", "1797542405"), Some(Duration::from_secs(5)));
+        // A reset already past: no wait left.
+        assert_eq!(openrouter("0", "1797542300000"), Some(Duration::ZERO));
+        // Calls left on this limit: it is not the one that was hit.
+        assert_eq!(openrouter("3", "1797542430000"), None);
+        // Not a time.
+        assert_eq!(openrouter("0", "30"), None);
+        assert_eq!(openrouter("0", "soon"), None);
+        // No remaining count: the reset alone is the wait.
+        assert_eq!(
+            provider_wait(&headers(&[("x-ratelimit-reset", "1797542460000")]), now),
+            Some(Duration::from_secs(60))
+        );
+        // `Retry-After` wins when both are sent.
+        assert_eq!(
+            provider_wait(
+                &headers(&[
+                    ("retry-after", "7"),
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset", "1797542430000"),
+                ]),
+                now,
+            ),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(provider_wait(&HeaderMap::new(), now), None);
+    }
+
+    #[test]
+    fn logs_only_plain_rate_limit_header_values() {
+        let read = RateLimitHeaders::read(&headers(&[
+            ("x-ratelimit-limit", "20"),
+            ("x-ratelimit-remaining", "0"),
+            ("x-ratelimit-reset", "1797542430000"),
+            ("authorization", "Bearer sk-or-secret"),
+        ]));
+        assert_eq!(
+            [read.retry_after, read.limit, read.remaining, read.reset],
+            ["-", "20", "0", "1797542430000"]
+        );
+        let odd = RateLimitHeaders::read(&headers(&[
+            ("retry-after", "Wed, 02 Dec 2026 21:28:37 GMT"),
+            ("x-ratelimit-reset", "secret=abc\"x"),
+        ]));
+        assert_eq!(odd.retry_after, "Wed, 02 Dec 2026 21:28:37 GMT");
+        assert_eq!(odd.reset, "?");
     }
 
     #[test]

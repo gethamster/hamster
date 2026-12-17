@@ -15,7 +15,6 @@
 //! fails as a call that did not run and is not retried, so the harness does not start
 //! another round of waits on top of this one.
 use adam::model::ModelError;
-use adam_protocol::FailureEffect;
 use std::time::Duration;
 
 /// The ceiling of the first wait without a hint. Each later ceiling is twice the one before.
@@ -72,18 +71,45 @@ pub(crate) fn unit() -> f64 {
     bits as f64 / (1u64 << 53) as f64
 }
 
+/// The person-facing reason of a call the model provider still rate limits when the wait is
+/// used up (Studio's `ModelRefusal::ModelProviderRateLimited`).
+pub(crate) const PROVIDER_RATE_LIMITED_REASON: &str = "model_provider_rate_limited";
+/// The person-facing reason of a call the team's share of the model broker still turns away
+/// when the wait is used up (Studio's `ModelRefusal::TeamModelCallsFull`).
+pub(crate) const TEAM_MODEL_CALLS_FULL_REASON: &str = "team_model_calls_full";
+
 /// The call that is still rate limited when the wait is used up. It did not run, and the
 /// harness does not send it again: this layer already waited.
+///
+/// It is a typed reason for the person, as decision "a failed Chief turn carries one typed
+/// failure" asks: the failed turn's `personFacingReason` names who limited the call, and it is
+/// retryable, because a later message can succeed without anyone changing anything. Before,
+/// it was an untyped call that did not start, which every reader showed as "Hamster could not
+/// start the model call … ask the people who run this installation", not retryable.
+/// The message stays in the agent's log only.
 pub(crate) fn exhausted(limiter: Limiter, asked: Option<Duration>) -> ModelError {
-    let message = match (limiter, asked) {
-        (Limiter::Provider, Some(asked)) if asked > BUDGET => format!(
-            "The model provider is rate limiting calls and asked to wait {} seconds, so the model call did not run. Try again after that.",
-            asked.as_secs()
+    let (reason, message) = match (limiter, asked) {
+        (Limiter::Provider, Some(asked)) if asked > BUDGET => (
+            PROVIDER_RATE_LIMITED_REASON,
+            format!(
+                "The model provider is rate limiting calls and asked to wait {} seconds, so the model call did not run. Try again after that.",
+                asked.as_secs()
+            ),
         ),
-        (Limiter::Provider, _) => "The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.".to_owned(),
-        (Limiter::Broker, _) => "Too many model calls are running for this team, so the model call did not run. Try again in a minute.".to_owned(),
+        (Limiter::Provider, _) => (
+            PROVIDER_RATE_LIMITED_REASON,
+            "The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.".to_owned(),
+        ),
+        (Limiter::Broker, _) => (
+            TEAM_MODEL_CALLS_FULL_REASON,
+            "Too many model calls are running for this team, so the model call did not run. Try again in a minute.".to_owned(),
+        ),
     };
-    ModelError::call_failed(message, FailureEffect::None, false, None)
+    ModelError::AdmissionRefused {
+        reason: reason.to_owned(),
+        message,
+        retryable: true,
+    }
 }
 
 #[cfg(test)]
@@ -135,6 +161,45 @@ mod tests {
         assert_eq!(waits(&[Some(0)], 0.5), [Some(1_000)]);
         // A hint longer than the whole budget fails at once.
         assert_eq!(waits(&[Some(121)], 0.5), [None]);
+    }
+
+    /// Every way the wait is used up reads as a typed, retryable reason for the person, never
+    /// as a call that did not start, which readers show as "Hamster could not start the model
+    /// call … ask the people who run this installation".
+    #[test]
+    fn a_used_up_wait_is_a_typed_retryable_reason_for_the_person() {
+        use adam_harness::HarnessError;
+        use adam_harness::model_call_error::{
+            ModelCallRecovery, describe_model_call_failure, extract_model_call_error_details,
+        };
+        use adam_protocol::FailureCode;
+        for (limiter, asked, reason) in [
+            (Limiter::Provider, None, PROVIDER_RATE_LIMITED_REASON),
+            (
+                Limiter::Provider,
+                Some(Duration::from_secs(3)),
+                PROVIDER_RATE_LIMITED_REASON,
+            ),
+            (
+                Limiter::Provider,
+                Some(Duration::from_secs(600)),
+                PROVIDER_RATE_LIMITED_REASON,
+            ),
+            (Limiter::Broker, None, TEAM_MODEL_CALLS_FULL_REASON),
+        ] {
+            let error = HarnessError::from(exhausted(limiter, asked));
+            let failure = describe_model_call_failure(&error);
+            assert_ne!(
+                failure.code,
+                FailureCode::ModelCallNotStarted,
+                "{limiter:?}"
+            );
+            assert!(failure.retryable, "{limiter:?}");
+            assert_eq!(failure.recovery, ModelCallRecovery::Person, "{limiter:?}");
+            let details = extract_model_call_error_details(&error);
+            assert_eq!(details["personFacingReason"], reason, "{limiter:?}");
+            assert_eq!(details["retryable"], true, "{limiter:?}");
+        }
     }
 
     #[test]

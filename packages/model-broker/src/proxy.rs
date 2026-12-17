@@ -542,7 +542,8 @@ async fn admit(
         // broker cannot relay or measure: its outcome is unknown and it is never replayed.
         let answered_success = response.status().is_success();
         let status = response.status().as_u16();
-        let wait = crate::upstream::retry_after(response.headers(), SystemTime::now());
+        let wait = crate::upstream::provider_wait(response.headers(), SystemTime::now());
+        let limit_headers = crate::upstream::RateLimitHeaders::read(response.headers());
         let rate_limited = crate::upstream::rate_limited(status, wait);
         let provider_code = if answered_success {
             drop(response);
@@ -583,6 +584,10 @@ async fn admit(
             provider = %lease.provider,
             status,
             provider_code = provider_code.as_deref().unwrap_or(""),
+            retry_after = %limit_headers.retry_after,
+            ratelimit_limit = %limit_headers.limit,
+            ratelimit_remaining = %limit_headers.remaining,
+            ratelimit_reset = %limit_headers.reset,
             trace_id = %timing.trace_id(),
             "provider_error"
         );

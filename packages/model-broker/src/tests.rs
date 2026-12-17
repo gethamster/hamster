@@ -1251,6 +1251,54 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
     dropper.abort();
 }
 
+/// OpenRouter's own 429, as its limits page shows it: the documented body and the
+/// `X-RateLimit-*` headers, reset in milliseconds since the epoch, and no `Retry-After`. The
+/// client gets the provider's wait until the reset, in `retryAfterMs` and `Retry-After`, so
+/// the agent waits for what the provider says, not its own back-off.
+#[tokio::test]
+async fn an_openrouter_rate_limit_reset_reaches_the_client_as_its_wait() {
+    let f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    Mock::given(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("x-ratelimit-limit", "20")
+                .insert_header("x-ratelimit-remaining", "0")
+                .insert_header("x-ratelimit-reset", (now_ms + 30_000).to_string().as_str())
+                .set_body_json(json!({"error":{"code":429,"message":"Rate limit exceeded",
+                    "metadata":{"error_type":"rate_limit_exceeded"}}})),
+        )
+        .mount(&f.upstream)
+        .await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let header: u64 = response.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((25..=30).contains(&header), "Retry-After {header}");
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(
+        body["error"]["type"],
+        super::contract::PROVIDER_RATE_LIMITED
+    );
+    let wait = body["error"]["retryAfterMs"].as_u64().unwrap();
+    assert!((25_000..=30_000).contains(&wait), "retryAfterMs {wait}");
+}
+
 #[tokio::test]
 async fn output_limits_interrupt_stream_and_retain_failure_accounting() {
     let f = Fixture::new().await;

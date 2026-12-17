@@ -937,6 +937,18 @@ fn a_model_error_is_retried_only_when_a_later_call_can_succeed() {
     assert!(matches!(classify(api(400)), Failure::End(why) if why.contains("refused")));
     assert!(matches!(classify(api(429)), Failure::Transient(_)));
     assert!(matches!(classify(api(503)), Failure::Transient(_)));
+    // The relay waited out a rate limit and the provider or the team's broker share still
+    // limits calls: a throttle, not the model refusing the request.
+    for limiter in [
+        crate::model_rate_limit::Limiter::Provider,
+        crate::model_rate_limit::Limiter::Broker,
+    ] {
+        let exhausted = crate::model_rate_limit::exhausted(limiter, None);
+        assert!(
+            matches!(classify(exhausted), Failure::Transient(why) if why.contains("Try again")),
+            "{limiter:?}"
+        );
+    }
     assert!(matches!(
         classify(ModelError::Network {
             provider: "relay".into(),
