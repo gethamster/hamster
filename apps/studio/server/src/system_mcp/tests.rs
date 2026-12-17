@@ -5662,6 +5662,83 @@ async fn postgres_instance_updates_settings_match_the_update_owner() -> anyhow::
     }).await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_personal_agents", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("personal-agents-fixture".into());
+        let caller = member(&state, "Connection owner").await?;
+        let other = member(&state, "Other owner").await?;
+        let client = WebSearchAgent::new(&state, &caller);
+        let fixture = [("Visible sibling", "other", caller.org_id, caller.project_id, false),
+            ("Revoked sibling", "other", caller.org_id, caller.project_id, true),
+            ("Studio held", "studio-web", caller.org_id, caller.project_id, false),
+            ("Different organization", "other", other.org_id, other.project_id, false)];
+        for (label, client_id, org, project, revoked) in fixture {
+            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at,last_used_at,revoked_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '1 hour',now(),CASE WHEN $8 THEN now() END)")
+                .bind(uuid::Uuid::new_v4()).bind(caller.actor_id).bind(org).bind(project).bind(client_id).bind(label)
+                .bind(format!("fictional token hash for {label}")).bind(revoked).execute(&pool).await?;
+        }
+        sqlx::query("UPDATE agent_connections SET label='Other member' WHERE id=$1").bind(other.id).execute(&pool).await?;
+        let reach = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Extra project','extra','tenant-extra','project-extra')")
+            .bind(reach).bind(caller.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(reach).bind(caller.org_id).bind(caller.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+            .bind(caller.id).bind(caller.org_id).bind(reach).execute(&pool).await?;
+        let sibling_only = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Sibling only project','sibling-only','tenant-sibling','project-sibling')")
+            .bind(sibling_only).bind(caller.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(sibling_only).bind(caller.org_id).bind(caller.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) SELECT id, org_id, $1 FROM agent_connections WHERE actor_id=$2 AND label='Visible sibling'")
+            .bind(sibling_only).bind(caller.actor_id).execute(&pool).await?;
+        let cookie = smoke_browser_session(&state, caller.actor_id).await?;
+        let (status, browser) = browser_get(&crate::router(state.clone()), "/api/v1/agent-connections", &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{browser}");
+        let key = "settings/personal/agents/connections";
+        let search = client.call("search", "settings/personal?q=agents", None).await?;
+        assert_eq!(search["items"][0]["key"], "agents/connections");
+        assert!(!search.to_string().contains("Sibling only project"));
+        let entry = client.call("read", key, None).await?;
+        assert!(!entry.to_string().contains("Sibling only project"));
+        assert!(browser.to_string().contains("Sibling only project"));
+        assert_eq!(entry["validValues"], json!({"type":"records","fields":[
+            {"name":"name","kind":{"type":"text"}},
+            {"name":"addedAt","kind":{"type":"text"}},
+            {"name":"lastUsedAt","kind":{"type":"text"}},
+            {"name":"status","kind":{"type":"text"}},
+            {"name":"projects","kind":{"type":"texts"}}
+        ]}));
+        assert_eq!(entry["state"], "needs_person");
+        assert_eq!(entry["url"], format!("{}/#settings/agents", state.config.origin().trim_end_matches('/')));
+        let rows = entry["value"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{entry}");
+        let browser_rows = browser["connections"].as_array().unwrap();
+        for row in rows {
+            let shown = browser_rows.iter().find(|r| r["label"] == row["name"]).unwrap();
+            let added = chrono::DateTime::parse_from_rfc3339(shown["createdAt"].as_str().unwrap())?;
+            let last_used = shown["lastUsedAt"].as_str().map(chrono::DateTime::parse_from_rfc3339).transpose()?;
+            let projects = if row["name"] == "Events" { json!(["Events", "Extra project"]) } else { json!(["Events"]) };
+            assert_eq!(*row, json!({"name": shown["label"], "addedAt": added.to_rfc3339(),
+                "lastUsedAt": last_used.map(|time| time.to_rfc3339()), "status": shown["status"], "projects": projects}));
+        }
+        assert!(rows.iter().any(|r| r["name"] == "Visible sibling"));
+        assert!(!entry.to_string().contains(&caller.id.to_string()));
+        let update = client.call("update", &format!("{key}?expectedValue=old"), Some("rename")).await?;
+        assert_eq!(update["error"]["code"], "forbidden");
+        let removal = client.call("update", &format!("{key}/removal?expectedValue=1"), None).await?;
+        assert_eq!(removal["error"]["code"], "not_found");
+        assert_eq!(client.call("read", key, None).await?["value"], entry["value"]);
+        Ok(())
+    }).await
+}
+
 /// One person's agent connection, calling the real routes as that connection does.
 struct WebSearchAgent {
     state: AppState,

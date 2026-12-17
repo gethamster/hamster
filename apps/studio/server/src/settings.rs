@@ -39,8 +39,41 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
             &crate::variables::rows::VARIABLES,
             &crate::github::own_app::SETTING,
             &crate::system_updates::SETTING,
+            &PERSONAL_AGENTS,
         ])
 }
+
+const PERSONAL_AGENTS: Definition = Definition {
+    key: "agents/connections",
+    scope: studio_identity::settings::Scope::Personal,
+    page: "agents",
+    label: "Agent connections",
+    search_words: &[
+        "agents",
+        "my agents",
+        "connected clients",
+        "agent project reach",
+        "last used",
+    ],
+    entries: Entries::One {
+        kind: crate::agent_access::SETTINGS_CONNECTION_KIND,
+        visibility: studio_identity::settings::Visibility::Hidden,
+        resolve: |state, caller| {
+            Box::pin(async move {
+                let Authority::Agent(grant) = caller.authority else {
+                    return Ok(Resolution::Refused);
+                };
+                Ok(Resolution::NeedsPerson {
+                    value: crate::agent_access::settings_connections(state, grant).await?,
+                    reason: "Project names are limited to this connection’s access. Manage connections in signed-in Studio.",
+                    url: crate::system_mcp::links::SettingsPage::PersonalAgents
+                        .url(state.config.origin()),
+                })
+            })
+        },
+        change: None,
+    },
+};
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|ch: char| !ch.is_alphanumeric())

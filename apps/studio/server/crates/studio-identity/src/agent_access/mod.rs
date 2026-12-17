@@ -9,8 +9,8 @@ mod guard;
 mod oauth;
 mod registration;
 pub use connections::{
-    WEB_CLIENT, WEB_CLIENT_LABEL, WEBHOOK_CLIENT, cover, cover_created, create_internal,
-    end_internal, renew_internal,
+    SETTINGS_CONNECTION_KIND, WEB_CLIENT, WEB_CLIENT_LABEL, WEBHOOK_CLIENT, cover, cover_created,
+    create_internal, end_internal, renew_internal, settings_connections,
 };
 #[cfg(test)]
 pub(crate) use git_connections::new_token as new_git_token;
