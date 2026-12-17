@@ -4,3 +4,8 @@
 @container panel-header (max-width: 32rem) {
   .panel-content-tabs { order: 3; flex-basis: 100%; padding-left: 0; }
 }
+
+/* Settings pages scroll under their header. The header stops at the page's top padding,
+   and a strip of panel colour covers that padding, so the title keeps its offset when scrolled. */
+.settings-sticky-top { position: sticky; top: var(--settings-page-top, 0px); z-index: 10; background: var(--surface-control); }
+.settings-sticky-top::before { content: ""; position: absolute; inset-inline: 0; bottom: 100%; height: var(--settings-page-top, 0px); background: inherit; }
