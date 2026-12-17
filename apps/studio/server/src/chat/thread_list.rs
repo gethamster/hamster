@@ -522,6 +522,181 @@ fn release_message_lock(key: &MessageLockKey, lock: std::sync::Arc<tokio::sync::
     }
 }
 
+type ParentWriteLockKey = (Uuid, Uuid);
+
+/// Per-`(install_id, thread_id)` async lock to serialize parent-card creation and updates
+/// between `show_in_list_with_cache` and `ensure_sync_link` so concurrent callers never post
+/// duplicate parent cards in the 2-way sync channel. Never holds a Postgres transaction across
+/// Slack HTTP calls.
+fn parent_write_locks() -> &'static std::sync::Mutex<
+    std::collections::HashMap<ParentWriteLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>,
+> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<ParentWriteLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>,
+        >,
+    > = std::sync::OnceLock::new();
+    LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn acquire_parent_write_lock(key: &ParentWriteLockKey) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut map = parent_write_locks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.entry(*key)
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+fn release_parent_write_lock(
+    key: &ParentWriteLockKey,
+    lock: &std::sync::Arc<tokio::sync::Mutex<()>>,
+) {
+    let mut map = parent_write_locks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Strong count 2 means only the map entry and our local `lock` hold references.
+    if std::sync::Arc::strong_count(lock) == 2 {
+        map.remove(key);
+    }
+}
+
+/// RAII guard for [`parent_write_locks`] that releases the mutex and evicts the map entry
+/// on normal exit, `?` early error return, panic, or future cancellation.
+struct ParentWriteLockGuard {
+    permit: Option<tokio::sync::OwnedMutexGuard<()>>,
+    key: ParentWriteLockKey,
+    lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+}
+
+impl ParentWriteLockGuard {
+    async fn lock(key: ParentWriteLockKey) -> Self {
+        let lock = acquire_parent_write_lock(&key);
+        let permit = lock.clone().lock_owned().await;
+        Self {
+            permit: Some(permit),
+            key,
+            lock,
+        }
+    }
+}
+
+impl Drop for ParentWriteLockGuard {
+    fn drop(&mut self) {
+        // Drop the owned mutex guard first so its internal Arc clone is released
+        // before `release_parent_write_lock` checks `Arc::strong_count == 2`.
+        self.permit.take();
+        release_parent_write_lock(&self.key, &self.lock);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SyncThreadLink {
+    pub(crate) channel_id: String,
+    pub(crate) parent_ts: String,
+    pub(crate) permalink: String,
+    pub(crate) studio_url: String,
+}
+
+pub(crate) fn slack_permalink(channel_id: &str, ts: &str) -> String {
+    format!(
+        "https://slack.com/archives/{channel_id}/p{}",
+        ts.replace('.', "")
+    )
+}
+
+/// Ensures a 2-way synced Slack parent thread exists in the project's configured list channel
+/// and returns its Slack permalink + Studio URL so kickoff surfaces can link directly to it.
+///
+/// Returns `Ok(None)` when:
+/// - `source_external` is true (Slack Connect / shared channel — never leak internal sync channels),
+/// - the install or thread is missing or belongs to another org,
+/// - no list channel is configured for the thread's project,
+/// - `source_channel` is already the list channel, or the thread's canonical Slack origin is already
+///   a top-level thread in that list channel,
+/// - the thread phase does not open a parent card yet, or the list channel is stopped/unhealthy.
+pub(crate) async fn ensure_sync_link(
+    state: &AppState,
+    install: &super::Install,
+    thread_id: Uuid,
+    source_channel: Option<&str>,
+    source_external: bool,
+) -> AppResult<Option<SyncThreadLink>> {
+    if source_external {
+        return Ok(None);
+    }
+    let Some((install_org_id, default_channel)): Option<(Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT org_id, thread_list_channel FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let Some(snapshot) = load_thread_snapshot(&state.pool, thread_id).await? else {
+        return Ok(None);
+    };
+    if snapshot.org_id != install_org_id {
+        return Ok(None);
+    }
+    let Some(list_channel) = resolve_channel_for_project(
+        &state.pool,
+        install.id,
+        default_channel.as_deref(),
+        Some(snapshot.project_id),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if source_channel == Some(list_channel.as_str()) {
+        return Ok(None);
+    }
+    if origin_in_list_channel(&state.pool, install.id, thread_id, &list_channel)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let studio_url = thread_url_for_origin(&super::public_origin(state), thread_id);
+    let _guard = ParentWriteLockGuard::lock((install.id, thread_id)).await;
+    let existing = row(&state.pool, install.id, thread_id).await?;
+    if let Some(parent) = existing
+        .as_ref()
+        .filter(|stored| stored.channel_id == list_channel)
+    {
+        Ok(Some(SyncThreadLink {
+            permalink: slack_permalink(&parent.channel_id, &parent.parent_ts),
+            channel_id: parent.channel_id.clone(),
+            parent_ts: parent.parent_ts.clone(),
+            studio_url,
+        }))
+    } else if !opens_parent(&snapshot.effective_phase, existing.is_some())
+        || channel_stopped(&install.token, &list_channel)
+            .await?
+            .is_some()
+    {
+        Ok(None)
+    } else {
+        let card = channel_parent_card(
+            &snapshot.title,
+            &snapshot.effective_phase,
+            &studio_url,
+            &snapshot.meta,
+        );
+        let hash = card.render_hash();
+        let parent_ts =
+            fresh_parent(state, install, &list_channel, thread_id, &card, &hash).await?;
+        Ok(Some(SyncThreadLink {
+            permalink: slack_permalink(&list_channel, &parent_ts),
+            channel_id: list_channel,
+            parent_ts,
+            studio_url,
+        }))
+    }
+}
+
 struct MirroredMediaRow {
     id: Uuid,
     install_id: Uuid,
@@ -3117,99 +3292,104 @@ async fn show_in_list_with_cache(
     clear_stop_notices(&state.pool, install.id, list_channel).await?;
     // The private channel is the audience. Read access matters when someone replies,
     // not when this parent is posted. A public channel already stopped above.
-    let existing = row(&state.pool, install.id, thread_id).await?;
-    if !opens_parent(phase, existing.is_some()) {
-        return Ok(());
-    }
-    // When this thread's canonical Slack origin is already a top-level thread in this
-    // same two-way sync channel, keep it on that single Slack thread (via `notice`,
-    // `origin_mirror`, and `origin_reply`) instead of posting a duplicate top-level card.
-    if existing
-        .as_ref()
-        .is_none_or(|stored| stored.channel_id != list_channel)
-        && origin_in_list_channel(&state.pool, install.id, thread_id, list_channel)
-            .await?
-            .is_some()
-    {
-        return Ok(());
-    }
-    let origin = sqlx::query(
-        "SELECT origin_channel, origin_thread FROM intelligence_channel_threads \
-         WHERE connection_id=$1 AND resource_id=$2 AND origin_channel IS NOT NULL \
-         LIMIT 1",
-    )
-    .bind(install.id)
-    .bind(thread_id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let origin_channel = origin
-        .as_ref()
-        .map(|row| row.get::<String, _>("origin_channel"));
-    let origin_thread = origin
-        .as_ref()
-        .and_then(|row| row.get::<Option<String>, _>("origin_thread"));
-    if is_activity
-        && copies_activity(origin_channel.as_deref(), list_channel)
-        && event["data"]["change"].as_str() == Some("media")
-    {
-        let key = activity_key(event);
-        let already: Option<i32> = sqlx::query_scalar(
-            "SELECT 1 FROM slack_thread_list_events \
-             WHERE install_id=$1 AND resource_id=$2 AND event_key=$3",
+    let hash = card.render_hash();
+    let (existing, origin_channel, origin_thread, mut parent_ts) = {
+        let _guard = ParentWriteLockGuard::lock((install.id, thread_id)).await;
+        let existing = row(&state.pool, install.id, thread_id).await?;
+        if !opens_parent(phase, existing.is_some()) {
+            return Ok(());
+        }
+        if existing
+            .as_ref()
+            .is_none_or(|stored| stored.channel_id != list_channel)
+            && origin_in_list_channel(&state.pool, install.id, thread_id, list_channel)
+                .await?
+                .is_some()
+        {
+            // When this thread's canonical Slack origin is already a top-level thread in this
+            // same two-way sync channel, keep it on that single Slack thread (via `notice`,
+            // `origin_mirror`, and `origin_reply`) instead of posting a duplicate top-level card.
+            return Ok(());
+        }
+        let origin = sqlx::query(
+            "SELECT origin_channel, origin_thread FROM intelligence_channel_threads \
+             WHERE connection_id=$1 AND resource_id=$2 AND origin_channel IS NOT NULL \
+             LIMIT 1",
         )
         .bind(install.id)
         .bind(thread_id)
-        .bind(&key)
         .fetch_optional(&state.pool)
         .await?;
-        if already.is_some() {
-            return Ok(());
-        }
-        let event_media = event_media_ids(&event["data"]);
-        if !event_media.is_empty() {
-            let already_mirrored = already_mirrored_list_media(
-                &state.pool,
-                install.id,
-                thread_id,
-                list_channel,
-                &event_media,
+        let origin_channel = origin
+            .as_ref()
+            .map(|row| row.get::<String, _>("origin_channel"));
+        let origin_thread = origin
+            .as_ref()
+            .and_then(|row| row.get::<Option<String>, _>("origin_thread"));
+        if is_activity
+            && copies_activity(origin_channel.as_deref(), list_channel)
+            && event["data"]["change"].as_str() == Some("media")
+        {
+            let key = activity_key(event);
+            let already: Option<i32> = sqlx::query_scalar(
+                "SELECT 1 FROM slack_thread_list_events \
+                 WHERE install_id=$1 AND resource_id=$2 AND event_key=$3",
             )
+            .bind(install.id)
+            .bind(thread_id)
+            .bind(&key)
+            .fetch_optional(&state.pool)
             .await?;
-            let covered_by_comment =
-                media_covered_by_comment(&state.pool, install.id, thread_id, &event_media, "")
-                    .await?;
-            if event_media
-                .iter()
-                .all(|id| already_mirrored.contains(id) || covered_by_comment.contains(id))
-            {
-                remember_event(&state.pool, install.id, thread_id, &key).await?;
+            if already.is_some() {
                 return Ok(());
             }
-        }
-    }
-    let hash = card.render_hash();
-    let mut parent_ts = match parent_write(
-        existing.as_ref().map(|stored| stored.channel_id.as_str()),
-        existing.as_ref().map(|stored| stored.parent_ts.as_str()),
-        existing
-            .as_ref()
-            .map(|stored| stored.parent_body_hash.as_str()),
-        list_channel,
-        &hash,
-    ) {
-        ParentWrite::Same(ts) => ts.to_owned(),
-        ParentWrite::Edit(ts) => {
-            let edited = update_parent_card(install, list_channel, ts, card).await?;
-            if edited {
-                upsert_row(&state.pool, install.id, thread_id, list_channel, ts, &hash).await?;
-                ts.to_owned()
-            } else {
-                fresh_parent(state, install, list_channel, thread_id, card, &hash).await?
+            let event_media = event_media_ids(&event["data"]);
+            if !event_media.is_empty() {
+                let already_mirrored = already_mirrored_list_media(
+                    &state.pool,
+                    install.id,
+                    thread_id,
+                    list_channel,
+                    &event_media,
+                )
+                .await?;
+                let covered_by_comment =
+                    media_covered_by_comment(&state.pool, install.id, thread_id, &event_media, "")
+                        .await?;
+                if event_media
+                    .iter()
+                    .all(|id| already_mirrored.contains(id) || covered_by_comment.contains(id))
+                {
+                    remember_event(&state.pool, install.id, thread_id, &key).await?;
+                    return Ok(());
+                }
             }
         }
-        ParentWrite::Post => {
-            fresh_parent(state, install, list_channel, thread_id, card, &hash).await?
-        }
+        let parent_ts = match parent_write(
+            existing.as_ref().map(|stored| stored.channel_id.as_str()),
+            existing.as_ref().map(|stored| stored.parent_ts.as_str()),
+            existing
+                .as_ref()
+                .map(|stored| stored.parent_body_hash.as_str()),
+            list_channel,
+            &hash,
+        ) {
+            ParentWrite::Same(ts) => ts.to_owned(),
+            ParentWrite::Edit(ts) => {
+                let edited = update_parent_card(install, list_channel, ts, card).await?;
+                if edited {
+                    upsert_row(&state.pool, install.id, thread_id, list_channel, ts, &hash)
+                        .await?;
+                    ts.to_owned()
+                } else {
+                    fresh_parent(state, install, list_channel, thread_id, card, &hash).await?
+                }
+            }
+            ParentWrite::Post => {
+                fresh_parent(state, install, list_channel, thread_id, card, &hash).await?
+            }
+        };
+        (existing, origin_channel, origin_thread, parent_ts)
     };
 
     if !copies_activity(origin_channel.as_deref(), list_channel)
@@ -16540,5 +16720,298 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             }
         }
         result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn ensure_sync_link_concurrent_with_project_posts_single_parent_and_guards_suppression()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path as AxumPath, http::StatusCode, routing::post};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(100));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let app = Router::new().route(
+            "/{method}",
+            post({
+                let calls = calls.clone();
+                let ts_seq = ts_seq.clone();
+                move |AxumPath(method): AxumPath<String>, body: String| {
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    async move {
+                        let fields: HashMap<String, String> =
+                            if let Ok(json_val) = serde_json::from_str::<Value>(&body) {
+                                json_val
+                                    .as_object()
+                                    .into_iter()
+                                    .flatten()
+                                    .map(|(k, v)| {
+                                        (
+                                            k.clone(),
+                                            v.as_str()
+                                                .map(str::to_owned)
+                                                .unwrap_or_else(|| v.to_string()),
+                                        )
+                                    })
+                                    .collect()
+                            } else {
+                                url::form_urlencoded::parse(body.as_bytes())
+                                    .into_owned()
+                                    .collect()
+                            };
+                        if method == "chat.postMessage" {
+                            // Brief delay so concurrent `ensure_sync_link` and `project_with_cache`
+                            // genuinely race if the per-(install, thread) lock is missing.
+                            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                        }
+                        calls.lock().unwrap().push((method.clone(), fields.clone()));
+                        match method.as_str() {
+                            "conversations.info" => {
+                                let ch = fields.get("channel").cloned().unwrap_or_default();
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "channel": {
+                                            "id": ch,
+                                            "is_im": ch.starts_with('D'),
+                                            "is_private": true,
+                                            "is_archived": false,
+                                            "is_mpim": false,
+                                            "is_member": true,
+                                            "is_ext_shared": false
+                                        }
+                                    })),
+                                )
+                            }
+                            "chat.postMessage" => {
+                                let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                let ch = fields.get("channel").cloned().unwrap_or_default();
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "channel": ch,
+                                        "ts": format!("1900.{n}")
+                                    })),
+                                )
+                            }
+                            _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                        }
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = std::env::temp_dir()
+            .join(format!("studio-slack-sync-link-{}", Uuid::new_v4()))
+            .join("gcloud");
+        std::fs::create_dir_all(cli.parent().unwrap())?;
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ \"$1\" = secrets ] && [ \"$2\" = versions ] && [ \"$3\" = access ]; then printf 'xoxb-sync-link-test'; exit 0; fi\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+
+        let result = studio_db::test_util::isolated("ensure_sync_link_concurrency_and_guards", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                let project_id = Uuid::new_v4();
+                let install_id = Uuid::new_v4();
+                let thread_id = Uuid::new_v4();
+                let list_origin_thread = Uuid::new_v4();
+
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'owner@synclink.test','Edwin Chow')")
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                    .bind(project_id)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project_id)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','TSYNC','UBOT',$3,9,$4,'CSYNC')",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(&token_ref)
+                .bind(project_id)
+                .execute(&pool)
+                .await?;
+                for (tid, title) in [
+                    (thread_id, "Share synced Slack thread link"),
+                    (list_origin_thread, "Started directly in sync channel"),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                    )
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project_id)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,$2,$2,'delivery')",
+                    )
+                    .bind(tid)
+                    .bind(title)
+                    .execute(&pool)
+                    .await?;
+                }
+                // Record `list_origin_thread` as originating directly inside `CSYNC`.
+                sqlx::query(
+                    "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,origin_channel,origin_thread) \
+                     VALUES($1,$2,'TSYNC','CSYNC:1700.1',$3,$4,ARRAY[$4],'CSYNC','1700.1')",
+                )
+                .bind(org)
+                .bind(install_id)
+                .bind(list_origin_thread)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let install = crate::chat::install(&state, install_id)
+                    .await?
+                    .expect("install");
+
+                // 1. Concurrent `ensure_sync_link` + `project_with_cache` posts exactly 1 parent card.
+                let updated_body = json!({
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": thread_id.to_string(),
+                        "title": "Share synced Slack thread link",
+                        "phase": "delivery",
+                        "change": "started"
+                    }
+                })
+                .to_string();
+                let mut cache = SweepCache::default();
+                let (sync_res, proj_res) = tokio::join!(
+                    ensure_sync_link(&state, &install, thread_id, Some("C_KICKOFF"), false),
+                    project_with_cache(&state, &updated_body, &mut cache),
+                );
+                let sync = sync_res?.expect("sync thread link");
+                proj_res?;
+                assert_eq!(sync.channel_id, "CSYNC");
+                assert_eq!(
+                    sync.permalink,
+                    format!("https://slack.com/archives/CSYNC/p{}", sync.parent_ts.replace('.', ""))
+                );
+                assert!(sync.studio_url.ends_with(&format!("/threads/{thread_id}")));
+                let post_count = calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(m, f)| {
+                        m == "chat.postMessage"
+                            && f.get("channel").map(String::as_str) == Some("CSYNC")
+                            && f.get("thread_ts").is_none()
+                    })
+                    .count();
+                assert_eq!(
+                    post_count, 1,
+                    "concurrent ensure_sync_link + project_with_cache must post exactly 1 parent card"
+                );
+
+                // 2. Subsequent call reuses existing parent with zero new posts.
+                calls.lock().unwrap().clear();
+                let again = ensure_sync_link(&state, &install, thread_id, Some("C_KICKOFF"), false)
+                    .await?
+                    .expect("cached sync link");
+                assert_eq!(again, sync);
+                assert!(calls.lock().unwrap().is_empty());
+
+                // 3. Self-link suppression: source_channel == list_channel returns None.
+                let same_channel = ensure_sync_link(&state, &install, thread_id, Some("CSYNC"), false).await?;
+                assert!(same_channel.is_none());
+
+                // 4. Self-link suppression: thread originating in list_channel returns None.
+                let origin_same =
+                    ensure_sync_link(&state, &install, list_origin_thread, Some("C_KICKOFF"), false)
+                        .await?;
+                assert!(origin_same.is_none());
+
+                // 5. Slack Connect (source_external = true) suppression returns None and posts nothing.
+                let external =
+                    ensure_sync_link(&state, &install, thread_id, Some("C_EXTERNAL"), true).await?;
+                assert!(external.is_none());
+                assert!(calls.lock().unwrap().is_empty());
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    async fn parent_write_lock_guard_removes_entry_on_early_error_drop() {
+        let key = (Uuid::new_v4(), Uuid::new_v4());
+        async fn fail_inside_lock(key: ParentWriteLockKey) -> anyhow::Result<()> {
+            let _guard = ParentWriteLockGuard::lock(key).await;
+            assert!(
+                parent_write_locks().lock().unwrap().contains_key(&key),
+                "lock entry must be present while held"
+            );
+            anyhow::bail!("simulated transient Slack/Postgres error");
+        }
+
+        let err = fail_inside_lock(key).await;
+        assert!(err.is_err());
+        assert!(
+            !parent_write_locks().lock().unwrap().contains_key(&key),
+            "RAII ParentWriteLockGuard must evict map entry on early error return"
+        );
     }
 }

@@ -4431,6 +4431,15 @@ fn chosen(options: &[Value], text: &str) -> Option<String> {
 /// member who replied). Returns the sentence for the reply. A refusal leaves the prompt open; an
 /// item already answered elsewhere closes it. An error the member cannot fix is returned, so the
 /// event is tried again.
+pub(crate) fn build_queued(receipt: &Value) -> bool {
+    receipt["replayed"] != true
+        && receipt["unchanged"] != true
+        && matches!(
+            receipt["buildStatus"].as_str(),
+            Some("Cloud delivery queued on this thread." | "Build queued for your local agent.")
+        )
+}
+
 pub(crate) async fn answer(
     state: &AppState,
     grant: &Grant,
@@ -4438,9 +4447,10 @@ pub(crate) async fn answer(
     given: Given,
     operation: &str,
 ) -> AppResult<String> {
-    answer_inner(state, grant, prompt, given, operation, false).await
+    answer_inner(state, grant, prompt, given, operation, false, None).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn answer_inner(
     state: &AppState,
     grant: &Grant,
@@ -4448,6 +4458,7 @@ async fn answer_inner(
     given: Given,
     operation: &str,
     propagate_forbidden: bool,
+    sync_context: Option<(&Install, &str)>,
 ) -> AppResult<String> {
     let origin = state.config.origin().trim_end_matches('/');
     let link = prompt.detail["link"]
@@ -4471,6 +4482,7 @@ async fn answer_inner(
             .map(|id| label(&options, &id))
             .unwrap_or_else(|| text.trim().to_owned()),
     };
+    let mut build_thread_id: Option<Uuid> = None;
     let outcome = match prompt.kind.as_str() {
         "thread_question" => {
             let Given::Text(text) = given else {
@@ -4578,6 +4590,9 @@ async fn answer_inner(
             if !rationale.is_empty() {
                 shown = format!("{shown}: {rationale}");
             }
+            if matches!(action, "build" | "local") {
+                build_thread_id = uuid(&prompt.detail["build"]["threadId"]);
+            }
             decide(state, grant, prompt, action, rationale, operation).await
         }
         // One comment on the proposal, as the member, keyed by the reply's event: a second
@@ -4661,6 +4676,39 @@ async fn answer_inner(
                 json!({"answer": shown, "by": prompt.user, "at": chrono::Utc::now().timestamp()});
             if let Some(status) = receipt["buildStatus"].as_str() {
                 answered["buildStatus"] = json!(status);
+            }
+            if prompt.kind == "proposal"
+                && let (Some((install, conversation)), Some(thread_id)) =
+                    (sync_context, build_thread_id)
+                && build_queued(&receipt)
+            {
+                let source_external =
+                    super::audience::conversation_is_external(install, conversation).await;
+                match super::thread_list::ensure_sync_link(
+                    state,
+                    install,
+                    thread_id,
+                    Some(conversation),
+                    source_external,
+                )
+                .await
+                {
+                    Ok(Some(sync)) => {
+                        answered["syncLink"] = json!({
+                            "url": sync.permalink,
+                            "channel": sync.channel_id,
+                            "studioUrl": sync.studio_url,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            %thread_id,
+                            "failed to resolve Slack sync thread link after prompt decision"
+                        );
+                    }
+                }
             }
             // Store the acting member's display name alongside their chat user id so Decision
             // footers render consistently whether settled in Slack or in Hamster Studio.
@@ -6298,6 +6346,7 @@ pub(crate) async fn click(
                     Given::Option("ack".into()),
                     &operation,
                     message.direct,
+                    None,
                 )
                 .await?;
                 last_id = Some(row.id);
@@ -6405,6 +6454,7 @@ pub(crate) async fn click(
         Given::Option(click.option.clone()),
         &format!("chat:{event_id}"),
         message.direct,
+        Some((install, &click.conversation)),
     )
     .await
     {
