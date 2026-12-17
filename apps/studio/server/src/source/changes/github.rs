@@ -183,8 +183,26 @@ pub(super) async fn pull_request(
         .map(|repository| (repository.binder.repository_id, number)))
 }
 
-fn repo_path(repository: &Repository) -> String {
-    format!("/repos/{}", repository.binder.full_name)
+/// One GitHub request for `repository`, at `suffix` under its own API path. A repository
+/// GitHub renamed answers under its current name ([`GitHubApp::repository_request`]).
+async fn request(
+    pool: &sqlx::PgPool,
+    app: &GitHubApp,
+    repository: &Repository,
+    method: Method,
+    suffix: &str,
+    token: &str,
+    body: Option<&Value>,
+) -> AppResult<Value> {
+    app.repository_request(
+        pool,
+        &repository.binder,
+        method,
+        |name| format!("/repos/{name}{suffix}"),
+        token,
+        body,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -219,7 +237,7 @@ pub(super) async fn list_selected(
         .map(|repository| {
             let links = &links;
             async move {
-                let result = list_repository(app, &repository, links).await;
+                let result = list_repository(&state.pool, app, &repository, links).await;
                 (repository.binder.full_name, result)
             }
         })
@@ -257,7 +275,7 @@ pub(super) async fn open_files(
         .ok_or(AppError::NotFound)?;
     let app = GitHubApp::configured().await?;
     let links = project_links(&state.pool, project).await?;
-    let pulls = list_repository(&app, &repository, &links).await?;
+    let pulls = list_repository(&state.pool, &app, &repository, &links).await?;
     let pulls: Vec<_> = pulls
         .into_iter()
         .filter(|pr| matches!(pr.state.as_str(), "pending" | "draft"))
@@ -296,8 +314,8 @@ pub(super) async fn open_files(
             let super::ChangeId::Github(_, number) = super::ChangeId::parse(&pr.id)? else {
                 return Err(AppError::NotFound);
             };
-            let path = format!("{}/pulls/{number}/files?per_page=100", repo_path(repository));
-            let value = app.review_request(Method::GET, &path, token, None).await?;
+            let path = format!("/pulls/{number}/files?per_page=100");
+            let value = request(&state.pool, app, repository, Method::GET, &path, token, None).await?;
             let files: Vec<_> = project_files(&value)?.into_iter().map(|mut file| file["path"].take()).collect();
             let thread = pr.thread_id.and_then(|id| context.get(&id));
             Ok(json!({"id":pr.id, "provider":"github", "repository":pr.repository,
@@ -329,6 +347,7 @@ pub(super) async fn open_files(
 }
 
 async fn list_repository(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     links: &HashMap<(i64, u64), Link>,
@@ -338,7 +357,7 @@ async fn list_repository(
         .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
     let mut seen = HashSet::new();
-    let mut changes: Vec<Change> = list_pull_requests(app, repository, &token)
+    let mut changes: Vec<Change> = list_pull_requests(pool, app, repository, &token)
         .await?
         .iter()
         .filter(|row| valid_pr(row, repository))
@@ -372,7 +391,9 @@ async fn list_repository(
             .map(|(number, link)| {
                 let token = &token;
                 async move {
-                    let row = read_pr_raw(app, repository, number, token).await.ok()?;
+                    let row = read_pr_raw(pool, app, repository, number, token)
+                        .await
+                        .ok()?;
                     if !valid_adopted_pr(&row, repository) {
                         return None;
                     }
@@ -390,16 +411,16 @@ async fn list_repository(
 }
 
 async fn list_pull_requests(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     token: &str,
 ) -> AppResult<Vec<Value>> {
     let path = format!(
-        "{}/pulls?state=all&sort=updated&direction=desc&per_page=50&base={}",
-        repo_path(repository),
+        "/pulls?state=all&sort=updated&direction=desc&per_page=50&base={}",
         crate::github::app::urlencode(&repository.branch)
     );
-    let rows = app.review_request(Method::GET, &path, token, None).await?;
+    let rows = request(pool, app, repository, Method::GET, &path, token, None).await?;
     serde_json::from_value(rows).map_err(|_| {
         AppError::Unavailable(
             "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
@@ -409,6 +430,7 @@ async fn list_pull_requests(
 }
 
 async fn list_pull_requests_cached(
+    pool: &sqlx::PgPool,
     project_id: Uuid,
     app: &GitHubApp,
     repository: &Repository,
@@ -422,7 +444,7 @@ async fn list_pull_requests_cached(
         base_branch: repository.branch.clone(),
     };
     super::cache::get_or_fetch_github_repo_pr_list(key, epoch, || {
-        list_pull_requests(app, repository, token)
+        list_pull_requests(pool, app, repository, token)
     })
     .await
 }
@@ -488,7 +510,8 @@ pub(super) async fn thread_pull_requests(
     let results = stream::iter(repositories)
         .map(|repository| async move {
             let token = app.review_token(&repository.binder.grant()?, false).await?;
-            thread_repository_pull_requests(project, app, &repository, &token, thread).await
+            thread_repository_pull_requests(&state.pool, project, app, &repository, &token, thread)
+                .await
         })
         .buffered(4)
         .collect::<Vec<_>>()
@@ -502,13 +525,14 @@ pub(super) async fn thread_pull_requests(
 }
 
 async fn thread_repository_pull_requests(
+    pool: &sqlx::PgPool,
     project_id: Uuid,
     app: &GitHubApp,
     repository: &Repository,
     token: &str,
     thread: Uuid,
 ) -> AppResult<Vec<String>> {
-    let rows = list_pull_requests_cached(project_id, app, repository, token).await?;
+    let rows = list_pull_requests_cached(pool, project_id, app, repository, token).await?;
     Ok(thread_rows(&rows, repository, thread)
         .filter_map(address)
         .collect())
@@ -668,7 +692,7 @@ async fn thread_repository_changes(
         .await?;
     let mut changes = Vec::new();
     if checked_out {
-        match list_pull_requests_cached(project_id, &app, repository, &token).await {
+        match list_pull_requests_cached(&state.pool, project_id, &app, repository, &token).await {
             Ok(rows) => numbers.extend(
                 thread_rows(&rows, repository, thread).filter_map(|row| row["number"].as_u64()),
             ),
@@ -683,28 +707,29 @@ async fn thread_repository_changes(
             let link = repo_links.get(&number);
             let mut reconcile = None;
             let result = async {
-                let row = match read_pr_raw(app_ref, repository, number, token_ref).await {
-                    Ok(row) => row,
-                    Err(error) => {
-                        if let Some(link) = link {
-                            let url = format!(
-                                "{}/{}/pull/{}",
-                                app_ref.web().trim_end_matches('/'),
-                                repository.binder.full_name,
-                                link.external_change_id
-                            );
-                            return Ok(unavailable_stub(
-                                thread,
-                                &link.external_repository_id,
-                                &repository.binder.full_name,
-                                &link.external_change_id,
-                                Some(url),
-                                super::public_error(&error),
-                            ));
+                let row =
+                    match read_pr_raw(&state.pool, app_ref, repository, number, token_ref).await {
+                        Ok(row) => row,
+                        Err(error) => {
+                            if let Some(link) = link {
+                                let url = format!(
+                                    "{}/{}/pull/{}",
+                                    app_ref.web().trim_end_matches('/'),
+                                    repository.binder.full_name,
+                                    link.external_change_id
+                                );
+                                return Ok(unavailable_stub(
+                                    thread,
+                                    &link.external_repository_id,
+                                    &repository.binder.full_name,
+                                    &link.external_change_id,
+                                    Some(url),
+                                    super::public_error(&error),
+                                ));
+                            }
+                            return Err(error);
                         }
-                        return Err(error);
-                    }
-                };
+                    };
                 let valid = if link.is_some() {
                     valid_adopted_pr(&row, repository)
                 } else {
@@ -750,6 +775,7 @@ async fn thread_repository_changes(
                     }
                 }
                 attach_details_cached(
+                    &state.pool,
                     project_id,
                     app_ref,
                     repository,
@@ -918,14 +944,18 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
 }
 
 async fn read_pr_raw(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     number: u64,
     token: &str,
 ) -> AppResult<Value> {
-    app.review_request(
+    request(
+        pool,
+        app,
+        repository,
         Method::GET,
-        &format!("{}/pulls/{number}", repo_path(repository)),
+        &format!("/pulls/{number}"),
         token,
         None,
     )
@@ -934,22 +964,24 @@ async fn read_pr_raw(
 
 #[cfg(test)]
 async fn read_pr(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     number: u64,
     token: &str,
 ) -> AppResult<Value> {
-    read_pr_for(app, repository, number, token, false).await
+    read_pr_for(pool, app, repository, number, token, false).await
 }
 
 async fn read_pr_for(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     number: u64,
     token: &str,
     adopted: bool,
 ) -> AppResult<Value> {
-    let row = read_pr_raw(app, repository, number, token).await?;
+    let row = read_pr_raw(pool, app, repository, number, token).await?;
     let valid = if adopted {
         valid_adopted_pr(&row, repository)
     } else {
@@ -1057,29 +1089,29 @@ fn no_open_pr_refusal(branch: &str, full_name: &str) -> AppError {
 }
 
 async fn list_open_pulls_for_head(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     token: &str,
     branch: &str,
     base_filter: Option<&str>,
 ) -> AppResult<Vec<Value>> {
-    let owner = repository
-        .binder
-        .full_name
-        .split('/')
-        .next()
-        .unwrap_or_default();
-    let head_query = format!("{owner}:{branch}");
-    let mut path = format!(
-        "{}/pulls?state=open&head={}&per_page=2",
-        repo_path(repository),
-        crate::github::app::urlencode(&head_query),
-    );
-    if let Some(base) = base_filter {
-        path.push_str("&base=");
-        path.push_str(&crate::github::app::urlencode(base));
-    }
-    let rows = app.review_request(Method::GET, &path, token, None).await?;
+    // The head names its owner, which a transferred repository has a new one of.
+    let path = |name: &str| {
+        let owner = name.split('/').next().unwrap_or_default();
+        let mut path = format!(
+            "/repos/{name}/pulls?state=open&head={}&per_page=2",
+            crate::github::app::urlencode(&format!("{owner}:{branch}")),
+        );
+        if let Some(base) = base_filter {
+            path.push_str("&base=");
+            path.push_str(&crate::github::app::urlencode(base));
+        }
+        path
+    };
+    let rows = app
+        .repository_request(pool, &repository.binder, Method::GET, path, token, None)
+        .await?;
     serde_json::from_value(rows).map_err(|_| {
         AppError::Unavailable(
             "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
@@ -1092,6 +1124,7 @@ async fn list_open_pulls_for_head(
 /// verifies both branches exist, commits exist ahead of `base`, the branch head matches
 /// `adopt.head_sha`, and returns the changed files so `evidence_check` runs before touching GitHub.
 async fn compare_preflight(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     token: &str,
@@ -1100,14 +1133,20 @@ async fn compare_preflight(
 ) -> AppResult<Vec<Value>> {
     let full_name = &repository.binder.full_name;
     let compare_path = format!(
-        "{}/compare/{}...{}",
-        repo_path(repository),
+        "/compare/{}...{}",
         crate::github::app::urlencode(target_base),
         crate::github::app::urlencode(&adopt.branch),
     );
-    let compare = match app
-        .review_request(Method::GET, &compare_path, token, None)
-        .await
+    let compare = match request(
+        pool,
+        app,
+        repository,
+        Method::GET,
+        &compare_path,
+        token,
+        None,
+    )
+    .await
     {
         Ok(value) => value,
         Err(AppError::NotFound) => {
@@ -1150,13 +1189,8 @@ async fn compare_preflight(
             .and_then(|commit| commit["sha"].as_str())
             .map(str::to_owned)
     } else {
-        let head_path = format!(
-            "{}/commits/{}",
-            repo_path(repository),
-            crate::github::app::urlencode(&adopt.branch),
-        );
-        app.review_request(Method::GET, &head_path, token, None)
-            .await?["sha"]
+        let head_path = format!("/commits/{}", crate::github::app::urlencode(&adopt.branch),);
+        request(pool, app, repository, Method::GET, &head_path, token, None).await?["sha"]
             .as_str()
             .map(str::to_owned)
     };
@@ -1179,6 +1213,26 @@ async fn compare_preflight(
         });
     }
     project_files(&compare["files"])
+}
+
+/// The repository's stored name now: a lookup since `repository` was read may have learned
+/// a new one from GitHub. Without an answer, the name that was read stands.
+async fn current_name(pool: &sqlx::PgPool, repository: &Repository) -> String {
+    let stored = sqlx::query_scalar::<_, String>(
+        "SELECT full_name FROM project_repositories WHERE installation_id=$1 AND repository_id=$2 LIMIT 1",
+    )
+    .bind(repository.binder.installation_id)
+    .bind(repository.binder.repository_id)
+    .fetch_optional(pool)
+    .await;
+    match stored {
+        Ok(Some(full_name)) => full_name,
+        Ok(None) => repository.binder.full_name.clone(),
+        Err(error) => {
+            tracing::warn!(%error, "a repository's current name could not be read");
+            repository.binder.full_name.clone()
+        }
+    }
 }
 
 /// Outcome of [`verify_adoption`] for GitHub: either a verified pull request to adopt, or an
@@ -1211,6 +1265,7 @@ pub(super) async fn verify_adoption(
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
     match verify_adoption_with(
+        &state.pool,
         &app,
         &repository,
         &token,
@@ -1253,6 +1308,7 @@ pub(super) async fn verify_adoption(
 
 #[allow(clippy::too_many_arguments)]
 async fn verify_adoption_with(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     token: &str,
@@ -1277,7 +1333,7 @@ async fn verify_adoption_with(
                     "Check the pull request number in {full_name}, then raise again."
                 ),
             })?;
-        let row = match read_pr_raw(app, repository, number, token).await {
+        let row = match read_pr_raw(pool, app, repository, number, token).await {
             Ok(row) => row,
             Err(AppError::NotFound) => {
                 return Err(AppError::ConflictWithRecovery {
@@ -1292,6 +1348,7 @@ async fn verify_adoption_with(
         (Some(number), row)
     } else {
         let rows = list_open_pulls_for_head(
+            pool,
             app,
             repository,
             token,
@@ -1351,7 +1408,7 @@ async fn verify_adoption_with(
                     });
                 }
                 let compare_files =
-                    compare_preflight(app, repository, token, target_base, adopt).await?;
+                    compare_preflight(pool, app, repository, token, target_base, adopt).await?;
                 let compare_paths: Vec<&str> = compare_files
                     .iter()
                     .filter_map(|file| file["path"].as_str())
@@ -1392,7 +1449,7 @@ async fn verify_adoption_with(
                     member: actor,
                     repository_id: repository.binder.repository_id as u64,
                     api: app.api().to_owned(),
-                    full_name: full_name.clone(),
+                    full_name: current_name(pool, repository).await,
                     head: adopt.branch.clone(),
                     base: target_base.to_owned(),
                     title: title.to_owned(),
@@ -1402,11 +1459,12 @@ async fn verify_adoption_with(
                 match app.open_pull_request(&request).await? {
                     OpenPullOutcome::Opened(created) => {
                         opened = true;
-                        let row = read_pr_raw(app, repository, created.number, token).await?;
+                        let row = read_pr_raw(pool, app, repository, created.number, token).await?;
                         (Some(created.number), row)
                     }
                     OpenPullOutcome::AlreadyExists => {
                         let rows = list_open_pulls_for_head(
+                            pool,
                             app,
                             repository,
                             token,
@@ -1439,6 +1497,7 @@ async fn verify_adoption_with(
                     }
                     OpenPullOutcome::Uncertain(error) => {
                         let rows = list_open_pulls_for_head(
+                            pool,
                             app,
                             repository,
                             token,
@@ -1526,13 +1585,8 @@ async fn verify_adoption_with(
         } => return Ok(Err((number, merged_at, title, head))),
     };
 
-    let files_path = format!(
-        "{}/pulls/{number}/files?per_page=100",
-        repo_path(repository)
-    );
-    let files = app
-        .review_request(Method::GET, &files_path, token, None)
-        .await?;
+    let files_path = format!("/pulls/{number}/files?per_page=100");
+    let files = request(pool, app, repository, Method::GET, &files_path, token, None).await?;
     let files = project_files(&files)?;
     let projected = project(&row, repository, true);
     let url = projected.url.unwrap_or_else(|| {
@@ -1572,7 +1626,7 @@ pub(crate) async fn thread_merge(
     let is_linked = change_link(&state.pool, project, id, number)
         .await?
         .is_some_and(|link| link.thread_id == thread);
-    let pull = read_pr_for(&app, &repository, number, &token, is_linked).await?;
+    let pull = read_pr_for(&state.pool, &app, &repository, number, &token, is_linked).await?;
     let is_delivery = pull["head"]["ref"]
         .as_str()
         .is_some_and(|branch| crate::team_work::delivery_branch(branch, thread));
@@ -1607,7 +1661,15 @@ pub(super) async fn detail(
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
     let link = change_link(&state.pool, project_id, id, number).await?;
-    let row = read_pr_for(&app, &repository, number, &token, link.is_some()).await?;
+    let row = read_pr_for(
+        &state.pool,
+        &app,
+        &repository,
+        number,
+        &token,
+        link.is_some(),
+    )
+    .await?;
     let write = app
         .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
@@ -1617,6 +1679,7 @@ pub(super) async fn detail(
     }
     if details {
         attach_details_for(
+            &state.pool,
             &app,
             &repository,
             number,
@@ -1658,14 +1721,16 @@ pub(super) async fn accepted(
     let repository = selected(state, org, project_id, id).await?;
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
-    let value = app
-        .review_request(
-            Method::GET,
-            &format!("{}/commits/{}", repo_path(&repository), change.head_sha),
-            &token,
-            None,
-        )
-        .await?;
+    let value = request(
+        &state.pool,
+        &app,
+        &repository,
+        Method::GET,
+        &format!("/commits/{}", change.head_sha),
+        &token,
+        None,
+    )
+    .await?;
     if value["sha"] != change.head_sha {
         return Err(stale());
     }
@@ -1690,17 +1755,19 @@ fn project_files(files: &Value) -> AppResult<Vec<Value>> {
 
 #[cfg(test)]
 async fn attach_details(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     number: u64,
     token: &str,
     change: &mut Change,
 ) -> AppResult<()> {
-    attach_details_for(app, repository, number, token, change, false).await
+    attach_details_for(pool, app, repository, number, token, change, false).await
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn fetch_pr_details(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     number: u64,
@@ -1710,15 +1777,12 @@ async fn fetch_pr_details(
     base_branch: &str,
     adopted: bool,
 ) -> AppResult<(super::cache::GithubPrDetails, bool)> {
-    let path = repo_path(repository);
-    let files_path = format!("{path}/pulls/{number}/files?per_page=100");
-    let checks_path = format!("{path}/commits/{head_sha}/check-runs?per_page=100");
-    let statuses_path = format!("{path}/commits/{head_sha}/status?per_page=100");
-    let (files, checks, statuses) = tokio::join!(
-        app.review_request(Method::GET, &files_path, token, None),
-        app.review_request(Method::GET, &checks_path, token, None),
-        app.review_request(Method::GET, &statuses_path, token, None)
-    );
+    let files_path = format!("/pulls/{number}/files?per_page=100");
+    let checks_path = format!("/commits/{head_sha}/check-runs?per_page=100");
+    let statuses_path = format!("/commits/{head_sha}/status?per_page=100");
+    let read = |suffix| request(pool, app, repository, Method::GET, suffix, token, None);
+    let (files, checks, statuses) =
+        tokio::join!(read(&files_path), read(&checks_path), read(&statuses_path));
     let files = project_files(&files?)?;
     let mut blockers = Vec::new();
     let mut blocks_approval = false;
@@ -1746,7 +1810,7 @@ async fn fetch_pr_details(
         }
     };
     // GitHub's file endpoint follows the PR head. Never return it beside a stale identity.
-    let current = read_pr_for(app, repository, number, token, adopted).await?;
+    let current = read_pr_for(pool, app, repository, number, token, adopted).await?;
     if current["head"]["sha"] != json!(head_sha)
         || current["base"]["sha"] != json!(base_sha)
         || current["base"]["ref"] != json!(base_branch)
@@ -1773,7 +1837,9 @@ fn apply_pr_details(change: &mut Change, details: super::cache::GithubPrDetails)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn attach_details_for(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     number: u64,
@@ -1782,6 +1848,7 @@ async fn attach_details_for(
     adopted: bool,
 ) -> AppResult<()> {
     let (details, _) = fetch_pr_details(
+        pool,
         app,
         repository,
         number,
@@ -1796,7 +1863,9 @@ async fn attach_details_for(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn attach_details_cached(
+    pool: &sqlx::PgPool,
     project_id: Uuid,
     app: &GitHubApp,
     repository: &Repository,
@@ -1820,6 +1889,7 @@ async fn attach_details_cached(
     let base_branch = change.base_branch.as_str();
     let details = super::cache::get_or_fetch_github_pr_details(key, epoch, || {
         fetch_pr_details(
+            pool,
             app,
             repository,
             number,
@@ -1965,9 +2035,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
     if !oid(&input.head_sha) {
         return Err(stale());
     }
-    let metadata = app
-        .review_request(Method::GET, &repo_path(repository), token, None)
-        .await?;
+    let metadata = request(&state.pool, app, repository, Method::GET, "", token, None).await?;
     let merge_method = method(&metadata, input.merge_method.as_deref())?;
     let change_id = format!("github:{id}:{number}");
     sqlx::query("INSERT INTO source_review_operations(id,project_id,actor_id,change_id,head_sha,base_sha,merge_method) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")
@@ -2111,7 +2179,7 @@ async fn approve_claimed(
     )
     .await?
     .is_some();
-    let current = read_pr_for(app, repository, number, token, adopted).await?;
+    let current = read_pr_for(&state.pool, app, repository, number, token, adopted).await?;
     if current["merged"] == true {
         if current["head"]["sha"] != reviewed.head {
             return Err(stale());
@@ -2131,33 +2199,53 @@ async fn approve_claimed(
         return Err(stale());
     }
     let mut change = project(&current, repository, true);
-    attach_details_for(app, repository, number, token, &mut change, adopted).await?;
+    attach_details_for(
+        &state.pool,
+        app,
+        repository,
+        number,
+        token,
+        &mut change,
+        adopted,
+    )
+    .await?;
     if !change.can_approve {
         return Err(AppError::Conflict(change.blockers.join(" ")));
     }
     let marker = format!("Studio approval {} by {}", reviewed.operation, actor);
-    ensure_review(app, repository, number, token, reviewed.head, &marker).await?;
+    ensure_review(
+        &state.pool,
+        app,
+        repository,
+        number,
+        token,
+        reviewed.head,
+        &marker,
+    )
+    .await?;
     sqlx::query("UPDATE source_review_operations SET stage='reviewed',updated_at=now() WHERE id=$1 AND claim=$2 AND stage<>'merged'")
         .bind(reviewed.operation)
         .bind(claim)
         .execute(&state.pool)
         .await?;
     // Re-read immediately before the guarded merge. GitHub remains the branch-policy authority.
-    let current = read_pr_for(app, repository, number, token, adopted).await?;
+    let current = read_pr_for(&state.pool, app, repository, number, token, adopted).await?;
     if current["head"]["sha"] != reviewed.head
         || current["base"]["sha"] != reviewed.base
         || current["base"]["ref"] != json!(change.base_branch)
     {
         return Err(stale());
     }
-    let merged = app
-        .review_request(
-            Method::PUT,
-            &format!("{}/pulls/{number}/merge", repo_path(repository)),
-            token,
-            Some(&json!({"sha":reviewed.head,"merge_method":reviewed.merge_method})),
-        )
-        .await?;
+    let merged = request(
+        &state.pool,
+        app,
+        repository,
+        Method::PUT,
+        &format!("/pulls/{number}/merge"),
+        token,
+        Some(&json!({"sha":reviewed.head,"merge_method":reviewed.merge_method})),
+    )
+    .await?;
     if merged["merged"] != true {
         return Err(AppError::Conflict(
             "GitHub has not merged this change. Refresh its required reviews and checks.".into(),
@@ -2171,7 +2259,7 @@ async fn approve_claimed(
         fresh: true,
     };
     record(context, reviewed, claim, outcome).await?;
-    let result = read_pr_for(app, repository, number, token, adopted).await?;
+    let result = read_pr_for(&state.pool, app, repository, number, token, adopted).await?;
     record_merge(state, project_id, repository, app, token, &result).await?;
     Ok(project(&result, repository, true))
 }
@@ -2259,14 +2347,16 @@ async fn record_merge(
         .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
         .ok_or_else(stale)?
         .with_timezone(&chrono::Utc);
-    let object = app
-        .review_request(
-            Method::GET,
-            &format!("{}/git/commits/{commit}", repo_path(repository)),
-            token,
-            None,
-        )
-        .await?;
+    let object = request(
+        &state.pool,
+        app,
+        repository,
+        Method::GET,
+        &format!("/git/commits/{commit}"),
+        token,
+        None,
+    )
+    .await?;
     let tree = object["tree"]["sha"]
         .as_str()
         .filter(|value| oid(value))
@@ -2357,6 +2447,7 @@ async fn finish(
 }
 
 async fn ensure_review(
+    pool: &sqlx::PgPool,
     app: &GitHubApp,
     repository: &Repository,
     number: u64,
@@ -2364,17 +2455,19 @@ async fn ensure_review(
     head: &str,
     marker: &str,
 ) -> AppResult<()> {
-    let path = format!("{}/pulls/{number}/reviews", repo_path(repository));
+    let path = format!("/pulls/{number}/reviews");
     // The stable marker reconciles a lost review response before another write.
     for page in 1..=10 {
-        let reviews = app
-            .review_request(
-                Method::GET,
-                &format!("{path}?per_page=100&page={page}"),
-                token,
-                None,
-            )
-            .await?;
+        let reviews = request(
+            pool,
+            app,
+            repository,
+            Method::GET,
+            &format!("{path}?per_page=100&page={page}"),
+            token,
+            None,
+        )
+        .await?;
         let reviews = reviews.as_array().ok_or_else(|| {
             AppError::Unavailable(
                 "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App.".into(),
@@ -2389,7 +2482,10 @@ async fn ensure_review(
             return Ok(());
         }
         if reviews.len() < 100 {
-            app.review_request(
+            request(
+                pool,
+                app,
+                repository,
                 Method::POST,
                 &path,
                 token,
@@ -2823,6 +2919,11 @@ mod tests {
             },
             branch: "main".into(),
         };
+        // No database answers: nothing here is renamed, so the recorded name stands.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(20))
+            .connect_lazy("postgres://127.0.0.1:1/none")
+            .unwrap();
         let actor = Uuid::new_v4();
         let thread_id = Uuid::new_v4();
         let thread_url = format!("https://foundry.tryhamster.com/threads/{thread_id}");
@@ -2842,6 +2943,7 @@ mod tests {
         // Scenario (a): Raised branch with no PR + title -> compare pre-flight -> POST /v1/github/pulls with Thread: footer -> adopted!
         let adopt = make_adopt("chowed/feat-a", None, None);
         let AdoptionOutcome::Verified(verified) = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -2879,6 +2981,7 @@ mod tests {
         state.lock().unwrap().pulls.clear();
         let stacked = make_adopt("chowed/part-2", Some("chowed/part-1"), None);
         let AdoptionOutcome::Verified(verified_stacked) = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -2910,6 +3013,7 @@ mod tests {
         // Scenario (b): Already-existing PR -> adopts immediately without calling POST /v1/github/pulls!
         let calls_before = state.lock().unwrap().open_calls;
         let AdoptionOutcome::Verified(adopted_existing) = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -2939,6 +3043,7 @@ mod tests {
             st.open_mode = "race_422";
         }
         let AdoptionOutcome::Verified(raced) = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -2965,6 +3070,7 @@ mod tests {
             st.open_mode = "timeout_503_created";
         }
         let AdoptionOutcome::Verified(recovered) = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -2992,6 +3098,7 @@ mod tests {
         }
         let calls_before = state.lock().unwrap().open_calls;
         let read_only_err = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -3013,6 +3120,7 @@ mod tests {
         // Scenario (c2): 0-commit branch -> refused at compare pre-flight before POST!
         state.lock().unwrap().ahead_by = 0;
         let zero_err = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -3035,6 +3143,7 @@ mod tests {
         // Scenario (c3): Unpushed branch (404 on compare) -> refused before POST!
         state.lock().unwrap().compare_status = 404;
         let unpushed_err = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -3063,6 +3172,7 @@ mod tests {
             "patch": "@@ -1 +1 @@\n-a\n+b"
         })];
         let evidence_err = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -3090,6 +3200,7 @@ mod tests {
 
         // Scenario (c5): No title -> keeps adopt-first refusal without calling POST!
         let no_title_err = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -3111,6 +3222,7 @@ mod tests {
         // Scenario (c6): Older level-2 sandbox-access (empty-body 404) -> falls back gracefully to adopt-first refusal!
         state.lock().unwrap().open_mode = "legacy_404";
         let legacy_err = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -3131,6 +3243,7 @@ mod tests {
         // Scenario (c7): Expired / unusable member token -> clear link-GitHub recovery!
         state.lock().unwrap().open_mode = "unusable_token";
         let token_err = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -3156,6 +3269,7 @@ mod tests {
             st.pr_head_override = Some(moved_head.clone());
         }
         let moved_err = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -3189,6 +3303,7 @@ mod tests {
         }
         let open_before = state.lock().unwrap().open_calls;
         let deferred = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -3221,6 +3336,7 @@ mod tests {
 
         // Scenario (d2): DeliverySandbox with defer_if_short_of_evidence=false -> opens PR even with 0 media!
         let opened = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",
@@ -3247,6 +3363,7 @@ mod tests {
             st.open_mode = "legacy_404";
         }
         let unsupported = verify_adoption_with(
+            &pool,
             &app,
             &repo,
             "tok",

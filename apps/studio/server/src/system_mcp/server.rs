@@ -1942,11 +1942,12 @@ impl SystemMcp {
     async fn setting(&self, call: &tools::Call, grant: &Grant) -> Result<Value, AppError> {
         use crate::settings;
         use serde_json::json;
-        use studio_identity::settings::{Authority, Caller, InputValue, Target};
+        use studio_identity::settings::{Authority, Caller, Target};
 
         let target = match call.arguments["scope"].as_str() {
             Some("personal") => Target::Personal,
             Some("instance") => Target::Instance,
+            Some("project") => Target::Project(grant.project_id),
             _ => return Err(AppError::NotFound),
         };
         let caller = Caller {
@@ -1961,25 +1962,14 @@ impl SystemMcp {
             }
             settings::READ => Ok(json!(settings::read(&self.state, caller, key).await?)),
             settings::UPDATE => {
-                let value = InputValue::Text(
-                    call.arguments["value"]
-                        .as_str()
-                        .ok_or_else(|| {
-                            AppError::Invalid("Provide the new setting value as the body.".into())
-                        })?
-                        .to_owned(),
-                );
-                let expected = InputValue::Text(
-                    call.arguments["expectedValue"]
-                        .as_str()
-                        .ok_or_else(|| {
-                            AppError::Invalid("Provide expectedValue from the last read.".into())
-                        })?
-                        .to_owned(),
-                );
-                Ok(json!(
-                    settings::update(&self.state, caller, key, value, expected).await?
-                ))
+                settings::update(
+                    &self.state,
+                    caller,
+                    key,
+                    call.arguments["value"].as_str(),
+                    call.arguments["expectedValue"].as_str(),
+                )
+                .await
             }
             _ => Err(AppError::NotFound),
         }

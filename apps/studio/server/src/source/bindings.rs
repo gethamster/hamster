@@ -11,6 +11,10 @@ use std::{collections::HashMap, sync::Arc};
 use system_github_authority::Outcome;
 use uuid::Uuid;
 
+#[cfg(test)]
+#[path = "bindings_rename_tests.rs"]
+mod rename_tests;
+
 type Repositories = Vec<RepositoryBinding>;
 
 pub(super) async fn recorded(
@@ -188,16 +192,24 @@ pub(crate) async fn authorize_remote(
         .await?;
     require_live_generation(&mut tx, thread, generation, project).await?;
     let (recorded, _) = recorded(&mut tx, thread).await?;
+    let selected = project_selection(&mut tx, project, org).await?;
+    // A checkout keeps the remote it was cloned from, so after a rename GitHub's old name and
+    // its current one both name the repository. A name another selected repository has now is
+    // that repository's only.
+    let holder = selected.iter().find(|current| remote.matches(current));
     let binding = recorded
         .iter()
-        .find(|binding| remote.matches(binding))
+        .find(|binding| match holder {
+            Some(current) => same_repository(binding, current),
+            None => {
+                remote.matches(binding)
+                    && selected
+                        .iter()
+                        .any(|current| same_repository(binding, current))
+            }
+        })
         .ok_or(AppError::Forbidden)?;
-    let selected = project_selection(&mut tx, project, org).await?;
-    if !selected
-        .iter()
-        .any(|current| same_repository(binding, current))
-        || !allowed_to_attach(&mut tx, thread, project, org, actor, binding).await?
-    {
+    if !allowed_to_attach(&mut tx, thread, project, org, actor, binding).await? {
         return Err(AppError::Forbidden);
     }
     let can_write = match require_repository_access_in(
@@ -261,11 +273,16 @@ impl<'a> RemoteRequest<'a> {
     }
 }
 
+/// Whether two bindings are one repository. GitHub's numeric id outlives a rename or a
+/// transfer, so its name may differ; an Our Git name is part of its remote and may not.
 pub(super) fn same_repository(left: &RepositoryBinding, right: &RepositoryBinding) -> bool {
     left.provider == right.provider
         && left.repository_id == right.repository_id
-        && left.full_name == right.full_name
         && left.remote == right.remote
+        && match left.provider {
+            Provider::Github => true,
+            Provider::OurGit => left.full_name == right.full_name,
+        }
 }
 
 async fn available(
@@ -551,7 +568,8 @@ where
     Ok(json!({"repository":selected,"directory":directory,"pending":pending,"gitAuthor":author}))
 }
 
-/// Restore only recorded checkouts whose source and starter's grant still exist.
+/// Restore only recorded checkouts whose source and starter's grant still exist. Each is
+/// cloned as the project has it now, into the directory it was first checked out in.
 pub(crate) async fn restore_sources(
     tx: &mut PgConnection,
     thread: Uuid,
@@ -575,7 +593,7 @@ pub(crate) async fn restore_sources(
         if !allowed_to_attach(tx, thread, project, org, actor, current).await? {
             continue;
         }
-        result.push(json!({"repository":binding,"directory":path(&binding,&paths)}));
+        result.push(json!({"repository":current,"directory":path(&binding,&paths)}));
     }
     Ok(json!(result))
 }

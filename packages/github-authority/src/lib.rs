@@ -763,7 +763,8 @@ pub fn manifest(name: &str, origins: &[String], redirect_url: &str, public: bool
             "issues",
             "issue_comment",
             "workflow_run",
-            "check_run"
+            "check_run",
+            "repository"
         ]);
     }
     app

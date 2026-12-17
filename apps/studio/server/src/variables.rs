@@ -21,6 +21,7 @@ pub(crate) mod agent;
 mod environment;
 mod preview_links;
 mod resolution;
+pub(crate) mod rows;
 pub(crate) mod sealed;
 pub(crate) mod secret_move;
 pub(crate) mod secret_store;
@@ -111,6 +112,8 @@ impl Consumer {
     }
 }
 
+const MAX_VARIABLE_BYTES: usize = 65_536;
+
 impl Input {
     fn validate(&self) -> AppResult<()> {
         let mut name = self.name.bytes();
@@ -124,7 +127,7 @@ impl Input {
                 .environment
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            || self.value.len() > 65_536
+            || self.value.len() > MAX_VARIABLE_BYTES
             || self.value.contains('\0')
             || self.expected_revision.is_some_and(|r| r < 1)
         {
@@ -179,8 +182,7 @@ async fn list(
 /// environment and preview links, as Settings > Variables and secrets shows them.
 async fn list_in(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppResult<Value> {
     authorize(state, actor, org, project).await?;
-    let rows = sqlx::query("SELECT id,name,environment,kind,value,consumers,revision FROM project_variables WHERE project_id=$1 ORDER BY environment,name")
-        .bind(project).fetch_all(&state.pool).await?;
+    let rows = rows::rows_on(&state.pool, project).await?;
     let selection = sqlx::query("SELECT delivery_variable_environment,delivery_variable_revision,preview_links FROM projects WHERE id=$1 AND org_id=$2")
         .bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     Ok(
@@ -196,7 +198,7 @@ async fn save(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Input>,
 ) -> AppResult<Json<Value>> {
-    match save_in(&state, user.user_id, org, project, input, Mode::Save).await? {
+    match save_in(&state, user.user_id, org, project, input, Mode::Save, None).await? {
         Saved::Written(row) | Saved::Replayed(row) => Ok(Json(row)),
         Saved::Taken { .. } => Err(AppError::Internal(anyhow::anyhow!(
             "a variable save by name reported a taken name"
@@ -234,14 +236,13 @@ async fn save_in(
     project: Uuid,
     input: Input,
     mode: Mode,
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<Saved> {
     input.validate()?;
     authorize(state, actor, org, project).await?;
+    let rechecked = recheck_variable_grant(state, grant).await?;
     let mut tx = state.pool.begin().await?;
-    state
-        .authz
-        .check_in_tx(&mut tx, actor, org, org, "manage_org")
-        .await?;
+    check_write_authority(state, &mut tx, actor, org, project, rechecked.as_ref()).await?;
     let consumers: Vec<&str> = input.consumers.iter().map(Consumer::name).collect();
     let prior = sqlx::query("SELECT id,name,environment,kind,value,consumers,revision FROM project_variables WHERE project_id=$1 AND environment=$2 AND name=$3 FOR UPDATE")
         .bind(project).bind(&input.environment).bind(&input.name).fetch_optional(&mut *tx).await?;
@@ -289,6 +290,7 @@ async fn save_in(
     Authorization::bump_in_tx(&mut tx, org, actor, project, "project.variable.save",
         json!({"name":input.name,"environment":input.environment,"consumers":consumers,"revision":row.get::<i64,_>("revision")})).await?;
     let result = projection(&row);
+    audit_settings_write(&mut tx, grant, row.get("id"), false).await?;
     tx.commit().await?;
     Ok(Saved::Written(result))
 }
@@ -305,8 +307,83 @@ async fn remove(
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
     Query(expected): Query<Revision>,
 ) -> AppResult<StatusCode> {
-    remove_in(&state, user.user_id, org, project, id, expected.revision).await?;
+    remove_in(
+        &state,
+        user.user_id,
+        org,
+        project,
+        id,
+        expected.revision,
+        None,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WriteGrant<'a> {
+    Legacy(&'a crate::agent_access::Grant),
+    Settings(&'a crate::agent_access::Grant),
+}
+
+async fn audit_settings_write(
+    tx: &mut sqlx::PgConnection,
+    grant: Option<WriteGrant<'_>>,
+    id: Uuid,
+    removal: bool,
+) -> AppResult<()> {
+    if let Some(WriteGrant::Settings(grant)) = grant {
+        let key = if removal {
+            format!("variables/{id}/removal")
+        } else {
+            format!("variables/{id}")
+        };
+        crate::agent_access::audit_operation_in(
+            tx,
+            grant,
+            crate::settings::UPDATE,
+            &Value::Null,
+            crate::settings::audit_subject("project", &key),
+            true,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn recheck_variable_grant(
+    state: &AppState,
+    grant: Option<WriteGrant<'_>>,
+) -> AppResult<Option<crate::agent_access::RoleRechecked>> {
+    match grant {
+        Some(WriteGrant::Legacy(grant) | WriteGrant::Settings(grant)) => {
+            crate::agent_access::recheck_member(state, grant.id)
+                .await
+                .map(Some)
+        }
+        None => Ok(None),
+    }
+}
+
+async fn check_write_authority(
+    state: &AppState,
+    tx: &mut sqlx::PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    rechecked: Option<&crate::agent_access::RoleRechecked>,
+) -> AppResult<()> {
+    if let Some(rechecked) = rechecked {
+        let live =
+            crate::agent_access::rechecked_grant_on(state, rechecked, project, Some(tx)).await?;
+        if live.actor_id != actor || live.org_id != org {
+            return Err(AppError::Forbidden);
+        }
+    }
+    state
+        .authz
+        .check_in_tx(tx, actor, org, org, "manage_org")
+        .await
 }
 
 async fn remove_in(
@@ -316,18 +393,18 @@ async fn remove_in(
     project: Uuid,
     id: Uuid,
     revision: i64,
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<()> {
     authorize(state, actor, org, project).await?;
+    let rechecked = recheck_variable_grant(state, grant).await?;
     let mut tx = state.pool.begin().await?;
-    state
-        .authz
-        .check_in_tx(&mut tx, actor, org, org, "manage_org")
-        .await?;
+    check_write_authority(state, &mut tx, actor, org, project, rechecked.as_ref()).await?;
     let row = sqlx::query("DELETE FROM project_variables WHERE id=$1 AND project_id=$2 AND revision=$3 AND kind='variable' RETURNING name,environment")
         .bind(id).bind(project).bind(revision).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Conflict("The variable changed or no longer exists; reload it.".into()))?;
     Authorization::bump_in_tx(&mut tx, org, actor, project, "project.variable.delete",
         json!({"name":row.get::<String,_>("name"),"environment":row.get::<String,_>("environment")})).await?;
+    audit_settings_write(&mut tx, grant, id, true).await?;
     tx.commit().await?;
     Ok(())
 }

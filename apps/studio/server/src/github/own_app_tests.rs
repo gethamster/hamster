@@ -113,6 +113,14 @@ fn the_manifest_is_for_a_public_app_whose_name_github_accepts() {
         manifest["redirect_url"],
         "https://acme.tryhamster.dev/api/v1/admin/github/app/created"
     );
+    // A rename arrives as a `repository` event, which `metadata: read` already allows.
+    assert!(
+        manifest["default_events"]
+            .as_array()
+            .is_some_and(|events| events.contains(&json!("repository"))),
+        "{manifest}"
+    );
+    assert_eq!(manifest["default_permissions"]["metadata"], "read");
     // GitHub refuses an App name longer than 34 characters.
     let long = own_manifest(
         "https://a-tenant-label-far-longer-than-most.tryhamster.dev",

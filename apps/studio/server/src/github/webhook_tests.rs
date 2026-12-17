@@ -1581,7 +1581,111 @@ mod hosted_jwt_tests {
         })
         .await
     }
+
+    #[tokio::test]
+    #[ignore = "requires isolated TEST_DATABASE_URL"]
+    async fn postgres_hosted_repository_renamed_updates_once_and_fails_closed() -> anyhow::Result<()>
+    {
+        let _serial = WEBHOOK_TEST_LOCK.lock().await;
+        studio_db::test_util::isolated("hosted_github_renamed", |pool| async move {
+            let key = TestEcKey::generate("kid-rename");
+            let jwks = Arc::new(tokio::sync::RwLock::new((StatusCode::OK, key.jwks_bytes())));
+            let origin = spawn_jwks_server(jwks, Arc::default()).await;
+            let hosted = HostedWebhookConfig {
+                origin: origin.clone(),
+                tenant_id: "tenant-live".into(),
+            };
+            let state = test_state(&pool).await?;
+            let (_, _, project, _) =
+                seed_github_project_and_adopted_pr(&pool, &state, 42, 9, 7, "hosted").await?;
+            let (cache, replays) = (JwksCache::new(), ReplayCache::new());
+            let now = Utc::now().timestamp();
+            let token = |jti: &str, event: Value| {
+                let mut claims = sample_event_claims(&origin, "tenant-live", now, jti);
+                claims["event"] = event;
+                key.sign_event(&claims)
+            };
+            let event = |action: &str, name: Value| {
+                json!({
+                    "type": "repository", "action": action, "installation_id": 42,
+                    "repository_id": 9, "full_name": name, "default_branch": "trunk",
+                })
+            };
+            let send = |token: String| {
+                let (state, hosted, cache, replays) = (&state, &hosted, &cache, &replays);
+                async move {
+                    handle_hosted(state, hosted, cache, replays, now, token.as_bytes())
+                        .await
+                        .status()
+                }
+            };
+            let stored = || async {
+                sqlx::query_as::<_, (String, String)>(
+                    "SELECT full_name,default_branch FROM project_repositories WHERE project_id=$1",
+                )
+                .bind(project)
+                .fetch_one(&pool)
+                .await
+            };
+
+            let renamed = token("rename-1", event("renamed", json!("owner/renamed")));
+            assert_eq!(send(renamed.clone()).await, StatusCode::OK);
+            let now_named = ("owner/renamed".to_owned(), "trunk".to_owned());
+            assert_eq!(stored().await?, now_named);
+            // A replay of an accepted token changes nothing, even after the name moved on.
+            sqlx::query("UPDATE project_repositories SET full_name='owner/later'")
+                .execute(&pool)
+                .await?;
+            assert_eq!(send(renamed).await, StatusCode::UNAUTHORIZED);
+            assert_eq!(stored().await?.0, "owner/later");
+            let transferred = token("rename-2", event("transferred", json!("new-owner/renamed")));
+            assert_eq!(send(transferred).await, StatusCode::OK);
+            assert_eq!(stored().await?.0, "new-owner/renamed");
+
+            let mut with_finding = event("renamed", json!("owner/other"));
+            with_finding["delivery_id"] = json!("delivery-1");
+            for (index, refused) in [
+                event("renamed", json!("owner/..")),
+                event("renamed", json!("../repo")),
+                event("renamed", json!("owner/repo/pulls")),
+                event("renamed", Value::Null),
+                event("edited", json!("owner/other")),
+                event("deleted", json!("owner/other")),
+                with_finding,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let refused = token(&format!("refused-{index}"), refused);
+                assert_eq!(send(refused).await, StatusCode::UNAUTHORIZED, "{index}");
+                assert_eq!(stored().await?.0, "new-owner/renamed", "{index}");
+            }
+
+            // Another installation's event is accepted and matches nothing here.
+            let mut foreign = event("renamed", json!("owner/foreign"));
+            foreign["installation_id"] = json!(43);
+            assert_eq!(send(token("foreign", foreign)).await, StatusCode::OK);
+            assert_eq!(stored().await?.0, "new-owner/renamed");
+
+            // A failed write releases the token, so the Dashboard's retry is not a replay.
+            let retried = token("retried", event("renamed", json!("owner/retried")));
+            sqlx::query("ALTER TABLE project_repositories RENAME TO away")
+                .execute(&pool)
+                .await?;
+            assert_eq!(send(retried.clone()).await, StatusCode::SERVICE_UNAVAILABLE);
+            sqlx::query("ALTER TABLE away RENAME TO project_repositories")
+                .execute(&pool)
+                .await?;
+            assert_eq!(send(retried).await, StatusCode::OK);
+            assert_eq!(stored().await?.0, "owner/retried");
+            Ok(())
+        })
+        .await
+    }
 }
 
 #[path = "webhook/intake_tests.rs"]
 mod intake_tests;
+
+#[path = "webhook/rename_tests.rs"]
+mod rename_tests;

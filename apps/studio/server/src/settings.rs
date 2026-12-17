@@ -11,7 +11,9 @@ use axum::{
 };
 use serde::Serialize;
 use studio_identity::settings::{Authority, Caller, Definition, Entry, Target};
-use studio_identity::settings::{Availability, InputValue, Resolution, ValueKind};
+use studio_identity::settings::{
+    Availability, Entries, InputValue, Resolution, Row, SafeValue, ValueKind,
+};
 use uuid::Uuid;
 
 pub(crate) const SEARCH: &str = "settings.search";
@@ -33,6 +35,7 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
     crate::auth::identity_admin::SETTINGS
         .iter()
         .chain(crate::web_research::settings::definitions())
+        .chain([&crate::variables::rows::VARIABLES])
 }
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
@@ -67,10 +70,28 @@ pub async fn search(state: &AppState, caller: Caller<'_>, query: &str) -> AppRes
     let words: Vec<_> = words(query).collect();
     let mut matches = Vec::new();
     for definition in definitions() {
-        if let Some(entry) = definition.entry(state, caller).await? {
-            let score = score(definition, &words);
-            if score != 0 {
-                matches.push((score, entry));
+        if definition.scope != caller.target.scope() {
+            continue;
+        }
+        let score = score(definition, &words);
+        match &definition.entries {
+            Entries::One { .. } => {
+                if let Some(entry) = definition.entry(state, caller).await?
+                    && score > 0
+                {
+                    matches.push((score, entry));
+                }
+            }
+            Entries::Rows(rows) => {
+                for row in (rows.list)(state, caller).await? {
+                    let rank = score
+                        + self::words(&row.label)
+                            .filter(|word| words.contains(word))
+                            .count();
+                    if rank > 0 {
+                        matches.push((rank, row_entry(definition, row)?));
+                    }
+                }
             }
         }
     }
@@ -80,40 +101,189 @@ pub async fn search(state: &AppState, caller: Caller<'_>, query: &str) -> AppRes
 
 pub async fn read(state: &AppState, caller: Caller<'_>, key: &str) -> AppResult<Entry> {
     caller.recheck(state).await?;
-    definition(caller, key)?
-        .entry(state, caller)
-        .await?
-        .ok_or(AppError::NotFound)
+    let (definition, row) = definition(caller, key)?;
+    match (&definition.entries, row) {
+        (Entries::Rows(rows), Some(id)) => {
+            let row = (rows.read)(state, caller, id)
+                .await?
+                .ok_or(AppError::NotFound)?;
+            row_entry(definition, row)
+        }
+        _ => definition
+            .entry(state, caller)
+            .await?
+            .ok_or(AppError::NotFound),
+    }
 }
 
 pub async fn update(
     state: &AppState,
     caller: Caller<'_>,
     key: &str,
-    value: InputValue,
-    expected: InputValue,
-) -> AppResult<Entry> {
+    value: Option<&str>,
+    expected: Option<&str>,
+) -> AppResult<serde_json::Value> {
     caller.recheck(state).await?;
-    let definition = definition(caller, key)?;
-    let entry = definition
-        .entry(state, caller)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let change = definition
-        .change
-        .filter(|_| matches!(entry.availability, Availability::Changeable { .. }))
-        .filter(|_| !matches!(definition.kind, ValueKind::Secret))
-        .ok_or(AppError::Forbidden)?;
-    let value = change(state, caller, value, expected).await?;
-    definition
-        .entry_for(Resolution::Changeable { value })?
+    let (setting, removal) = key
+        .strip_suffix("/removal")
+        .map_or((key, false), |key| (key, true));
+    let (definition, row) = definition(caller, setting)?;
+    let entry = match (&definition.entries, row) {
+        (Entries::Rows(rows), Some(id)) => {
+            let revision = expected
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|value| *value > 0)
+                .ok_or_else(|| AppError::Invalid("Use the row revision you last read.".into()))?;
+            if removal {
+                if value.is_some() {
+                    return Err(AppError::Invalid(
+                        "Provide only expectedValue when removing a row.".into(),
+                    ));
+                }
+                (rows.end.ok_or(AppError::Forbidden)?)(state, caller, id, revision).await?;
+                return Ok(serde_json::json!({"removed":true}));
+            }
+            let row = (rows.read)(state, caller, id)
+                .await?
+                .ok_or(AppError::NotFound)?;
+            if !matches!(row.availability, Availability::Changeable { .. }) {
+                return Err(AppError::Forbidden);
+            }
+            let value = value
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| AppError::Invalid("Provide the whole row form as JSON.".into()))?;
+            let form = form(row.kind, value)?;
+            row_entry(
+                definition,
+                (rows.change)(state, caller, id, revision, form).await?,
+            )?
+        }
+        (Entries::One { change, kind, .. }, None) if !removal => {
+            let entry = definition
+                .entry(state, caller)
+                .await?
+                .ok_or(AppError::NotFound)?;
+            let change = change
+                .filter(|_| {
+                    matches!(entry.availability, Availability::Changeable { .. })
+                        && !matches!(kind, ValueKind::Secret)
+                })
+                .ok_or(AppError::Forbidden)?;
+            let value = value.ok_or_else(|| {
+                AppError::Invalid("Provide the new setting value as the body.".into())
+            })?;
+            if value.chars().count() > 4096 {
+                return Err(AppError::Invalid("The setting value is too long.".into()));
+            }
+            let expected = expected.ok_or_else(|| {
+                AppError::Invalid("Provide expectedValue from the last read.".into())
+            })?;
+            let value = change(
+                state,
+                caller,
+                InputValue::Text(value.to_owned()),
+                InputValue::Text(expected.to_owned()),
+            )
+            .await?;
+            definition
+                .entry_for(Resolution::Changeable { value })?
+                .ok_or(AppError::NotFound)?
+        }
+        _ => return Err(AppError::NotFound),
+    };
+    Ok(serde_json::json!(entry))
+}
+
+fn definition<'a>(
+    caller: Caller<'_>,
+    key: &'a str,
+) -> AppResult<(&'static Definition, Option<&'a str>)> {
+    definitions()
+        .filter(|definition| definition.scope == caller.target.scope())
+        .find_map(|definition| match &definition.entries {
+            Entries::One { .. } if key == definition.key => Some((definition, None)),
+            Entries::Rows(_) => key
+                .strip_prefix(definition.key)
+                .and_then(|tail| tail.strip_prefix('/'))
+                .filter(|id| !id.is_empty() && !id.contains('/'))
+                .map(|id| (definition, Some(id))),
+            _ => None,
+        })
         .ok_or(AppError::NotFound)
 }
 
-fn definition(caller: Caller<'_>, key: &str) -> AppResult<&'static Definition> {
-    definitions()
-        .find(|definition| definition.scope == caller.target.scope() && definition.key == key)
-        .ok_or(AppError::NotFound)
+fn row_entry(definition: &Definition, row: Row) -> AppResult<Entry> {
+    let value = match &row.availability {
+        Availability::Readable { value }
+        | Availability::Changeable { value }
+        | Availability::NeedsPerson { value, .. } => Some(value),
+        _ => None,
+    };
+    if matches!(row.kind, ValueKind::Secret)
+        && value.is_some_and(|value| !matches!(value, SafeValue::SecretPresence { .. }))
+    {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "Secret setting returned something other than presence"
+        )));
+    }
+    Ok(Entry {
+        key: format!("{}/{}", definition.key, row.id).into(),
+        scope: definition.scope,
+        label: row.label.into(),
+        valid_values: row.kind,
+        revision: Some(row.revision),
+        can_remove: Some(row.can_remove),
+        availability: row.availability,
+    })
+}
+
+fn form(kind: ValueKind, value: Option<InputValue>) -> AppResult<studio_identity::settings::Form> {
+    let (ValueKind::Fields { fields }, Some(InputValue::Fields(mut values))) = (kind, value) else {
+        return Err(AppError::Invalid("Provide the whole row form.".into()));
+    };
+    if fields.len() != values.len() {
+        return Err(AppError::Invalid(
+            "Provide exactly the fields in the row form.".into(),
+        ));
+    }
+    fields
+        .iter()
+        .map(|field| {
+            let value = values
+                .remove(field.name)
+                .ok_or_else(|| AppError::Invalid(format!("Provide {}.", field.name)))?;
+            let valid = match (field.kind, &value) {
+                (ValueKind::Text { max_chars }, InputValue::Text(s)) => {
+                    !s.contains('\0') && max_chars.is_none_or(|max| s.chars().count() <= max)
+                }
+                (ValueKind::TextBytes { max_bytes }, InputValue::Text(s)) => {
+                    !s.contains('\0') && s.len() <= max_bytes
+                }
+                (ValueKind::Choice { options }, InputValue::Text(s)) => {
+                    options.contains(&s.as_str())
+                }
+                (ValueKind::Choices { options, min, max }, InputValue::Many(values)) => {
+                    (min..=max).contains(&values.len())
+                        && values.iter().all(|s| options.contains(&s.as_str()))
+                        && values
+                            .iter()
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                            == values.len()
+                }
+                (ValueKind::Boolean, InputValue::Boolean(_)) => true,
+                _ => false,
+            };
+            if !valid {
+                return Err(AppError::Invalid(format!(
+                    "Enter a valid value for {}.",
+                    field.name
+                )));
+            }
+            Ok((field.name, value))
+        })
+        .collect()
 }
 
 pub fn router() -> Router<AppState> {
@@ -145,8 +315,20 @@ async fn page(
     };
     let mut entries = Vec::new();
     for definition in definitions().filter(|definition| definition.page == page) {
-        if let Some(entry) = definition.entry(&state, caller).await? {
-            entries.push(entry);
+        if definition.scope != target.scope() {
+            continue;
+        }
+        match &definition.entries {
+            Entries::One { .. } => {
+                if let Some(entry) = definition.entry(&state, caller).await? {
+                    entries.push(entry);
+                }
+            }
+            Entries::Rows(rows) => {
+                for row in (rows.list)(&state, caller).await? {
+                    entries.push(row_entry(definition, row)?);
+                }
+            }
         }
     }
     let mut headers = HeaderMap::new();
