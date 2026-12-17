@@ -1372,6 +1372,20 @@ mod tests {
             ModelConfigurationInvalid,
             ModelAccessRefused,
         ] {
+            match code {
+                SessionEffectOutcomeUnknown
+                | ModelReplyEmpty
+                | ModelCallOutcomeUnknown
+                | ModelCallUnavailable
+                | ModelCallFailed
+                | ModelReplyUnusable
+                | ModelReplyFiltered
+                | ModelCallNotStarted
+                | ModelRequestRefused
+                | ModelCallRejected
+                | ModelConfigurationInvalid
+                | ModelAccessRefused => {}
+            }
             let row = &table["failures"][code.as_str()];
             assert!(
                 row["reason"].is_string() && row["next"].is_string(),

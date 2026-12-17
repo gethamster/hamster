@@ -484,22 +484,24 @@ pub(crate) async fn lookup_for_mcp(
         Ok(record) => {
             let mut status = None;
             if let Some(conversation) = record.conversation_id {
-                let event_status: Option<Value> = sqlx::query_scalar(
-                    "SELECT event #> '{data,failure,upstreamStatus}' FROM conversation_events
+                match sqlx::query_scalar::<_, Value>(
+                    "SELECT event FROM conversation_events
                      WHERE conversation_id = $1 AND event->>'type' IN ('turn.failed', 'session.failed')
-                       AND COALESCE(
-                           CASE WHEN event #>> '{data,details,errorId}' ~ '^[a-zA-Z0-9_.:-]{1,80}$'
-                                THEN event #>> '{data,details,errorId}' END,
-                           event #>> '{meta,id}'
-                       ) = $2
-                     ORDER BY generation DESC, harness_index DESC LIMIT 1",
+                     ORDER BY generation DESC, harness_index DESC LIMIT 100",
                 )
                 .bind(conversation)
-                .bind(&record.error_id)
-                .fetch_optional(&state.pool)
-                .await?
-                .flatten();
-                status = event_status.as_ref().and_then(http_status);
+                .fetch_all(&state.pool)
+                .await
+                {
+                    Ok(events) => {
+                        status = events.iter().find(|event| {
+                            studio_core::turn_failure::TurnFailure::from_event(event)
+                                .and_then(|failure| failure.error_id)
+                                .as_deref() == Some(record.error_id.as_str())
+                        }).and_then(|event| http_status(&event["data"]["failure"]["upstreamStatus"]));
+                    }
+                    Err(error) => tracing::warn!(%error, %conversation, error_id = %record.error_id, "failed to load upstream status for failure record"),
+                }
             }
             let mut result =
                 serde_json::to_value(record).map_err(|e| AppError::Internal(e.into()))?;
@@ -946,8 +948,8 @@ mod tests {
             .await?;
             let before = lookup_for_mcp(&state, &owner, rejection_id).await?;
             assert!(before.get("upstreamStatus").is_none());
-            let mut event = json!({"type":"turn.failed", "data":{
-                "details":{"errorId":rejection_id}, "failure":{"code":"model_call_rejected"}
+            let mut event = json!({"type":"turn.failed", "meta":{"id":rejection_id}, "data":{
+                "details":{"errorId":403}, "failure":{"code":"model_call_rejected"}
             }});
             let insert = "INSERT INTO conversation_events(conversation_id,generation,harness_index,event) VALUES($1,$2,0,$3) ON CONFLICT (conversation_id,generation,harness_index) DO UPDATE SET event=excluded.event";
             sqlx::query(insert).bind(conv_id).bind(generation).bind(&event).execute(&pool).await?;
