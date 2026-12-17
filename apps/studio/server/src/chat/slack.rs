@@ -6255,7 +6255,7 @@ mod tests {
         let m2 = Uuid::new_v4();
         let m3 = Uuid::new_v4();
 
-        // 1. Sharing disabled still renders "Send to local agent" and omits "Share externally".
+        // 1. Sharing disabled still renders "Build prototype" and omits "Share externally".
         let disabled = [crate::chat::media::SharePrototypeButton {
             project_id: project,
             media_id: m1,
@@ -6269,7 +6269,7 @@ mod tests {
         let elems = actions[0]["elements"].as_array().unwrap();
         assert_eq!(elems.len(), 1);
         assert_eq!(elems[0]["action_id"], views::prototype_handoff::SEND_PROTOTYPE_LOCAL);
-        assert_eq!(elems[0]["text"]["text"], "Send to local agent");
+        assert_eq!(elems[0]["text"]["text"], "Build prototype");
 
         // 2. Three prototypes with sharing enabled produce 6 buttons split across 2 actions blocks
         // with unique action_ids.

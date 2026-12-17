@@ -120,6 +120,13 @@ enum Request {
         /// The `(channel, thread_ts)` of the message whose button was clicked.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<(String, String)>,
+        /// Whether the modal offered a cloud sandbox build. A modal opened before it existed
+        /// offered only the local agent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cloud: bool,
+        /// Whether the modal offered the member's local agent.
+        #[serde(default = "offered", skip_serializing_if = "Clone::clone")]
+        local: bool,
     },
     ThreadComment {
         project: Uuid,
@@ -133,6 +140,10 @@ enum Request {
         project: Uuid,
         incident: Uuid,
     },
+}
+
+fn offered() -> bool {
+    true
 }
 
 fn modal(form: Form, title: &str, submit: &str, blocks: Vec<Value>) -> AppResult<Value> {
@@ -536,8 +547,34 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
         media,
         title,
         source,
-    } = form.request
+        cloud,
+        local,
+    } = &form.request
     {
+        let errors = |(key, reason): (&str, &str)| {
+            Ok(Json(json!({"response_action":"errors","errors":{(key):reason}})).into_response())
+        };
+        let Some(destination) = prototype_handoff::destination(values, *cloud, *local) else {
+            return errors(("destination", "Choose where to build this prototype."));
+        };
+        if destination == prototype_handoff::Destination::Cloud {
+            // Starting a delivery takes longer than Slack's 3-second limit: the worker starts
+            // it and replies in Slack, so the modal closes at once.
+            let note = match prototype_handoff::note(values) {
+                Ok(note) => note,
+                Err(error) => return errors(error),
+            };
+            queue(
+                state,
+                install,
+                &format!("view:{view_id}"),
+                form,
+                json!({"destination":"cloud","note":note}),
+            )
+            .await?;
+            return Ok(Json(json!({"response_action":"clear"})).into_response());
+        }
+        let (project, media, title, source) = (*project, *media, title.clone(), source.clone());
         return prototype_handoff::submit_view(
             state,
             install,
@@ -626,6 +663,8 @@ pub(crate) async fn submit(
         | Request::ThreadComment { project, .. }
         | Request::MentionReply { project, .. }
         | Request::CloseIncident { project, .. } => *project,
+        // Only a cloud build is queued; a local send finished when the modal was submitted.
+        Request::SendPrototypeLocal { project, .. } if fields["destination"] == "cloud" => *project,
         Request::SharePrototype { .. } | Request::SendPrototypeLocal { .. } => return Ok(false),
     };
     let user = &form.user;
@@ -649,9 +688,18 @@ pub(crate) async fn submit(
         return Ok(true);
     }
     match form.request {
-        Request::Answer(_)
-        | Request::SharePrototype { .. }
-        | Request::SendPrototypeLocal { .. } => unreachable!(),
+        Request::Answer(_) | Request::SharePrototype { .. } => unreachable!(),
+        Request::SendPrototypeLocal {
+            media,
+            title,
+            source,
+            ..
+        } => {
+            prototype_handoff::submit_cloud(
+                state, install, event_id, &grant, user, media, &title, source, fields,
+            )
+            .await
+        }
         Request::Start { source } => {
             shortcut::start(state, install, event_id, &grant, user, source, fields).await
         }
