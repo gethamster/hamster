@@ -71,9 +71,15 @@ async fn presentation(
         {
             return Err(AppError::Forbidden);
         }
-        context.conversation_id = Some(id);
         context.project_id = context.project_id.or(conversation.project);
-        inputs::native_inputs(&state, user.user_id, &conversation).await?
+        if conversation.reader {
+            // A reader sees the conversation but cannot answer its questions, and
+            // its sources stay checked under the person who started it.
+            vec![]
+        } else {
+            context.conversation_id = Some(id);
+            inputs::native_inputs(&state, user.user_id, &conversation).await?
+        }
     } else {
         vec![]
     };
