@@ -683,30 +683,6 @@ impl Live {
         }))
     }
 
-    /// Text the initial status read already copied before this live cursor opened. Only an
-    /// unfinished message in this generation can contribute, never an earlier turn or tool.
-    pub(crate) async fn unfinished_text(&self) -> AppResult<String> {
-        let parts: Vec<String> = sqlx::query_scalar(
-            "SELECT event->'data'->>'messageDelta' FROM conversation_events
-             WHERE conversation_id=$1 AND generation=$2 AND harness_index<$3
-               AND event->>'type'='message.appended' AND event->'data'->>'messageDelta' IS NOT NULL
-               AND harness_index > (
-                   SELECT harness_index FROM conversation_events
-                   WHERE conversation_id=$1 AND generation=$2 AND harness_index<$3
-                     AND event->>'type' IN ('message.received','message.completed','turn.started',
-                         'input.requested','turn.failed','turn.cancelled','session.waiting')
-                   ORDER BY harness_index DESC LIMIT 1
-               )
-             ORDER BY harness_index LIMIT 2048",
-        )
-        .bind(self.conversation.id)
-        .bind(self.generation)
-        .bind(self.cursor)
-        .fetch_all(&self.state.pool)
-        .await?;
-        Ok(parts.concat())
-    }
-
     /// Waits for the next events, a heartbeat or `deadline`, whichever comes first. Every harness
     /// call is bounded by `deadline`.
     pub(crate) async fn next(&mut self, deadline: tokio::time::Instant) -> AppResult<Read> {

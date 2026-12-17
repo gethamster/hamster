@@ -4191,6 +4191,8 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     "complete",
                 )
                 .await;
+                streaming::settle_for_questions(&install, &ask.conversation, &ask.thread, &ts)
+                    .await;
                 sqlx::query("UPDATE chat_asks SET slack_stream_ts=NULL WHERE install_id=$1 AND invocation_id=$2 AND slack_stream_ts=$3")
                     .bind(ask.install).bind(invocation).bind(ts).execute(&state.pool).await?;
             }
@@ -4386,6 +4388,15 @@ pub(crate) fn reply_card(result: &Value, multi_project: bool) -> Option<&Value> 
     }
     if kind == Some(crate::cards::CardKind::Thread)
         && has_started_delivery(result, card.pointer("/data/id").and_then(Value::as_str))
+    {
+        return None;
+    }
+    // A receipt for something Chief sent ("Comment posted") is a step, shown as its task
+    // card while Chief works; only a teammate's message the person can acknowledge stays.
+    if kind == Some(crate::cards::CardKind::Message)
+        && !card["actions"]
+            .as_array()
+            .is_some_and(|actions| actions.iter().any(|a| a["id"] == "ack"))
     {
         return None;
     }
@@ -5907,6 +5918,9 @@ async fn post_ask(
                 "text": super::slack::markdown::strip_quote_indents(text),
             }));
         }
+        // Chief's steps stay above the answer that replaces the streamed text.
+        let steps = streaming::cards(install, conversation, thread, edit.ts).await;
+        blocks.splice(0..0, steps);
         if let Some(url) = &edit.conversation_url {
             let link_block = json!({"type":"context","elements":[
                 {"type":"mrkdwn","text":format!("<{url}|Full conversation>")}
