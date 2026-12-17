@@ -119,6 +119,8 @@ pub(super) async fn queue_current(
     let target: Option<(String, String)> = sqlx::query_as(
         "SELECT s.head_sha, f.operation_id FROM source_submissions s \
          JOIN team_work w ON w.thread_id=s.thread_id \
+         JOIN thread_source_bindings b ON b.thread_id=s.thread_id \
+         JOIN our_git_repositories r ON r.id=s.repository_id \
          JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' \
            AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') \
          JOIN team_validation_runs f ON f.thread_id=s.thread_id \
@@ -128,6 +130,9 @@ pub(super) async fn queue_current(
            AND f.environment->'verdictTrusted'='true'::jsonb \
            AND f.environment->>'verdictScope'=w.scope_binding->'scope'->>'contentSha256' \
            AND f.environment->>'verdictRevision'=w.scope_binding->>'revision' \
+           AND f.environment->>'workingDirectory' = '/sandbox/repos/' || \
+             COALESCE(b.checkout_paths->>s.repository_id::text, \
+               CASE WHEN jsonb_array_length(b.repositories)=1 THEN regexp_replace(r.full_name, '^.*/', '') END) \
            AND length(f.environment->>'verdictStoreSha256')=64 \
          WHERE s.id=$1 AND s.state='pending' AND w.state='completed' \
            AND jsonb_typeof(w.scope_binding->'verdictContract')='object' FOR UPDATE OF s",
@@ -153,6 +158,8 @@ pub(super) async fn claim(
         "SELECT j.desired_head,j.freeze_id FROM verdict_refresh_jobs j \
          JOIN source_submissions s ON s.id=j.submission_id \
          JOIN team_work w ON w.thread_id=s.thread_id \
+         JOIN thread_source_bindings b ON b.thread_id=s.thread_id \
+         JOIN our_git_repositories r ON r.id=s.repository_id \
          JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' \
            AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') \
          JOIN team_validation_runs f ON f.thread_id=s.thread_id AND f.operation_id=j.freeze_id \
@@ -161,6 +168,9 @@ pub(super) async fn claim(
            AND f.exit_code=0 AND f.missing_toolchain IS NULL \
            AND f.environment->'verdictTrusted'='true'::jsonb \
            AND f.environment->>'verdictRevision'=w.scope_binding->>'revision' \
+           AND f.environment->>'workingDirectory' = '/sandbox/repos/' || \
+             COALESCE(b.checkout_paths->>s.repository_id::text, \
+               CASE WHEN jsonb_array_length(b.repositories)=1 THEN regexp_replace(r.full_name, '^.*/', '') END) \
            AND f.environment->>'verdictScope'=w.scope_binding->'scope'->>'contentSha256' \
          WHERE j.submission_id=$1 AND j.running_head IS NULL \
            AND s.state='pending' AND s.head_sha=j.desired_head AND w.state='completed' \
