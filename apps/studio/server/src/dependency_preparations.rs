@@ -20,7 +20,6 @@ use std::{path::Path as FilePath, time::Duration};
 use tokio::process::Command;
 use uuid::Uuid;
 
-pub(crate) mod settings;
 mod slots;
 #[cfg(test)]
 pub(crate) mod slots_tests;

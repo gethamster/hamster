@@ -16,6 +16,8 @@ use studio_identity::settings::{
 };
 use uuid::Uuid;
 
+mod pages;
+
 pub(crate) const SEARCH: &str = "settings.search";
 pub(crate) const READ: &str = "settings.read";
 pub(crate) const UPDATE: &str = "settings.update";
@@ -38,11 +40,8 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
         .chain([
             &crate::variables::rows::VARIABLES,
             &crate::github::own_app::SETTING,
-            &crate::system_updates::SETTING,
             &PERSONAL_AGENTS,
-            &crate::dependency_preparations::settings::SETTING,
             &crate::knowledge_files::DREAMING_SETTING,
-            &crate::team_work::usage::SETTING,
         ])
         .chain(test_definitions())
 }
@@ -103,12 +102,9 @@ fn alias_score(phrase: &str, query: &[String]) -> usize {
     phrase.len()
 }
 
-fn score(definition: &Definition, query: &[String]) -> usize {
-    let label = words(definition.label)
-        .filter(|word| query.contains(word))
-        .count();
-    let alias = definition
-        .search_words
+fn score(label: &str, search_words: &[&str], query: &[String]) -> usize {
+    let label = words(label).filter(|word| query.contains(word)).count();
+    let alias = search_words
         .iter()
         .map(|phrase| alias_score(phrase, query))
         .max()
@@ -116,7 +112,11 @@ fn score(definition: &Definition, query: &[String]) -> usize {
     label.max(alias)
 }
 
-pub async fn search(state: &AppState, caller: Caller<'_>, query: &str) -> AppResult<Vec<Entry>> {
+pub async fn search(
+    state: &AppState,
+    caller: Caller<'_>,
+    query: &str,
+) -> AppResult<Vec<serde_json::Value>> {
     caller.recheck(state).await?;
     let words: Vec<_> = words(query).collect();
     let mut matches = Vec::new();
@@ -124,11 +124,11 @@ pub async fn search(state: &AppState, caller: Caller<'_>, query: &str) -> AppRes
         if definition.scope != caller.target.scope() {
             continue;
         }
-        let score = score(definition, &words);
+        let score = score(definition.label, definition.search_words, &words);
         match &definition.entries {
             Entries::One { .. } if score > 0 => {
                 if let Some(entry) = definition.entry(state, caller).await? {
-                    matches.push((score, entry));
+                    matches.push((score, serde_json::json!(entry)));
                 }
             }
             Entries::One { .. } => {}
@@ -139,31 +139,44 @@ pub async fn search(state: &AppState, caller: Caller<'_>, query: &str) -> AppRes
                             .filter(|word| words.contains(word))
                             .count();
                     if rank > 0 {
-                        matches.push((rank, row_entry(definition, row)?));
+                        matches.push((rank, serde_json::json!(row_entry(definition, row)?)));
                     }
                 }
             }
+        }
+    }
+    for page in pages::PAGES {
+        let score = score(page.label, page.search_words, &words);
+        if page.scope != caller.target.scope() || score == 0 {
+            continue;
+        }
+        if let Some(entry) = pages::found(state, caller, page).await? {
+            matches.push((score, entry));
         }
     }
     matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     Ok(matches.into_iter().map(|(_, entry)| entry).collect())
 }
 
-pub async fn read(state: &AppState, caller: Caller<'_>, key: &str) -> AppResult<Entry> {
+pub async fn read(state: &AppState, caller: Caller<'_>, key: &str) -> AppResult<serde_json::Value> {
     caller.recheck(state).await?;
+    if let Some(page) = pages::find(caller, key) {
+        return pages::read(state, caller, page).await;
+    }
     let (definition, row) = definition(caller, key)?;
-    match (&definition.entries, row) {
+    let entry = match (&definition.entries, row) {
         (Entries::Rows(rows), Some(id)) => {
             let row = (rows.read)(state, caller, id)
                 .await?
                 .ok_or(AppError::NotFound)?;
-            row_entry(definition, row)
+            row_entry(definition, row)?
         }
         _ => definition
             .entry(state, caller)
             .await?
-            .ok_or(AppError::NotFound),
-    }
+            .ok_or(AppError::NotFound)?,
+    };
+    Ok(serde_json::json!(entry))
 }
 
 pub async fn update(
@@ -174,6 +187,9 @@ pub async fn update(
     expected: Option<&str>,
 ) -> AppResult<serde_json::Value> {
     caller.recheck(state).await?;
+    if let Some(changed) = pages::update(state, caller, key, value).await {
+        return changed;
+    }
     let (setting, removal) = key
         .strip_suffix("/removal")
         .map_or((key, false), |key| (key, true));
