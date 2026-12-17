@@ -40,6 +40,7 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
             &crate::github::own_app::SETTING,
             &crate::system_updates::SETTING,
             &PERSONAL_AGENTS,
+            &crate::dependency_preparations::settings::SETTING,
         ])
 }
 
