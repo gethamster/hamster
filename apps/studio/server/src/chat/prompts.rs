@@ -3467,7 +3467,7 @@ pub(crate) fn asks_pending(text: &str) -> bool {
 
 /// Where one teammate message opens in Hamster: the thread it is about, at the message.
 /// Empty when the message has no thread deep link, so cards never show a bare home-page button.
-fn message_link(origin: &str, read: &Value) -> String {
+pub(super) fn message_link(origin: &str, read: &Value) -> String {
     let origin = origin.trim_end_matches('/');
     let thread = read["thread"]["threadId"]
         .as_str()
@@ -3523,7 +3523,7 @@ fn summary_quote(text: &str) -> String {
     )
 }
 
-fn counted(count: usize, more: bool, one: &str, many: &str) -> Option<String> {
+pub(super) fn counted(count: usize, more: bool, one: &str, many: &str) -> Option<String> {
     let plus = if more { "+" } else { "" };
     match count {
         0 => None,
@@ -3841,6 +3841,16 @@ struct PreparedWaiting {
     staged: ReviewCandidates,
 }
 
+pub(super) async fn pending_teammate_messages(state: &AppState, grant: &Grant) -> AppResult<Value> {
+    worker::run(
+        state,
+        grant,
+        "messages.list",
+        json!({"state": "pending", "limit": 50}),
+    )
+    .await
+}
+
 async fn prepare_waiting(
     state: &AppState,
     install: Uuid,
@@ -3848,13 +3858,7 @@ async fn prepare_waiting(
     grant: &Grant,
     reviews: bool,
 ) -> AppResult<PreparedWaiting> {
-    let read = worker::run(
-        state,
-        grant,
-        "messages.list",
-        json!({"state": "pending", "limit": 50}),
-    )
-    .await?;
+    let read = pending_teammate_messages(state, grant).await?;
     let messages = read["messages"].as_array().cloned().unwrap_or_default();
     let more = !read["nextOffset"].is_null();
     let rows: Vec<(String, Uuid, Value)> = sqlx::query_as(&format!(

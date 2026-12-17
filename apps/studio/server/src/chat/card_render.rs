@@ -1384,6 +1384,7 @@ fn build_status_select(options: Vec<Value>) -> Value {
 pub(crate) fn assistant_status_blocks(
     heading: &str,
     subtitle: Option<&str>,
+    note: Option<&str>,
     mode: StatusTableMode,
     rows: &[StatusTableRow],
     actions: &[StatusQuickAction],
@@ -1394,7 +1395,10 @@ pub(crate) fn assistant_status_blocks(
         header.push('\n');
         header.push_str(&mrkdwn_inline(sub, 240));
     }
-    if rows.is_empty() {
+    if let Some(note) = note {
+        header.push('\n');
+        header.push_str(&mrkdwn_inline(note, 240));
+    } else if rows.is_empty() {
         header.push_str("\nAll caught up — nothing waiting on you right now.");
     }
     let mut blocks = vec![json!({
@@ -1631,7 +1635,7 @@ pub(crate) fn update_assistant_status_blocks_after_action(
         }
     };
 
-    let mut remaining_pending_rows: Option<usize> = None;
+    let mut resolved_pending_row = false;
     for block in &mut updated {
         if block.get("type").and_then(Value::as_str) == Some("table")
             && let Some(table_rows) = block.get_mut("rows").and_then(Value::as_array_mut)
@@ -1643,36 +1647,29 @@ pub(crate) fn update_assistant_status_blocks_after_action(
                         && cells.len() >= 3
                         && cells[0].get("text").and_then(Value::as_str) == Some(target_str.as_str())
                     {
+                        resolved_pending_row = !matches!(
+                            cells[2]["text"].as_str(),
+                            Some("Accepted" | "Approved" | "Rejected")
+                        );
                         cells[2] = json!({"type": "raw_text", "text": safe_outcome});
                         break;
                     }
                 }
             }
-            let pending = table_rows
-                .iter()
-                .skip(1)
-                .filter(|row| {
-                    let third = row
-                        .as_array()
-                        .and_then(|c| c.get(2))
-                        .and_then(|cell| cell.get("text"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    !matches!(third, "Accepted" | "Approved" | "Rejected")
-                })
-                .count();
-            remaining_pending_rows = Some(pending);
         }
     }
 
-    if let Some(pending) = remaining_pending_rows
+    if resolved_pending_row
         && let Some(first) = updated.first_mut()
         && first.get("type").and_then(Value::as_str) == Some("section")
         && let Some(text) = first.pointer("/text/text").and_then(Value::as_str)
         && let Some(rest) = text.strip_prefix("*Waiting on you (")
-        && let Some((_, tail)) = rest.split_once(")*")
+        && let Some((count, tail)) = rest.split_once(")*")
+        && let Ok(pending) = count.trim_end_matches('+').parse::<usize>()
     {
-        let updated_header = format!("*Waiting on you ({pending})*{tail}");
+        let plus = if count.ends_with('+') { "+" } else { "" };
+        let pending = pending.saturating_sub(1);
+        let updated_header = format!("*Waiting on you ({pending}{plus})*{tail}");
         first["text"]["text"] = Value::String(super::slack::api::bounded_section(&updated_header));
     }
 
@@ -2575,6 +2572,7 @@ mod tests {
         let blocks = assistant_status_blocks(
             "Status for #checkout",
             Some("Waiting on you."),
+            None,
             StatusTableMode::ChannelStatus,
             &rows,
             &actions,
@@ -2655,6 +2653,7 @@ mod tests {
         let one_blocks = assistant_status_blocks(
             "Waiting on you (1)",
             None,
+            None,
             StatusTableMode::WaitingOnMe,
             &one_row,
             &one_action,
@@ -2686,6 +2685,7 @@ mod tests {
         let change_blocks = assistant_status_blocks(
             "Waiting on you (1)",
             None,
+            None,
             StatusTableMode::WaitingOnMe,
             &[StatusTableRow {
                 title: "Fix retry loop".into(),
@@ -2704,6 +2704,7 @@ mod tests {
         // 4. N == 0 actionable items -> only `[Open in Hamster]`, no table when rows empty.
         let empty = assistant_status_blocks(
             "Waiting on you",
+            None,
             None,
             StatusTableMode::WaitingOnMe,
             &[],
@@ -2774,6 +2775,7 @@ mod tests {
         ];
         let initial = assistant_status_blocks(
             "Waiting on you (3)",
+            None,
             None,
             StatusTableMode::WaitingOnMe,
             &rows,

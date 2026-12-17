@@ -1619,6 +1619,16 @@ fn apply_named(state: &AppState, mut message: Message) -> (Message, bool) {
     (message, unsure)
 }
 
+#[cfg(test)]
+pub(super) async fn route_for_test(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: Message,
+) -> AppResult<EventOutcome> {
+    route(state, install, event_id, message).await
+}
+
 /// Acts on one message.
 async fn route(
     state: &AppState,
@@ -5034,6 +5044,34 @@ async fn handle_assistant_status_shortcut(
 
     let mut rows: Vec<StatusTableRow> = Vec::new();
     let mut actions: Vec<StatusQuickAction> = Vec::new();
+    const INBOX_UNAVAILABLE: &str = "I couldn't check your teammate messages.";
+    let mut inbox_note = None;
+    let mut teammate_count = 0;
+    let mut more_messages = false;
+    if mode == StatusTableMode::WaitingOnMe {
+        use super::prompts::{counted, message_link, pending_teammate_messages};
+        match pending_teammate_messages(state, &grant).await {
+            Ok(pending) => {
+                let messages = pending["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+                teammate_count = messages.len();
+                more_messages = !pending["nextOffset"].is_null();
+                if let Some(title) = counted(
+                    teammate_count,
+                    more_messages,
+                    "teammate message",
+                    "teammate messages",
+                ) {
+                    let url = messages.iter().map(|message| message_link(origin, message))
+                        .find(|url| !url.is_empty());
+                    rows.push(StatusTableRow { title, url, detail: "Message".to_owned() });
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, project = %target_project, "assistant status teammate messages skipped");
+                inbox_note = Some(INBOX_UNAVAILABLE);
+            }
+        }
+    }
 
     for item in mine_items {
         if rows.len() >= STATUS_TABLE_MAX_ROWS {
@@ -5225,9 +5263,11 @@ async fn handle_assistant_status_shortcut(
         &message.text,
     );
 
+    let count = rows.len() + teammate_count.saturating_sub(1);
     let heading = match mode {
-        StatusTableMode::WaitingOnMe if !rows.is_empty() => {
-            format!("{base_heading} ({})", rows.len())
+        StatusTableMode::WaitingOnMe if count > 0 => {
+            let plus = if more_messages { "+" } else { "" };
+            format!("{base_heading} ({count}{plus})")
         }
         _ => base_heading,
     };
@@ -5235,13 +5275,18 @@ async fn handle_assistant_status_shortcut(
     let blocks = assistant_status_blocks(
         &heading,
         subtitle.as_deref(),
+        inbox_note,
         mode,
         &rows,
         &actions,
         studio_url.as_deref(),
     );
-    let fallback_text = if rows.is_empty() {
+    let fallback_text = if let Some(note) = inbox_note {
+        format!("{heading}: {note}")
+    } else if rows.is_empty() {
         format!("{heading}: All caught up — nothing waiting on you right now.")
+    } else if mode == StatusTableMode::WaitingOnMe {
+        heading
     } else {
         format!("{heading} ({} items)", rows.len())
     };
