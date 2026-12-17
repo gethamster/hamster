@@ -179,8 +179,14 @@ pub async fn installation_admin(
     user: &CurrentUser,
     issuer: &str,
 ) -> AppResult<bool> {
-    let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.user_id=$1 AND b.login_kind IN ('oidc','recovery'))").bind(user.user_id).bind(issuer).bind(user.session_id).fetch_one(pool).await?;
-    Ok(allowed)
+    installation_admin_on(
+        &mut *pool.acquire().await?,
+        user.user_id,
+        Administrator::Browser(user.session_id),
+        issuer,
+        AdministratorCheck::Read,
+    )
+    .await
 }
 /// Whether `actor`, an active user, holds the installation's identity administrator binding,
 /// without the browser session `installation_admin` checks: an agent connection acts as its
@@ -189,14 +195,50 @@ pub async fn installation_administrator(pool: &sqlx::PgPool, actor: Uuid) -> App
     let Some(config) = IdentityConfig::from_env()? else {
         return Ok(false);
     };
-    let held = "SELECT EXISTS(SELECT 1 FROM identity_administrators a \
-        JOIN external_identities e ON e.id=a.identity_id JOIN users u ON u.id=e.user_id \
-        WHERE e.user_id=$1 AND e.issuer=$2 AND u.active)";
-    Ok(sqlx::query_scalar(held)
+    installation_admin_on(
+        &mut *pool.acquire().await?,
+        actor,
+        Administrator::Agent,
+        &config.issuer,
+        AdministratorCheck::Read,
+    )
+    .await
+}
+
+pub enum Administrator {
+    Browser(Uuid),
+    Agent,
+}
+
+#[derive(Clone, Copy)]
+pub enum AdministratorCheck {
+    Read,
+    Write,
+}
+
+pub async fn installation_admin_on(
+    conn: &mut sqlx::PgConnection,
+    actor: Uuid,
+    administrator: Administrator,
+    issuer: &str,
+    check: AdministratorCheck,
+) -> AppResult<bool> {
+    const SQL: &str = "SELECT a.identity_id FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN users u ON u.id=e.user_id WHERE e.user_id=$1 AND e.issuer=$2 AND (CASE WHEN $3::uuid IS NULL THEN u.active ELSE EXISTS (SELECT 1 FROM browser_sessions b WHERE b.identity_id=e.id AND b.id=$3 AND b.user_id=u.id AND b.login_kind IN ('oidc','recovery')) END) LIMIT 1";
+    let sql = match check {
+        AdministratorCheck::Read => std::borrow::Cow::Borrowed(SQL),
+        AdministratorCheck::Write => format!("{SQL} FOR SHARE OF a,e,u").into(),
+    };
+    let session = match administrator {
+        Administrator::Browser(session) => Some(session),
+        Administrator::Agent => None,
+    };
+    let identity: Option<Uuid> = sqlx::query_scalar(&sql)
         .bind(actor)
-        .bind(config.issuer)
-        .fetch_one(pool)
-        .await?)
+        .bind(issuer)
+        .bind(session)
+        .fetch_optional(conn)
+        .await?;
+    Ok(identity.is_some())
 }
 /// Refuse a session that did not sign in within the last five minutes, as
 /// changing identity security or the installation's GitHub App requires.

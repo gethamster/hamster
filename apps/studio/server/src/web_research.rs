@@ -1,5 +1,5 @@
 //! Studio owns web requests, conversation provenance and finite research limits.
-mod settings;
+pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
 mod transport;

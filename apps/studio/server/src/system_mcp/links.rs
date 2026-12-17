@@ -103,6 +103,9 @@ impl SettingsPage {
         let origin = origin.trim_end_matches('/');
         format!("{origin}/{}", self.hash())
     }
+    pub(crate) fn control_url(self, origin: &str, control: &str) -> String {
+        format!("{}?control={control}", self.url(origin))
+    }
 }
 
 /// Canonical project-scoped Settings pages in Hamster. Keep aligned with `SettingsPanel.tsx`.

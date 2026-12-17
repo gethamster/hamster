@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use studio_identity::settings::{InputValue, ValueKind};
 use tower::ServiceExt;
+use uuid::Uuid;
 
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
@@ -143,10 +144,14 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .collect();
     assert_eq!(
         fixtures.len(),
-        settings::definitions().count(),
+        settings::definitions()
+            .filter(|definition| definition.scope == caller.target.scope())
+            .count(),
         "every definition needs a parity fixture"
     );
-    for definition in settings::definitions() {
+    for definition in
+        settings::definitions().filter(|definition| definition.scope == caller.target.scope())
+    {
         let fixture = fixtures[definition.key];
         let path = format!("/api/v1/settings/personal/me/{}", definition.page);
         let response = app
@@ -213,6 +218,8 @@ async fn exercise_registry(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .execute(&pool)
             .await?;
         let before = stored_profile(&pool, actor).await?;
+        // Web search's own proof is beside its browser owner, not here:
+        // `postgres_web_search_owner_serves_the_shared_registry_decision`.
         for definition in settings::definitions() {
             let mut request =
                 Request::builder().uri(format!("/api/v1/settings/personal/me/{}", definition.page));
@@ -235,4 +242,224 @@ async fn stored_profile(
         .bind(actor)
         .fetch_one(pool)
         .await?)
+}
+
+/// A person signed in to Studio, with the browser session a Web search read or save arrives on.
+struct SignedIn {
+    org: Uuid,
+    cookie: String,
+    csrf: String,
+}
+
+/// One signed-in person: a member of `org`, or of a new organization of their own when it is
+/// `None`, with the identity sign-in and browser session Studio's own checks read.
+async fn signed_in(
+    pool: &sqlx::PgPool,
+    state: &crate::AppState,
+    org: Option<Uuid>,
+    name: &str,
+    administrator: bool,
+) -> anyhow::Result<SignedIn> {
+    let user = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name,email) VALUES($1,$2,$3)")
+        .bind(user)
+        .bind(name)
+        .bind(format!(
+            "{}@example.test",
+            name.to_lowercase().replace(' ', "-")
+        ))
+        .execute(&mut *tx)
+        .await?;
+    let org = match org {
+        Some(org) => {
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org)
+                .bind(user)
+                .execute(&mut *tx)
+                .await?;
+            org
+        }
+        None => state.authz.personal_org_in_tx(&mut tx, user).await?,
+    };
+    let issuer = crate::auth::identity::IdentityConfig::from_env()?
+        .ok_or_else(|| anyhow::anyhow!("the fixture child needs the identity issuer"))?
+        .issuer;
+    let identity = Uuid::new_v4();
+    sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)")
+        .bind(identity)
+        .bind(user)
+        .bind(issuer)
+        .bind(format!("fixture-{user}"))
+        .execute(&mut *tx)
+        .await?;
+    if administrator {
+        sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)")
+            .bind(identity)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    let (cookie, csrf) = web_search_browser_session(pool, state, user, identity).await?;
+    Ok(SignedIn { org, cookie, csrf })
+}
+
+pub(crate) async fn web_search_browser_session(
+    pool: &sqlx::PgPool,
+    state: &crate::AppState,
+    user: Uuid,
+    identity: Uuid,
+) -> anyhow::Result<(String, String)> {
+    let csrf = Uuid::new_v4().to_string();
+    let token = format!("{:x<43}", Uuid::new_v4().simple().to_string());
+    assert_eq!(token.len(), 43);
+    sqlx::query(
+        "INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at,identity_id,provider_session_id,provider_verified_at) \
+         VALUES($1,$2,$3,$4,'oidc',now()+interval '1 hour',$5,'fixture-session',now())",
+    )
+    .bind(Uuid::new_v4()).bind(user).bind(hash(&token)).bind(&csrf).bind(identity).execute(pool).await?;
+    let prefix = if state.config.public_origin.starts_with("https://") {
+        "__Host-"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "{prefix}studio-session-{}={token}",
+        &hash(&state.config.public_origin)[..12]
+    );
+    Ok((cookie, csrf))
+}
+
+/// A settings response's entries by key, so what one surface decides can be compared with
+/// what another one decides.
+pub(crate) async fn browser_get(
+    app: &axum::Router,
+    path: &str,
+    cookie: &str,
+) -> anyhow::Result<(StatusCode, Value)> {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header("cookie", cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await?;
+    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}
+
+async fn browser_save(
+    app: &axum::Router,
+    state: &crate::AppState,
+    person: &SignedIn,
+    body: Value,
+) -> anyhow::Result<(StatusCode, Value)> {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/web-search")
+                .header("origin", state.config.public_origin.as_str())
+                .header("content-type", "application/json")
+                .header("cookie", &person.cookie)
+                .header("x-studio-csrf", &person.csrf)
+                .body(Body::from(serde_json::to_vec(&body)?))?,
+        )
+        .await?;
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await?;
+    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}
+
+pub(crate) async fn stored_search(
+    pool: &sqlx::PgPool,
+) -> anyhow::Result<(String, Option<String>, Option<String>)> {
+    Ok(sqlx::query_as(
+        "SELECT provider,server_url,secret_ref FROM web_search_settings WHERE singleton",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_web_search_owner_serves_the_shared_registry_decision() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_WEB_SEARCH_OWNER_SETTINGS_TEST_CHILD";
+    const TEST: &str =
+        "settings::tests::postgres_web_search_owner_serves_the_shared_registry_decision";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--ignored", "--nocapture"])
+            .env(CHILD, "1")
+            .env("RUST_MIN_STACK", "16777216")
+            .env("STUDIO_OIDC_ISSUER", "https://identity.example.test")
+            .env("STUDIO_ZITADEL_API_URL", "https://identity.example.test")
+            .env("STUDIO_OIDC_CLIENT_ID", "studio")
+            .env("STUDIO_ZITADEL_ORG_ID", "installation")
+            .env("STUDIO_IDENTITY_ROLE_SYNC", "false")
+            .status()?;
+        anyhow::ensure!(
+            status.success(),
+            "Web search browser fixture failed: {status}"
+        );
+        return Ok(());
+    }
+    studio_db::test_util::isolated("web_search_owner", web_search_owner).await
+}
+
+async fn web_search_owner(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let app = crate::router(state.clone());
+    let administrator = signed_in(&pool, &state, None, "Administrator", true).await?;
+    let member = signed_in(&pool, &state, Some(administrator.org), "Member", false).await?;
+    let teammate = signed_in(&pool, &state, Some(administrator.org), "Other Team", false).await?;
+    let outsider = signed_in(&pool, &state, None, "Outsider", false).await?;
+
+    let (status, owner) = browser_get(&app, "/api/v1/web-search", &administrator.cookie).await?;
+    assert_eq!(status, StatusCode::OK, "{owner}");
+    assert_eq!(
+        owner,
+        json!({"provider":"auto", "serverUrl":null, "hasApiKey":false})
+    );
+    let (status, saved) =
+        browser_save(&app, &state, &administrator, json!({"provider":"off"})).await?;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved,
+        json!({"provider":"off", "serverUrl":null, "hasApiKey":false})
+    );
+    // Everyone else is refused by the owner, and the shared page discloses nothing to them.
+    for person in [&member, &teammate, &outsider] {
+        let (status, refused) = browser_get(&app, "/api/v1/web-search", &person.cookie).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert!(
+            refused.get("entries").is_none() && refused.get("provider").is_none(),
+            "{refused}"
+        );
+        let (status, page) = browser_get(
+            &app,
+            "/api/v1/settings/instance/current/web-search",
+            &person.cookie,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["entries"], json!([]), "{page}");
+        let change = json!({"provider": "brave"});
+        let (status, refused) = browser_save(&app, &state, person, change).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(
+            stored_search(&pool).await?,
+            ("off".to_owned(), None, None),
+            "a refused save changed what is stored"
+        );
+    }
+
+    // A browser that is not signed in gets no settings at all.
+    let (status, _) = browser_get(&app, "/api/v1/web-search", "studio-session-stale=none").await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    Ok(())
 }

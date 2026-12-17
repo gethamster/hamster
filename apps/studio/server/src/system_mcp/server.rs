@@ -853,6 +853,17 @@ impl SystemMcp {
             {
                 self.variables(&call, access).await?
             }
+            Ok(tools::Resolved::Call(call))
+                if crate::settings::OPERATIONS.contains(&call.operation()) =>
+            {
+                tools::outcome_recorded(
+                    &self.state.pool,
+                    &access.grant,
+                    &call,
+                    self.settings(&call, access).await?,
+                )
+                .await
+            }
             Ok(tools::Resolved::Call(call)) if delivery::OPERATIONS.contains(&call.operation()) => {
                 tools::outcome_recorded(
                     &self.state.pool,
@@ -1881,6 +1892,80 @@ impl SystemMcp {
                 tools::result(tools::error("conflict", 409, &message, &recovery), true)
             }
         })
+    }
+
+    async fn settings(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = self.setting(call, &access.grant).await;
+        if call.operation() == crate::settings::UPDATE && outcome.is_err() {
+            let subject = crate::settings::audit_subject(
+                call.arguments["scope"].as_str().unwrap_or_default(),
+                call.arguments["setting"].as_str().unwrap_or_default(),
+            );
+            if let Err(error) = agent_access::audit_operation_on(
+                &self.state,
+                &access.grant,
+                call.operation(),
+                &Value::Null,
+                subject,
+                false,
+            )
+            .await
+            {
+                return Ok(Err(error));
+            }
+        }
+        Ok(guard.commit().await.and(outcome))
+    }
+
+    async fn setting(&self, call: &tools::Call, grant: &Grant) -> Result<Value, AppError> {
+        use crate::settings;
+        use serde_json::json;
+        use studio_identity::settings::{Authority, Caller, InputValue, Target};
+
+        let target = match call.arguments["scope"].as_str() {
+            Some("personal") => Target::Personal,
+            Some("instance") => Target::Instance,
+            _ => return Err(AppError::NotFound),
+        };
+        let caller = Caller {
+            authority: Authority::Agent(grant),
+            target,
+        };
+        let key = call.arguments["setting"].as_str().unwrap_or_default();
+        match call.operation() {
+            settings::SEARCH => {
+                let question = call.arguments["q"].as_str().unwrap_or_default();
+                Ok(json!({"items": settings::search(&self.state, caller, question).await?}))
+            }
+            settings::READ => Ok(json!(settings::read(&self.state, caller, key).await?)),
+            settings::UPDATE => {
+                let value = InputValue::Text(
+                    call.arguments["value"]
+                        .as_str()
+                        .ok_or_else(|| {
+                            AppError::Invalid("Provide the new setting value as the body.".into())
+                        })?
+                        .to_owned(),
+                );
+                let expected = InputValue::Text(
+                    call.arguments["expectedValue"]
+                        .as_str()
+                        .ok_or_else(|| {
+                            AppError::Invalid("Provide expectedValue from the last read.".into())
+                        })?
+                        .to_owned(),
+                );
+                Ok(json!(
+                    settings::update(&self.state, caller, key, value, expected).await?
+                ))
+            }
+            _ => Err(AppError::NotFound),
+        }
     }
 
     /// `delivery` (`delivery.rs`): Settings > Delivery under the member's own `manage_org`, for
