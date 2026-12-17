@@ -4911,13 +4911,74 @@ fn label(options: &[Value], id: &str) -> String {
 
 /// A typed decision: its first word names the action (`accept`, `reject`, `retire` or a word
 /// [`acceptance::action_named`] reads as one), and the rest is the reason.
+/// Only a clear decision counts: a question never decides, and a word such as "no", "yes" or
+/// "ok" that also opens ordinary sentences ("no it wasn't …") decides only alone or set off by a
+/// colon or dash. Anything else is a message to Chief.
 pub(crate) fn decision_words(text: &str) -> Option<(&'static str, String)> {
     let text = text.trim();
-    let split = |c: char| c.is_whitespace() || matches!(c, ',' | ':' | ';' | '—' | '-');
+    if text.contains('?') {
+        return None;
+    }
+    let split = |c: char| c.is_whitespace() || matches!(c, ',' | ':' | ';' | '—' | '–' | '-');
     let end = text.find(split).unwrap_or(text.len());
-    let action = acceptance::action_named(&text[..end])?;
-    let reason = text[end..].trim_start_matches(|c: char| split(c) || c == '.');
-    Some((action, reason.trim().to_owned()))
+    let (word, rest) = text.split_at(end);
+    let action = acceptance::action_named(word)?;
+    let reason = rest
+        .trim_start_matches(|c: char| split(c) || c == '.')
+        .trim();
+    if !reason.is_empty() && !names_a_decision(word) && !set_off(rest) {
+        return None;
+    }
+    Some((action, reason.to_owned()))
+}
+
+/// Whether `word` is a decision verb, never the opening of an ordinary sentence.
+fn names_a_decision(word: &str) -> bool {
+    matches!(
+        word.trim_end_matches(['.', '!'])
+            .to_ascii_lowercase()
+            .as_str(),
+        "accept"
+            | "accepted"
+            | "approve"
+            | "approved"
+            | "reject"
+            | "rejected"
+            | "decline"
+            | "declined"
+            | "retire"
+            | "retired"
+    )
+}
+
+/// Whether the words after a decision word are set off from it as its reason.
+fn set_off(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    rest.starts_with([':', '—', '–']) || rest.starts_with("- ")
+}
+
+/// Whether typed `text` answers the open `prompt` it is under. Words that do not are a message
+/// to Chief, with the card as context (`settled::open_context`), never a canned hint.
+fn answers_typed(prompt: &Prompt, text: &str) -> bool {
+    if prompt.detail["notify"] == true {
+        return false;
+    }
+    let options = prompt.detail["options"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    match prompt.kind.as_str() {
+        "proposal" => {
+            chosen(&options, text)
+                .and_then(|id| acceptance::action_named(&id))
+                .is_some()
+                || decision_words(text).is_some()
+        }
+        "discovery_input" => chosen(&options, text).is_some() || prompt.detail["freeform"] == true,
+        "thread_question" | "message" => true,
+        "review" | "comment_mention" => !text.trim().is_empty(),
+        _ => false,
+    }
 }
 
 /// Records the member's decision on a proposal exactly as the MCP decision route does: under
@@ -5758,6 +5819,10 @@ pub(crate) async fn reply(
                             .await?,
                         ));
                     }
+                    // Words that do not answer it go on to Chief, never a canned hint.
+                    if !answers_typed(&only, &message.text) {
+                        return Ok(None);
+                    }
                     // Answered elsewhere meanwhile: the words go on to Chief as a message.
                     let Some(sentence) = answer_reply(
                         state,
@@ -5810,6 +5875,11 @@ pub(crate) async fn reply(
             } else {
                 message.text.clone()
             };
+            // Words that are not a clear answer (a question, a thought, an unclear "no …") go on
+            // to Chief with the open card as context, never a canned hint.
+            if !answers_typed(&prompt, &answer_text) {
+                return Ok(None);
+            }
             // Answered elsewhere meanwhile: the words go on to Chief as a message.
             let Some(sentence) = answer_reply(
                 state,
@@ -5832,8 +5902,8 @@ pub(crate) async fn reply(
 /// What Chief needs to act on a reply under a teammate's message prompt: the message's id,
 /// sender, recipients and words, read as the replier. On a grouped card, every message on it is
 /// context and the newest open one is the one to reply to; the older open ones were read with it,
-/// so they are marked seen here, as the replier. Under a settled card of the replier's, the card
-/// is context for a new message (`settled`). `None` when the reply is under no such card, or the
+/// so they are marked seen here, as the replier. Under a settled card of the replier's, or an open
+/// one their words do not answer, the card is context for a new message (`settled`). `None` when the reply is under no such card, or the
 /// replier cannot read any message on it.
 pub(crate) async fn message_context(
     state: &AppState,
@@ -5864,7 +5934,7 @@ pub(crate) async fn message_context(
         return digest_reply_context(state, grant, &prompt).await;
     }
     if prompt.kind != "message" {
-        return Ok(None);
+        return Ok(settled::open_context(&prompt));
     }
     let mut on_card = load_card_messages(state, install, message, grant).await?;
     let Some(newest) = on_card.iter().rposition(|(row, _)| row.state == "open") else {

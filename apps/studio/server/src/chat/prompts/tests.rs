@@ -996,6 +996,23 @@ fn a_typed_decision_names_the_action_first_and_the_reason_after() {
         Some(("reject", "too risky.".into()))
     );
     assert_eq!(decision_words("maybe later"), None);
+    // Only a clear decision: words that open ordinary sentences, and questions, are for Chief.
+    assert_eq!(
+        decision_words("no it wasn't. I'd like to think first"),
+        None
+    );
+    assert_eq!(decision_words("yes but what about the importer"), None);
+    assert_eq!(decision_words("reject? what happens then"), None);
+    assert_eq!(decision_words("remove the second section first"), None);
+    assert_eq!(decision_words("No."), Some(("reject", String::new())));
+    assert_eq!(
+        decision_words("yes: ship it"),
+        Some(("accept", "ship it".to_owned()))
+    );
+    assert_eq!(
+        decision_words("Approve, the numbers hold up"),
+        Some(("accept", "the numbers hold up".to_owned()))
+    );
     assert_eq!(decision_words(""), None);
 }
 
