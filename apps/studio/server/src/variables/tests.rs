@@ -440,9 +440,10 @@ async fn exercise_rows(state: &AppState) -> anyhow::Result<()> {
     .await?;
     sqlx::query(
         "INSERT INTO project_variables(project_id,name,kind,secret_reference) \
-         VALUES($1,'DEPLOY_KEY','secret','opaque-credential-reference')",
+         VALUES($1,'DEPLOY_KEY','secret',$2)",
     )
     .bind(project)
+    .bind(sealed::reference(Uuid::new_v4()))
     .execute(&state.pool)
     .await?;
 
@@ -604,9 +605,10 @@ async fn exercise_rows(state: &AppState) -> anyhow::Result<()> {
         assert!(rows::row_on(state, project, secret).await?.is_none());
     } else {
         assert!(
-            rows::end_row(state, as_manager, &secret_row.id, secret_row.revision)
-                .await
-                .is_err(),
+            matches!(
+                rows::end_row(state, as_manager, &secret_row.id, secret_row.revision).await,
+                Err(AppError::Unavailable(_))
+            ),
             "without a credential store the secret cannot be revoked, so the row stays"
         );
         assert!(rows::row_on(state, project, secret).await?.is_some());

@@ -104,10 +104,8 @@ pub async fn read(state: &AppState, caller: Caller<'_>, key: &str) -> AppResult<
     let (definition, row) = definition(caller, key)?;
     match (&definition.entries, row) {
         (Entries::Rows(rows), Some(id)) => {
-            let row = (rows.list)(state, caller)
+            let row = (rows.read)(state, caller, id)
                 .await?
-                .into_iter()
-                .find(|row| row.id == id)
                 .ok_or(AppError::NotFound)?;
             row_entry(definition, row)
         }
@@ -132,11 +130,6 @@ pub async fn update(
     let (definition, row) = definition(caller, setting)?;
     let entry = match (&definition.entries, row) {
         (Entries::Rows(rows), Some(id)) => {
-            let row = (rows.list)(state, caller)
-                .await?
-                .into_iter()
-                .find(|row| row.id == id)
-                .ok_or(AppError::NotFound)?;
             let revision = expected
                 .and_then(|value| value.parse::<i64>().ok())
                 .filter(|value| *value > 0)
@@ -150,6 +143,9 @@ pub async fn update(
                 (rows.end.ok_or(AppError::Forbidden)?)(state, caller, id, revision).await?;
                 return Ok(serde_json::json!({"removed":true}));
             }
+            let row = (rows.read)(state, caller, id)
+                .await?
+                .ok_or(AppError::NotFound)?;
             if !matches!(row.availability, Availability::Changeable { .. }) {
                 return Err(AppError::Forbidden);
             }
@@ -237,6 +233,7 @@ fn row_entry(definition: &Definition, row: Row) -> AppResult<Entry> {
         label: row.label.into(),
         valid_values: row.kind,
         revision: Some(row.revision),
+        can_remove: Some(row.can_remove),
         availability: row.availability,
     })
 }
@@ -259,6 +256,9 @@ fn form(kind: ValueKind, value: Option<InputValue>) -> AppResult<studio_identity
             let valid = match (field.kind, &value) {
                 (ValueKind::Text { max_chars }, InputValue::Text(s)) => {
                     !s.contains('\0') && max_chars.is_none_or(|max| s.chars().count() <= max)
+                }
+                (ValueKind::TextBytes { max_bytes }, InputValue::Text(s)) => {
+                    !s.contains('\0') && s.len() <= max_bytes
                 }
                 (ValueKind::Choice { options }, InputValue::Text(s)) => {
                     options.contains(&s.as_str())

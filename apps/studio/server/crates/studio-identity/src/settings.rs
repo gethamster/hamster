@@ -122,12 +122,14 @@ pub struct Row {
     pub label: String,
     pub kind: ValueKind,
     pub revision: i64,
+    pub can_remove: bool,
     pub availability: Availability,
 }
 
 pub type Form = BTreeMap<&'static str, InputValue>;
 
 pub struct Rows {
+    pub read: for<'a> fn(&'a AppState, Caller<'a>, &'a str) -> Operation<'a, Option<Row>>,
     pub list: for<'a> fn(&'a AppState, Caller<'a>) -> Operation<'a, Vec<Row>>,
     pub change: for<'a> fn(&'a AppState, Caller<'a>, &'a str, i64, Form) -> Operation<'a, Row>,
     pub end: Option<for<'a> fn(&'a AppState, Caller<'a>, &'a str, i64) -> Operation<'a, ()>>,
@@ -161,6 +163,9 @@ pub enum ValueKind {
     Boolean,
     Secret,
     Address {
+        max_bytes: usize,
+    },
+    TextBytes {
         max_bytes: usize,
     },
     Fields {
@@ -231,6 +236,8 @@ pub struct Entry {
     pub valid_values: ValueKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_remove: Option<bool>,
     #[serde(flatten)]
     pub availability: Availability,
 }
@@ -289,6 +296,7 @@ impl Definition {
             label: self.label.into(),
             valid_values: kind,
             revision: None,
+            can_remove: None,
             availability,
         }))
     }

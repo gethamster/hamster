@@ -91,8 +91,18 @@ pub(super) async fn remove_in(
     let row = sqlx::query("SELECT secret_reference FROM project_variables WHERE id=$1 AND project_id=$2 AND revision=$3 AND kind='secret' FOR UPDATE")
         .bind(id).bind(project).bind(revision).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Conflict("The secret changed or no longer exists; reload it.".into()))?;
+    if !secret_store::available() {
+        return Err(AppError::Unavailable(
+            "Project credential storage is unavailable.".into(),
+        ));
+    }
     audit_settings_write(&mut tx, grant, id, true).await?;
-    secret_store::revoke(project, &row.get::<String, _>("secret_reference")).await?;
+    let reference: String = row.get("secret_reference");
+    if sealed::is_reference(&reference) {
+        sealed::revoke_with(&mut *tx, project, &reference).await?;
+    } else {
+        secret_store::revoke(project, &reference).await?;
+    }
     sqlx::query("DELETE FROM project_variables WHERE id=$1")
         .bind(id)
         .execute(&mut *tx)

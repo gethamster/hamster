@@ -18,8 +18,8 @@ const VARIABLE: ValueKind = ValueKind::Fields {
     fields: &[
         Field {
             name: "value",
-            kind: ValueKind::Text {
-                max_chars: Some(65_536),
+            kind: ValueKind::TextBytes {
+                max_bytes: MAX_VARIABLE_BYTES,
             },
         },
         Field {
@@ -27,7 +27,7 @@ const VARIABLE: ValueKind = ValueKind::Fields {
             kind: ValueKind::Choices {
                 options: CONSUMERS,
                 min: 0,
-                max: 4,
+                max: CONSUMERS.len(),
             },
         },
     ],
@@ -45,6 +45,7 @@ pub(crate) const VARIABLES: Definition = Definition {
         "project secret",
     ],
     entries: Entries::Rows(Rows {
+        read: |state, caller, id| Box::pin(async move { read_row(state, caller, id).await }),
         list: |state, caller| Box::pin(async move { list_rows(state, caller).await }),
         // The owner reads the saved row back after the write commits, so the receipt is the
         // committed row with its new revision.
@@ -73,6 +74,27 @@ pub(super) async fn list_rows(state: &AppState, caller: Caller<'_>) -> AppResult
         .iter()
         .map(|row| row_of(state, project, row))
         .collect())
+}
+
+async fn read_row(
+    state: &AppState,
+    caller: Caller<'_>,
+    id: &str,
+) -> AppResult<Option<SettingsRow>> {
+    let Ok(id) = Uuid::parse_str(id) else {
+        return Ok(None);
+    };
+    let (org, project) = match page_of(state, caller).await {
+        Ok(page) => page,
+        Err(AppError::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !may_manage(state, caller, org, project).await? {
+        return Ok(None);
+    }
+    Ok(row_on(state, project, id)
+        .await?
+        .map(|row| row_of(state, project, &row)))
 }
 
 /// Changes one row's form at `revision` through the write the page uses, then reads the row back
@@ -122,6 +144,7 @@ pub(super) async fn change_row(
         ),
         kind: VARIABLE,
         revision,
+        can_remove: true,
         availability: variable_value(
             saved["value"].as_str().unwrap_or_default().to_owned(),
             consumers,
@@ -192,7 +215,6 @@ pub(super) async fn rows_on<'e, E: sqlx::PgExecutor<'e>>(
     .await?)
 }
 
-#[cfg(test)]
 pub(super) async fn row_on(state: &AppState, project: Uuid, id: Uuid) -> AppResult<Option<PgRow>> {
     Ok(sqlx::query(
         "SELECT id,name,environment,kind,value,consumers,revision FROM project_variables \
@@ -237,14 +259,13 @@ fn row_of(state: &AppState, project: Uuid, row: &PgRow) -> SettingsRow {
         label: row_label(&name, &environment),
         kind: if secret { ValueKind::Secret } else { VARIABLE },
         revision: row.get("revision"),
+        can_remove: !secret || secret_store::available(),
         availability: if secret {
             Availability::NeedsPerson {
                 value: SafeValue::SecretPresence { present: true },
                 reason: "A secret's value is replaced in Studio.",
-                url: format!(
-                    "{}/#settings/projects/{project}/variables",
-                    state.config.origin().trim_end_matches('/')
-                ),
+                url: crate::system_mcp::links::ProjectSettingsPage::Variables
+                    .url(state.config.origin(), project),
             }
         } else {
             variable_value(

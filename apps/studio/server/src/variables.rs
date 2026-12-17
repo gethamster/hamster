@@ -112,6 +112,8 @@ impl Consumer {
     }
 }
 
+const MAX_VARIABLE_BYTES: usize = 65_536;
+
 impl Input {
     fn validate(&self) -> AppResult<()> {
         let mut name = self.name.bytes();
@@ -125,7 +127,7 @@ impl Input {
                 .environment
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            || self.value.len() > 65_536
+            || self.value.len() > MAX_VARIABLE_BYTES
             || self.value.contains('\0')
             || self.expected_revision.is_some_and(|r| r < 1)
         {
