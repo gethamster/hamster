@@ -15,10 +15,13 @@ use crate::{
     chat::{audience, thread_list},
     knowledge_files::build,
     media::{self, Kind, State, share_link},
+    system_mcp::events::{self, Direct},
     thread_conversation as conversation,
+    webhooks::{Delivery, Sender},
     workspace::{self, CreateThread},
 };
 use sqlx::{Postgres, Transaction};
+use std::time::Duration;
 
 mod cloud;
 pub(super) use cloud::submit_cloud;
@@ -28,6 +31,11 @@ const NOTE_FIELD: &str = "note";
 const NOTE_MAX: usize = 2000;
 const DESTINATION_FIELD: &str = "destination";
 const BUTTON_LABEL: &str = "Build prototype";
+/// One retry after the first attempt, so the member hears the outcome within about 22 seconds.
+const DIRECT_RETRY_WAITS: &[Duration] = &[Duration::from_secs(2)];
+/// A second send of the same prototype to the same agent this soon after one that did not fail
+/// is a double submission: it is not sent again.
+const DOUBLE_SUBMIT_SECONDS: f64 = 30.0;
 
 /// Where a submitted `Build prototype` modal sends the prototype.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,26 +317,6 @@ fn unavailable_modal(
     })
 }
 
-fn done_modal(origin: &str, title: &str, thread_id: Uuid, reused_existing: bool) -> Value {
-    let escaped_title = super::super::escaped(title);
-    let url = thread_url(origin, thread_id);
-    let summary = if reused_existing {
-        format!(
-            "*{escaped_title}*\nQueued for your local agent on the existing project thread.\n<{url}|Open thread in Hamster>"
-        )
-    } else {
-        format!(
-            "*{escaped_title}*\nAttached to a new project thread and queued for your local agent.\n<{url}|Open thread in Hamster>"
-        )
-    };
-    json!({
-        "type": "modal",
-        "title": plain("Sent to local agent"),
-        "close": plain("Done"),
-        "blocks": [mrkdwn_section(&summary)]
-    })
-}
-
 fn receipt_blocks(
     origin: &str,
     title: &str,
@@ -528,7 +516,8 @@ pub(super) async fn form(
         find_reusable_thread_pool(state, grant.actor_id, org_id, project_id, media_id).await?;
     let existing_id = existing.as_ref().map(|(id, _)| *id);
     let receiver =
-        build::receiver(&state.pool, grant.actor_id, org_id, project_id, existing_id).await?;
+        build::receiver_or_failing(&state.pool, grant.actor_id, org_id, project_id, existing_id)
+            .await?;
     // Cloud and local readiness are independent: neither destination waits on the other.
     let cloud = cloud::blocker(state, &grant, org_id, project_id, existing_id).await?;
     let origin = state.config.origin();
@@ -568,9 +557,10 @@ pub(super) async fn form(
     )
 }
 
-/// Handles a local-agent `view_submission` synchronously so Slack receives
-/// `response_action: "update"` with the Studio thread link (or a disconnected fallback modal)
-/// immediately. A cloud build goes through the queue instead (`cloud::submit_cloud`).
+/// Handles a local-agent `view_submission` in one short transaction, then closes the modal. The
+/// webhook goes to the agent after the commit (`deliver_and_confirm`), and Slack says it was
+/// sent only once the agent accepted it. A refusal before the commit updates the modal. A
+/// cloud build goes through the queue instead (`cloud::submit_cloud`).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn submit_view(
     state: &AppState,
@@ -654,8 +644,14 @@ pub(super) async fn submit_view(
     .await?;
 
     let (thread_id, subscription, reused_existing) = if let Some((thread_id, _)) = existing {
-        let Some(subscription) =
-            build::receiver(&mut *tx, grant.actor_id, org_id, project_id, Some(thread_id)).await?
+        let Some(subscription) = build::receiver_or_failing(
+            &mut *tx,
+            grant.actor_id,
+            org_id,
+            project_id,
+            Some(thread_id),
+        )
+        .await?
         else {
             tx.rollback().await?;
             return Ok(update_response(disconnected_modal(origin, media_id)));
@@ -665,7 +661,7 @@ pub(super) async fn submit_view(
         // Check build::receiver(..., None) BEFORE creating a thread so a disconnected agent
         // never leaves an orphan thread behind.
         let Some(subscription) =
-            build::receiver(&mut *tx, grant.actor_id, org_id, project_id, None).await?
+            build::receiver_or_failing(&mut *tx, grant.actor_id, org_id, project_id, None).await?
         else {
             tx.rollback().await?;
             return Ok(update_response(disconnected_modal(origin, media_id)));
@@ -710,8 +706,29 @@ pub(super) async fn submit_view(
         (thread_id, subscription, false)
     };
 
+    // Held until commit: an unsubscribe waits for it, and one that won the race reads as no agent.
+    if !lock_receiver(&mut tx, &subscription).await? {
+        tx.rollback().await?;
+        return Ok(update_response(disconnected_modal(origin, media_id)));
+    }
+    let operation = format!("proto-handoff:{view_id}");
+    if reused_existing
+        && double_submit(
+            &mut tx,
+            org_id,
+            thread_id,
+            grant.actor_id,
+            &subscription,
+            &operation,
+        )
+        .await?
+    {
+        tx.rollback().await?;
+        tracing::info!(thread_id = %thread_id, "Slack prototype send already under way; not sent again");
+        return Ok(clear_response());
+    }
     let body = handoff_body(&display_title, media_id, note);
-    conversation::record(
+    let entry = conversation::record(
         &mut tx,
         conversation::Entry {
             org: org_id,
@@ -728,40 +745,140 @@ pub(super) async fn submit_view(
                 "buildReceiver": subscription,
                 "mediaIds": [media_id],
             }),
-            operation: format!("proto-handoff:{view_id}"),
+            operation,
         },
     )
     .await?;
-
+    // Observed in the same transaction, so no sweep on any replica sends it as well.
+    events::record_activity_observed(&mut tx, &subscription, entry).await?;
     tx.commit().await?;
 
     if !reused_existing {
         workspace::log_thread_created(grant.actor_id, org_id, Some(project_id), thread_id);
     }
 
-    // Best effort, after the modal update so Slack's 3-second limit never waits on it: reply where
-    // the button was clicked, then send a DM receipt so the member keeps a direct link.
-    tokio::spawn(confirm_in_slack(
+    tokio::spawn(deliver_and_confirm(
         state.clone(),
         install,
         Handoff {
             org: org_id,
             actor: grant.actor_id,
             user: user.to_owned(),
-            title: display_title.clone(),
+            title: display_title,
             thread: thread_id,
             reused_existing,
             source,
             destination: Destination::Local,
         },
+        Sent {
+            subscription,
+            project: project_id,
+            entry,
+            media: media_id,
+        },
     ));
 
-    Ok(update_response(done_modal(
-        origin,
-        &display_title,
-        thread_id,
-        reused_existing,
-    )))
+    Ok(clear_response())
+}
+
+fn clear_response() -> Response {
+    Json(json!({"response_action": "clear"})).into_response()
+}
+
+/// Locks the chosen receiver until commit. `false` when it was removed after it was chosen.
+async fn lock_receiver(tx: &mut Transaction<'_, Postgres>, subscription: &str) -> AppResult<bool> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM mcp_event_subscriptions WHERE id=$1 FOR SHARE",
+    )
+    .bind(subscription)
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_some())
+}
+
+/// Whether this member already sent this prototype's thread to the same receiver with this
+/// submission, or within `DOUBLE_SUBMIT_SECONDS`, and no failed delivery was recorded after it:
+/// it was delivered or is still being sent. After a failure a send always goes again.
+async fn double_submit(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    thread: Uuid,
+    actor: Uuid,
+    subscription: &str,
+    operation: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM thread_activity e JOIN mcp_event_subscriptions s ON s.id=$4 \
+         WHERE e.org_id=$1 AND e.thread_id=$2 AND e.actor_id=$3 AND e.kind='comment' \
+           AND e.data->>'via'='prototype_handoff' AND e.data->>'buildReceiver'=$4 \
+           AND (e.operation_id=$5 OR e.created_at>clock_timestamp()-make_interval(secs=>$6)) \
+           AND NOT (s.last_delivery_error IS NOT NULL AND s.last_delivery_at>=e.created_at))",
+    )
+    .bind(org)
+    .bind(thread)
+    .bind(actor)
+    .bind(subscription)
+    .bind(operation)
+    .bind(DOUBLE_SUBMIT_SECONDS)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// The recorded comment a local send delivers.
+struct Sent {
+    subscription: String,
+    project: Uuid,
+    entry: Uuid,
+    media: Uuid,
+}
+
+/// Delivers the comment to the member's local agent now, then tells Slack the truth: the
+/// usual reply and receipt only when the agent accepted it, else a direct message that says
+/// it did not arrive and how to retry.
+async fn deliver_and_confirm(state: AppState, install: Install, handoff: Handoff, sent: Sent) {
+    let sender = Sender::for_config(&state.config).with_retry_waits(DIRECT_RETRY_WAITS);
+    let outcome = events::deliver_activity_now(
+        &state,
+        &sender,
+        &sent.subscription,
+        sent.project,
+        sent.entry,
+    )
+    .await;
+    if matches!(outcome, Ok(Direct::Sent(Delivery::Delivered))) {
+        confirm_in_slack(state, install, handoff).await;
+        return;
+    }
+    tracing::warn!(
+        thread_id = %handoff.thread,
+        subscription = %sent.subscription,
+        ?outcome,
+        "Slack prototype send did not reach the local agent"
+    );
+    let message = local_failed(
+        state.config.origin(),
+        &handoff.title,
+        handoff.thread,
+        sent.media,
+    );
+    // A failure is always sent, on Home only too: the modal has closed.
+    if let Err(error) = super::super::post_direct(&install.token, &handoff.user, &message).await {
+        tracing::warn!(%error, thread_id = %handoff.thread, "Slack prototype send failure DM not posted");
+    }
+}
+
+/// The direct message sent when the local agent did not accept the prototype, in Markdown.
+fn local_failed(origin: &str, title: &str, thread: Uuid, media_id: Uuid) -> String {
+    let title: String = title
+        .chars()
+        .filter(|c| !"[]()<>`*_~|".contains(*c))
+        .collect();
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!(
+        "Your local agent did not get “{title}”. Make sure your agent is running and connected in [Settings → Agents]({agents}). Then click Build prototype again to retry, or choose the cloud sandbox. The prototype is on [its thread in Hamster]({thread}). Your agent can also read it with `read media/{media_id}`.",
+        agents = agents_url(origin),
+        thread = thread_url(origin, thread),
+    )
 }
 
 /// A committed handoff, as its Slack confirmations show it.
@@ -1120,17 +1237,50 @@ mod tests {
     }
 
     #[test]
-    fn done_modal_and_receipts_link_the_thread_with_zero_quote_indents() {
+    fn local_failure_direct_message_is_markdown_with_every_way_forward() {
+        let (thread, media) = (Uuid::new_v4(), Uuid::new_v4());
+        let message = local_failed(ORIGIN, "Pricing [x](https://evil)\n> *Sim*", thread, media);
+        assert!(
+            message.starts_with("Your local agent did not get “Pricing xhttps://evil Sim”."),
+            "{message}"
+        );
+        assert!(
+            message.contains("[Settings → Agents](https://hamster.example.com/#settings/agents)"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "[its thread in Hamster](https://hamster.example.com/threads/{thread})"
+            )),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("`read media/{media}`")),
+            "{message}"
+        );
+        assert!(
+            message.contains("click Build prototype again to retry"),
+            "{message}"
+        );
+        assert!(!message.contains("<http"), "{message}");
+        assert!(!message.contains('|'), "{message}");
+        assert_eq!(message.lines().count(), 1, "{message}");
+        assert!(!contains_quote_indent(&json!(message)));
+    }
+
+    #[test]
+    fn receipts_link_the_thread_with_zero_quote_indents() {
         let thread = Uuid::new_v4();
         let media = Uuid::new_v4();
-        let done = done_modal(ORIGIN, "Pricing Simulator", thread, false);
-        assert!(
-            done.to_string()
-                .contains(&format!("https://hamster.example.com/threads/{thread}"))
-        );
-        assert!(!contains_quote_indent(&done));
 
-        let dm = receipt_blocks(ORIGIN, "Pricing Simulator", thread, true, None, Destination::Local);
+        let dm = receipt_blocks(
+            ORIGIN,
+            "Pricing Simulator",
+            thread,
+            true,
+            None,
+            Destination::Local,
+        );
         assert!(!texts(&dm).contains("Follow in Slack"));
         assert!(texts(&dm).contains("sent to your local agent.\\nQueued on existing thread"));
         let synced = receipt_blocks(
@@ -1157,5 +1307,68 @@ mod tests {
         let body = handoff_body("Pricing Simulator", media, Some("Use Tailwind tokens."));
         assert!(body.contains(&format!("read media/{media}")));
         assert!(body.contains("Use Tailwind tokens."));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL"]
+    async fn postgres_a_double_submit_is_not_sent_again_but_a_failed_send_is() -> anyhow::Result<()>
+    {
+        use crate::system_mcp::events::tests::{decider_and_editor, state_for};
+        studio_db::test_util::isolated("proto_double_submit", |pool| async move {
+            let state = state_for(pool.clone()).await?;
+            let (owner, _) = decider_and_editor(&state).await?;
+            let (org, actor, thread) = (owner.org_id, owner.actor_id, Uuid::new_v4());
+            for id in ["sub_00000000000000000000000000000c01", "sub_00000000000000000000000000000c02"] {
+                sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret) VALUES($1,$2,'thread.activity','client','{}','https://example.com/hook','whsec_x')")
+                    .bind(id).bind(owner.id).execute(&pool).await?;
+            }
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+                .bind(thread).bind(org).bind(owner.project_id).bind(actor).execute(&pool).await?;
+            let check = |sub: &'static str, view: &'static str| {
+                let pool = pool.clone();
+                async move {
+                    let mut tx = pool.begin().await?;
+                    let found = double_submit(&mut tx, org, thread, actor, sub, &format!("proto-handoff:{view}")).await?;
+                    tx.rollback().await?;
+                    anyhow::Ok(found)
+                }
+            };
+            assert!(!check("sub_00000000000000000000000000000c01", "view-1").await?, "nothing sent yet");
+            let mut tx = pool.begin().await?;
+            let entry = conversation::record(
+                &mut tx,
+                conversation::Entry {
+                    org,
+                    project: Some(owner.project_id),
+                    thread: Some(thread),
+                    actor: Some(actor),
+                    kind: "comment",
+                    subject: None,
+                    addressed: Vec::new(),
+                    body: Some("Implement this prototype."),
+                    data: json!({"via":"prototype_handoff","forAgent":true,"buildReceiver":"sub_00000000000000000000000000000c01","mediaIds":[]}),
+                    operation: "proto-handoff:view-1".into(),
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            assert!(check("sub_00000000000000000000000000000c01", "view-1").await?, "Slack resent the same submission");
+            assert!(check("sub_00000000000000000000000000000c01", "view-2").await?, "still being sent");
+            assert!(!check("sub_00000000000000000000000000000c02", "view-2").await?, "another agent");
+            sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_at=clock_timestamp(),last_delivery_error=NULL WHERE id='sub_00000000000000000000000000000c01'")
+                .execute(&pool).await?;
+            assert!(check("sub_00000000000000000000000000000c01", "view-2").await?, "already delivered");
+            sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_at=clock_timestamp(),last_delivery_error='HTTP 500' WHERE id='sub_00000000000000000000000000000c01'")
+                .execute(&pool).await?;
+            assert!(!check("sub_00000000000000000000000000000c01", "view-2").await?, "a failed send can be retried");
+            assert!(!check("sub_00000000000000000000000000000c01", "view-1").await?, "even from the same submission");
+            sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error=NULL WHERE id='sub_00000000000000000000000000000c01'")
+                .execute(&pool).await?;
+            sqlx::query("UPDATE thread_activity SET created_at=now()-interval '1 minute' WHERE id=$1")
+                .bind(entry).execute(&pool).await?;
+            assert!(!check("sub_00000000000000000000000000000c01", "view-3").await?, "an older send is a new request");
+            Ok(())
+        })
+        .await
     }
 }

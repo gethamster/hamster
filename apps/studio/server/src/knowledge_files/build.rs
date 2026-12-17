@@ -33,6 +33,35 @@ pub(crate) async fn receiver<'e, E>(
 where
     E: sqlx::PgExecutor<'e>,
 {
+    lookup(executor, actor, org, project, thread, false).await
+}
+
+/// `receiver`, or else one whose last delivery failed. Only for a caller that delivers to it
+/// at once and tells the member the outcome, so a retry after the agent came back can reach it.
+pub(crate) async fn receiver_or_failing<'e, E>(
+    executor: E,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Option<Uuid>,
+) -> AppResult<Option<String>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    lookup(executor, actor, org, project, thread, true).await
+}
+
+async fn lookup<'e, E>(
+    executor: E,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Option<Uuid>,
+    failing: bool,
+) -> AppResult<Option<String>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     Ok(sqlx::query_scalar(
         "SELECT s.id FROM agent_connections c
          JOIN mcp_event_subscriptions s ON s.grant_id=c.id
@@ -41,13 +70,13 @@ where
            AND c.token_hash IS NOT NULL AND c.client_id NOT IN ('slack','incident-handoff','studio-web','webhook')
            AND (c.project_id=p.id OR EXISTS (SELECT 1 FROM agent_connection_projects x WHERE x.connection_id=c.id AND x.project_id=p.id))
            AND s.event='thread.activity' AND s.origin IN ('client','studio')
-           AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL
+           AND (s.expires_at IS NULL OR s.expires_at>now()) AND ($5 OR s.last_delivery_error IS NULL)
            AND (s.arguments->>'threadId' IS NULL OR s.arguments->>'threadId'=$4::uuid::text)
            AND (s.arguments->>'project'=p.id::text OR (s.arguments->>'project' IS NULL AND (s.arguments->>'threadId' IS NULL OR c.project_id=p.id)))
            AND NOT EXISTS (SELECT 1 FROM member_notification_profiles n WHERE n.org_id=c.org_id AND n.member_id=c.actor_id AND n.target=c.id::text AND n.profile='none')
-         ORDER BY (SELECT max(j.id) FROM audit_events j WHERE j.org_id=$2 AND j.resource_id=$4 AND j.actor_id=$1 AND j.action='local_session' AND j.data->>'connection'=c.id::text) DESC NULLS LAST,
+         ORDER BY s.last_delivery_error IS NOT NULL,(SELECT max(j.id) FROM audit_events j WHERE j.org_id=$2 AND j.resource_id=$4 AND j.actor_id=$1 AND j.action='local_session' AND j.data->>'connection'=c.id::text) DESC NULLS LAST,
                   c.last_used_at DESC NULLS LAST,s.last_delivery_at DESC NULLS LAST,s.created_at DESC,s.id LIMIT 1")
-        .bind(actor).bind(org).bind(project).bind(thread).fetch_optional(executor).await?)
+        .bind(actor).bind(org).bind(project).bind(thread).bind(failing).fetch_optional(executor).await?)
 }
 
 pub(crate) async fn choices(
@@ -261,7 +290,7 @@ mod tests {
             // Pinned subscription on thread_a (newer last_used_at).
             sqlx::query(
                 "INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret)
-                 VALUES('sub_pinned',$1,'thread.activity','client',$2,'https://example.com/hook','sec-1')",
+                 VALUES('sub_00000000000000000000000000000a01',$1,'thread.activity','client',$2,'https://example.com/hook','whsec_1')",
             )
             .bind(conn_pinned)
             .bind(json!({"project": project.to_string(), "threadId": thread_a.to_string()}))
@@ -271,7 +300,7 @@ mod tests {
             // Unpinned project-wide subscription (older last_used_at).
             sqlx::query(
                 "INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret)
-                 VALUES('sub_unpinned',$1,'thread.activity','client',$2,'https://example.com/hook','sec-2')",
+                 VALUES('sub_00000000000000000000000000000a02',$1,'thread.activity','client',$2,'https://example.com/hook','whsec_2')",
             )
             .bind(conn_unpinned)
             .bind(json!({"project": project.to_string()}))
@@ -281,29 +310,41 @@ mod tests {
             // Some(thread_a): matches pinned subscription (newer last_used_at).
             assert_eq!(
                 receiver(&pool, actor, org, project, Some(thread_a)).await?.as_deref(),
-                Some("sub_pinned")
+                Some("sub_00000000000000000000000000000a01")
             );
             // Some(thread_b): pinned to thread_a does NOT match, falls back to unpinned.
             assert_eq!(
                 receiver(&pool, actor, org, project, Some(thread_b)).await?.as_deref(),
-                Some("sub_unpinned")
+                Some("sub_00000000000000000000000000000a02")
             );
             // None: excludes thread-pinned subscriptions, matches only unpinned.
             let mut tx = pool.begin().await?;
             assert_eq!(
                 receiver(&mut *tx, actor, org, project, None).await?.as_deref(),
-                Some("sub_unpinned")
+                Some("sub_00000000000000000000000000000a02")
             );
             tx.rollback().await?;
 
             // Remove unpinned subscription: None now returns None even though thread_a pinned exists.
-            sqlx::query("DELETE FROM mcp_event_subscriptions WHERE id='sub_unpinned'")
+            sqlx::query("DELETE FROM mcp_event_subscriptions WHERE id='sub_00000000000000000000000000000a02'")
                 .execute(&pool)
                 .await?;
             assert_eq!(receiver(&pool, actor, org, project, None).await?, None);
             assert_eq!(
                 receiver(&pool, actor, org, project, Some(thread_a)).await?.as_deref(),
-                Some("sub_pinned")
+                Some("sub_00000000000000000000000000000a01")
+            );
+
+            // A failed last delivery: not live for a build, but a prototype send may retry it.
+            sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error='HTTP 500' WHERE id='sub_00000000000000000000000000000a01'")
+                .execute(&pool)
+                .await?;
+            assert_eq!(receiver(&pool, actor, org, project, Some(thread_a)).await?, None);
+            assert_eq!(
+                receiver_or_failing(&pool, actor, org, project, Some(thread_a))
+                    .await?
+                    .as_deref(),
+                Some("sub_00000000000000000000000000000a01")
             );
             Ok(())
         })

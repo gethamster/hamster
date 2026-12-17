@@ -326,56 +326,82 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
         .await?;
     add_message_events(pool).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,secret_sealed,previous_secret,previous_secret_sealed,auth_header,auth_header_sealed,observed_through,created_at,origin,batch FROM mcp_event_subscriptions ORDER BY grant_id,id")
-        .fetch_all(pool)
-        .await?;
+    let rows = sqlx::query(&format!(
+        "SELECT {COLUMNS} FROM mcp_event_subscriptions ORDER BY grant_id,id"
+    ))
+    .fetch_all(pool)
+    .await?;
     let subscriptions = rows
         .iter()
-        .map(|row| {
-            let id: String = row.get("id");
-            let grant_id: Uuid = row.get("grant_id");
-            let grant_id_str = grant_id.to_string();
-            let secret = column_seal::open_required_sealed(
-                None,
-                MCP_EVENT_SUBSCRIPTION_SECRET,
-                &id,
-                &grant_id_str,
-                row.get("secret"),
-                row.get("secret_sealed"),
-            )?;
-            let previous_secret = column_seal::open_optional_sealed(
-                None,
-                MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
-                &id,
-                &grant_id_str,
-                row.get("previous_secret"),
-                row.get("previous_secret_sealed"),
-            )?;
-            let auth_header = column_seal::open_optional_sealed(
-                None,
-                MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
-                &id,
-                &grant_id_str,
-                row.get("auth_header"),
-                row.get("auth_header_sealed"),
-            )?;
-            Ok(Subscription {
-                id,
-                grant_id,
-                event: row.get("event"),
-                arguments: row.get("arguments"),
-                url: row.get("url"),
-                secret,
-                previous_secret,
-                auth_header,
-                observed_through: row.get("observed_through"),
-                created_at: row.get("created_at"),
-                origin: row.get("origin"),
-                batch: row.get("batch"),
-            })
-        })
+        .map(subscription)
         .collect::<AppResult<Vec<_>>>()?;
     Ok((now, subscriptions))
+}
+
+const COLUMNS: &str = "id,grant_id,event,arguments,url,secret,secret_sealed,previous_secret,previous_secret_sealed,auth_header,auth_header_sealed,observed_through,created_at,origin,batch";
+
+/// A subscription row with its sealed columns opened.
+fn subscription(row: &sqlx::postgres::PgRow) -> AppResult<Subscription> {
+    let id: String = row.get("id");
+    let grant_id: Uuid = row.get("grant_id");
+    let grant_id_str = grant_id.to_string();
+    let secret = column_seal::open_required_sealed(
+        None,
+        MCP_EVENT_SUBSCRIPTION_SECRET,
+        &id,
+        &grant_id_str,
+        row.get("secret"),
+        row.get("secret_sealed"),
+    )?;
+    let previous_secret = column_seal::open_optional_sealed(
+        None,
+        MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
+        &id,
+        &grant_id_str,
+        row.get("previous_secret"),
+        row.get("previous_secret_sealed"),
+    )?;
+    let auth_header = column_seal::open_optional_sealed(
+        None,
+        MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+        &id,
+        &grant_id_str,
+        row.get("auth_header"),
+        row.get("auth_header_sealed"),
+    )?;
+    Ok(Subscription {
+        id,
+        grant_id,
+        event: row.get("event"),
+        arguments: row.get("arguments"),
+        url: row.get("url"),
+        secret,
+        previous_secret,
+        auth_header,
+        observed_through: row.get("observed_through"),
+        created_at: row.get("created_at"),
+        origin: row.get("origin"),
+        batch: row.get("batch"),
+    })
+}
+
+/// One live subscription: not expired, with its replaced secret only while it still signs
+/// (`super::ROTATION`). `None` when it was removed or has expired.
+pub async fn by_id(pool: &PgPool, id: &str) -> AppResult<Option<Subscription>> {
+    // A sweep clears a replaced secret past its window; until it runs, it is not used here.
+    let signs = "rotated_at>now()-make_interval(mins=>$2)";
+    let row = sqlx::query(&format!(
+        "SELECT id,grant_id,event,arguments,url,secret,secret_sealed,\
+         CASE WHEN {signs} THEN previous_secret END AS previous_secret,\
+         CASE WHEN {signs} THEN previous_secret_sealed END AS previous_secret_sealed,\
+         auth_header,auth_header_sealed,observed_through,created_at,origin,batch \
+         FROM mcp_event_subscriptions WHERE id=$1 AND (expires_at IS NULL OR expires_at>now())"
+    ))
+    .bind(id)
+    .bind(minutes(super::ROTATION))
+    .fetch_optional(pool)
+    .await?;
+    row.as_ref().map(subscription).transpose()
 }
 
 /// Teammates' messages, and what happens on the threads a member follows, always reach a
