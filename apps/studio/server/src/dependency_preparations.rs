@@ -20,6 +20,7 @@ use std::{path::Path as FilePath, time::Duration};
 use tokio::process::Command;
 use uuid::Uuid;
 
+pub(crate) mod settings;
 mod slots;
 #[cfg(test)]
 pub(crate) mod slots_tests;
@@ -149,16 +150,35 @@ async fn thread_source_read(
     Ok(())
 }
 
+struct ProjectOverview {
+    preparations: Vec<Value>,
+    available: bool,
+}
+
 async fn overview(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
-    state
+    let overview = project_overview(&state, user.user_id, org, project).await?;
+    let may_retry = state
         .authz
-        .check(user.user_id, org, project, "read")
-        .await?;
-    project_source_read(&state, user.user_id, org, project).await?;
+        .check(user.user_id, org, project, "approve")
+        .await
+        .is_ok();
+    Ok(Json(
+        json!({"preparations":overview.preparations,"available":overview.available,"permissions":{"retry":may_retry}}),
+    ))
+}
+
+async fn project_overview(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<ProjectOverview> {
+    state.authz.check(actor, org, project, "read").await?;
+    project_source_read(state, actor, org, project).await?;
     let records: Vec<(Value, Option<String>)> = sqlx::query_as("SELECT jsonb_build_object('repositoryId',repository_id,'workspace',workspace,'ecosystem',ecosystem,'platform',platform,'fingerprint',fingerprint,'buildId',build_id,'status',status,'updatedAt',updated_at),request->'source'->>'remote' FROM project_dependency_preparations WHERE project_id=$1 ORDER BY repository_id,workspace,ecosystem,platform")
         .bind(project).fetch_all(&state.pool).await?;
     // The page groups caches by repository, so each record names its repository as `owner/name`.
@@ -171,14 +191,10 @@ async fn overview(
             record
         })
         .collect();
-    let may_retry = state
-        .authz
-        .check(user.user_id, org, project, "approve")
-        .await
-        .is_ok();
-    Ok(Json(
-        json!({"preparations":records,"available":client(&state, project).await?.is_some() && !runtimes()?.is_empty(),"permissions":{"retry":may_retry}}),
-    ))
+    Ok(ProjectOverview {
+        preparations: records,
+        available: client(state, project).await?.is_some() && !runtimes()?.is_empty(),
+    })
 }
 
 async fn retry(
