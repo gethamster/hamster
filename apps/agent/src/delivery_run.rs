@@ -1880,12 +1880,14 @@ async fn requested_checkout<E: Effects>(
 fn blocked(report: Report) -> Value {
     let prompt = report.blocked.unwrap_or(report.summary);
     let shaped = !report.options.is_empty();
-    let mut result = json!({"state":"blocked", "question": prompt.trim(),
-    "next": if shaped {
-        "Ask it with team_question of a permitted respondent and waitForAnswer true, as written: question as prompt, with its options, context and links. Then end the turn. When it is answered, call delivery_run with a new operationId and the answer as message."
+    let question = if shaped {
+        "as written with its options, context and links"
     } else {
-        "Ask it with team_question of a permitted respondent and waitForAnswer true: the question as a prompt of one line, with two to four short options. Then end the turn. When it is answered, call delivery_run with a new operationId and the answer as message."
-    }});
+        "in one line with two to four short options"
+    };
+    let mut result = json!({"state":"blocked", "question": prompt.trim(),
+        "next": format!("For a missing decision, access or approval, ask a permitted respondent with team_question and waitForAnswer true, {question}. End the turn and resume with their answer. Only if the member already answered this exact choice, call delivery_run now with a new operationId and their exact answer as message. An instruction to finish resolves whether to continue, never a new design choice. Stop and report a repeated block without progress with team_progress.")
+    });
     if shaped {
         result["options"] = json!(report.options);
     }
