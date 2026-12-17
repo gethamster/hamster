@@ -207,7 +207,7 @@ async fn exercise(case: Case) -> anyhow::Result<()> {
     .await
 }
 
-fn test_slack_install() -> Install {
+pub(super) fn test_slack_install() -> Install {
     Install {
         id: Uuid::new_v4(),
         provider: crate::chat::Provider::Slack,
@@ -219,7 +219,7 @@ fn test_slack_install() -> Install {
     }
 }
 
-async fn with_mock_slack_api<F, Fut>(router: Router, run: F)
+pub(super) async fn with_mock_slack_api<F, Fut>(router: Router, run: F)
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
@@ -333,6 +333,18 @@ async fn streaming_stop_clears_working_status_on_completion_failure_and_cancella
         ],
         "assistant.threads.setStatus with empty status must fire on completion, failure, and cancellation"
     );
+    let stops = recorded
+        .iter()
+        .filter(|(path, _)| path == "/chat.stopStream")
+        .collect::<Vec<_>>();
+    assert_eq!(stops.len(), 3);
+    for (_, fields) in stops {
+        assert_eq!(fields["session_status"], "active");
+        assert!(
+            !fields["chunks"].contains("blocks"),
+            "channels and DMs close the same way"
+        );
+    }
     assert!(
         recorded
             .iter()
