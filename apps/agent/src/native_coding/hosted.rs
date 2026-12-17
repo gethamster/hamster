@@ -30,7 +30,7 @@ pub(crate) const NO_CREDIT: &str = "The organization has no hosted model credit 
 /// Studio takes a coding session's calls only while it is the conversation's current
 /// session on the thread's active sandbox.
 pub(crate) const REPLACED: &str = "Studio no longer takes this built-in coding session's \
-    model calls: a newer session or sandbox replaced it, or the thread's Delivery model \
+    model calls: a newer session or sandbox replaced it, or the thread's model \
     changed. The session stopped. Start a new round of delivery.";
 pub(crate) const TOO_LARGE: &str = "The built-in coding session's conversation is too large for \
     one model call, so it stopped. Start a new round of delivery with a smaller task.";

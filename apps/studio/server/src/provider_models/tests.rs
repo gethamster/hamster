@@ -147,11 +147,25 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .status(),
         StatusCode::OK
     );
+    // Delivery has no job of its own any more: a choice for it is refused, with the reason.
     assert_eq!(
         http(
             &app,
             "/api/v1/models/settings",
             request("delivery"),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        http(
+            &app,
+            "/api/v1/models/settings",
+            request("discovery"),
             None,
             &cookie,
             csrf
@@ -223,7 +237,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             &mut *state.pool.acquire().await?,
             &context,
             false,
-            "delivery"
+            "discovery"
         )
         .await?
         .is_none(),
@@ -233,7 +247,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         &mut *state.pool.acquire().await?,
         &context,
         true,
-        "delivery",
+        "discovery",
     )
     .await?
     .unwrap();
@@ -258,7 +272,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             &mut *state.pool.acquire().await?,
             &other_context,
             true,
-            "delivery"
+            "discovery"
         )
         .await?
         .is_none()
@@ -272,13 +286,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             &mut *state.pool.acquire().await?,
             &context,
             true,
-            "delivery"
+            "discovery"
         )
         .await?
         .is_none(),
         "a disconnected provider never blocks the work: it falls back to the default"
     );
-    let cleared = json!({"scope":"personal","role":"delivery","connectionId":null,"modelId":null});
+    let cleared = json!({"scope":"personal","role":"discovery","connectionId":null,"modelId":null});
     assert_eq!(
         http(
             &app,
@@ -297,7 +311,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             &mut *state.pool.acquire().await?,
             &context,
             true,
-            "delivery"
+            "discovery"
         )
         .await?
         .is_none()
@@ -813,13 +827,13 @@ async fn postgres_chief_with_discovery_and_default_unusable_uses_the_installatio
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
-async fn postgres_a_discovery_model_does_not_change_a_delivery_thread() -> anyhow::Result<()> {
-    with_roles("discovery_not_delivery", async |roles| {
+async fn postgres_a_delivery_thread_runs_on_the_discovery_model() -> anyhow::Result<()> {
+    with_roles("delivery_on_discovery", async |roles| {
         roles.save("system", "default-model").await?;
         roles.save("discovery", "discovery-model").await?;
         assert_eq!(
             roles.model(&roles.delivery).await?.as_deref(),
-            Some("default-model")
+            Some("discovery-model")
         );
         Ok(())
     })
@@ -841,14 +855,14 @@ async fn postgres_delegated_delivery_uses_the_members_endpoint_and_reports_the_c
             std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "isolated-delivery-test-authority-00000000");
         }
         roles.save("system", "instance-default").await?;
-        roles.save("delivery", "instance-delivery").await?;
+        roles.save("discovery", "instance-discovery").await?;
         sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected,public_config)
                      VALUES($1,'model-settings-test','openai-compatible','api-key','openai','personal',$2,$2,'Mine','personal-endpoint','personal-endpoint','active',true,$3)")
             .bind(endpoint).bind(roles.actor)
             .bind(json!({"endpoint":"https://models.example/v1","models":model}))
             .execute(pool).await?;
         save_default(&roles.state, roles.actor, false, Save {
-            scope: "personal".into(), role: "delivery".into(),
+            scope: "personal".into(), role: "discovery".into(),
             connection_id: Some(endpoint), model_id: Some(model.into()),
         }).await?;
         sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,'delegate','fixture',$2)")
@@ -856,7 +870,8 @@ async fn postgres_delegated_delivery_uses_the_members_endpoint_and_reports_the_c
         sqlx::query("UPDATE team_delivery_environments SET phase='requested' WHERE thread_id=$1")
             .bind(thread).execute(pool).await?;
         assert_eq!(roles.model(context).await?.as_deref(), Some(model));
-        assert_eq!(roles.model(&roles.chief).await?.as_deref(), Some("instance-default"));
+        // Chief in the shared workspace never runs on a personal choice.
+        assert_eq!(roles.model(&roles.chief).await?.as_deref(), Some("instance-discovery"));
         sqlx::query("UPDATE team_delivery_environments SET phase='active' WHERE thread_id=$1")
             .bind(thread).execute(pool).await?;
         let selection = handed(roles, context).await?;
@@ -881,7 +896,7 @@ async fn postgres_delegated_delivery_uses_the_members_endpoint_and_reports_the_c
         // A changed setting affects the next call, never the last call on the thread.
         sqlx::query("UPDATE provider_connections SET selected=false WHERE id=$1")
             .bind(endpoint).execute(pool).await?;
-        assert_eq!(roles.model(context).await?.as_deref(), Some("instance-delivery"));
+        assert_eq!(roles.model(context).await?.as_deref(), Some("instance-discovery"));
         let status = status().await?;
         assert_eq!(status["codingModel"], selection["modelId"]);
         assert_eq!(status["codingProvider"], selection["provider"]);
@@ -906,9 +921,10 @@ async fn postgres_delivery_without_a_personal_choice_uses_the_instance_default()
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
-async fn postgres_a_delivery_model_does_not_change_chief() -> anyhow::Result<()> {
-    with_roles("delivery_not_chief", async |roles| {
+async fn postgres_a_saved_delivery_choice_is_ignored_and_hidden() -> anyhow::Result<()> {
+    with_roles("delivery_row_ignored", async |roles| {
         roles.save("system", "default-model").await?;
+        // A row saved before the Delivery job was removed.
         roles.save("delivery", "delivery-model").await?;
         assert_eq!(
             roles.model(&roles.chief).await?.as_deref(),
@@ -916,7 +932,33 @@ async fn postgres_a_delivery_model_does_not_change_chief() -> anyhow::Result<()>
         );
         assert_eq!(
             roles.model(&roles.delivery).await?.as_deref(),
-            Some("delivery-model")
+            Some("default-model"),
+            "a delivery reads the Discovery job, then Default, never a saved Delivery row"
+        );
+        let shown = settings::settings_for(&roles.state, roles.actor, true).await?;
+        assert!(
+            shown["defaults"]
+                .as_array()
+                .expect("defaults")
+                .iter()
+                .all(|row| row["role"] != "delivery"),
+            "{shown}"
+        );
+        let refused = save_default(
+            &roles.state,
+            roles.actor,
+            true,
+            Save {
+                scope: "instance".into(),
+                role: "delivery".into(),
+                connection_id: Some(roles.connection),
+                model_id: Some("another".into()),
+            },
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(AppError::Invalid(ref m)) if m == settings::REMOVED_DELIVERY),
+            "{refused:?}"
         );
         Ok(())
     })
