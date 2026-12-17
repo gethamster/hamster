@@ -762,13 +762,33 @@ async fn live_read(
     let started = Instant::now();
     let deadline = started + Duration::from_secs(5);
     let mut seen: Vec<Value> = Vec::new();
+    let stored_pieces = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM conversation_events WHERE conversation_id=$1 AND event->>'type'='action.input.appended'")
+            .bind(conversation)
+            .fetch_one(pool)
+            .await
+    };
     while seen.last().is_none_or(|e| e["type"] != "session.waiting") {
         match reader.next(deadline).await? {
-            Read::Events(events) => seen.extend(events),
+            Read::Events(events) => {
+                if events.iter().any(|e| e["type"] == "action.input.appended") {
+                    assert_eq!(
+                        stored_pieces().await?,
+                        0,
+                        "a piece is handed over before any database write"
+                    );
+                }
+                seen.extend(events)
+            }
             Read::Quiet => anyhow::ensure!(Instant::now() < deadline, "the turn never settled"),
             Read::Lost => anyhow::bail!("the session was reported lost"),
         }
     }
+    assert_eq!(
+        stored_pieces().await?,
+        1,
+        "the piece is saved with the event that ends it"
+    );
     turn.await?;
     assert!(
         started.elapsed() < Duration::from_secs(2),
