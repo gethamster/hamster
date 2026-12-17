@@ -1,5 +1,6 @@
-//! Home only, Slack's default profile: work appears on Home, Home stays current, and the Chat
-//! tab gets no card and no confirmation that the member did not ask for.
+//! Home only, a profile the member saves (no saved profile is Balanced): work appears on Home,
+//! Home stays current, and the Messages tab gets no card and no confirmation that the member
+//! did not ask for.
 use super::super::super::FLEXPANE_THREAD_COMMENT_ACTION_ID;
 use super::*;
 use crate::{

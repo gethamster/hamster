@@ -153,7 +153,7 @@ pub(crate) async fn effective_slack(
     }
     let prompts_off: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE i.org_id=$1 AND l.actor_id=$2 AND i.provider='slack' AND l.revoked_at IS NULL AND NOT l.dm_prompts)",
+         WHERE i.org_id=$1 AND l.actor_id=$2 AND i.provider='slack' AND i.revoked_at IS NULL AND l.revoked_at IS NULL AND NOT l.dm_prompts)",
     )
     .bind(org)
     .bind(member)

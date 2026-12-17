@@ -527,6 +527,12 @@ async fn resolve_channel_hint(
     }
 }
 
+/// Whether this install's app has the split pane, so `assistant.threads.*` calls are allowed.
+/// Only manifest v16 had it: v17 dropped `assistant:write`, and Slack refuses the calls there.
+fn has_split_pane(install: &Install) -> bool {
+    install.provider == Provider::Slack && install.app_version == MANIFEST_VERSION_ASSISTANT
+}
+
 /// Best-effort non-blocking `assistant.threads.setTitle` on the first turn in a split-pane
 /// (DM thread) conversation so Slack's Agent History shows a descriptive title.
 pub(crate) fn maybe_set_title(
@@ -536,9 +542,7 @@ pub(crate) fn maybe_set_title(
     in_thread: bool,
     message_text: &str,
 ) {
-    if install.provider != Provider::Slack
-        || install.app_version < MANIFEST_VERSION_ASSISTANT
-        || !super::private_conversation(conversation)
+    if !has_split_pane(install) || !super::private_conversation(conversation)
     {
         return;
     }
@@ -565,6 +569,23 @@ mod tests {
     use crate::chat::slack::api::SLACK_API_URL_LOCK;
     use axum::{Json, Router};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn only_the_split_pane_manifest_sets_thread_titles() {
+        let install = |app_version| Install {
+            id: Uuid::new_v4(),
+            project_id: None,
+            provider: Provider::Slack,
+            app_user_id: "UBOT".into(),
+            app_version,
+            managed: true,
+            token: "xoxb-test".into(),
+        };
+        assert!(has_split_pane(&install(MANIFEST_VERSION_ASSISTANT)));
+        // v17 has no `assistant:write`: setTitle would fail with missing_scope.
+        assert!(!has_split_pane(&install(super::super::MANIFEST_VERSION)));
+        assert!(!has_split_pane(&install(MANIFEST_VERSION_ASSISTANT - 1)));
+    }
 
     #[test]
     fn parse_event_reads_started_and_context_changed_and_ignores_others() {
