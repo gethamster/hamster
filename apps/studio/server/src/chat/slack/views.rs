@@ -4,6 +4,7 @@ mod decision;
 mod flexpane;
 mod home;
 mod mention;
+pub(in crate::chat) mod prototype_handoff;
 pub(in crate::chat) mod question;
 pub(in crate::chat) mod share;
 mod shortcut;
@@ -104,6 +105,11 @@ enum Request {
         media: Uuid,
         title: String,
     },
+    SendPrototypeLocal {
+        project: Uuid,
+        media: Uuid,
+        title: String,
+    },
     ThreadComment {
         project: Uuid,
         thread: Uuid,
@@ -143,6 +149,7 @@ pub(super) fn handles(key: &str) -> bool {
                 | super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
         )
         || share::handles(key)
+        || prototype_handoff::handles(key)
         || home::handles(key)
 }
 
@@ -279,6 +286,7 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
             | super::FLEXPANE_THREAD_COMMENT_ACTION_ID
             | super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
     ) && !share::is_share_action(action)
+        && !prototype_handoff::is_send_local_action(action)
     {
         home::publish(state, &install, user, event).await?;
         tracing::info!(
@@ -425,6 +433,8 @@ async fn load(
     }
     if share::is_share_action(action) {
         share::form(state, install, user, &person, raw).await
+    } else if prototype_handoff::is_send_local_action(action) {
+        prototype_handoff::form(state, install, user, &person, raw).await
     } else if action == question::TYPE {
         question::Target::from_click(raw)?
             .form(state, install, user, person.connection)
@@ -477,6 +487,25 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
         )
         .await;
     }
+    if let Request::SendPrototypeLocal {
+        project,
+        media,
+        title,
+    } = form.request
+    {
+        return prototype_handoff::submit_view(
+            state,
+            install,
+            user,
+            form.connection,
+            view_id,
+            project,
+            media,
+            &title,
+            values,
+        )
+        .await;
+    }
     let fields = match &form.request {
         Request::Answer(target) => {
             target
@@ -485,7 +514,7 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
         }
         Request::Start { source } => shortcut::fields(values, source.is_some()),
         Request::Decide { cloud, local, .. } => decision::fields(values, *cloud, *local),
-        Request::SharePrototype { .. } => unreachable!(),
+        Request::SharePrototype { .. } | Request::SendPrototypeLocal { .. } => unreachable!(),
         Request::ThreadComment { .. } | Request::MentionReply { .. } => {
             flexpane::comment_fields(values)
         }
@@ -551,7 +580,7 @@ pub(crate) async fn submit(
         | Request::ThreadComment { project, .. }
         | Request::MentionReply { project, .. }
         | Request::CloseIncident { project, .. } => *project,
-        Request::SharePrototype { .. } => return Ok(false),
+        Request::SharePrototype { .. } | Request::SendPrototypeLocal { .. } => return Ok(false),
     };
     let user = &form.user;
     let grant = match grant(state, install.id, user, project, form.connection).await {
@@ -571,7 +600,9 @@ pub(crate) async fn submit(
         return Ok(true);
     }
     match form.request {
-        Request::Answer(_) | Request::SharePrototype { .. } => unreachable!(),
+        Request::Answer(_)
+        | Request::SharePrototype { .. }
+        | Request::SendPrototypeLocal { .. } => unreachable!(),
         Request::Start { source } => {
             shortcut::start(state, install, event_id, &grant, user, source, fields).await
         }

@@ -1188,22 +1188,28 @@ pub(crate) fn ask_reply_blocks_with_shares(
     }
     let total_shares = share_prototypes.len().min(super::media::MAX_CREATED_MEDIA);
     for (idx, proto) in share_prototypes.iter().take(total_shares).enumerate() {
-        if action_elements.len() >= 5 {
-            break;
-        }
-        action_elements.push(views::share::share_button(
+        action_elements.push(views::prototype_handoff::send_local_button(
             idx,
             total_shares,
             proto.project_id,
             proto.media_id,
             &proto.caption,
         ));
+        if proto.share_enabled {
+            action_elements.push(views::share::share_button(
+                idx,
+                total_shares,
+                proto.project_id,
+                proto.media_id,
+                &proto.caption,
+            ));
+        }
     }
     for (idx, (doc_label, doc_ref)) in super::decision_view::extract_knowledge_links(text)
         .into_iter()
         .enumerate()
     {
-        if action_elements.len() >= 5 {
+        if action_elements.len() >= 10 {
             break;
         }
         let btn_action_id = if idx == 0 {
@@ -1217,11 +1223,17 @@ pub(crate) fn ask_reply_blocks_with_shares(
             &btn_action_id,
         ));
     }
-    if !action_elements.is_empty() && blocks.len() + 1 < markdown::MAX_BLOCKS {
-        blocks.push(json!({
-            "type": "actions",
-            "elements": action_elements,
-        }));
+    let trailing_blocks = usize::from(cue.is_some()) + usize::from(feedback.is_some());
+    let actions_blocks_needed = action_elements.len().div_ceil(5);
+    if actions_blocks_needed > 0
+        && blocks.len() + actions_blocks_needed + trailing_blocks <= markdown::MAX_BLOCKS
+    {
+        for chunk in action_elements.chunks(5) {
+            blocks.push(json!({
+                "type": "actions",
+                "elements": chunk,
+            }));
+        }
     }
     if let Some(cue) = cue {
         let label = if cue.starts_with("Project: ") || cue.starts_with("Projects: ") {
@@ -6244,6 +6256,96 @@ mod tests {
         assert_eq!(
             markdown::find_quote_indent(&json!({"blocks": ext_blocks})),
             None
+        );
+    }
+
+    #[test]
+    fn prototype_reply_buttons_respect_sharing_toggle_chunk_multi_prototype_and_max_blocks() {
+        let project = Uuid::new_v4();
+        let m1 = Uuid::new_v4();
+        let m2 = Uuid::new_v4();
+        let m3 = Uuid::new_v4();
+
+        // 1. Sharing disabled still renders "Send to local agent" and omits "Share externally".
+        let disabled = [crate::chat::media::SharePrototypeButton {
+            project_id: project,
+            media_id: m1,
+            caption: "Pricing Simulator".into(),
+            share_enabled: false,
+        }];
+        let blocks = ask_reply_blocks_with_shares("Prototype ready.", &[], None, None, None, &disabled)
+            .expect("blocks");
+        let actions: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "actions").collect();
+        assert_eq!(actions.len(), 1);
+        let elems = actions[0]["elements"].as_array().unwrap();
+        assert_eq!(elems.len(), 1);
+        assert_eq!(elems[0]["action_id"], views::prototype_handoff::SEND_PROTOTYPE_LOCAL);
+        assert_eq!(elems[0]["text"]["text"], "Send to local agent");
+
+        // 2. Three prototypes with sharing enabled produce 6 buttons split across 2 actions blocks
+        // with unique action_ids.
+        let three = [
+            crate::chat::media::SharePrototypeButton {
+                project_id: project,
+                media_id: m1,
+                caption: "One".into(),
+                share_enabled: true,
+            },
+            crate::chat::media::SharePrototypeButton {
+                project_id: project,
+                media_id: m2,
+                caption: "Two".into(),
+                share_enabled: true,
+            },
+            crate::chat::media::SharePrototypeButton {
+                project_id: project,
+                media_id: m3,
+                caption: "Three".into(),
+                share_enabled: true,
+            },
+        ];
+        let blocks = ask_reply_blocks_with_shares("Three prototypes.", &[], None, None, None, &three)
+            .expect("blocks");
+        let actions: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "actions").collect();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0]["elements"].as_array().unwrap().len(), 5);
+        assert_eq!(actions[1]["elements"].as_array().unwrap().len(), 1);
+        let mut ids: Vec<&str> = actions
+            .iter()
+            .flat_map(|b| b["elements"].as_array().unwrap())
+            .map(|e| e["action_id"].as_str().unwrap())
+            .collect();
+        let total_ids = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), total_ids, "all button action_ids must be unique");
+
+        // 3. MAX_BLOCKS guard accounts for 2 actions blocks + project cue + feedback buttons so
+        // the returned payload never exceeds Slack's 50-block cap.
+        let images: Vec<crate::chat::media::Image> = (0..47)
+            .map(|i| crate::chat::media::Image {
+                media_id: None,
+                url: format!("https://example.com/{i}.png"),
+                caption: format!("Shot {i}"),
+            })
+            .collect();
+        let feedback = Some(crate::chat::feedback::FeedbackTarget::ChiefAnswer(Uuid::new_v4()));
+        // 1 markdown + 47 images = 48 blocks; + 2 actions + 1 cue + 1 feedback = 52 > 50,
+        // so the actions blocks are omitted cleanly and total blocks == 50 (never overflows).
+        let capped = ask_reply_blocks_with_shares(
+            "Near limit.",
+            &images,
+            None,
+            Some("Core"),
+            feedback,
+            &three,
+        )
+        .expect("blocks within 50-block limit");
+        assert!(capped.len() <= markdown::MAX_BLOCKS, "got {} blocks", capped.len());
+        assert_eq!(
+            capped.iter().filter(|b| b["type"] == "actions").count(),
+            0,
+            "2 actions blocks would overflow 50-block cap when cue and feedback are present"
         );
     }
 }

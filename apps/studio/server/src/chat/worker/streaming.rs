@@ -1226,7 +1226,7 @@ mod tests {
     fn long_unicode_reply_retains_every_word_and_fits_slack() {
         let answer = "🚀 ready ".repeat(api::MARKDOWN_TEXT_MAX / 3);
         let (first, overflow) = parts(&answer, "https://example.org");
-        assert_eq!(first.clone() + overflow.concat().as_str(), answer);
+        assert_eq!(format!("{first}{}", overflow.concat()), answer);
         assert!(
             std::iter::once(&first)
                 .chain(&overflow)

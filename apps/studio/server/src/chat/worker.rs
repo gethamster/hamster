@@ -4428,39 +4428,40 @@ async fn media_section(
                 tracing::warn!(%error, install = %install.id, "chat answer posted without prototype media");
             }
         }
-        if crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)
-            .await
-            .unwrap_or(false)
+        let candidate_ids: Vec<Uuid> = with_reach.iter().map(|(item, _)| item.id).collect();
+        let eligible_ids: Vec<Uuid> = match sqlx::query_scalar(
+            "SELECT m.id
+             FROM media m
+             WHERE m.id = ANY($1)
+               AND m.org_id = $2
+               AND m.project_id = $3
+               AND m.kind = 'html'
+               AND m.state = 'ready'
+               AND EXISTS (
+                   SELECT 1
+                   FROM media_attachments ma
+                   WHERE ma.media_id = m.id
+                     AND ma.source = 'chief'
+                     AND ma.removed_at IS NULL
+               )",
+        )
+        .bind(&candidate_ids)
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .fetch_all(&state.pool)
+        .await
         {
-            let candidate_ids: Vec<Uuid> = with_reach.iter().map(|(item, _)| item.id).collect();
-            let eligible_ids: Vec<Uuid> = match sqlx::query_scalar(
-                "SELECT m.id
-                 FROM media m
-                 WHERE m.id = ANY($1)
-                   AND m.org_id = $2
-                   AND m.project_id = $3
-                   AND m.kind = 'html'
-                   AND m.state = 'ready'
-                   AND EXISTS (
-                       SELECT 1
-                       FROM media_attachments ma
-                       WHERE ma.media_id = m.id
-                         AND ma.source = 'chief'
-                         AND ma.removed_at IS NULL
-                   )",
-            )
-            .bind(&candidate_ids)
-            .bind(grant.org_id)
-            .bind(grant.project_id)
-            .fetch_all(&state.pool)
-            .await
-            {
-                Ok(ids) => ids,
-                Err(error) => {
-                    tracing::warn!(%error, install = %install.id, "could not check prototype external share eligibility");
-                    Vec::new()
-                }
-            };
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::warn!(%error, install = %install.id, "could not check prototype action eligibility");
+                Vec::new()
+            }
+        };
+        if !eligible_ids.is_empty() {
+            let share_enabled =
+                crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)
+                    .await
+                    .unwrap_or(false);
             for (item, _) in &with_reach {
                 if eligible_ids.contains(&item.id)
                     && out.share_prototypes.len() < super::media::MAX_CREATED_MEDIA
@@ -4469,6 +4470,7 @@ async fn media_section(
                         project_id: grant.project_id,
                         media_id: item.id,
                         caption: item.caption.clone(),
+                        share_enabled,
                     });
                 }
             }
