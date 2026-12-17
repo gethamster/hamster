@@ -200,6 +200,37 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement !== document.body && document.activeElement?.tagName === 'DIV' && !!document.activeElement.querySelector('table[aria-label="Who has access"]')), true, 'Focus stays at the table after the row goes');
   assert.equal(await table.getByRole('button', { name: 'Revoke Read denial for Engineering', exact: true }).count(), 1, 'Revoking a denial says so');
 
+  // While a revoke is in flight, a second click sends nothing and other rows cannot start another.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const plain = access;
+  access = async route => { if (route.request().method() === 'DELETE') await held; return plain(route); };
+  await table.getByRole('button', { name: 'Revoke Read denial for Engineering', exact: true }).click();
+  const confirm = page.getByRole('dialog').getByRole('button', { name: 'Revoke', exact: true });
+  await confirm.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Revoking…', exact: true }).waitFor();
+  await page.getByRole('dialog').getByRole('button', { name: 'Revoking…', exact: true }).click({ force: true });
+  assert.equal(await table.getByRole('button', { name: 'Revoke Admin for Ada Lovelace', exact: true }).isDisabled(), true, 'Other rows wait for the revoke in flight');
+  release();
+  await page.getByText(/showing 2 of 2$/).waitFor();
+  assert.deepEqual(revoked, ['g3', 'g4'], 'A double click sends one DELETE');
+  access = plain;
+
+  // A revoke whose reload fails still removes the row, and the last revoke keeps focus in the section.
+  access = route => route.request().method() === 'GET' ? reply(route, { error: unreachable }, 503) : plain(route);
+  await table.getByRole('button', { name: 'Revoke Admin for Ada Lovelace', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByText(/showing 1 of 1$/).waitFor();
+  assert.deepEqual(revoked, ['g3', 'g4', 'g1']);
+  access = plain;
+  grants = [grant('g9', 'user-bo', 'Contributor')];
+  await open('access');
+  await table.waitFor();
+  await table.getByRole('button', { name: 'Revoke Contributor for Bo Tan', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByText('No direct or inherited assignments.', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement !== document.body && !!document.activeElement?.textContent?.includes('No direct or inherited assignments.')), true, 'Focus stays in the section after the last revoke');
+
   // A first access load that fails shows the reason in place with Try again.
   const projectAccess = {
     resource: { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1', parentId: 'org-1', private: false },

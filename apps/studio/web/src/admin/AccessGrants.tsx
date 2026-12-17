@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
+import { SettingsStatus } from '@/components/SettingsSection';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { accessSummary, filterGrants, groupGrants, isExpired, roleLabel, roleOptions } from './access-grants.mjs';
 import type { Grant } from './admin-types';
@@ -32,6 +33,8 @@ export function AccessGrants({ grants, name, email, scope, busy, onRevoke }: {
   const activeRole = roles.includes(role) ? role : '';
   const shown = filterGrants(grants, { showInherited, role: activeRole });
   const groups = groupGrants(shown, { name, email });
+  // With no grants the region stays mounted, so focus after revoking the last one still has a place to land.
+  if (!grants.length) return <div ref={region} tabIndex={-1} className="outline-none"><SettingsStatus label="No direct or inherited assignments." /></div>;
   return <div ref={region} tabIndex={-1} className="grid gap-2 outline-none">
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-(--card-inset)">
       <div className="flex items-center gap-2">
@@ -123,7 +126,7 @@ function RevokeGrant({ grant, subject, busy, onRevoke }: { grant: Grant; subject
     return () => window.removeEventListener('scroll', close, { capture: true });
   }, [open]);
   return <Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger aria-label={`Revoke ${role} for ${subject}`} render={<Button size="sm" variant="ghost"
+    <PopoverTrigger aria-label={`Revoke ${role} for ${subject}`} disabled={busy && !open} render={<Button size="sm" variant="ghost"
       className={cn('text-muted-foreground group-hover/row:text-foreground [@media(hover:none)]:text-foreground',
         'hover:bg-destructive-surface hover:text-destructive focus-visible:bg-destructive-surface focus-visible:text-destructive aria-expanded:bg-destructive-surface aria-expanded:text-destructive')} />}>
       Revoke
@@ -135,7 +138,8 @@ function RevokeGrant({ grant, subject, busy, onRevoke }: { grant: Grant; subject
       </PopoverHeader>
       <div className="flex justify-end gap-2">
         <Button ref={cancel} size="sm" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
-        <Button size="sm" variant="destructive" disabled={busy} focusableWhenDisabled onClick={async () => {
+        <Button size="sm" variant="destructive" disabled={busy || pending} focusableWhenDisabled onClick={async () => {
+          if (pending) return;
           setPending(true);
           try { if (await onRevoke(grant)) setOpen(false); } finally { setPending(false); }
         }}>{pending ? 'Revoking…' : 'Revoke'}</Button>

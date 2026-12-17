@@ -124,6 +124,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
   const [effect, setEffect] = useState('allow');
   const [inheritance, setInheritance] = useState(false);
   const [moving, setMoving] = useState(false);
+  const [revoked, setRevoked] = useState<string[]>([]);
   const delegableId = useId();
   const resources = data.resources || [];
   const selected = data.projects.some(project => project.id === projectId) ? projectId : '';
@@ -205,15 +206,17 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
         </fieldset>
       </form>}
       <SettingsSection label="Who has access">
-      {!current.grants.length ? <SettingsStatus label="No direct or inherited assignments." /> : <AccessGrants grants={current.grants} busy={busy}
+      <AccessGrants grants={current.grants.filter(grant => !revoked.includes(grant.id))} busy={busy}
         name={grant => grant.subjectName || (grant.subject_type === 'user' ? data.members.find(member => member.id === grant.subject_id)?.name : data.groups.find(group => group.id === grant.subject_id)?.name) || (grant.subject_type === 'group' ? 'Removed group' : 'Removed person')}
         email={grant => grant.subject_type === 'user' ? data.members.find(member => member.id === grant.subject_id)?.email : null}
         scope={grant => grant.scopeName || resources.find(resource => resource.id === grant.resource_id)?.name || 'Parent resource'}
         onRevoke={async grant => {
           if (!grant.canRevoke || grant.depth !== 0 || !await mutate(`${base}/grants/${grant.id}`, {}, { method: 'DELETE', toastId: 'admin:revoke-grant' })) return false;
+          // The grant is gone even if the reload below fails (it warns and keeps the old list), so hide it here.
+          setRevoked(ids => [...ids, grant.id]);
           await reload();
           return true;
-        }} />}
+        }} />
       </SettingsSection>
     </>}
   </>;
