@@ -5964,6 +5964,11 @@ async fn postgres_variable_rows_match_the_variables_route() -> anyhow::Result<()
         .await?;
         let row = format!("settings/project/variables/{variable}");
         let revision = |n: i64| format!("variables/{variable}?revision={n}");
+        let unknown = call(&owner, "update", "settings/project/unknown?expectedValue=bad", Some("bad")).await?;
+        assert_eq!(unknown["error"]["code"], "not_found", "{unknown}");
+        let invalid_removal = call(&owner, "update", &format!("{row}/removal?expectedValue=1"), Some("not JSON")).await?;
+        assert_eq!(invalid_removal["error"]["message"], "Provide only expectedValue when removing a row.", "{invalid_removal}");
+
 
         // Both routes answer a stale write with the page's own conflict, word for word.
         let variables_stale = call(&owner, "update", &revision(2), Some("stale")).await?;
@@ -6043,6 +6048,15 @@ async fn postgres_variable_rows_match_the_variables_route() -> anyhow::Result<()
             .fetch_one(&pool)
             .await?;
         assert_eq!(stored, "https://second.test");
+        let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation'='settings.update' AND data->>'succeeded'='true'").bind(owner.id.to_string()).fetch_one(&pool).await?;
+        assert_eq!(audited, 1);
+        sqlx::query("ALTER TABLE audit_events ADD CONSTRAINT variables_fixture_rejects_success CHECK (action <> 'agent.operation' OR data->>'operation' <> 'settings.update' OR data->>'succeeded' <> 'true') NOT VALID").execute(&pool).await?;
+        let refused = call(&owner, "update", &format!("{row}?expectedValue=3"), Some(r#"{"value":"rolled back","consumers":["build"]}"#)).await?;
+        assert!(refused.get("error").is_some(), "{refused}");
+        let read = call(&owner, "read", &row, None).await?;
+        assert_eq!(read["revision"], 3);
+        assert_eq!(read["value"]["value"], "https://second.test");
+
         anyhow::Ok(())
     })
     .await

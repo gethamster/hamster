@@ -127,19 +127,35 @@ pub(super) async fn execute(
                 target,
                 value,
                 consumers.as_deref(),
-                Some(grant),
+                Some(crate::variables::WriteGrant::Legacy(grant)),
             )
             .await?;
             Ok(json!({"variable": row}))
         }
         REMOVE => {
             let target = (id(args, "variableId")?, revision(args)?);
-            agent::remove(state, actor, org, project, target, Some(grant)).await?;
+            agent::remove(
+                state,
+                actor,
+                org,
+                project,
+                target,
+                Some(crate::variables::WriteGrant::Legacy(grant)),
+            )
+            .await?;
             Ok(json!({"variableId": target.0, "removed": true}))
         }
         REMOVE_SECRET => {
             let target = (id(args, "secretId")?, revision(args)?);
-            agent::remove_secret(state, actor, org, project, target, Some(grant)).await?;
+            agent::remove_secret(
+                state,
+                actor,
+                org,
+                project,
+                target,
+                Some(crate::variables::WriteGrant::Legacy(grant)),
+            )
+            .await?;
             Ok(json!({"secretId": target.0, "removed": true}))
         }
         _ => Err(AppError::Invalid("Unsupported variables operation.".into()).into()),

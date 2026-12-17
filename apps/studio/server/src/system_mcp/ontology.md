@@ -794,7 +794,7 @@ Search, read or update a setting as the person behind this connection. `scope` i
 |---|---|---|---|
 | search | `settings/<scope>?q=<words>` | none | Finds settings this connection can discover. |
 | read | `settings/<scope>/<setting>` | none | Reads one setting using its key from search. |
-| update | `settings/<scope>/<setting>?expectedValue=<last value>` | required: new value as plain text | Changes one writable setting. If the saved value changed, read it again. |
+| update | `settings/<scope>/<setting>?expectedValue=<last value>` | new value as plain text for a single setting; JSON form for a row | Changes one writable setting. If the saved value changed, read it again. |
 
 For a Project Variables row, put the last read revision in `expectedValue` and send the whole row form as JSON. Remove a row with `update settings/project/<setting>/removal?expectedValue=<revision>` and no body. A stale revision is refused; read the row again. Creation stays on the existing Variables path, and secret values are never sent through Settings.
 

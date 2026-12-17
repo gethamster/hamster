@@ -471,13 +471,13 @@ fn row_forms_require_the_whole_typed_form_and_never_accept_secret_input() {
     use studio_identity::settings::Field;
     const FIELDS: &[Field] = &[
         Field {
-            name: "jobs",
-            kind: ValueKind::Integer { min: 1, max: 32 },
+            name: "value",
+            kind: ValueKind::Text { max_chars: Some(3) },
         },
         Field {
-            name: "platforms",
+            name: "consumers",
             kind: ValueKind::Choices {
-                options: &["linux/amd64", "linux/arm64"],
+                options: &["delivery", "build"],
                 min: 1,
                 max: 2,
             },
@@ -489,11 +489,11 @@ fn row_forms_require_the_whole_typed_form_and_never_accept_secret_input() {
             Some(serde_json::from_value(value).unwrap()),
         )
     };
-    assert!(check(json!({"jobs":4,"platforms":["linux/arm64"]})).is_ok());
-    assert!(check(json!({"jobs":4})).is_err());
-    assert!(check(json!({"jobs":0,"platforms":["linux/arm64"]})).is_err());
-    assert!(check(json!({"jobs":4,"platforms":["linux/arm64","linux/arm64"]})).is_err());
-    assert!(check(json!({"jobs":4,"platforms":["linux/arm64"],"secret":"hidden"})).is_err());
+    assert!(check(json!({"value":"abc","consumers":["build"]})).is_ok());
+    assert!(check(json!({"value":"abc"})).is_err());
+    assert!(check(json!({"value":"abcd","consumers":["build"]})).is_err());
+    assert!(check(json!({"value":"abc","consumers":["build","build"]})).is_err());
+    assert!(check(json!({"value":"abc","consumers":["build"],"secret":"hidden"})).is_err());
     const SECRET: &[Field] = &[Field {
         name: "secret",
         kind: ValueKind::Secret,

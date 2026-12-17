@@ -158,10 +158,6 @@ pub enum ValueKind {
         min: usize,
         max: usize,
     },
-    Integer {
-        min: i64,
-        max: i64,
-    },
     Boolean,
     Secret,
     Address {
@@ -177,7 +173,6 @@ pub enum ValueKind {
 pub enum InputValue {
     Text(String),
     Boolean(bool),
-    Integer(i64),
     Many(Vec<String>),
     Fields(BTreeMap<String, InputValue>),
 }
@@ -188,7 +183,6 @@ pub enum SafeValue {
     Absent,
     Text(String),
     Boolean(bool),
-    Integer(i64),
     Many(Vec<String>),
     SecretPresence { present: bool },
     Fields(BTreeMap<&'static str, SafeValue>),

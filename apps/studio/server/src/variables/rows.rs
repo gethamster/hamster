@@ -1,10 +1,6 @@
 //! The project's Variables and secrets page as settings rows: one entry per saved variable or
 //! secret, keyed by the row's own id and carrying its revision. A plain variable's form is its
 //! value and consumers; a secret shows presence only, and a person replaces its value on the page.
-//!
-//! Compiles against the row-contract types the shared settings slice adds: `Entries::Rows`,
-//! `Rows { list, change, end }`, `Row`, `Form`, `ValueKind::{Fields, Choices}`, `SafeValue::Fields`
-//! and `Field`.
 use super::*;
 use crate::variables::agent;
 // The parent module names the sqlx trait `Row`; the contract's row type is `SettingsRow` here.
@@ -144,6 +140,7 @@ pub(super) async fn end_row(
 ) -> AppResult<()> {
     let (org, project) = page_of(state, caller).await?;
     let id = Uuid::parse_str(id).map_err(|_| AppError::NotFound)?;
+    authorize(state, caller.actor(), org, project).await?;
     let kind: Option<String> =
         sqlx::query_scalar("SELECT kind FROM project_variables WHERE id=$1 AND project_id=$2")
             .bind(id)
@@ -175,7 +172,9 @@ pub(super) async fn end_row(
             )
             .await
         }
-        None => Err(AppError::NotFound),
+        None => Err(AppError::Conflict(
+            "The variable changed or no longer exists; reload it.".into(),
+        )),
     }
 }
 
@@ -256,9 +255,9 @@ fn row_of(state: &AppState, project: Uuid, row: &PgRow) -> SettingsRow {
     }
 }
 
-fn grant(caller: Caller<'_>) -> Option<&crate::agent_access::Grant> {
+fn grant(caller: Caller<'_>) -> Option<WriteGrant<'_>> {
     match caller.authority {
-        Authority::Agent(grant) => Some(grant),
+        Authority::Agent(grant) => Some(WriteGrant::Settings(grant)),
         Authority::Browser(_) => None,
     }
 }

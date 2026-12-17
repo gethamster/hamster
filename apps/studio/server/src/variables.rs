@@ -234,7 +234,7 @@ async fn save_in(
     project: Uuid,
     input: Input,
     mode: Mode,
-    grant: Option<&crate::agent_access::Grant>,
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<Saved> {
     input.validate()?;
     authorize(state, actor, org, project).await?;
@@ -288,6 +288,7 @@ async fn save_in(
     Authorization::bump_in_tx(&mut tx, org, actor, project, "project.variable.save",
         json!({"name":input.name,"environment":input.environment,"consumers":consumers,"revision":row.get::<i64,_>("revision")})).await?;
     let result = projection(&row);
+    audit_settings_write(&mut tx, grant, row.get("id"), false).await?;
     tx.commit().await?;
     Ok(Saved::Written(result))
 }
@@ -317,14 +318,47 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum WriteGrant<'a> {
+    Legacy(&'a crate::agent_access::Grant),
+    Settings(&'a crate::agent_access::Grant),
+}
+
+async fn audit_settings_write(
+    tx: &mut sqlx::PgConnection,
+    grant: Option<WriteGrant<'_>>,
+    id: Uuid,
+    removal: bool,
+) -> AppResult<()> {
+    if let Some(WriteGrant::Settings(grant)) = grant {
+        let key = if removal {
+            format!("variables/{id}/removal")
+        } else {
+            format!("variables/{id}")
+        };
+        crate::agent_access::audit_operation_in(
+            tx,
+            grant,
+            crate::settings::UPDATE,
+            &Value::Null,
+            crate::settings::audit_subject("project", &key),
+            true,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn recheck_variable_grant(
     state: &AppState,
-    grant: Option<&crate::agent_access::Grant>,
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<Option<crate::agent_access::RoleRechecked>> {
     match grant {
-        Some(grant) => crate::agent_access::recheck_member(state, grant.id)
-            .await
-            .map(Some),
+        Some(WriteGrant::Legacy(grant) | WriteGrant::Settings(grant)) => {
+            crate::agent_access::recheck_member(state, grant.id)
+                .await
+                .map(Some)
+        }
         None => Ok(None),
     }
 }
@@ -357,7 +391,7 @@ async fn remove_in(
     project: Uuid,
     id: Uuid,
     revision: i64,
-    grant: Option<&crate::agent_access::Grant>,
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<()> {
     authorize(state, actor, org, project).await?;
     let rechecked = recheck_variable_grant(state, grant).await?;
@@ -368,6 +402,7 @@ async fn remove_in(
         .ok_or_else(|| AppError::Conflict("The variable changed or no longer exists; reload it.".into()))?;
     Authorization::bump_in_tx(&mut tx, org, actor, project, "project.variable.delete",
         json!({"name":row.get::<String,_>("name"),"environment":row.get::<String,_>("environment")})).await?;
+    audit_settings_write(&mut tx, grant, id, true).await?;
     tx.commit().await?;
     Ok(())
 }

@@ -52,7 +52,7 @@ pub(crate) async fn update(
     (id, revision): (Uuid, i64),
     value: &str,
     consumers: Option<&[String]>,
-    grant: Option<&crate::agent_access::Grant>,
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<Value> {
     authorize(state, actor, org, project).await?;
     let row = sqlx::query("SELECT name,environment,consumers FROM project_variables WHERE id=$1 AND project_id=$2 AND kind='variable'")
@@ -83,7 +83,7 @@ pub(crate) async fn remove(
     org: Uuid,
     project: Uuid,
     (id, revision): (Uuid, i64),
-    grant: Option<&crate::agent_access::Grant>,
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<()> {
     remove_in(state, actor, org, project, id, revision, grant).await
 }
@@ -95,7 +95,7 @@ pub(crate) async fn remove_secret(
     org: Uuid,
     project: Uuid,
     (id, revision): (Uuid, i64),
-    grant: Option<&crate::agent_access::Grant>,
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<()> {
     secrets::remove_in(state, actor, org, project, id, revision, grant).await
 }

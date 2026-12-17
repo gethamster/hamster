@@ -82,7 +82,7 @@ pub(super) async fn remove_in(
     project: Uuid,
     id: Uuid,
     revision: i64,
-    grant: Option<&crate::agent_access::Grant>,
+    grant: Option<WriteGrant<'_>>,
 ) -> AppResult<()> {
     authorize(state, actor, org, project).await?;
     let rechecked = recheck_variable_grant(state, grant).await?;
@@ -91,6 +91,7 @@ pub(super) async fn remove_in(
     let row = sqlx::query("SELECT secret_reference FROM project_variables WHERE id=$1 AND project_id=$2 AND revision=$3 AND kind='secret' FOR UPDATE")
         .bind(id).bind(project).bind(revision).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Conflict("The secret changed or no longer exists; reload it.".into()))?;
+    audit_settings_write(&mut tx, grant, id, true).await?;
     secret_store::revoke(project, &row.get::<String, _>("secret_reference")).await?;
     sqlx::query("DELETE FROM project_variables WHERE id=$1")
         .bind(id)

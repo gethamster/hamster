@@ -1940,7 +1940,7 @@ impl SystemMcp {
     async fn setting(&self, call: &tools::Call, grant: &Grant) -> Result<Value, AppError> {
         use crate::settings;
         use serde_json::json;
-        use studio_identity::settings::{Authority, Caller, InputValue, Target};
+        use studio_identity::settings::{Authority, Caller, Target};
 
         let target = match call.arguments["scope"].as_str() {
             Some("personal") => Target::Personal,
@@ -1960,31 +1960,14 @@ impl SystemMcp {
             }
             settings::READ => Ok(json!(settings::read(&self.state, caller, key).await?)),
             settings::UPDATE => {
-                let expected = call.arguments["expectedValue"].as_str().ok_or_else(|| {
-                    AppError::Invalid("Provide expectedValue from the last read.".into())
-                })?;
-                let value = call.arguments["value"].as_str();
-                let (value, expected) = if matches!(target, Target::Project(_)) {
-                    let revision = expected.parse().map_err(|_| {
-                        AppError::Invalid("Use the row revision you last read.".into())
-                    })?;
-                    let value = value.map(serde_json::from_str).transpose().map_err(|_| {
-                        AppError::Invalid("Provide the whole row form as JSON.".into())
-                    })?;
-                    (value, InputValue::Integer(revision))
-                } else {
-                    let value = value.ok_or_else(|| {
-                        AppError::Invalid("Provide the new setting value as the body.".into())
-                    })?;
-                    if value.chars().count() > 4096 {
-                        return Err(AppError::Invalid("The setting value is too long.".into()));
-                    }
-                    (
-                        Some(InputValue::Text(value.to_owned())),
-                        InputValue::Text(expected.to_owned()),
-                    )
-                };
-                settings::update(&self.state, caller, key, value, expected).await
+                settings::update(
+                    &self.state,
+                    caller,
+                    key,
+                    call.arguments["value"].as_str(),
+                    call.arguments["expectedValue"].as_str(),
+                )
+                .await
             }
             _ => Err(AppError::NotFound),
         }

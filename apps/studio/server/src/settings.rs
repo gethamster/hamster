@@ -122,8 +122,8 @@ pub async fn update(
     state: &AppState,
     caller: Caller<'_>,
     key: &str,
-    value: Option<InputValue>,
-    expected: InputValue,
+    value: Option<&str>,
+    expected: Option<&str>,
 ) -> AppResult<serde_json::Value> {
     caller.recheck(state).await?;
     let (setting, removal) = key
@@ -132,21 +132,15 @@ pub async fn update(
     let (definition, row) = definition(caller, setting)?;
     let entry = match (&definition.entries, row) {
         (Entries::Rows(rows), Some(id)) => {
-            let InputValue::Integer(revision) = expected else {
-                return Err(AppError::Invalid(
-                    "Use the row revision you last read.".into(),
-                ));
-            };
-            if revision < 1 {
-                return Err(AppError::Invalid(
-                    "Use the row revision you last read.".into(),
-                ));
-            }
             let row = (rows.list)(state, caller)
                 .await?
                 .into_iter()
                 .find(|row| row.id == id)
                 .ok_or(AppError::NotFound)?;
+            let revision = expected
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|value| *value > 0)
+                .ok_or_else(|| AppError::Invalid("Use the row revision you last read.".into()))?;
             if removal {
                 if value.is_some() {
                     return Err(AppError::Invalid(
@@ -159,6 +153,10 @@ pub async fn update(
             if !matches!(row.availability, Availability::Changeable { .. }) {
                 return Err(AppError::Forbidden);
             }
+            let value = value
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| AppError::Invalid("Provide the whole row form as JSON.".into()))?;
             let form = form(row.kind, value)?;
             row_entry(
                 definition,
@@ -176,8 +174,22 @@ pub async fn update(
                         && !matches!(kind, ValueKind::Secret)
                 })
                 .ok_or(AppError::Forbidden)?;
-            let value = value.ok_or_else(|| AppError::Invalid("Provide the new value.".into()))?;
-            let value = change(state, caller, value, expected).await?;
+            let value = value.ok_or_else(|| {
+                AppError::Invalid("Provide the new setting value as the body.".into())
+            })?;
+            if value.chars().count() > 4096 {
+                return Err(AppError::Invalid("The setting value is too long.".into()));
+            }
+            let expected = expected.ok_or_else(|| {
+                AppError::Invalid("Provide expectedValue from the last read.".into())
+            })?;
+            let value = change(
+                state,
+                caller,
+                InputValue::Text(value.to_owned()),
+                InputValue::Text(expected.to_owned()),
+            )
+            .await?;
             definition
                 .entry_for(Resolution::Changeable { value })?
                 .ok_or(AppError::NotFound)?
@@ -259,9 +271,6 @@ fn form(kind: ValueKind, value: Option<InputValue>) -> AppResult<studio_identity
                             .collect::<std::collections::BTreeSet<_>>()
                             .len()
                             == values.len()
-                }
-                (ValueKind::Integer { min, max }, InputValue::Integer(n)) => {
-                    (min..=max).contains(n)
                 }
                 (ValueKind::Boolean, InputValue::Boolean(_)) => true,
                 _ => false,
