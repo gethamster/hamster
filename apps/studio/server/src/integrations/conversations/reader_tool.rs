@@ -75,7 +75,9 @@ fn own_words(text: &str) -> String {
 }
 
 /// Whether the starter's own latest message in conversation `id` names `name`: in full, or
-/// by their first name.
+/// by their first name. Their message counts whether they typed it in Hamster (`human`) or
+/// it reached Chief through their own Slack link or MCP client (`external_agent`); a turn
+/// forwarded from someone else (with provenance) does not.
 async fn starter_named(
     state: &AppState,
     context: &ExecutionContext,
@@ -85,16 +87,16 @@ async fn starter_named(
     let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
         return Ok(false);
     };
-    let mut tx = state.pool.begin().await?;
-    let latest = crate::intelligence::memory::newest_human_message(
-        &mut tx,
-        context.organization_id,
-        context.actor_id,
-        id,
+    let latest: Option<String> = sqlx::query_scalar(
+        "SELECT b.request->>'text' FROM backend_operations b WHERE b.org_id=$1 AND b.resource_id=$2 AND b.actor_id=$3 AND b.action='agent_message' AND b.state IN ('pending','dispatching','complete') AND b.request->>'sourceKind' IN ('human','external_agent') AND COALESCE(b.request->'provenance','null'::jsonb)='null'::jsonb AND NOT EXISTS(SELECT 1 FROM backend_operations newer WHERE newer.org_id=b.org_id AND newer.resource_id=b.resource_id AND newer.actor_id=b.actor_id AND newer.action='agent_message' AND newer.updated_at>b.updated_at)",
     )
-    .await?;
-    tx.commit().await?;
-    let Some((_, text)) = latest else {
+    .bind(context.organization_id)
+    .bind(id)
+    .bind(context.actor_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten();
+    let Some(text) = latest else {
         return Ok(false);
     };
     let words = own_words(&text);

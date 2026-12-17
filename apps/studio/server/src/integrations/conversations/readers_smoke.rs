@@ -118,13 +118,24 @@ impl Fixture {
 
     /// `actor`'s own typed message in `conversation`, as a turn records it.
     async fn say(&self, actor: Uuid, conversation: Uuid, text: &str) -> anyhow::Result<()> {
+        self.say_as(actor, conversation, text, "human").await
+    }
+
+    /// The same, arriving as `kind`: `external_agent` is how the Slack app relays it.
+    async fn say_as(
+        &self,
+        actor: Uuid,
+        conversation: Uuid,
+        text: &str,
+        kind: &str,
+    ) -> anyhow::Result<()> {
         let operation = format!("turn-{}", Uuid::new_v4());
         sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state,updated_at) VALUES($1,$2,$3,$4,'agent_message',$4,$5,'complete',clock_timestamp())")
             .bind(self.org)
             .bind(conversation)
             .bind(actor)
             .bind(&operation)
-            .bind(json!({"text": text, "sourceKind": "human"}))
+            .bind(json!({"text": text, "sourceKind": kind}))
             .execute(&self.state.pool)
             .await?;
         Ok(())
@@ -257,7 +268,9 @@ async fn postgres_slack_thread_members_open_chief_conversations_and_chief_adds_r
             .readers_call(f.starter, from_web, json!({"memberId": reader}))
             .await?;
         assert_eq!((again["added"].clone(), again["canOpen"].clone()), (json!(false), json!(true)));
-        f.say(f.starter, from_slack, "Add Jeremiah too.").await?;
+        // In Slack the starter's words reach Chief through their Slack link.
+        f.say_as(f.starter, from_slack, "Add Jeremiah too.", "external_agent")
+            .await?;
         let already = f
             .readers_call(f.starter, from_slack, json!({"memberId": reader}))
             .await?;
