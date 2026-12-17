@@ -22,6 +22,7 @@ mod accepted;
 pub(crate) mod cache;
 pub(crate) mod external;
 mod github;
+mod verdict_sources;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
 mod merge_fixtures;
@@ -753,8 +754,13 @@ async fn detail_serialized(
     }
 
     let change = detail_as(state, actor, org, project, raw_id).await?;
+    let has_verdict = change
+        .checks
+        .iter()
+        .any(|check| check["reportOnly"] == true);
     let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &change)?;
-    if watermark.cacheable && cache::project_epoch(project) == epoch {
+    // Citations have independent document permissions. Reauthorize them on every read.
+    if !has_verdict && watermark.cacheable && cache::project_epoch(project) == epoch {
         cache::put_detail(
             cache_key,
             cache::CachedDetailEntry {
@@ -781,7 +787,7 @@ async fn detail_as(
     let id = ChangeId::parse(id)?;
     require_change(state, actor, org, project, &id).await?;
     let mut value = load(state, org, project, id, true).await?;
-    attach_verdict(state, org, project, &mut value).await?;
+    attach_verdict(state, actor, org, project, &mut value).await?;
     let permissions = authorize(state, actor, org, project).await?;
     let access = visible_change(state, actor, org, project, &value, permissions).await?;
     let mut value = access.apply(value);
@@ -910,6 +916,7 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>
 
 async fn attach_verdict(
     state: &AppState,
+    actor: Uuid,
     org: Uuid,
     project: Uuid,
     change: &mut Change,
@@ -943,20 +950,22 @@ async fn attach_verdict(
     });
     let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'missingToolchain',missing_toolchain,'revisions',revisions,'environment',environment,'outputTail',output_tail,'finishedAt',finished_at) FROM team_validation_runs WHERE thread_id=$1 AND command->>1='run' AND command->>2 IN ('--all','--contract') ORDER BY recorded_at DESC,operation_id DESC")
         .bind(thread).fetch_all(&state.pool).await?;
-    let scope: Option<String> = sqlx::query_scalar(
-        "SELECT scope_binding #>> '{scope,contentSha256}' FROM team_work WHERE thread_id=$1",
-    )
-    .bind(thread)
-    .fetch_optional(&state.pool)
-    .await?
-    .flatten();
+    let bound: Option<Value> =
+        sqlx::query_scalar("SELECT scope_binding FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+    let bound = bound.unwrap_or(Value::Null);
+    let scope = bound["scope"]["contentSha256"].as_str();
+    let first = change.checks.len();
     let (tasks, suites): (Vec<_>, Vec<_>) = runs
         .into_iter()
         .partition(|r| r["command"][2] == "--contract");
     let checkout = checkout.unwrap_or("");
     // Keep repository failures visible alongside the task's obligations.
-    let task = verdict_check(&tasks, checkout, &change.head_sha, scope.as_deref());
-    let suite = verdict_check(&suites, checkout, &change.head_sha, scope.as_deref());
+    let task = verdict_check(&tasks, checkout, &change.head_sha, scope);
+    let suite = verdict_check(&suites, checkout, &change.head_sha, scope);
     let has_task = task.get("verdictStatus").is_some();
     if has_task {
         append_verdict(org, project, thread, change, mode, task);
@@ -966,7 +975,15 @@ async fn attach_verdict(
     {
         append_verdict(org, project, thread, change, mode, suite);
     }
-    Ok(())
+    verdict_sources::attach(
+        state,
+        actor,
+        org,
+        project,
+        &bound,
+        &mut change.checks[first..],
+    )
+    .await
 }
 
 fn append_verdict(
@@ -1636,10 +1653,33 @@ async fn read_changes(
     let visible = stream::iter(changes)
         .map(move |change| async move {
             match visible_change(member, actor, org, project, &change, permissions).await {
-                Ok(access) => Ok(Some(ThreadChange {
-                    pull_request: change.url.clone().filter(|_| change.provider == "github"),
-                    summary: summary(access.apply(change), access, name_ref),
-                })),
+                Ok(access) => {
+                    let mut change = access.apply(change);
+                    let pull_request = change.url.clone().filter(|_| change.provider == "github");
+                    // The summary never carries raw logs, patches or unrelated validation runs.
+                    let verdict = match attach_verdict(member, actor, org, project, &mut change)
+                        .await
+                    {
+                        Ok(()) => {
+                            verdict_sources::project_status(
+                                member, actor, org, project, &change, "thread",
+                            )
+                            .await
+                        }
+                        Err(error) => {
+                            tracing::warn!(%thread,%error,"The thread's verdict could not be read");
+                            None
+                        }
+                    };
+                    let mut summary = summary(change, access, name_ref);
+                    if let Some(verdict) = verdict {
+                        summary["verdict"] = verdict;
+                    }
+                    Ok(Some(ThreadChange {
+                        pull_request,
+                        summary,
+                    }))
+                }
                 Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
                 Err(error) => Err(error),
             }
@@ -1887,7 +1927,13 @@ pub(crate) async fn change_for_actor(
 ) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
     let change = detail_as(&member, actor, org, project, change).await?;
-    serde_json::to_value(change).map_err(|error| anyhow::anyhow!(error).into())
+    let verdict =
+        verdict_sources::project_status(&member, actor, org, project, &change, "release").await;
+    let mut value = serde_json::to_value(change).map_err(|error| anyhow::anyhow!(error))?;
+    if let Some(verdict) = verdict {
+        value["verdict"] = verdict;
+    }
+    Ok(value)
 }
 
 /// One change as the grant's member sees it from their agent, on their own policy, with its
