@@ -137,19 +137,29 @@ pub(crate) async fn save_profile(
     Ok(())
 }
 
-/// Slack with no saved profile: Home only. Work shows on the app's Home, and direct messages
-/// start only when the member saves Balanced or All (`prompts::SLACK_OPTED_IN`).
-pub(crate) const DEFAULT_SLACK_PROFILE: &str = "none";
+/// Slack with no saved profile: Balanced. Home only (`none`) is the member's own choice; a
+/// Slack where-choice does not raise this to All.
+pub(crate) const DEFAULT_SLACK_PROFILE: &str = "balanced";
 
-/// Slack's effective profile: the saved row, else [`DEFAULT_SLACK_PROFILE`].
+/// Slack's effective profile. A saved row wins. With none, a link with prompts off (saved before
+/// profiles) is `none`, and anything else is [`DEFAULT_SLACK_PROFILE`].
 pub(crate) async fn effective_slack(
     pool: &sqlx::PgPool,
     org: Uuid,
     member: Uuid,
 ) -> AppResult<String> {
-    Ok(saved_profile(pool, org, member, "slack")
-        .await?
-        .unwrap_or_else(|| DEFAULT_SLACK_PROFILE.into()))
+    if let Some(profile) = saved_profile(pool, org, member, "slack").await? {
+        return Ok(profile);
+    }
+    let prompts_off: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE i.org_id=$1 AND l.actor_id=$2 AND i.provider='slack' AND i.revoked_at IS NULL AND l.revoked_at IS NULL AND NOT l.dm_prompts)",
+    )
+    .bind(org)
+    .bind(member)
+    .fetch_one(pool)
+    .await?;
+    Ok(if prompts_off { "none" } else { DEFAULT_SLACK_PROFILE }.into())
 }
 
 /// A connection whose member never chose a profile keeps the reach it had before profiles:

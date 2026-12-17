@@ -1,6 +1,10 @@
-//! Native Slack `Send to local agent` modal and handoff handler for Chief HTML prototypes.
+//! Native Slack `Build prototype` modal and handoff handlers for Chief HTML prototypes: a cloud
+//! sandbox delivery (`cloud`) or the member's own local agent (`submit_view`).
 //!
-//! Enforces fail-closed ACLs on both `form()` and `submit_view()`:
+//! The button keeps its `hamster_send_prototype_local` action id, so cards posted before this
+//! modal offered a cloud build still open it.
+//!
+//! Enforces fail-closed ACLs on `form()`, `submit_view()` and `cloud::submit_cloud()`:
 //! 1. Active project grant (`grant(state, install.id, user, project_id, connection)`),
 //! 2. `slack_member_proven` (rejects guests, Slack Connect externals, and deactivated users),
 //! 3. `verify_prototype_scope` (`install.org == project.org == item.org && item.project == project_id`),
@@ -16,14 +20,46 @@ use crate::{
 };
 use sqlx::{Postgres, Transaction};
 
+mod cloud;
+pub(super) use cloud::submit_cloud;
+
 pub(crate) const SEND_PROTOTYPE_LOCAL: &str = "hamster_send_prototype_local";
 const NOTE_FIELD: &str = "note";
 const NOTE_MAX: usize = 2000;
+const DESTINATION_FIELD: &str = "destination";
+const BUTTON_LABEL: &str = "Build prototype";
+
+/// Where a submitted `Build prototype` modal sends the prototype.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Destination {
+    Cloud,
+    Local,
+}
+
+/// The destination a submission chose. A modal that offered one destination has no menu; a
+/// modal opened before the cloud build existed offered only the local agent.
+pub(super) fn destination(values: &Value, cloud: bool, local: bool) -> Option<Destination> {
+    match (selection(values, DESTINATION_FIELD), cloud, local) {
+        (Some("cloud"), true, _) | (None, true, false) => Some(Destination::Cloud),
+        (Some("local"), _, true) | (None, false, true) => Some(Destination::Local),
+        _ => None,
+    }
+}
+
+/// The optional note, or the inline error Slack shows when it is too long.
+pub(super) fn note(values: &Value) -> Result<Option<&str>, (&'static str, &'static str)> {
+    match word(&values[NOTE_FIELD][NOTE_FIELD]["value"]) {
+        Some(text) if text.chars().count() > NOTE_MAX => {
+            Err((NOTE_FIELD, "Keep your note under 2,000 characters."))
+        }
+        note => Ok(note),
+    }
+}
 
 const NON_MEMBER_NOTICE: &str =
-    "Only full workspace members can send prototypes to a local agent.";
+    "Only full workspace members can build prototypes from Slack.";
 const NON_PROTOTYPE_NOTICE: &str =
-    "Only HTML prototypes created by Hamster can be sent to a local agent.";
+    "Only HTML prototypes created by Hamster can be built from Slack.";
 const NO_ACCESS_NOTICE: &str =
     "You can't send this prototype. Check your access in Hamster.";
 const NO_CREATE_NOTICE: &str =
@@ -37,7 +73,7 @@ pub(super) fn handles(key: &str) -> bool {
     is_send_local_action(key)
 }
 
-/// Builds a compact Slack Block Kit `Send to local agent` button for a Chief HTML prototype.
+/// Builds a compact Slack Block Kit `Build prototype` button for a Chief HTML prototype.
 /// Multi-prototype replies suffix `:1`, `:2` so every button keeps a unique `action_id`.
 pub(crate) fn send_local_button(
     idx: usize,
@@ -53,9 +89,9 @@ pub(crate) fn send_local_button(
     };
     let trimmed = caption.trim();
     let label = if total <= 1 || trimmed.is_empty() {
-        "Send to local agent".to_owned()
+        BUTTON_LABEL.to_owned()
     } else {
-        format!("Send to agent: {}", cut(trimmed, 35))
+        format!("Build: {}", cut(trimmed, 40))
     };
     button(&label, &action_id, &format!("{project_id}:{media_id}"))
 }
@@ -79,7 +115,7 @@ fn thread_url(origin: &str, thread_id: Uuid) -> String {
 }
 
 fn disconnected_modal(origin: &str, media_id: Uuid) -> Value {
-    let agents_url = format!("{}/#settings/agents", origin.trim_end_matches('/'));
+    let agents_url = agents_url(origin);
     json!({
         "type": "modal",
         "title": plain("No local agent connected"),
@@ -95,13 +131,98 @@ fn disconnected_modal(origin: &str, media_id: Uuid) -> Value {
     })
 }
 
-fn confirm_blocks(
+fn agents_url(origin: &str) -> String {
+    format!("{}/#settings/agents", origin.trim_end_matches('/'))
+}
+
+fn context(text: &str) -> Value {
+    json!({
+        "type": "context",
+        "elements": [{"type": "mrkdwn", "text": system_secret_redact::redact_secrets(&cut(text, 2900))}]
+    })
+}
+
+/// Why a cloud sandbox build cannot start for this member and prototype.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloudBlock {
+    /// The member may not create threads, edit or run work in the project.
+    Permission,
+    /// The prototype's thread already holds a delivery, which a thread holds at most one of.
+    Running(Uuid),
+    /// The project has no code repository to build in.
+    Source,
+    /// Neither the member's coding subscription nor the hosted model is available.
+    Model,
+}
+
+impl CloudBlock {
+    /// For Block Kit mrkdwn: the modal's blocks.
+    fn text(self, origin: &str, project: Uuid) -> String {
+        self.render(origin, project, |label, url| format!("<{url}|{label}>"))
+    }
+
+    /// For a direct message, which `api::post` sends as Markdown.
+    fn markdown(self, origin: &str, project: Uuid) -> String {
+        self.render(origin, project, |label, url| format!("[{label}]({url})"))
+    }
+
+    fn render(self, origin: &str, project: Uuid, link: impl Fn(&str, &str) -> String) -> String {
+        let origin = origin.trim_end_matches('/');
+        match self {
+            Self::Permission => "Cloud sandbox builds need permission to create threads and run work in this project. Ask a project admin for access.".to_owned(),
+            Self::Running(thread) => format!(
+                "This prototype already has a cloud delivery. {}.",
+                link("Open its thread in Hamster", &thread_url(origin, thread))
+            ),
+            Self::Source => format!(
+                "Cloud sandbox builds need a code repository. Connect one in {}.",
+                link(
+                    "project Source settings",
+                    &crate::source::readiness::settings_url(origin, project)
+                )
+            ),
+            Self::Model => format!(
+                "Cloud sandbox builds need a coding model. Connect a coding subscription in {}.",
+                link(
+                    "Settings → Inference",
+                    &format!("{origin}/#settings/personal-inference")
+                )
+            ),
+        }
+    }
+}
+
+/// What a submittable `Build prototype` modal offers, and its blocks.
+#[derive(Debug)]
+struct Offer {
+    cloud: bool,
+    local: bool,
+    blocks: Vec<Value>,
+}
+
+/// The `Build prototype` modal for each readiness state. A cloud build never waits on a local
+/// agent, and a local send never waits on cloud setup. `Err` is the modal shown when neither
+/// can run: it has no submit button.
+fn offer(
     origin: &str,
+    project: Uuid,
+    media_id: Uuid,
     title: &str,
-    existing_thread: Option<(Uuid, Option<&str>)>,
-) -> Vec<Value> {
+    existing: Option<(Uuid, Option<&str>)>,
+    cloud: Option<CloudBlock>,
+    local: bool,
+) -> Result<Offer, Value> {
+    let cloud_ready = cloud.is_none();
+    if !cloud_ready && !local {
+        return Err(unavailable_modal(origin, project, media_id, cloud));
+    }
     let escaped_title = super::super::escaped(title);
-    let disclosure = match existing_thread {
+    let (fresh, reused) = match (cloud_ready, local) {
+        (true, true) => ("builds it where you choose", "builds this prototype where you choose"),
+        (true, false) => ("starts a cloud sandbox delivery", "starts a cloud sandbox delivery there"),
+        _ => ("queues it for your local agent", "queues this prototype for your local agent"),
+    };
+    let disclosure = match existing {
         Some((thread_id, thread_title)) => {
             let url = thread_url(origin, thread_id);
             let label = thread_title
@@ -109,28 +230,83 @@ fn confirm_blocks(
                 .filter(|s| !s.is_empty())
                 .map(|s| super::super::escaped(&cut(s, 80)))
                 .unwrap_or_else(|| "the existing project thread".to_owned());
-            format!(
-                "*{escaped_title}*\nReuses <{url}|{label}> and queues this prototype for your local agent."
-            )
+            format!("*{escaped_title}*\nReuses <{url}|{label}> and {reused}.")
         }
         None => format!(
-            "*{escaped_title}*\nAttaches this prototype to a new project thread (visible to project members) and queues it for your local agent."
+            "*{escaped_title}*\nAttaches this prototype to a new project thread (visible to project members) and {fresh}."
         ),
     };
-    vec![
-        mrkdwn_section(&disclosure),
-        input(
-            "Note for your local agent",
-            json!({
-                "type": "plain_text_input",
-                "action_id": NOTE_FIELD,
-                "multiline": true,
-                "max_length": NOTE_MAX,
-                "placeholder": plain("Optional instructions or focus areas"),
-            }),
-            true,
-        ),
-    ]
+    let mut blocks = vec![mrkdwn_section(&disclosure)];
+    if cloud_ready && local {
+        blocks.push(input(
+            "Where to build",
+            select(
+                DESTINATION_FIELD,
+                vec![
+                    option("Build in cloud sandbox", "cloud"),
+                    option("Send to local agent", "local"),
+                ],
+                Some("cloud"),
+            ),
+            false,
+        ));
+    }
+    let note_label = if cloud_ready {
+        "Brief or notes for the build"
+    } else {
+        "Note for your local agent"
+    };
+    blocks.push(input(
+        note_label,
+        json!({
+            "type": "plain_text_input",
+            "action_id": NOTE_FIELD,
+            "multiline": true,
+            "max_length": NOTE_MAX,
+            "placeholder": plain("Optional instructions or focus areas"),
+        }),
+        true,
+    ));
+    match cloud {
+        Some(block) => blocks.push(context(&format!(
+            "Cloud sandbox unavailable: {}",
+            block.text(origin, project)
+        ))),
+        None if !local => blocks.push(context(&format!(
+            "To send prototypes to your own coding agent, connect it in <{}|Settings → Agents>.",
+            agents_url(origin)
+        ))),
+        None => {}
+    }
+    Ok(Offer {
+        cloud: cloud_ready,
+        local,
+        blocks,
+    })
+}
+
+fn unavailable_modal(
+    origin: &str,
+    project: Uuid,
+    media_id: Uuid,
+    cloud: Option<CloudBlock>,
+) -> Value {
+    let cloud = cloud.unwrap_or(CloudBlock::Permission).text(origin, project);
+    json!({
+        "type": "modal",
+        "title": plain(BUTTON_LABEL),
+        "close": plain("Close"),
+        "blocks": [
+            mrkdwn_section(&format!("*Cloud sandbox:* {cloud}")),
+            mrkdwn_section(&format!(
+                "*Local agent:* No local agent is connected for this project. Connect your local agent in <{}|Settings → Agents>.",
+                agents_url(origin)
+            )),
+            mrkdwn_section(&format!(
+                "Or tell your agent to read this prototype directly:\n`read media/{media_id}`"
+            )),
+        ]
+    })
 }
 
 fn done_modal(origin: &str, title: &str, thread_id: Uuid, reused_existing: bool) -> Value {
@@ -159,32 +335,53 @@ fn receipt_blocks(
     thread_id: Uuid,
     reused_existing: bool,
     sync_url: Option<&str>,
+    destination: Destination,
 ) -> Vec<Value> {
     let escaped_title = super::super::escaped(title);
     let url = thread_url(origin, thread_id);
-    let verb = if reused_existing {
-        "Queued on existing thread"
-    } else {
-        "Attached to a new project thread and queued"
+    let (done, verb) = match (destination, reused_existing) {
+        (Destination::Local, true) => ("sent to your local agent", "Queued on existing thread"),
+        (Destination::Local, false) => (
+            "sent to your local agent",
+            "Attached to a new project thread and queued",
+        ),
+        (Destination::Cloud, true) => (
+            "is building in a cloud sandbox",
+            "Delivery started on existing thread",
+        ),
+        (Destination::Cloud, false) => (
+            "is building in a cloud sandbox",
+            "Attached to a new project thread and delivery started",
+        ),
     };
     let follow = sync_url
         .map(|url| format!(" · <{url}|Follow in Slack>"))
         .unwrap_or_default();
     vec![mrkdwn_section(&format!(
-        "*{escaped_title}* sent to your local agent.\n{verb}: <{url}|Open thread in Hamster>{follow}"
+        "*{escaped_title}* {done}.\n{verb}: <{url}|Open thread in Hamster>{follow}"
     ))]
 }
 
 /// The reply posted where the button was clicked, in Slack mrkdwn. A title never breaks the line,
 /// its bold or a link, and never notifies a channel.
-fn ack_text(user: &str, title: &str, sync_url: Option<&str>, thread_url: &str) -> String {
+fn ack_text(
+    user: &str,
+    title: &str,
+    sync_url: Option<&str>,
+    thread_url: &str,
+    destination: Destination,
+) -> String {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     let title = thread_list::mrkdwn_escape_text(&title).replace('*', "∗");
     let follow = sync_url
         .map(|url| format!(" · <{url}|Follow in Slack>"))
         .unwrap_or_default();
+    let did = match destination {
+        Destination::Local => format!("sent *{title}* to their local agent"),
+        Destination::Cloud => format!("started a cloud sandbox build of *{title}*"),
+    };
     format!(
-        "<@{user}> sent *{title}* to their local agent{follow} · <{thread_url}|Open in {}>",
+        "<@{user}> {did}{follow} · <{thread_url}|Open in {}>",
         studio_core::PRODUCT_NAME
     )
 }
@@ -297,8 +494,8 @@ async fn find_reusable_thread_in_tx(
     Ok(None)
 }
 
-/// Opens the `Send to local agent` confirmation modal (or disconnected help modal) when a user
-/// clicks `Send to local agent` on a Slack prototype reply.
+/// Opens the `Build prototype` modal for the destinations ready for this member, or the setup
+/// help modal when neither is, when a user clicks `Build prototype` on a Slack prototype reply.
 pub(super) async fn form(
     state: &AppState,
     install: &Install,
@@ -329,27 +526,25 @@ pub(super) async fn form(
     // Resolve Case (a) BEFORE checking build::receiver so a thread-pinned local session matches.
     let existing =
         find_reusable_thread_pool(state, grant.actor_id, org_id, project_id, media_id).await?;
-    let receiver = build::receiver(
-        &state.pool,
-        grant.actor_id,
-        org_id,
-        project_id,
-        existing.as_ref().map(|(id, _)| *id),
-    )
-    .await?;
+    let existing_id = existing.as_ref().map(|(id, _)| *id);
+    let receiver =
+        build::receiver(&state.pool, grant.actor_id, org_id, project_id, existing_id).await?;
+    // Cloud and local readiness are independent: neither destination waits on the other.
+    let cloud = cloud::blocker(state, &grant, org_id, project_id, existing_id).await?;
     let origin = state.config.origin();
-    if receiver.is_none() {
-        return Ok(disconnected_modal(origin, media_id));
-    }
-
     let title = share::prototype_title(&item.caption);
-    let blocks = confirm_blocks(
+    let offer = match offer(
         origin,
+        project_id,
+        media_id,
         &title,
-        existing
-            .as_ref()
-            .map(|(id, t)| (*id, t.as_deref())),
-    );
+        existing.as_ref().map(|(id, t)| (*id, t.as_deref())),
+        cloud,
+        receiver.is_some(),
+    ) {
+        Ok(offer) => offer,
+        Err(unavailable) => return Ok(unavailable),
+    };
     modal(
         Form {
             user: user.to_owned(),
@@ -359,16 +554,23 @@ pub(super) async fn form(
                 media: media_id,
                 title,
                 source: clicked_thread(raw),
+                cloud: offer.cloud,
+                local: offer.local,
             },
         },
-        "Send to local agent",
-        "Send to local agent",
-        blocks,
+        BUTTON_LABEL,
+        if offer.cloud {
+            "Build"
+        } else {
+            "Send to local agent"
+        },
+        offer.blocks,
     )
 }
 
-/// Handles `view_submission` synchronously so Slack receives `response_action: "update"` with the
-/// Studio thread link (or a disconnected fallback modal) immediately.
+/// Handles a local-agent `view_submission` synchronously so Slack receives
+/// `response_action: "update"` with the Studio thread link (or a disconnected fallback modal)
+/// immediately. A cloud build goes through the queue instead (`cloud::submit_cloud`).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn submit_view(
     state: &AppState,
@@ -382,16 +584,16 @@ pub(super) async fn submit_view(
     source: Option<(String, String)>,
     values: &Value,
 ) -> AppResult<Response> {
-    let note = word(&values[NOTE_FIELD][NOTE_FIELD]["value"]);
-    if let Some(text) = note
-        && text.chars().count() > NOTE_MAX
-    {
-        return Ok(Json(json!({
-            "response_action": "errors",
-            "errors": { (NOTE_FIELD): "Keep your note under 2,000 characters." }
-        }))
-        .into_response());
-    }
+    let note = match note(values) {
+        Ok(note) => note,
+        Err((key, reason)) => {
+            return Ok(Json(json!({
+                "response_action": "errors",
+                "errors": { (key): reason }
+            }))
+            .into_response());
+        }
+    };
 
     let Some(install) = crate::chat::install(state, install_id).await? else {
         return Ok(StatusCode::UNAUTHORIZED.into_response());
@@ -550,6 +752,7 @@ pub(super) async fn submit_view(
             thread: thread_id,
             reused_existing,
             source,
+            destination: Destination::Local,
         },
     ));
 
@@ -570,6 +773,7 @@ struct Handoff {
     thread: Uuid,
     reused_existing: bool,
     source: Option<(String, String)>,
+    destination: Destination,
 }
 
 async fn confirm_in_slack(state: AppState, install: Install, handoff: Handoff) {
@@ -581,6 +785,7 @@ async fn confirm_in_slack(state: AppState, install: Install, handoff: Handoff) {
         thread,
         reused_existing,
         source,
+        destination,
     } = handoff;
     let origin = state.config.origin();
     let url = thread_url(origin, thread);
@@ -601,6 +806,7 @@ async fn confirm_in_slack(state: AppState, install: Install, handoff: Handoff) {
             &title,
             ack_sync_url(sync.as_ref(), channel, external),
             &url,
+            destination,
         );
         match api::post_in_thread_raw_mrkdwn(&install.token, channel, thread_ts, &text).await {
             Ok(()) => acknowledged_in = Some(channel.as_str()),
@@ -614,16 +820,20 @@ async fn confirm_in_slack(state: AppState, install: Install, handoff: Handoff) {
     if !needs_dm_receipt(home_only, acknowledged_in) {
         return;
     }
-    let fallback = format!("{title} sent to your local agent: {url}");
+    let fallback = match destination {
+        Destination::Local => format!("{title} sent to your local agent: {url}"),
+        Destination::Cloud => format!("{title} is building in a cloud sandbox: {url}"),
+    };
     let blocks = receipt_blocks(
         origin,
         &title,
         thread,
         reused_existing,
         sync.as_ref().map(|link| link.permalink.as_str()),
+        destination,
     );
     if let Err(error) = api::post_blocks(&install.token, &user, None, &fallback, blocks).await {
-        tracing::debug!(%error, "Slack prototype local handoff receipt DM unavailable");
+        tracing::debug!(%error, "Slack prototype build receipt DM unavailable");
     }
 }
 
@@ -650,16 +860,16 @@ mod tests {
 
         let single = send_local_button(0, 1, project, media, "Pricing Simulator");
         assert_eq!(single["action_id"], SEND_PROTOTYPE_LOCAL);
-        assert_eq!(single["text"]["text"], "Send to local agent");
+        assert_eq!(single["text"]["text"], "Build prototype");
         assert_eq!(single["value"], format!("{project}:{media}"));
         assert!(handles(single["action_id"].as_str().unwrap()));
 
         let first = send_local_button(0, 2, project, media, "Pricing Simulator");
         let second = send_local_button(1, 2, project, media, "Checkout Flow");
         assert_eq!(first["action_id"], SEND_PROTOTYPE_LOCAL);
-        assert_eq!(first["text"]["text"], "Send to agent: Pricing Simulator");
+        assert_eq!(first["text"]["text"], "Build: Pricing Simulator");
         assert_eq!(second["action_id"], format!("{SEND_PROTOTYPE_LOCAL}:1"));
-        assert_eq!(second["text"]["text"], "Send to agent: Checkout Flow");
+        assert_eq!(second["text"]["text"], "Build: Checkout Flow");
         assert!(handles(second["action_id"].as_str().unwrap()));
         assert!(!contains_quote_indent(&single));
         assert!(!contains_quote_indent(&second));
@@ -669,19 +879,37 @@ mod tests {
     fn send_request_keeps_the_clicked_thread_and_reads_open_modals() {
         let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
         let legacy = json!({"SendPrototypeLocal": {"project": project, "media": media, "title": "Pricing"}});
-        let Request::SendPrototypeLocal { source, .. } =
-            serde_json::from_value(legacy.clone()).expect("modal opened before the deploy")
+        let Request::SendPrototypeLocal {
+            source,
+            cloud,
+            local,
+            ..
+        } = serde_json::from_value(legacy.clone()).expect("modal opened before the deploy")
         else {
             panic!("expected SendPrototypeLocal");
         };
         assert_eq!(source, None);
+        assert!(!cloud && local, "a modal from before the cloud build offered only local");
         let without = Request::SendPrototypeLocal {
             project,
             media,
             title: "Pricing".into(),
             source: None,
+            cloud: false,
+            local: true,
         };
         assert_eq!(serde_json::to_value(&without).unwrap(), legacy);
+        let both = Request::SendPrototypeLocal {
+            project,
+            media,
+            title: "Pricing".into(),
+            source: None,
+            cloud: true,
+            local: false,
+        };
+        let both = serde_json::to_value(&both).unwrap();
+        assert_eq!(both["SendPrototypeLocal"]["cloud"], true);
+        assert_eq!(both["SendPrototypeLocal"]["local"], false);
 
         let reply = json!({"channel": {"id": "C1"}, "message": {"ts": "2.0", "thread_ts": "1.0"}});
         let root = json!({"channel": {"id": "C1"}, "message": {"ts": "2.0"}});
@@ -695,6 +923,8 @@ mod tests {
             media,
             title: "Pricing".into(),
             source: clicked_thread(&reply),
+            cloud: true,
+            local: true,
         };
         let round_trip = serde_json::from_value(serde_json::to_value(&with).unwrap()).unwrap();
         let Request::SendPrototypeLocal { source, .. } = round_trip else {
@@ -708,17 +938,33 @@ mod tests {
         let url = "https://hamster.example.com/threads/1";
         let open = format!("<{url}|Open in {}>", studio_core::PRODUCT_NAME);
         assert_eq!(
-            ack_text("U1", "Pricing", Some("https://slack.com/archives/C/p1"), url),
+            ack_text(
+                "U1",
+                "Pricing",
+                Some("https://slack.com/archives/C/p1"),
+                url,
+                Destination::Local
+            ),
             format!(
                 "<@U1> sent *Pricing* to their local agent · <https://slack.com/archives/C/p1|Follow in Slack> · {open}"
             )
         );
         assert_eq!(
-            ack_text("U1", "Pricing", None, url),
+            ack_text("U1", "Pricing", None, url, Destination::Local),
             format!("<@U1> sent *Pricing* to their local agent · {open}")
         );
+        assert_eq!(
+            ack_text("U1", "Pricing", None, url, Destination::Cloud),
+            format!("<@U1> started a cloud sandbox build of *Pricing* · {open}")
+        );
 
-        let hostile = ack_text("U1", "A & B\n> <!channel> *x* @here", None, url);
+        let hostile = ack_text(
+            "U1",
+            "A & B\n> <!channel> *x* @here",
+            None,
+            url,
+            Destination::Cloud,
+        );
         assert_eq!(hostile.lines().count(), 1, "{hostile}");
         assert!(hostile.contains("A &amp; B &gt; &lt;"), "{hostile}");
         assert!(!hostile.contains("<!channel>"), "{hostile}");
@@ -762,64 +1008,152 @@ mod tests {
         assert!(!contains_quote_indent(&view));
     }
 
+    const ORIGIN: &str = "https://hamster.example.com/";
+
+    fn texts(blocks: &[Value]) -> String {
+        json!(blocks).to_string()
+    }
+
     #[test]
-    fn confirm_and_done_modals_cover_case_a_and_case_b_with_zero_quote_indents() {
+    fn both_ready_offers_a_destination_menu_defaulting_to_the_cloud() {
+        let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
+        let offer = offer(ORIGIN, project, media, "Pricing", None, None, true).unwrap();
+        assert!(offer.cloud && offer.local);
+        let menu = offer
+            .blocks
+            .iter()
+            .find(|b| b["block_id"] == DESTINATION_FIELD)
+            .expect("destination menu");
+        assert_eq!(menu["element"]["initial_option"]["value"], "cloud");
+        let labels: Vec<_> = menu["element"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["text"]["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels, ["Build in cloud sandbox", "Send to local agent"]);
+        assert!(offer.blocks.iter().any(|b| b["block_id"] == NOTE_FIELD));
+        assert!(!offer.blocks.iter().any(|b| b["type"] == "context"));
+        assert!(!contains_quote_indent(&json!(offer.blocks)));
+    }
+
+    #[test]
+    fn cloud_only_hints_at_connecting_a_local_agent() {
+        let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
+        let offer = offer(ORIGIN, project, media, "Pricing", None, None, false).unwrap();
+        assert!(offer.cloud && !offer.local);
+        assert!(!offer.blocks.iter().any(|b| b["block_id"] == DESTINATION_FIELD));
+        let text = texts(&offer.blocks);
+        assert!(text.contains("starts a cloud sandbox delivery"), "{text}");
+        assert!(text.contains("https://hamster.example.com/#settings/agents"), "{text}");
+        assert!(!contains_quote_indent(&json!(offer.blocks)));
+    }
+
+    #[test]
+    fn local_only_explains_why_the_cloud_is_unavailable() {
+        let (project, media, thread) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        for (block, expected) in [
+            (CloudBlock::Source, "need a code repository".to_owned()),
+            (CloudBlock::Model, "#settings/personal-inference".to_owned()),
+            (CloudBlock::Permission, "Ask a project admin".to_owned()),
+            (
+                CloudBlock::Running(thread),
+                format!("https://hamster.example.com/threads/{thread}"),
+            ),
+        ] {
+            let offer = offer(ORIGIN, project, media, "Pricing", None, Some(block), true).unwrap();
+            assert!(!offer.cloud && offer.local);
+            let text = texts(&offer.blocks);
+            assert!(text.contains("Cloud sandbox unavailable: "), "{text}");
+            assert!(text.contains(&expected), "{text}");
+            assert!(text.contains("queues it for your local agent"), "{text}");
+            assert!(!offer.blocks.iter().any(|b| b["block_id"] == DESTINATION_FIELD));
+            assert!(!contains_quote_indent(&json!(offer.blocks)));
+        }
+    }
+
+    #[test]
+    fn neither_ready_shows_setup_links_without_a_submit_button() {
+        let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
+        let view = offer(ORIGIN, project, media, "Pricing", None, Some(CloudBlock::Source), false)
+            .unwrap_err();
+        assert!(view.get("submit").is_none());
+        let text = view.to_string();
+        assert!(text.contains("https://hamster.example.com/#settings/agents"), "{text}");
+        assert!(text.contains(&format!("/projects/{project}")) || text.contains("Source"), "{text}");
+        assert!(text.contains(&format!("read media/{media}")), "{text}");
+        assert!(!contains_quote_indent(&view));
+    }
+
+    #[test]
+    fn reused_thread_is_disclosed_with_its_link() {
+        let (project, media, thread) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let offer = offer(
+            ORIGIN,
+            project,
+            media,
+            "Pricing",
+            Some((thread, Some("Pricing work"))),
+            None,
+            true,
+        )
+        .unwrap();
+        let text = texts(&offer.blocks);
+        assert!(text.contains(&format!("https://hamster.example.com/threads/{thread}|Pricing work")));
+        assert!(text.contains("Reuses"), "{text}");
+    }
+
+    #[test]
+    fn submission_resolves_the_destination_it_was_offered() {
+        let pick = |value: &str| json!({(DESTINATION_FIELD): {(DESTINATION_FIELD): {"selected_option": {"value": value}}}});
+        let none = json!({});
+        assert_eq!(destination(&pick("cloud"), true, true), Some(Destination::Cloud));
+        assert_eq!(destination(&pick("local"), true, true), Some(Destination::Local));
+        assert_eq!(destination(&none, true, false), Some(Destination::Cloud));
+        assert_eq!(destination(&none, false, true), Some(Destination::Local), "legacy modal");
+        assert_eq!(destination(&pick("cloud"), false, true), None, "cloud was not offered");
+        assert_eq!(destination(&pick("local"), true, false), None, "local was not offered");
+        assert_eq!(destination(&none, true, true), None);
+        let long = json!({(NOTE_FIELD): {(NOTE_FIELD): {"value": "x".repeat(NOTE_MAX + 1)}}});
+        assert!(note(&long).is_err());
+        assert_eq!(note(&none), Ok(None));
+    }
+
+    #[test]
+    fn done_modal_and_receipts_link_the_thread_with_zero_quote_indents() {
         let thread = Uuid::new_v4();
         let media = Uuid::new_v4();
-
-        // Case (b): new project thread disclosure
-        let new_blocks = confirm_blocks("https://hamster.example.com/", "Pricing Simulator", None);
-        let new_text = new_blocks[0]["text"]["text"].as_str().unwrap();
-        assert!(
-            new_text.contains(
-                "Attaches this prototype to a new project thread (visible to project members) and queues it for your local agent."
-            ),
-            "{new_text}"
-        );
-        assert!(!contains_quote_indent(&json!(new_blocks)));
-
-        // Case (a): existing project thread reuse disclosure
-        let reuse_blocks = confirm_blocks(
-            "https://hamster.example.com/",
-            "Pricing Simulator",
-            Some((thread, Some("Pricing work"))),
-        );
-        let reuse_text = reuse_blocks[0]["text"]["text"].as_str().unwrap();
-        assert!(reuse_text.contains(&format!("https://hamster.example.com/threads/{thread}")));
-        assert!(reuse_text.contains("Reuses"));
-        assert!(!contains_quote_indent(&json!(reuse_blocks)));
-
-        // Done modal & DM receipt
-        let done = done_modal("https://hamster.example.com/", "Pricing Simulator", thread, false);
+        let done = done_modal(ORIGIN, "Pricing Simulator", thread, false);
         assert!(
             done.to_string()
                 .contains(&format!("https://hamster.example.com/threads/{thread}"))
         );
         assert!(!contains_quote_indent(&done));
 
-        let dm = receipt_blocks("https://hamster.example.com/", "Pricing Simulator", thread, true, None);
-        assert!(!json!(&dm).to_string().contains("Follow in Slack"));
+        let dm = receipt_blocks(ORIGIN, "Pricing Simulator", thread, true, None, Destination::Local);
+        assert!(!texts(&dm).contains("Follow in Slack"));
+        assert!(texts(&dm).contains("sent to your local agent.\\nQueued on existing thread"));
         let synced = receipt_blocks(
-            "https://hamster.example.com/",
+            ORIGIN,
             "Pricing Simulator",
             thread,
-            true,
+            false,
             Some("https://slack.com/archives/CSYNC/p1"),
+            Destination::Cloud,
         );
+        let synced = texts(&synced);
+        assert!(synced.contains("is building in a cloud sandbox."), "{synced}");
         assert!(
-            json!(&synced).to_string().contains(
+            synced.contains(
                 "|Open thread in Hamster> · <https://slack.com/archives/CSYNC/p1|Follow in Slack>"
-            )
+            ),
+            "{synced}"
         );
         assert!(!contains_quote_indent(&json!(synced)));
-        assert!(
-            json!(&dm)
-                .to_string()
-                .contains(&format!("https://hamster.example.com/threads/{thread}"))
-        );
+        assert!(texts(&dm).contains(&format!("https://hamster.example.com/threads/{thread}")));
         assert!(!contains_quote_indent(&json!(dm)));
 
-        // Handoff body includes read media/<id> and optional user note
+        // The local handoff body keeps the System MCP read.
         let body = handoff_body("Pricing Simulator", media, Some("Use Tailwind tokens."));
         assert!(body.contains(&format!("read media/{media}")));
         assert!(body.contains("Use Tailwind tokens."));
