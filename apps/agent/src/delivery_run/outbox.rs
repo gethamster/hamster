@@ -135,15 +135,32 @@ fn path(word: &str) -> bool {
     ending || rooted || (word.matches('/').count() >= 2 && !word.contains("//"))
 }
 
-/// Why a comment's words do not read as a teammate's update, or none when they do.
-pub(crate) fn plain(body: &str) -> Option<&'static str> {
-    // A web address is a link, not a file path.
-    let words: Vec<&str> = body
-        .split_whitespace()
+/// The words of `body` as these checks read them. A web address is a link, not a file path.
+fn words(body: &str) -> Vec<&str> {
+    body.split_whitespace()
         .filter(|word| !word.contains("://"))
         .map(bare)
         .filter(|word| !word.is_empty())
-        .collect();
+        .collect()
+}
+
+/// Why `text` would show a person the sandbox's insides (an id or a file path, such as
+/// `/sandbox/.coding/restore.json`), or none when it does not. A blocked session's question
+/// is held to this: people read it in Hamster and Slack and cannot open the sandbox.
+pub(crate) fn internal(text: &str) -> Option<&'static str> {
+    let words = words(text);
+    if words.iter().any(|word| uuid(word)) {
+        Some("it names an id")
+    } else if words.iter().any(|word| path(word)) {
+        Some("it names a file path")
+    } else {
+        None
+    }
+}
+
+/// Why a comment's words do not read as a teammate's update, or none when they do.
+pub(crate) fn plain(body: &str) -> Option<&'static str> {
+    let words = words(body);
     if words.iter().any(|word| uuid(word)) {
         Some("it names an id")
     } else if words.iter().any(|word| commit(word)) {
@@ -547,6 +564,25 @@ mod tests {
             plain("The Node.js check and/or the build, e.g. next week."),
             None
         );
+    }
+
+    #[test]
+    fn a_question_naming_the_sandbox_is_internal_and_a_plain_one_is_not() {
+        assert_eq!(
+            internal("The checkouts are clean, but /sandbox/.coding/restore.json is missing."),
+            Some("it names a file path")
+        );
+        assert_eq!(
+            internal("Resume thread 76462f95-1dfe-420b-80c0-2a2ef23f4f32?"),
+            Some("it names an id")
+        );
+        for plain in [
+            "Should the shared conversation open for every linked member?",
+            "See https://example.com/a/b/c for the design.",
+            "Keep the Next.js page or move it?",
+        ] {
+            assert_eq!(internal(plain), None, "{plain}");
+        }
     }
 
     #[test]

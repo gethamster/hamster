@@ -4956,3 +4956,72 @@ fn task_appends_initial_sandbox_media_note_when_placed() {
         "{with_media}"
     );
 }
+
+/// Foundry, 17 December 2026, thread 76462f95: the session asked its owner for "the original
+/// Slack conversation" with a sandbox file in the question's background. People read the
+/// question in Hamster and Slack and cannot open the sandbox.
+const SANDBOX_QUESTION: &str = r#"{"status":"blocked",
+    "blocked":"Which original Slack conversation and second linked member should be used to reproduce the access failure?",
+    "options":["Provide conversation and member","Provide an equivalent test conversation"],
+    "context":"The restored checkouts are clean, but /sandbox/.coding/restore.json is missing."}"#;
+
+#[tokio::test]
+async fn a_question_that_shows_the_sandbox_goes_back_to_the_session_once() {
+    let rewritten = Report::parse(
+        r#"{"status":"blocked","blocked":"Should the shared conversation open for every linked member, or only for its starter?",
+            "options":["Every linked member","Only its starter"]}"#,
+    );
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![Report::parse(SANDBOX_QUESTION), rewritten]);
+    let result = run(&fake, &input("round-1", Some("Fix the access.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert!(
+        result["question"]
+            .as_str()
+            .unwrap()
+            .starts_with("Should the shared conversation"),
+        "{result}"
+    );
+    assert!(!result.to_string().contains("/sandbox/"), "{result}");
+    let steer = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.starts_with("steer:round-1:turn:2:"))
+        .expect("the session is asked to write the question again");
+    for needle in [
+        "it names a file path",
+        "no file paths, ids or details of this sandbox",
+        "the conversation it started from",
+        "make test data of your own",
+    ] {
+        assert!(steer.contains(needle), "{needle}: {steer}");
+    }
+    assert_eq!(fake.count("validate:") + fake.count("complete:"), 0);
+}
+
+#[tokio::test]
+async fn a_question_still_showing_the_sandbox_is_asked_without_its_background() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        Report::parse(SANDBOX_QUESTION),
+        Report::parse(SANDBOX_QUESTION),
+    ]);
+    let result = run(&fake, &input("round-1", Some("Fix the access.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert_eq!(fake.count("steer:"), 1, "asked to rewrite once, then asked");
+    assert!(result.get("context").is_none(), "{result}");
+    assert!(!result.to_string().contains("/sandbox/"), "{result}");
+    assert_eq!(result["options"].as_array().map(Vec::len), Some(2));
+}

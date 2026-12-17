@@ -331,6 +331,15 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
   The delivery agent asks it as you wrote it. Do not guess past it. A tool this
   environment does not have (a live preview, a public URL) is not blocked: do what
   you can, verify it locally, and name what you could not check in `notChecked`.
+  The person reads the question, its answers and its context in Hamster or Slack
+  and cannot see this sandbox, so write all three about the work: never a file
+  path, an id or a detail of this sandbox (its files, checkouts or recovery).
+  System returns a question that names one for you to write again. Never ask
+  for what the thread already has: its request, the conversation it started
+  from, its scope and earlier answers are in your task. A real person's
+  conversation, account or data that you need only to check the work live is
+  not blocked either: make test data of your own, check with it, and name what
+  you could not check in `notChecked`.
 
 When System sends you a failed check or a refusal, fix its cause, commit, push,
 and write the report again.
