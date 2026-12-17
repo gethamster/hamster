@@ -133,6 +133,13 @@ pub(crate) fn default_manifest_prompts() -> Value {
     ])
 }
 
+const CHANNEL_STATUS_PROMPT: (&str, &str) = ("Show status for #", " and what's waiting on me.");
+const CHANNEL_PROPOSAL_PROMPT: (&str, &str) = ("Help me draft a new decision proposal for #", ".");
+
+fn channel_prompt((prefix, suffix): (&str, &str), channel: &str) -> String {
+    format!("{prefix}{channel}{suffix}")
+}
+
 /// Builds up to 4 live suggested prompts for Slack's agent split pane.
 /// When the member is viewing a non-external channel the app is already in, includes
 /// channel-aware prompts without reading any channel messages.
@@ -142,7 +149,7 @@ pub(crate) fn suggested_prompts(channel_name: Option<&str>) -> Vec<Value> {
         return vec![
             json!({
                 "title": format!("Status for #{name}"),
-                "message": format!("Show status for #{name} and what's waiting on me.")
+                "message": channel_prompt(CHANNEL_STATUS_PROMPT, &name)
             }),
             json!({
                 "title": "What's waiting on me?",
@@ -154,7 +161,7 @@ pub(crate) fn suggested_prompts(channel_name: Option<&str>) -> Vec<Value> {
             }),
             json!({
                 "title": format!("Draft a proposal for #{name}"),
-                "message": format!("Help me draft a new decision proposal for #{name}.")
+                "message": channel_prompt(CHANNEL_PROPOSAL_PROMPT, &name)
             }),
         ];
     }
@@ -176,6 +183,25 @@ pub(crate) fn suggested_prompts(channel_name: Option<&str>) -> Vec<Value> {
             "message": "Help me scope a new idea and check for overlapping threads."
         }),
     ]
+}
+
+pub(in crate::chat) fn is_suggested_ask(text: &str) -> bool {
+    let text = text.trim();
+    if suggested_prompts(None).iter().any(|prompt| {
+        prompt["message"].as_str().is_some_and(|message| message.eq_ignore_ascii_case(text))
+    }) {
+        return true;
+    }
+    let normalized = text.replace('\u{2019}', "'").to_ascii_lowercase();
+    [CHANNEL_STATUS_PROMPT, CHANNEL_PROPOSAL_PROMPT].into_iter().any(|(prefix, suffix)| {
+        normalized.strip_prefix(&prefix.to_ascii_lowercase())
+            .and_then(|tail| tail.strip_suffix(suffix))
+            .is_some_and(|name| {
+                !name.contains('#')
+                    && !name.chars().any(char::is_whitespace)
+                    && sanitize_channel_name(name).as_deref() == Some(name)
+            })
+    })
 }
 
 /// Deterministic fast-path status shortcut triggered from Slack's assistant split pane.

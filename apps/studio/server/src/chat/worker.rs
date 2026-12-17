@@ -1830,8 +1830,14 @@ async fn route(
     // Replies under a prompt card, "what's pending", and open delivery questions already have an
     // explicit target and do not need project routing.
     let base_grant = member_base_grant(state, &active).await?;
+    let suggested_ask = message.direct
+        && install.provider == super::Provider::Slack
+        && super::slack::assistant::is_suggested_ask(&message.text);
+    const WAITING_FOR_ANSWER: &str =
+        "Open a new message to ask this while this thread is waiting for an answer.";
     // A reply under a prompt answers it, as the member who replied (`prompts`).
-    if let Some(grant) = base_grant.as_ref()
+    if !suggested_ask
+        && let Some(grant) = base_grant.as_ref()
         && let Some(sentence) =
             super::prompts::reply(state, install, &message, grant, event_id).await?
     {
@@ -1840,7 +1846,7 @@ async fn route(
         }
         return Ok(EventOutcome::Done);
     }
-    // "What's pending", alone in a new direct message, gets the summary of what waits for the
+    // "What's pending" in a direct message gets the summary of what waits for the
     // member, built here as them. It starts no ask, so it works when the agent cannot answer.
     if message.direct
         && !message.in_thread
@@ -1875,7 +1881,7 @@ async fn route(
     // returns a native Slack `table` block + fail-closed inline action buttons without waiting on Chief.
     if message.direct
         && install.provider == super::Provider::Slack
-        && ask.is_none()
+        && (ask.is_none() || suggested_ask)
     {
         let ctx = super::slack::assistant::context_for(
             install.id,
@@ -1895,6 +1901,10 @@ async fn route(
             )
             .await;
         }
+    }
+    if suggested_ask && ask.as_ref().is_some_and(|row| row.get::<String, _>("state") == "waiting") {
+        say(install, &message, WAITING_FOR_ANSWER).await?;
+        return Ok(EventOutcome::Done);
     }
     // Thread continuity: once a Slack thread is bound to a project's Discovery ask, follow-up
     // replies stay pinned to that project without re-running Jev, unless the speaker names
@@ -1930,6 +1940,10 @@ async fn route(
     .fetch_optional(&state.pool)
     .await?
     {
+        if suggested_ask {
+            say(install, &message, WAITING_FOR_ANSWER).await?;
+            return Ok(EventOutcome::Done);
+        }
         let delivery: Uuid = row.get("delivery_id");
         let question: Uuid = row.get("open_question");
         let delivery_project: Option<Uuid> = row.get("delivery_project");
@@ -2851,7 +2865,11 @@ async fn chief_text_with_turns(
         prefetched_turns,
     )
     .await;
-    if let Some(context) = super::prompts::message_context(state, install, message, grant).await? {
+    if !(message.direct
+        && install.provider == super::Provider::Slack
+        && super::slack::assistant::is_suggested_ask(&message.text))
+        && let Some(context) = super::prompts::message_context(state, install, message, grant).await?
+    {
         return Ok(format!("{context}\n{text}"));
     }
     let reads = super::prompts::inbox_matches(state, grant, &inbox_phrases(message)).await?;
@@ -4173,6 +4191,8 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     "complete",
                 )
                 .await;
+                streaming::settle_for_questions(&install, &ask.conversation, &ask.thread, &ts)
+                    .await;
                 sqlx::query("UPDATE chat_asks SET slack_stream_ts=NULL WHERE install_id=$1 AND invocation_id=$2 AND slack_stream_ts=$3")
                     .bind(ask.install).bind(invocation).bind(ts).execute(&state.pool).await?;
             }
@@ -4368,6 +4388,15 @@ pub(crate) fn reply_card(result: &Value, multi_project: bool) -> Option<&Value> 
     }
     if kind == Some(crate::cards::CardKind::Thread)
         && has_started_delivery(result, card.pointer("/data/id").and_then(Value::as_str))
+    {
+        return None;
+    }
+    // A receipt for something Chief sent ("Comment posted") is a step, shown as its task
+    // card while Chief works; only a teammate's message the person can acknowledge stays.
+    if kind == Some(crate::cards::CardKind::Message)
+        && !card["actions"]
+            .as_array()
+            .is_some_and(|actions| actions.iter().any(|a| a["id"] == "ack"))
     {
         return None;
     }
@@ -5889,6 +5918,9 @@ async fn post_ask(
                 "text": super::slack::markdown::strip_quote_indents(text),
             }));
         }
+        // Chief's steps stay above the answer that replaces the streamed text.
+        let steps = streaming::cards(install, conversation, thread, edit.ts).await;
+        blocks.splice(0..0, steps);
         if let Some(url) = &edit.conversation_url {
             let link_block = json!({"type":"context","elements":[
                 {"type":"mrkdwn","text":format!("<{url}|Full conversation>")}

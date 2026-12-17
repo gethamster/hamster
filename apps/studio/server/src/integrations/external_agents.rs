@@ -895,6 +895,7 @@ async fn execute_observed(
 }
 
 mod chief;
+pub(crate) use chief::activity_for as tool_activity;
 #[cfg(test)]
 pub(crate) use chief::{created_media as chief_created_media, observed_threads};
 pub(crate) mod decisions;
