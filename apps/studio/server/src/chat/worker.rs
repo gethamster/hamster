@@ -4827,37 +4827,49 @@ async fn media_section(
         .collect();
     if !created.is_empty() {
         let mut with_reach = Vec::with_capacity(created.len());
+        // Per prototype: whether some people where it posts cannot open it without a share link.
+        let mut outside = Vec::with_capacity(created.len());
         // One audience check covers every prototype that is on no thread.
-        let mut inline_conversation: Option<bool> = None;
+        let mut inline_conversation: Option<super::audience::ConversationInline> = None;
         for item in created {
-            let reach = if is_private {
-                Reach::Member
+            let (reach, unlinked_human) = if is_private {
+                (Reach::Member, false)
+            } else if !item.thread_ids.is_empty() {
+                let inline = super::audience::may_inline(
+                    state,
+                    install,
+                    grant,
+                    conversation,
+                    &item.thread_ids,
+                )
+                .await;
+                (if inline { Reach::Readers } else { Reach::Shared }, false)
             } else {
-                let inline = if !item.thread_ids.is_empty() {
-                    super::audience::may_inline(
-                        state,
-                        install,
-                        grant,
-                        conversation,
-                        &item.thread_ids,
-                    )
-                    .await
-                } else if let Some(inline) = inline_conversation {
-                    inline
-                } else {
-                    let inline = super::audience::may_inline_conversation(
-                        state,
-                        install,
-                        grant,
-                        conversation,
-                        invocation,
-                    )
-                    .await;
-                    inline_conversation = Some(inline);
-                    inline
+                let audience = match inline_conversation {
+                    Some(audience) => audience,
+                    None => {
+                        let audience = super::audience::may_inline_conversation(
+                            state,
+                            install,
+                            grant,
+                            conversation,
+                            invocation,
+                        )
+                        .await;
+                        inline_conversation = Some(audience);
+                        audience
+                    }
                 };
-                if inline { Reach::Readers } else { Reach::Shared }
+                let reach = if audience.inline {
+                    Reach::Readers
+                } else {
+                    Reach::Shared
+                };
+                (reach, audience.unlinked_human)
             };
+            // Shown as a link, or inline where some people have no link: either way some
+            // people there cannot open it without a share link.
+            outside.push(reach == Reach::Shared || unlinked_human);
             with_reach.push((item, reach));
         }
         let share_enabled = crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)
@@ -4868,9 +4880,10 @@ async fn media_section(
                 out.text.push_str(&section.text);
                 out.images.extend(section.images);
                 // Where some people cannot open them, say who can share them.
-                if let Some((shared, _)) = with_reach
+                if let Some(((shared, _), _)) = with_reach
                     .iter()
-                    .find(|(_, reach)| share_enabled && *reach == Reach::Shared)
+                    .zip(&outside)
+                    .find(|(_, outside_readers)| share_enabled && **outside_readers)
                 {
                     match super::media::share_link_hint(state, shared.id).await {
                         Ok(hint) => out.text.push_str(&hint),
@@ -4915,7 +4928,7 @@ async fn media_section(
             }
         };
         if !eligible_ids.is_empty() {
-            for (item, reach) in &with_reach {
+            for ((item, _), outside_readers) in with_reach.iter().zip(&outside) {
                 if eligible_ids.contains(&item.id)
                     && out.share_prototypes.len() < super::media::MAX_CREATED_MEDIA
                 {
@@ -4924,7 +4937,7 @@ async fn media_section(
                         media_id: item.id,
                         caption: item.caption.clone(),
                         share_enabled,
-                        outside_readers: *reach == Reach::Shared,
+                        outside_readers: *outside_readers,
                     });
                 }
             }
@@ -6306,9 +6319,34 @@ async fn post_ask(
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(error) if super::slack::refused_blocks(&error) => {
+                tracing::warn!(%error, install = %install.id, "chat answer blocks refused");
+                // A picture Slack cannot fetch refuses the whole message: keep the buttons, and
+                // never send the picture again, also not in the new post below.
+                let mut gone = false;
+                if let Some(kept) = without_images(&blocks) {
+                    blocks = kept;
+                    match super::slack::api::update_blocks(
+                        &install.token,
+                        conversation,
+                        ts,
+                        body,
+                        blocks.clone(),
+                    )
+                    .await
+                    {
+                        Ok(true) => return Ok(()),
+                        // The message is gone: post the reply below, without the picture.
+                        Ok(false) => gone = true,
+                        Err(error) if super::slack::refused_blocks(&error) => {
+                            tracing::warn!(%error, install = %install.id, "chat answer blocks refused without images");
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
                 let plain = super::slack::markdown::gfm_to_slack_mrkdwn(&fallback);
-                if super::slack::api::update_mrkdwn(&install.token, conversation, ts, &plain)
-                    .await?
+                if !gone
+                    && super::slack::api::update_mrkdwn(&install.token, conversation, ts, &plain)
+                        .await?
                 {
                     return Ok(());
                 }
@@ -6316,12 +6354,24 @@ async fn post_ask(
             Err(error) => return Err(error),
         }
     }
-    match super::slack::api::post_in_thread(&install.token, conversation, thread, body, blocks)
-        .await
+    let kept = without_images(&blocks);
+    let mut posted =
+        super::slack::api::post_in_thread(&install.token, conversation, thread, body, blocks)
+            .await;
+    if let (Err(error), Some(kept)) = (&posted, kept)
+        && super::slack::refused_blocks(error)
     {
+        tracing::warn!(%error, install = %install.id, "chat answer blocks refused");
+        // A picture Slack cannot fetch refuses the whole message: keep the buttons.
+        posted =
+            super::slack::api::post_in_thread(&install.token, conversation, thread, body, kept)
+                .await;
+    }
+    match posted {
         // Slack also expands markdown_text into blocks. A definite block rejection must
         // bypass that renderer as well; retrying the same markdown can never deliver it.
         Err(error) if super::slack::refused_blocks(&error) => {
+            tracing::warn!(%error, install = %install.id, "chat answer posted as plain text");
             super::slack::api::post_in_thread_mrkdwn(
                 &install.token,
                 conversation,
@@ -6334,6 +6384,16 @@ async fn post_ask(
         }
         result => result,
     }
+}
+
+/// `blocks` without their image blocks, or `None` when there are none to drop.
+fn without_images(blocks: &[Value]) -> Option<Vec<Value>> {
+    let kept: Vec<Value> = blocks
+        .iter()
+        .filter(|block| block["type"] != "image")
+        .cloned()
+        .collect();
+    (kept.len() < blocks.len()).then_some(kept)
 }
 
 /// An open ask, as `next_answer` read it.
@@ -11233,5 +11293,7 @@ mod followup_tests;
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod slack_fixture;
+#[cfg(test)]
+mod share_offer_tests;
 #[cfg(test)]
 mod working_reply_tests;

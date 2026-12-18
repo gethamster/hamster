@@ -257,11 +257,28 @@ pub(crate) async fn created_section(
     } else {
         media::issue_member_links(state, grant.id, &link_ids).await?
     };
-    Ok(Some(render_created(
-        state.config.origin(),
-        items,
-        &member_links,
-    )))
+    let mut section = render_created(state.config.origin(), items, &member_links);
+    public_images(state, &mut section.images);
+    Ok(Some(section))
+}
+
+/// Points image links at the public origin, which Slack fetches them from. The instance origin
+/// can be one Slack cannot reach (a local stack's localhost), and an image block Slack cannot
+/// fetch refuses the whole message, its buttons included.
+fn public_images(state: &AppState, images: &mut [Image]) {
+    let public = super::public_origin(state);
+    for image in images {
+        image.url = public_url(&image.url, state.config.origin(), &public);
+    }
+}
+
+/// `url` on the `public` origin when it is on `origin`; otherwise unchanged.
+fn public_url(url: &str, origin: &str, public: &str) -> String {
+    let origin = origin.trim_end_matches('/');
+    match url.strip_prefix(origin) {
+        Some(rest) if rest.starts_with('/') => format!("{}{rest}", public.trim_end_matches('/')),
+        _ => url.to_owned(),
+    }
 }
 
 /// Pure renderer for [`created_section`], sharing the same section-header and item formatting
@@ -376,7 +393,7 @@ pub(crate) async fn section_excluding(
             item.inline = inline_link(item, link);
         }
     }
-    Ok(Some(Section {
+    let mut section = Section {
         text: render(state.config.origin(), &shown),
         images: shown
             .iter()
@@ -391,7 +408,9 @@ pub(crate) async fn section_excluding(
             .take(MAX_INLINE_IMAGES)
             .collect(),
         share_prototypes: Vec::new(),
-    }))
+    };
+    public_images(state, &mut section.images);
+    Ok(Some(section))
 }
 
 /// The link an image loads from inline: the original for animated GIFs (whose JPEG preview is
@@ -702,6 +721,23 @@ pub(crate) fn strip_echoed_prototype_section(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn slack_fetches_images_from_the_public_origin() {
+        let local = "http://localhost:31800";
+        let public = "https://slot.trycloudflare.com/";
+        assert_eq!(
+            super::public_url("http://localhost:31800/m/id/preview/1/sig", local, public),
+            "https://slot.trycloudflare.com/m/id/preview/1/sig"
+        );
+        // Not on the instance origin, or only a prefix of its host: unchanged.
+        for other in [
+            "https://cdn.example/m/id/preview/1/sig",
+            "http://localhost:318000/m/id",
+        ] {
+            assert_eq!(super::public_url(other, local, public), other);
+        }
+    }
+
     use super::{
         Item, Shown, ask_for_share_link, escape, inline_link, render, share_nudge_text,
         threads_named,
