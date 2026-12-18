@@ -91,7 +91,6 @@ pub(super) async fn execute(
                 args["note"].as_str(),
             )
             .await?;
-            invitation_within_reach(state, grant, &terms).await?;
             crate::auth::identity_admin::edit_invitation_as(state, actor, org, id, &terms).await
         }
         GRANT => create_grant(state, grant, args).await,
@@ -192,18 +191,6 @@ async fn within_reach(state: &AppState, grant: &Grant, resource: Uuid) -> AppRes
     }
 }
 
-/// Each project an invitation names must be within the connection's reach, as a grant's is.
-async fn invitation_within_reach(
-    state: &AppState,
-    grant: &Grant,
-    terms: &crate::auth::identity_admin::InviteTerms,
-) -> AppResult<()> {
-    for project in terms.access.stored_projects().unwrap_or_default() {
-        within_reach(state, grant, *project).await?;
-    }
-    Ok(())
-}
-
 /// What the agent tells the person when the result carries a join link: no email went out.
 const JOIN_LINK_GUIDANCE: &str = concat!(
     studio_core::product_name!(),
@@ -248,7 +235,6 @@ pub(super) async fn invite(
         args["note"].as_str(),
     )
     .await?;
-    invitation_within_reach(state, grant, &terms).await?;
     let access = {
         let mut conn = state.pool.acquire().await?;
         terms.access.describe(&mut conn, org).await?
