@@ -235,7 +235,7 @@ const ALERT_WRITES: &[Write] = &[
         send: Send::Choice {
             form: r#"{"alert":"the id of the alert in items the person confirmed deleting; its notifications stop"}"#,
             name: "alert",
-            ids: alert_ids,
+            ids: editable_alerts,
             request: None,
         },
         offered: alerts_listed,
@@ -255,15 +255,11 @@ fn ids_in(read: &Value, list: &str) -> Vec<Value> {
         .collect()
 }
 
-fn alert_ids(read: &Value) -> Vec<Value> {
-    ids_in(read, "items")
-}
-
 fn alerts_listed(read: &Value) -> bool {
-    !alert_ids(read).is_empty()
+    !editable_alerts(read).is_empty()
 }
 
-/// Alerts the agent can edit: those that notify a destination.
+/// Alerts the agent can edit or delete: those that notify a destination.
 fn editable_alerts(read: &Value) -> Vec<Value> {
     read["items"]
         .as_array()
@@ -1901,11 +1897,10 @@ async fn change(
                     "The page doesn't show that choice now. Read the page again.".into(),
                 ));
             }
-            if let Some((_, rest)) = write.path.split_once('{')
-                && let Some((name, _)) = rest.split_once('}')
-            {
-                let id = fields.remove(name).unwrap_or_default();
-                path = path.replace(&format!("{{{name}}}"), &path_segment(&id)?);
+            for name in path_names(write.path) {
+                if let Some(id) = fields.remove(name) {
+                    path = path.replace(&format!("{{{name}}}"), &path_segment(&id)?);
+                }
             }
             Some(match fixed {
                 Some(fixed) => with_fixed(write, fields, fixed)?,
@@ -1986,6 +1981,13 @@ fn names_a_field(form: &str, body: &str) -> bool {
         return false;
     };
     body.keys().any(|field| form.contains_key(field))
+}
+
+/// The `{name}` parameters in `path`.
+fn path_names(path: &str) -> impl Iterator<Item = &str> {
+    path.split('{')
+        .skip(1)
+        .filter_map(|part| part.split_once('}').map(|(name, _)| name))
 }
 
 /// `fields` with what the page itself sends laid over them, so the page's own keys win.
@@ -2450,13 +2452,19 @@ mod tests {
                 {
                     assert!(serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()));
                 }
-                if let Send::Fields {
-                    fixed: Some(fixed), ..
-                } = write.send
-                {
-                    assert!(
+                if let Send::Fields { form, fixed, .. } = write.send {
+                    assert!(fixed.is_none_or(|fixed| {
                         serde_json::from_str::<Value>(fixed).is_ok_and(|fixed| fixed.is_object())
-                    );
+                    }));
+                    let form: Value = serde_json::from_str(form).unwrap();
+                    for name in path_names(write.path) {
+                        assert!(
+                            matches!(name, "org" | "project") || form.get(name).is_some(),
+                            "{}/{} fills {{{name}}} from no field",
+                            page.key,
+                            write.name
+                        );
+                    }
                 }
             }
             assert!(page.read.starts_with("/api/v1/"));

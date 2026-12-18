@@ -6788,14 +6788,18 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
         assert_eq!(edited["changed"], true, "{edited}");
         assert!(!sqlx::query_scalar::<_, bool>("SELECT enabled FROM telemetry_alerts WHERE id=$1").bind(operation).fetch_one(&pool).await?, "paused");
 
-        for target in [alert_id("Uncovered alert").await?, alert_id("Second organization alert").await?] {
+        let agent_alert = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO telemetry_alerts(id,actor_id,org_id,project_id,agent_id,definition,enabled) VALUES($1,$2,$3,$4,$5,$6,true)")
+            .bind(agent_alert).bind(whole.actor_id).bind(first).bind(home).bind(narrow.id)
+            .bind(json!({"name": "Agent-notifying alert", "projectId": home, "agentId": narrow.id, "environment": "production", "service": "api", "kind": "log_count", "message": "panic", "threshold": 1.0, "windowSeconds": 300, "durationSeconds": 0, "enabled": true})).execute(&pool).await?;
+        for target in [alert_id("Uncovered alert").await?, alert_id("Second organization alert").await?, agent_alert] {
             let refused = connection.call("update", "settings/instance/alerts/delete", Some(&json!({"alert": target}).to_string())).await?;
             assert_eq!(refused["error"]["code"], "conflict", "{refused}");
         }
-        assert_eq!(count().await?, 4);
+        assert_eq!(count().await?, 5);
         let deleted = connection.call("update", "settings/instance/alerts/delete", Some(&json!({"alert": operation}).to_string())).await?;
         assert_eq!(deleted["changed"], true, "{deleted}");
-        assert_eq!(count().await?, 3, "only the agent's alert is gone");
+        assert_eq!(count().await?, 4, "only the alert the agent added is gone");
         for answer in [&saved, &edited, &deleted] {
             let text = answer.to_string();
             assert!(!text.contains("whsec_") && !text.contains("fixture delivery diagnostics") && !text.contains(&narrow.id.to_string()), "{text}");
