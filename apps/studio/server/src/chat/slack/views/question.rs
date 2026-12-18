@@ -328,7 +328,6 @@ mod tests {
             provider: Provider::Slack,
             token: "unused".into(),
             app_user_id: "BOT".into(),
-            project_id: None,
             app_version: slack::MANIFEST_VERSION_ACTIONS,
             managed: true,
         };
@@ -378,7 +377,7 @@ async fn postgres_assigned_button_answer_wins_over_a_late_modal() -> anyhow::Res
         let (owner,editor)=events::decider_and_editor(&state).await?;
         let (thread,conversation,qid)=(Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4());
         let install=Install{id:Uuid::new_v4(),provider:Provider::Slack,token:"unused".into(),
-            app_user_id:"BOT".into(),project_id:Some(owner.project_id),app_version:super::super::MANIFEST_VERSION_ACTIONS,managed:true};
+            app_user_id:"BOT".into(),app_version:super::super::MANIFEST_VERSION_ACTIONS,managed:true};
         sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id)
                 VALUES($1,$2,'slack','T1','BOT','unused',$3)").bind(install.id).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
         for (user, grant) in [("U1", &owner), ("U2", &editor)] {

@@ -3305,7 +3305,6 @@ g2
                     provider: super::super::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: 8,
                     managed: true,
                 };

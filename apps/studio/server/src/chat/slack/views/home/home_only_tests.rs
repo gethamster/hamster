@@ -20,7 +20,6 @@ async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
         provider: Provider::Slack,
         token: "xoxb-test".into(),
         app_user_id: "BOT".into(),
-        project_id: Some(of.project_id),
         app_version: crate::chat::slack::MANIFEST_VERSION,
         managed: true,
     };

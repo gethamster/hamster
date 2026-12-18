@@ -1416,7 +1416,6 @@ mod tests {
             provider: Provider::Slack,
             token: "unused".into(),
             app_user_id: "BOT".into(),
-            project_id: Some(owner.project_id),
             app_version: crate::chat::slack::MANIFEST_VERSION,
             managed: true,
         };
@@ -1673,7 +1672,6 @@ mod tests {
                 provider: Provider::Slack,
                 token: "unused".into(),
                 app_user_id: "BOT".into(),
-                project_id: Some(owner.project_id),
                 app_version: 13,
                 managed: true,
             };

@@ -312,7 +312,7 @@ async fn project(
     const LINK_FIRST: &str =
         "Link your account first: send me a direct message, and I will send you the link.";
     let row = sqlx::query(
-        "SELECT l.actor_id, l.connection_id, c.org_id, c.project_id, \
+        "SELECT l.actor_id, l.connection_id, c.org_id, l.dm_project_id, \
                 (c.revoked_at IS NULL AND c.expires_at > now()) AS live \
          FROM chat_links l \
          LEFT JOIN agent_connections c ON c.id = l.connection_id \
@@ -328,7 +328,8 @@ async fn project(
     let actor_id: Uuid = row.get("actor_id");
     let connection_id: Uuid = row.get("connection_id");
     let org_id: Uuid = row.get("org_id");
-    let current_project_id: Uuid = row.get("project_id");
+    // Only the member's own choice: a Slack link has no default project until they set one.
+    let current_project_id: Option<Uuid> = row.get("dm_project_id");
     let projects = super::project_routing::readable_rows(state, actor_id, org_id, None).await?;
     if projects.is_empty() {
         return Ok(
@@ -340,7 +341,7 @@ async fn project(
     };
     match resolve_project(&projects, query) {
         Ok(target) => {
-            if target.id == current_project_id {
+            if Some(target.id) == current_project_id {
                 return Ok(format!(
                     "*{}* is already your default direct-message project.",
                     target.name
@@ -357,7 +358,7 @@ async fn project(
         }
         Err(ProjectMatchError::NotFound) => Ok(format!(
             "I couldn't find a project matching \"{query}\".\n\n{}\n\nRun `/hamster project <name>` to switch.",
-            bullet_projects(&projects, Some(current_project_id))
+            bullet_projects(&projects, current_project_id)
         )),
         Err(ProjectMatchError::Ambiguous(matches)) => {
             let names: Vec<&str> = matches.iter().map(|p| p.name.as_str()).collect();
@@ -370,7 +371,8 @@ async fn project(
     }
 }
 
-/// Persists a new default DM project on the member's active chat connection while preserving
+/// Persists the member's own default DM project on their Slack link (`chat_links.dm_project_id`,
+/// what routing reads) and moves their chat connection's home there, preserving
 /// `agent_connection_projects` coverage for the previous home project so existing threads keep
 /// working seamlessly.
 pub(crate) async fn set_default_project(
@@ -406,6 +408,15 @@ pub(crate) async fn set_default_project(
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    if updated == 1 {
+        sqlx::query(
+            "UPDATE chat_links SET dm_project_id = $2 WHERE connection_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(connection_id)
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(updated == 1)
 }
@@ -467,15 +478,20 @@ fn bullet_projects(
 
 fn format_project_list(
     projects: &[super::project_routing::ProjectCandidate],
-    current: Uuid,
+    current: Option<Uuid>,
 ) -> String {
-    let heading = match projects.iter().find(|p| p.id == current) {
-        Some(p) => format!("Your default direct-message project is *{}*.", p.name),
-        None => "Your current default direct-message project is no longer available.".to_owned(),
+    let heading = match current.map(|id| projects.iter().find(|p| p.id == id)) {
+        Some(Some(p)) => format!("Your default direct-message project is *{}*.", p.name),
+        Some(None) => {
+            "Your default direct-message project is no longer available. When a direct message names no project and you can read several, I ask which one.".to_owned()
+        }
+        None => {
+            "You have no default direct-message project. When a direct message names no project and you can read several, I ask which one.".to_owned()
+        }
     };
     format!(
-        "{heading}\n\n{}\n\nRun `/hamster project <name>` to switch.",
-        bullet_projects(projects, Some(current))
+        "{heading}\n\n{}\n\nRun `/hamster project <name>` to set one.",
+        bullet_projects(projects, current)
     )
 }
 
@@ -819,10 +835,13 @@ mod tests {
             Err(ProjectMatchError::NotFound)
         );
         // List formatting marks the default
-        let list = format_project_list(&projects, projects[0].id);
+        let list = format_project_list(&projects, Some(projects[0].id));
         assert!(list.contains("Your default direct-message project is *Hamster OSS*."));
         assert!(list.contains("• Hamster OSS (default)"));
         assert!(list.contains("• Platform Core"));
         assert!(list.contains("/hamster project <name>"));
+        let none = format_project_list(&projects, None);
+        assert!(none.starts_with("You have no default direct-message project."));
+        assert!(!none.contains("(default)"));
     }
 }

@@ -6565,10 +6565,6 @@ pub(crate) async fn click(
             .await?;
             if candidates.iter().any(|c| c.id == active.home_project_id) {
                 active.home_project_id
-            } else if let Some(default_id) = install.project_id
-                && candidates.iter().any(|c| c.id == default_id)
-            {
-                default_id
             } else if let Some(first) = candidates.first() {
                 first.id
             } else {
@@ -7139,10 +7135,6 @@ pub(crate) async fn click_set(
             .await?;
             if candidates.iter().any(|c| c.id == active.home_project_id) {
                 active.home_project_id
-            } else if let Some(default_id) = install.project_id
-                && candidates.iter().any(|c| c.id == default_id)
-            {
-                default_id
             } else if let Some(first) = candidates.first() {
                 first.id
             } else {

@@ -915,7 +915,6 @@ mod tests {
             provider: crate::chat::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
-            project_id: None,
             app_version: 0,
             managed: true,
         };
@@ -1132,7 +1131,6 @@ mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UAPP".into(),
                 token: "xoxb-test".into(),
-                project_id: Some(m1.project_id),
                 app_version: 1,
                 managed: true,
             };
@@ -1308,7 +1306,6 @@ mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UAPP".into(),
                 token: "xoxb-test".into(),
-                project_id: Some(owner.project_id),
                 app_version: 1,
                 managed: true,
             };

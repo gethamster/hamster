@@ -635,7 +635,7 @@ async fn judge(
         .bind(install.id)
         .fetch_one(&state.pool)
         .await?;
-    let resolved = match settings::resolve(&state.pool, org, install.project_id).await {
+    let resolved = match settings::resolve(&state.pool, org, None).await {
         Ok(resolved) => Ok(resolved),
         Err(failure) if is_unconfigured(&failure.message) => return Ok(check.unconfigured()),
         Err(failure) => Err(failure),
@@ -652,7 +652,7 @@ async fn judge(
                 r.key.as_ref().map(|k| k.as_str()),
                 &self::state(transcript),
                 &check.questions(),
-                json!({"organization": org, "project": install.project_id,
+                json!({"organization": org, "project": serde_json::Value::Null,
                     "channel": message.conversation, "tier": check.kind()}),
             )
             .await
@@ -721,7 +721,7 @@ async fn judge(
     .bind(&detail)
     .bind(&excerpt)
     .bind(&failure)
-    .bind(install.project_id)
+    .bind(None::<uuid::Uuid>)
     .bind(cost)
     .bind(check.kind())
     .execute(&state.pool)

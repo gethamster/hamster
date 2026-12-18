@@ -216,7 +216,6 @@ async fn postgres_inline_media_in_a_shared_conversation_only_when_every_person_r
             provider: crate::chat::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
-            project_id: Some(project),
             app_version: 6,
             managed: true,
         };
@@ -312,7 +311,6 @@ async fn postgres_chief_reads_in_a_shared_conversation_stay_within_what_everyone
             provider: crate::chat::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
-            project_id: Some(project),
             app_version: 6,
             managed: true,
         };

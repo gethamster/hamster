@@ -2185,7 +2185,6 @@ mod tests {
             provider: crate::chat::Provider::Slack,
             app_user_id: "UBOT".into(),
             token: "xoxb-test".into(),
-            project_id: None,
             app_version: super::super::MANIFEST_VERSION,
             managed: true,
         };

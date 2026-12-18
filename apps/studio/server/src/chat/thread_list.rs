@@ -6422,8 +6422,7 @@ async fn set(
 
     let has_active = has_any_list_channel(&state.pool, install_id).await?;
     if has_active {
-        let project = install.as_ref().and_then(|item| item.project_id);
-        ensure_list_feed(&state, install_id, user.user_id, project).await?;
+        ensure_list_feed(&state, install_id, user.user_id, None).await?;
         if let Some(install) = &install {
             for channel_id in &channels_to_validate {
                 if !previous_channels.contains(channel_id) {
@@ -7270,7 +7269,6 @@ pub(crate) mod tests {
                 provider: Provider::Slack,
                 app_user_id: "UBOT".into(),
                 token: "xoxb-test".into(),
-                project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
                 managed: true,
             };
@@ -9208,7 +9206,6 @@ pub(crate) mod tests {
                 provider: Provider::Slack,
                 app_user_id: "UBOT".into(),
                 token: "xoxb-test".into(),
-                project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_FILES,
                 managed: true,
             };
@@ -9653,7 +9650,6 @@ pub(crate) mod tests {
                 provider: Provider::Slack,
                 app_user_id: "UBOT".into(),
                 token: "xoxb-test".into(),
-                project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
                 managed: true,
             };
@@ -12167,7 +12163,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES,
                     managed: true,
                 };
@@ -12205,7 +12200,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES,
                     managed: true,
                 };
@@ -14592,7 +14586,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-native-img".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
                     managed: true,
                 };
@@ -14776,7 +14769,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-native-img".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE - 1,
                     managed: true,
                 };
@@ -15705,7 +15697,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-gif-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
                     managed: true,
                 };
@@ -16179,7 +16170,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
                     managed: true,
                 };

@@ -689,7 +689,6 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             provider: crate::chat::Provider::Slack,
             app_user_id: "UBOT".into(),
             token: String::new(),
-            project_id: None,
             app_version: 5,
             managed: true,
         };
@@ -3553,7 +3552,6 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
             .await?;
         let install = super::super::Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
@@ -3673,7 +3671,6 @@ async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> 
             .await?;
         let install = super::super::Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
@@ -3774,7 +3771,6 @@ async fn postgres_decision_click_keeps_the_outcome_the_sweep_showed_first() -> a
             .await?;
         let install = super::super::Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
@@ -4204,7 +4200,6 @@ async fn postgres_render_outcome_rebuilds_teammate_message_card_and_falls_back_w
         let fake_install = Install {
             id: install_id,
             provider: super::super::Provider::Slack,
-            project_id: Some(bob.project_id),
             app_user_id: "UBOT".into(),
             token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
@@ -4984,7 +4979,6 @@ async fn postgres_cold_start_click_preserves_pending_prompt_and_suppresses_same_
         // still post "This was already answered.".
         let install_val = Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "B1".into(),
             token: "xoxb-test".into(),
@@ -5061,7 +5055,6 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
         let bob_link = link(&pool, install_id, "UBOB", &bob).await?;
         let install = super::super::Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
@@ -5388,7 +5381,6 @@ async fn postgres_message_reply_burst_retry_does_not_duplicate() -> anyhow::Resu
         link(&pool, install_id, "UBOB", &bob).await?;
         let install = super::super::Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
@@ -7457,7 +7449,7 @@ async fn postgres_decision_stale_click_without_a_new_request_shows_current_butto
             "content":"---\ntype: Decision\ntitle: New proposal\nsupabuild:\n  status: proposed\n---\nNew terms.\n"
         })).await?;
         let install = super::super::Install {
-            id: app_id, project_id: Some(bob.project_id), provider: super::super::Provider::Slack,
+            id: app_id, provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(), token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
             managed: true,

@@ -220,7 +220,6 @@ mod tests {
                     verification_ref: None,
                     connected: &same_ws,
                     app: None,
-                    project: None,
                 },
             )
             .await?;
@@ -256,7 +255,6 @@ mod tests {
                     verification_ref: None,
                     connected: &same_ws,
                     app: None,
-                    project: None,
                 },
             )
             .await?;
@@ -285,7 +283,6 @@ mod tests {
                     verification_ref: None,
                     connected: &other_ws,
                     app: None,
-                    project: None,
                 },
             )
             .await?;
