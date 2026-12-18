@@ -944,6 +944,27 @@ enum MessageOrigin {
 /// built.
 pub(crate) const MESSAGE_MAX: usize = 32_000;
 
+/// `value` with every object's keys in the order Postgres `jsonb` keeps them (shorter
+/// first, then bytewise). A message's request is hashed as Studio built it and hashed again
+/// from its stored copy when a queued send is dispatched (`admission::dispatch_one`), so
+/// the two must serialize alike: `{"chat","text","sourceKind"}`, not `"chat"` last.
+pub(crate) fn stored_order(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, stored_order(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(stored_order).collect()),
+        other => other,
+    }
+}
+
 async fn send_scoped(
     state: &AppState,
     actor: Uuid,
@@ -998,6 +1019,7 @@ async fn send_scoped(
     if !file_ids.is_empty() {
         payload["attachments"] = json!(file_ids);
     }
+    let mut payload = stored_order(payload);
     // Requests reserved before the source-kind migration must reconcile with
     // their original hash. They cannot later prove an explicit human preference.
     let previous:Option<Value>=sqlx::query_scalar("SELECT request FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4 AND action='agent_message'").bind(conversation.org).bind(actor).bind(operation).bind(id).fetch_optional(&state.pool).await?;
@@ -2408,5 +2430,77 @@ mod stream_reauthz_tests {
 
         // Once revoked, the stream terminates and never yields subsequent chunks.
         assert!(stream.next().await.is_none());
+    }
+}
+
+#[cfg(test)]
+mod stored_order_tests {
+    use serde_json::json;
+
+    /// The order Postgres `jsonb` returns an object's keys in, as `admission::dispatch_one`
+    /// re-reads a queued message.
+    fn jsonb_keys(value: &serde_json::Value) -> Vec<String> {
+        let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+        keys.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        keys
+    }
+
+    #[test]
+    fn a_message_request_hashes_alike_from_its_stored_copy() {
+        let mut built = json!({"text":"Max: hi","sourceKind":"external_agent"});
+        built["chat"] = json!({"speaker":"Max","place":"channel"});
+        built["attachments"] = json!([]);
+        let stored = super::stored_order(built.clone());
+        let keys: Vec<String> = stored.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, jsonb_keys(&stored));
+        assert_eq!(keys, ["chat", "text", "sourceKind", "attachments"]);
+        let inner: Vec<&String> = stored["chat"].as_object().unwrap().keys().collect();
+        assert_eq!(inner, ["place", "speaker"]);
+        assert_eq!(stored, built, "the same request, only its keys reordered");
+        // Without the reorder the two serializations differ, so the stored copy's hash would not.
+        assert_ne!(
+            serde_json::to_vec(&built).unwrap(),
+            serde_json::to_vec(&stored).unwrap()
+        );
+    }
+
+    /// A queued message whose stored copy no longer matches its hash (one queued before
+    /// requests were built in stored key order) is marked not sent, so it never holds the
+    /// messages queued after it.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_an_unsendable_queued_message_does_not_hold_the_queue() -> anyhow::Result<()> {
+        use crate::system_mcp::events::tests::{member, state_for};
+
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        studio_db::test_util::isolated("unsendable_queued_message", |pool| async move {
+            let state = state_for(pool.clone()).await?;
+            let owner = member(&state, "Queued message owner").await?;
+            sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'stale','agent_message',$4,$5,'pending')")
+                .bind(owner.org_id)
+                .bind(owner.project_id)
+                .bind(owner.actor_id)
+                .bind("0".repeat(64))
+                .bind(json!({"text":"Max: hi","sourceKind":"external_agent","chat":{"place":"channel","speaker":"Max"},"browserAdmission":true,"queuedAt":"2026-12-18T00:00:00Z"}))
+                .execute(&pool)
+                .await?;
+            assert!(
+                super::admission::dispatch_one(&state).await?,
+                "the queue moves on at once"
+            );
+            let (now, result): (String, serde_json::Value) = sqlx::query_as(
+                "SELECT state,result FROM backend_operations WHERE operation_id='stale'",
+            )
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(now, "rejected");
+            assert_eq!(result["reason"], "not_sent");
+            assert!(
+                !super::admission::dispatch_one(&state).await?,
+                "nothing is left waiting"
+            );
+            Ok(())
+        })
+        .await
     }
 }
