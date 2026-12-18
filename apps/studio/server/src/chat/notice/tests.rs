@@ -276,7 +276,7 @@ fn a_merged_card_names_the_merge_commit_and_a_question_its_question() {
         false,
     ))
     .unwrap();
-    assert!(live_question.contains("🔵 *Question* — Waiting for your answer."));
+    assert!(live_question.contains("🔵 *Question* — Waiting for an answer."));
     assert!(!live_question.contains("Keep the old export?"));
     let asked =
         serde_json::to_string(&question_prompt(Provider::Slack, &event("question"))).unwrap();
@@ -303,7 +303,7 @@ fn question_splits_compact_live_card_from_lightweight_thread_prompt() {
     assert_eq!(live.children.len(), 3, "compact 3-block live card");
     let live_json = serde_json::to_string(&live).unwrap();
     assert!(
-        live_json.contains("*Stream CSV rows*\\n🔵 *Question* — Waiting for your answer."),
+        live_json.contains("*Stream CSV rows*\\n🔵 *Question* — Waiting for an answer."),
         "{live_json}"
     );
     assert!(
@@ -1025,7 +1025,7 @@ async fn postgres_question_posts_lightweight_prompt_and_transitions_cleanly_to_d
         let live_question_blocks = serde_json::to_string(&captured[1]["payload"]["blocks"])?;
         assert!(
             live_question_blocks
-                .contains("*Add CSV export*\\n🔵 *Question* — Waiting for your answer.")
+                .contains("*Add CSV export*\\n🔵 *Question* — Waiting for an answer.")
         );
         assert!(live_question_blocks.contains("|View thread>"));
         assert!(!live_question_blocks.contains("Keep the legacy JSON export alongside CSV?"));
@@ -1041,12 +1041,14 @@ async fn postgres_question_posts_lightweight_prompt_and_transitions_cleanly_to_d
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_question_edits_once_points_to_it_by_name_and_replaces_a_deleted_card()
+async fn postgres_question_is_its_own_message_naming_who_it_waits_on_and_closes_when_work_moves_on()
 -> anyhow::Result<()> {
     // Foundry, 17 December 2026, thread 76462f95: a delivery started from a Slack thread asked
-    // its owner a question. A question on such a thread gets no direct message, and a Slack
-    // edit is silent, so nothing told him. Every question now reaches the conversation as a
-    // new message that names the member it waits on when they linked the app.
+    // its owner a question and nothing told him. Then, 18 December: with the question edited
+    // into the status card, the next stage edited it away and Max saw only a line linking to
+    // that card. The question is now its own message that names who it waits on, with its
+    // answers as buttons; the status card says who it waits on, and the question message loses
+    // its buttons when work moves on.
     let (url, calls, mode) = stub_slack().await;
     // SAFETY: the database smokes run serially with their own Slack endpoint.
     unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
@@ -1073,63 +1075,81 @@ async fn postgres_question_edits_once_points_to_it_by_name_and_replaces_a_delete
             }
         };
         let copy=|origin:&Origin,respondent:Option<&str>| Origin{respondents:respondent.map(str::to_owned).into_iter().collect(),review:None,controls:None,sync_link:None,key:origin.key.clone(),conversation:origin.conversation.clone(),thread:origin.thread.clone(),starter:origin.starter.clone(),..*origin};
-        assert!(send("started",data.clone(),1,copy(&origin,None)).await?);
-        // An edit to a young card is still pointed to: it is the only alert there is.
-        assert!(send("question",data.clone(),60,copy(&origin,None)).await?);
-        assert!(!send("question",data.clone(),65,copy(&origin,None)).await?);
-        let blocks=|i:usize| {
+        let param=|i:usize,name:&str| {
             let calls=calls.lock().unwrap();
             let (_,body)=&calls[i];
-            url::form_urlencoded::parse(body.as_bytes()).find(|(k,_)|k=="blocks").unwrap().1.into_owned()
+            url::form_urlencoded::parse(body.as_bytes()).find(|(k,_)|k==name).map(|(_,v)|v.into_owned()).unwrap_or_default()
         };
+        let blocks=|i:usize| param(i,"blocks");
+        let method=|i:usize| calls.lock().unwrap()[i].0.clone();
+        assert!(send("started",data.clone(),1,copy(&origin,None)).await?);
+        assert!(send("question",data.clone(),60,copy(&origin,None)).await?);
+        assert!(!send("question",data.clone(),65,copy(&origin,None)).await?);
         assert_eq!(calls.lock().unwrap().len(),3);
-        assert_eq!(calls.lock().unwrap()[1].0,"chat.update");
+        // The status card only says it waits; it carries no question and no answers.
+        assert_eq!(method(1),"chat.update");
         let live=blocks(1);
-        assert!(live.contains("Which account?")&&live.contains("Connected coding subscription")&&live.contains("Built-in coding enabled")&&live.contains("Write an answer"),"{live}");
-        assert!(!live.contains("Answers:")&&!live.contains("Open in Hamster")&&!live.contains("Reply in this thread"));
-        assert_eq!(calls.lock().unwrap()[2].0,"chat.postMessage");
-        assert!(blocks(2).contains("Delivery is waiting.")&&blocks(2).contains("Answer the question"),"{}",blocks(2));
+        assert!(live.contains("🔵 *Question* — Waiting for an answer.")&&!live.contains("Which account?")&&!live.contains("Write an answer"),"{live}");
+        // The question is a new message in the thread, with its answers and the reply hint.
+        assert_eq!((method(2).as_str(),param(2,"thread_ts").as_str()),("chat.postMessage","1.1"));
+        let asked=blocks(2);
+        assert!(asked.contains("Which account?")&&asked.contains("Connected coding subscription")&&asked.contains("Built-in coding enabled")&&asked.contains("Write an answer")&&asked.contains("Or reply in this thread to answer."),"{asked}");
+        assert!(!asked.contains("Answers:")&&!asked.contains("Answer the question"),"{asked}");
+        let state=stored(&pool,&origin).await?.0;
+        assert_eq!((state.asked.as_ref().map(|a|a.ts.as_str()),state.questions.len()),(Some("3.000100"),1));
+        // An answer moves the card on and takes the buttons off the question, not saying the answer.
         assert!(send("answered",data.clone(),70,copy(&origin,None)).await?);
-        assert!(!blocks(3).contains("Write an answer"));
-        // A linked member is named on the card and in the line that points to it.
+        assert_eq!((method(4).as_str(),param(4,"ts").as_str()),("chat.update","3.000100"));
+        let closed=blocks(4);
+        assert!(closed.contains("Which account?")&&closed.contains("Answered.")&&!closed.contains("Write an answer"),"{closed}");
+        assert!(stored(&pool,&origin).await?.0.asked.is_none());
+        // A linked member is named on the question, in its notification, and on the card.
         data["questions"][0]=question(json!(eyal));
         assert!(send("question",data.clone(),80,copy(&origin,Some("UEYAL"))).await?);
-        assert!(blocks(4).contains("<@UEYAL>")&&blocks(4).contains("Which account?"),"{}",blocks(4));
-        // The name is in the card's first mrkdwn section, where Slack renders a mention.
-        let first:Value=serde_json::from_str::<Vec<Value>>(&blocks(4))?.remove(0);
+        assert!(blocks(5).contains("Waiting for an answer from <@UEYAL>."),"{}",blocks(5));
+        assert_eq!(method(6),"chat.postMessage");
+        let first:Value=serde_json::from_str::<Vec<Value>>(&blocks(6))?.remove(0);
         assert_eq!((first["type"].as_str(),first["text"]["type"].as_str()),(Some("section"),Some("mrkdwn")),"{first}");
-        assert!(first["text"]["text"].as_str().unwrap().starts_with("<@UEYAL> *Add CSV export*"),"{first}");
-        assert!(blocks(5).contains("<@UEYAL> the delivery is waiting for your answer")&&blocks(5).contains("Answer the question")&&!blocks(5).contains("Which account?"),"{}",blocks(5));
-        data["questions"][0]=question(Value::Null);
-        assert!(send("question",data.clone(),950,copy(&origin,None)).await?);
-        assert!(blocks(7).contains("Answer the question"));
-        // A card Slack lost is posted again, naming the member: a new message alerts by itself.
+        assert!(first["text"]["text"].as_str().unwrap().starts_with("<@UEYAL> *Add CSV export*\nWhich account?"),"{first}");
+        assert!(param(6,"text").starts_with("<@UEYAL> "),"{}",param(6,"text"));
+        // Waiting for a reply after its turn names who it waits on, and the open question closes.
+        assert!(send("ready",data.clone(),90,copy(&origin,None)).await?);
+        assert!(blocks(7).contains("🔵 *Waiting* — Waiting for a reply from <@UANA> in this thread."),"{}",blocks(7));
+        assert!(blocks(8).contains("No longer open.")&&!blocks(8).contains("Write an answer"));
+        // A card Slack lost is posted again, and the question still comes as its own message.
         *mode.lock().unwrap()="message_not_found";
         data["questions"][0]=question(json!(eyal));
         assert!(send("question",data.clone(),1000,copy(&origin,Some("UEYAL"))).await?);
-        assert_eq!(calls.lock().unwrap().len(),10);
-        assert_eq!(calls.lock().unwrap()[9].0,"chat.postMessage");
-        assert!(blocks(9).contains("Write an answer")&&blocks(9).contains("<@UEYAL>"));
-        assert_eq!(stored(&pool,&origin).await?.0.ts.as_deref(),Some("10.000100"));
+        assert_eq!((method(9).as_str(),method(10).as_str(),method(11).as_str()),("chat.update","chat.postMessage","chat.postMessage"));
+        assert!(blocks(10).contains("Waiting for an answer from <@UEYAL>.")&&blocks(11).contains("Write an answer")&&blocks(11).contains("<@UEYAL>"));
+        let state=stored(&pool,&origin).await?.0;
+        assert_eq!((state.ts.as_deref(),state.asked.as_ref().map(|a|a.ts.as_str())),(Some("11.000100"),Some("12.000100")));
 
         // The replacement stays live when delivery moves from a question to review.
         *mode.lock().unwrap() = "ok";
         assert!(send("answered",data.clone(),1010,copy(&origin,None)).await?);
+        assert_eq!(param(13,"ts"),"12.000100");
         origin.review = Some(review::fixture());
         data["sourceChange"] = json!({"id":"chg-1","headSha":"abc1234567890def","studioUrl":"https://example.test/change"});
         let key = crate::chat::worker::bridge_key("submitted",&data);
         assert!(handle(&pool,&install,&origin,"submitted",&key,&data,1020).await?);
         let state = stored(&pool,&origin).await?.0;
-        assert_eq!(state.ts.as_deref(),Some("10.000100"));
-        assert!(state.questions.is_empty() && state.review.is_some());
-        assert_eq!(calls.lock().unwrap().len(),12);
-        assert_eq!(calls.lock().unwrap()[11].0,"chat.update");
-        let review = blocks(11);
+        assert_eq!(state.ts.as_deref(),Some("11.000100"));
+        assert!(state.questions.is_empty() && state.review.is_some() && state.asked.is_none());
+        assert_eq!(calls.lock().unwrap().len(),15);
+        assert_eq!(method(14),"chat.update");
+        let review = blocks(14);
         assert!(review.contains("Approve") && review.contains("Request changes"),"{review}");
         assert_eq!(review.matches("|Full change>").count(),1);
         assert!(!review.contains("Write an answer") && !review.contains("Which account?") && !review.contains("UEYAL"));
         Ok(())
     }).await
+}
+
+#[test]
+fn waiting_on_a_person_offers_no_stop() {
+    assert!(!review::has_controls("ready") && !review::has_controls("question"));
+    assert!(review::has_controls("started") && review::has_controls("answered"));
 }
 
 #[test]

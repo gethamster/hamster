@@ -1,6 +1,7 @@
 //! Delivery notices in the chat thread that started a delivery.
 //!
-//! One status card follows each delivery. Only questions without Slack controls need a reply prompt.
+//! One status card follows each delivery. A question is its own message under it.
+mod asked;
 pub(super) mod review;
 
 use adam_channel_slack::card::{CardChild, CardElement, TextStyle};
@@ -40,7 +41,7 @@ fn is_notice(change: &str) -> bool {
 fn stage(change: &str, data: &Value) -> (&'static str, &'static str, &'static str) {
     match change {
         "started" | "progress" => ("Working", "⚪", "work is in progress."),
-        "ready" => ("Waiting", "🔵", "it waits for your next message."),
+        "ready" => ("Waiting", "🔵", "it waits for a reply in this thread."),
         "question" => (
             "Question",
             "🔵",
@@ -128,6 +129,9 @@ pub(crate) struct CardState {
     review: Option<review::Version>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lifecycle: Option<review::LifecycleState>,
+    /// The open question's own message, closed when work moves on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<asked::Asked>,
     /// Even after the bounded timeline drops the first review, don't ping the asker again.
     #[serde(default)]
     announced_review: bool,
@@ -266,7 +270,12 @@ pub(crate) fn card_with_sync(
             }
         }
         "submitted" => format!("{dot} *{stage_name}*"),
-        "question" => format!("{dot} *{stage_name}* — Waiting for your answer."),
+        "question" => format!("{dot} *{stage_name}* — {}", asked::waiting_line()),
+        // It waits on the person who started it, who answers by replying here.
+        "ready" if starter.is_some() && !is_dm => format!(
+            "{dot} *{stage_name}* — Waiting for a reply from {} in this thread.",
+            provider.mention(starter.unwrap_or_default())
+        ),
         _ => format!("{dot} *{stage_name}* — {}", capitalized(line)),
     };
     let mut children = vec![CardChild::Text {
@@ -654,21 +663,6 @@ fn mentions(provider: Provider, respondents: &[String]) -> String {
         .join(" ")
 }
 
-/// The line that sends people to a question asked on an earlier message. Slack edits are
-/// silent, and a question on a thread started in chat gets no direct message
-/// (`prompts::started_in_chat`): this is how the members it waits on hear of it, by name.
-/// It goes once per question: a repeat of the same question is already handled (`claim`).
-fn pointer(provider: Provider, respondents: &[String], link: &str) -> String {
-    if respondents.is_empty() {
-        format!("Delivery is waiting. <{link}|Answer the question>")
-    } else {
-        format!(
-            "{} the delivery is waiting for your answer. <{link}|Answer the question>",
-            mentions(provider, respondents)
-        )
-    }
-}
-
 /// Names the members a question waits on at the start of its message, so a new post reaches
 /// them. The first child is the card's mrkdwn section (its title and status), where a mention
 /// renders as the person's name, as the footer's "Started by" does.
@@ -700,16 +694,10 @@ async fn show(
         provider.private_conversation(&origin.conversation),
         origin.sync_link.as_ref(),
     );
-    let interactive =
-        change == "question" && super::slack::views::question::render(install, data, &mut live);
-    if interactive {
-        address(provider, &origin.respondents, &mut live);
+    if change == "question" {
+        asked::waiting_on(provider, &origin.respondents, &mut live);
     }
-    let text = if interactive {
-        format!("{} needs an answer.", provider.escape(heading(data)))
-    } else {
-        fallback(change, data)
-    };
+    let text = fallback(change, data);
     card.review = origin.review.as_ref().map(|review| {
         review.render(&mut live, install);
         review.version.clone()
@@ -756,44 +744,51 @@ async fn show(
         card.ts = Some(ts);
     }
     card.edited = Some(now);
-    if edited
-        && interactive
-        && let Some(ts) = card.ts.as_deref()
+    // Whatever comes next, a new question included, the last question's buttons go.
+    if let Some(previous) = card.asked.take()
+        && let Err(error) = provider
+            .update_card(
+                install,
+                &origin.conversation,
+                &previous.ts,
+                super::slack::card_blocks(&asked::closed(&previous, change), install.app_version),
+                text,
+            )
+            .await
     {
-        let link = format!(
-            "https://slack.com/archives/{}/p{}",
-            origin.conversation,
-            ts.replace('.', "")
-        );
-        let pointer = CardElement {
-            title: None,
-            subtitle: None,
-            children: vec![CardChild::Text {
-                content: pointer(provider, &origin.respondents, &link),
-                style: TextStyle::Plain,
-            }],
-        };
-        provider
-            .post_card(
-                install,
-                &origin.conversation,
-                Some(&origin.thread),
-                super::slack::card_blocks(&pointer, install.app_version),
-                text,
-            )
-            .await?;
-    } else if change == "question" && !interactive {
-        let mut prompt = question_prompt(provider, data);
-        address(provider, &origin.respondents, &mut prompt);
-        provider
-            .post_card(
-                install,
-                &origin.conversation,
-                Some(&origin.thread),
-                super::slack::card_blocks(&prompt, install.app_version),
-                text,
-            )
-            .await?;
+        tracing::warn!(%error, "could not close the earlier delivery question");
+    }
+    if change == "question" {
+        let respondents = &origin.respondents;
+        let notification = asked::notification(provider, data, respondents);
+        match asked::message(install, data, respondents) {
+            Some((message, closed)) => {
+                // A new message alerts the people it names; an edit would be silent.
+                let ts = provider
+                    .post_card(
+                        install,
+                        &origin.conversation,
+                        Some(&origin.thread),
+                        super::slack::card_blocks(&message, install.app_version),
+                        &notification,
+                    )
+                    .await?;
+                card.asked = Some(asked::Asked { ts, text: closed });
+            }
+            None => {
+                let mut prompt = question_prompt(provider, data);
+                address(provider, respondents, &mut prompt);
+                provider
+                    .post_card(
+                        install,
+                        &origin.conversation,
+                        Some(&origin.thread),
+                        super::slack::card_blocks(&prompt, install.app_version),
+                        &notification,
+                    )
+                    .await?;
+            }
+        }
     }
     Ok(())
 }

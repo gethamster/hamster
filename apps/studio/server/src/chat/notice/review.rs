@@ -415,7 +415,6 @@ pub(super) fn has_controls(change: &str) -> bool {
         change,
         "started"
             | "progress"
-            | "ready"
             | "answered"
             | "blocked"
             | "failed"
@@ -515,7 +514,7 @@ async fn load_controls_for_grant(
     data: &Value,
 ) -> AppResult<Option<Controls>> {
     match change {
-        "started" | "progress" | "ready" | "answered" => {
+        "started" | "progress" | "answered" => {
             if state
                 .authz
                 .check(grant.actor_id, grant.org_id, thread, "execute")

@@ -1,5 +1,6 @@
-//! Delivery questions live on the original status message. Slack carries an
-//! option index only. Resolve its text from the unanswered question in Studio.
+//! Delivery questions are their own message under the status card (older cards carry
+//! them on the card itself). Slack carries an option index only. Resolve its text from
+//! the unanswered question in Studio.
 use super::*;
 use adam_channel_slack::card::{ActionsChild, ButtonElement, CardChild, CardElement};
 
@@ -197,7 +198,7 @@ impl Target {
            JOIN team_questions q ON q.thread_id=t.resource_id AND t.notice_card->'questions' @> jsonb_build_array(q.id)
            JOIN team_work w ON w.thread_id=q.thread_id AND w.state NOT IN ('stopped','failed','completed')
            JOIN chat_links l ON l.install_id=t.connection_id AND l.actor_id=q.respondent_id
-           WHERE t.connection_id=$1 AND t.origin_channel=$2 AND t.notice_card->>'ts'=$3
+           WHERE t.connection_id=$1 AND t.origin_channel=$2 AND $3 IN (t.notice_card->>'ts', t.notice_card->'asked'->>'ts')
              AND q.id=$4 AND q.answer IS NULL AND l.external_user_id=$5
              AND l.connection_id=$6 AND l.revoked_at IS NULL")
             .bind(install).bind(&self.channel).bind(&self.ts).bind(self.question).bind(user).bind(connection)
