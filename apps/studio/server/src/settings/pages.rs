@@ -165,6 +165,13 @@ fn inference_connections(read: &mut Value, scope: &str) {
     }
 }
 
+/// Personal Source lists the person's Git connections that aren't revoked.
+fn live_git_connections(read: &mut Value) {
+    if let Some(connections) = read["gitConnections"]["connections"].as_array_mut() {
+        connections.retain(|connection| connection["status"] != "revoked");
+    }
+}
+
 /// While the service doesn't answer, the page lists no caches.
 fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
@@ -196,7 +203,8 @@ enum Who {
     Route,
     /// The page belongs to the installation's administrators, as its handler checks.
     InstallationAdministrator,
-    /// Every signed-in person opens the page, and its read writes, so search never runs it.
+    /// Every signed-in person opens the page, and its read writes or reaches outside Studio, so
+    /// search never runs it.
     Anyone,
     /// The read route reaches outside Studio, so the same action its handler checks on the
     /// organization decides.
@@ -787,6 +795,36 @@ pub(super) const PAGES: &[Page] = &[
         hidden: Some(personal_inference_models),
         reach: Reach::Grant,
         link: Link::Tab(SettingsPage::PersonalInference, "models"),
+    },
+    Page {
+        key: "source",
+        scope: Scope::Personal,
+        label: "My source connections",
+        search_words: &[
+            "github",
+            "git",
+            "my github",
+            "github account",
+            "link github",
+            "git connections",
+            "git tokens",
+            "personal source",
+        ],
+        who: Who::Anyone,
+        router: crate::github::router,
+        read: "/api/v1/github/account",
+        fields: &[],
+        also: &[Also {
+            name: "gitConnections",
+            router: crate::agent_access::router,
+            read: "/api/v1/git-connections",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &["/githubWaitingAuthorizations"],
+        hidden: Some(live_git_connections),
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::PersonalSource),
     },
     Page {
         key: "build-providers",
