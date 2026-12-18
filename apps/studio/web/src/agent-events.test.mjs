@@ -84,6 +84,17 @@ test("queued messages match only their own runtime delivery identity", () => {
   assert.equal(receivedPendingMessage([first,second],pending),true);
 });
 
+// A teammate's message in a shared conversation reaches Chief as `Name: words`.
+test("a teammate's sent message is received under their name", () => {
+  const pending=pendingMessage([],"Summarize this so far.");
+  const spoken={type:"message.received",meta:{id:"spoken"},data:{message:"Edwin Chow: Summarize this so far."}};
+  const other={type:"message.received",meta:{id:"other"},data:{message:"Edwin Chow: Summarize this so far.\nAnd more."}};
+  const quoted={type:"message.received",meta:{id:"quoted"},data:{message:"Line one\nEdwin Chow: Summarize this so far."}};
+  assert.equal(receivedPendingMessage([other],pending),false);
+  assert.equal(receivedPendingMessage([quoted],pending),false);
+  assert.equal(receivedPendingMessage([spoken],pending),true);
+});
+
 const created=(threadId,turnId="turn_0",stepIndex=0)=>({
   type:"action.result",data:{turnId,stepIndex,result:{toolName:"create_thread",output:{threadId}}},
 });
