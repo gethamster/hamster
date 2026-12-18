@@ -52,6 +52,9 @@ pub(super) struct Page {
 /// fails the entry.
 struct Also {
     name: &'static str,
+    /// The read signs in as the installation's own service, so a 401 means that sign-in isn't
+    /// set up here, and this part of the page stays empty.
+    service_sign_in: bool,
     router: fn() -> Router<AppState>,
     read: &'static str,
     fields: &'static [&'static str],
@@ -87,9 +90,14 @@ enum Send {
     Fixed(Option<&'static str>),
     /// A form: the agent sends the JSON object the page's form sends, shaped as this shows.
     /// The route checks it exactly as it checks the page's own save, and as there, the last
-    /// save wins. The route runs in-process, outside the HTTP stack's per-address limit and
-    /// with no browser session, so a route that needs either can't be a form.
-    Form(&'static str),
+    /// save wins. The change reads the page again and acts only while the page still offers
+    /// it and `fits` finds the fields sent among what it shows. The route runs in-process,
+    /// outside the HTTP stack's per-address limit and with no browser session, so a route that
+    /// needs either can't be a form.
+    Form {
+        form: &'static str,
+        fits: fn(&Value, &serde_json::Map<String, Value>) -> bool,
+    },
     /// A button whose request carries what the page shows beside it, such as the release an
     /// install button names. The read lists `shown` under `forms`; the agent sends it back as the
     /// person confirmed it. The change reads the page again and sends `request` with it only
@@ -910,6 +918,7 @@ fn project_parents(read: &Value) -> Vec<Value> {
                 resource["kind"].as_str(),
                 Some("organization" | "business_unit")
             ) && resource["id"] != read["access"]["resource"]["id"]
+                && resource["id"] != read["access"]["resource"]["parentId"]
         })
         .map(|resource| resource["id"].clone())
         .collect()
@@ -1281,6 +1290,14 @@ const THROUGH_SLACK: &str = "You're working through Slack, and removing the Slac
 
 /// Delivery's controls show to everyone who can open the page: its read already needs an
 /// organization admin.
+/// The Previews part shows only while the installation offers previews, and the size pickers
+/// only while it offers more than one size, so the save sets those fields only then.
+fn delivery_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    (!fields.contains_key("previewLinks") || read["previewLinks"]["offered"] == true)
+        && (!(fields.contains_key("size") || fields.contains_key("largestSize"))
+            || read["chooseSize"] == true)
+}
+
 fn delivery_shown(_: &Value) -> bool {
     true
 }
@@ -1303,6 +1320,11 @@ fn knowledge_changeable(read: &Value) -> bool {
 }
 
 /// Comparisons per review shows while dreaming is on.
+/// The budget change sends the switch as the page shows it, so it can't turn dreaming off.
+fn knowledge_switch_kept(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    fields.get("enabled") == Some(&read["enabled"])
+}
+
 fn knowledge_comparisons(read: &Value) -> bool {
     knowledge_changeable(read) && read["enabled"] == true
 }
@@ -1606,12 +1628,25 @@ fn covered_agent_connections(
     // A destination shows with its connection; a standalone webhook has no connection in the
     // list and can reach any project, so only a connection covering every project sees it.
     let kept = agent_connections(read);
+    let on_covered: Vec<_> = read["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|connection| {
+            !connection["projectId"].is_null()
+                || connection["alsoProjects"]
+                    .as_array()
+                    .is_some_and(|projects| !projects.is_empty())
+        })
+        .map(|connection| connection["id"].clone())
+        .collect();
     let updates = &mut read["updates"];
     if let Some(destinations) = updates["destinations"].as_array_mut() {
         let before = destinations.len();
         destinations.retain(|destination| match &destination["connectionId"] {
             Value::Null => true,
-            id => kept.contains(id) || (whole && destination["standalone"] == true),
+            id if whole => kept.contains(id) || destination["standalone"] == true,
+            id => on_covered.contains(id),
         });
         // The summary then speaks only for the receivers left.
         if destinations.len() != before {
@@ -1788,6 +1823,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["members", "memberCount", "tiers", "projects"],
         also: &[Also {
             name: "identity",
+            service_sign_in: false,
             router: crate::auth::identity_admin::router,
             read: IDENTITY,
             fields: &[
@@ -1967,18 +2003,21 @@ pub(super) const PAGES: &[Page] = &[
         also: &[
             Also {
                 name: "threadList",
+                service_sign_in: false,
                 router: crate::chat::thread_list::router,
                 read: "/api/v1/admin/organizations/{org}/chat/slack/thread-list",
                 fields: &[],
             },
             Also {
                 name: "alignmentChannel",
+                service_sign_in: false,
                 router: crate::chat::alignment::router,
                 read: "/api/v1/admin/organizations/{org}/chat/slack/alignment-channel",
                 fields: &[],
             },
             Also {
                 name: "externalSharing",
+                service_sign_in: false,
                 router: crate::media::router,
                 read: "/api/v1/admin/organizations/{org}/media/external-sharing",
                 fields: &["enabled", "canManage"],
@@ -1990,9 +2029,10 @@ pub(super) const PAGES: &[Page] = &[
                 router: crate::chat::thread_list::router,
                 method: Method::PUT,
                 path: "/api/v1/admin/organizations/{org}/chat/slack/thread-list",
-                send: Send::Form(
-                    r#"{"channel":"required: a channel id from threadList.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
-                ),
+                send: Send::Form {
+                    form: r#"{"channel":"required: a channel id from threadList.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
+                    fits: any_fields,
+                },
                 offered: thread_list_shown,
                 own: None,
                 whole_organization: false,
@@ -2004,9 +2044,10 @@ pub(super) const PAGES: &[Page] = &[
                 router: crate::chat::alignment::router,
                 method: Method::PUT,
                 path: "/api/v1/admin/organizations/{org}/chat/slack/alignment-channel",
-                send: Send::Form(
-                    r#"{"channel":"required: a channel id from alignmentChannel.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
-                ),
+                send: Send::Form {
+                    form: r#"{"channel":"required: a channel id from alignmentChannel.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
+                    fits: any_fields,
+                },
                 offered: alignment_channel_shown,
                 own: None,
                 whole_organization: false,
@@ -2018,7 +2059,10 @@ pub(super) const PAGES: &[Page] = &[
                 router: crate::media::router,
                 method: Method::PUT,
                 path: "/api/v1/admin/organizations/{org}/media/external-sharing",
-                send: Send::Form(r#"{"enabled":"required: true or false"}"#),
+                send: Send::Form {
+                    form: r#"{"enabled":"required: true or false"}"#,
+                    fits: any_fields,
+                },
                 offered: external_sharing_managed,
                 own: None,
                 whole_organization: false,
@@ -2180,9 +2224,10 @@ pub(super) const PAGES: &[Page] = &[
             router: crate::delivery_settings::router,
             method: Method::PUT,
             path: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
-            send: Send::Form(
-                r#"{"docker":"optional: automatic, always or off (dockerModes)","size":"optional: a value from sizes, when chooseSize","largestSize":"optional: a value from sizes, not smaller than size","previewLinks":"optional: true or false, when previewLinks.offered. Send at least one; the others keep their value"}"#,
-            ),
+            send: Send::Form {
+                form: r#"{"docker":"optional: automatic, always or off (dockerModes)","size":"optional: a value from sizes, when chooseSize","largestSize":"optional: a value from sizes, not smaller than size","previewLinks":"optional: true or false, when previewLinks.offered. Send at least one; the others keep their value"}"#,
+                fits: delivery_fits,
+            },
             offered: delivery_shown,
             own: None,
             whole_organization: false,
@@ -2209,9 +2254,10 @@ pub(super) const PAGES: &[Page] = &[
             router: crate::providers::infrastructure::router,
             method: Method::PUT,
             path: "/api/v1/organizations/{org}/projects/{project}/build-connection",
-            send: Send::Form(
-                r#"{"connectionIds":"required: the project's whole ordered list, highest priority first, ids from connections. One left out is removed; [] uses the installation default"}"#,
-            ),
+            send: Send::Form {
+                form: r#"{"connectionIds":"required: the project's whole ordered list, highest priority first, ids from connections. One left out is removed; [] uses the installation default"}"#,
+                fits: any_fields,
+            },
             offered: build_shown,
             own: None,
             whole_organization: false,
@@ -2242,6 +2288,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "github",
+            service_sign_in: false,
             router: crate::github::router,
             read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
             fields: &[],
@@ -2254,9 +2301,10 @@ pub(super) const PAGES: &[Page] = &[
             router: crate::source::router,
             method: Method::PUT,
             path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection",
-            send: Send::Form(
-                r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
-            ),
+            send: Send::Form {
+                form: r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
+                fits: any_fields,
+            },
             offered: our_git_selectable,
             own: None,
             whole_organization: false,
@@ -2292,12 +2340,14 @@ pub(super) const PAGES: &[Page] = &[
         also: &[
             Also {
                 name: "credentials",
+                service_sign_in: true,
                 router: crate::telemetry::router,
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry?view=credentials",
                 fields: &[],
             },
             Also {
                 name: "handoff",
+                service_sign_in: false,
                 router: crate::signal_discovery::router,
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
                 fields: &[],
@@ -2384,9 +2434,10 @@ pub(super) const PAGES: &[Page] = &[
                 router: crate::knowledge_files::router,
                 method: Method::PUT,
                 path: "/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true",
-                send: Send::Form(
-                    r#"{"enabled":"required: true or false","comparisons":"required: the comparisons the read shows; this switch keeps the stored number"}"#,
-                ),
+                send: Send::Form {
+                    form: r#"{"enabled":"required: true or false","comparisons":"required: the comparisons the read shows; this switch keeps the stored number"}"#,
+                    fits: any_fields,
+                },
                 offered: knowledge_changeable,
                 own: None,
                 whole_organization: false,
@@ -2398,9 +2449,11 @@ pub(super) const PAGES: &[Page] = &[
                 router: crate::knowledge_files::router,
                 method: Method::PUT,
                 path: "/api/v1/projects/{project}/knowledge/maintenance",
-                send: Send::Form(
-                    r#"{"enabled":"required: the enabled the read shows","comparisons":"required: 1 to 12 per review"}"#,
-                ),
+                send: Send::Fields {
+                    form: r#"{"enabled":"required: the enabled the read shows","comparisons":"required: 1 to 12 per review"}"#,
+                    fixed: None,
+                    fits: knowledge_switch_kept,
+                },
                 offered: knowledge_comparisons,
                 own: None,
                 whole_organization: false,
@@ -2446,6 +2499,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "access",
+            service_sign_in: false,
             router: crate::authz::router,
             read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
             fields: &[],
@@ -2473,6 +2527,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["connections", "canManageInstance"],
         also: &[Also {
             name: "library",
+            service_sign_in: false,
             router: crate::providers::router,
             read: "/api/v1/provider-library",
             fields: &["providers"],
@@ -2525,6 +2580,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["connections", "canManageInstance"],
         also: &[Also {
             name: "library",
+            service_sign_in: false,
             router: crate::providers::router,
             read: "/api/v1/provider-library",
             fields: &["providers"],
@@ -2580,6 +2636,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "gitConnections",
+            service_sign_in: false,
             router: crate::agent_access::router,
             read: "/api/v1/git-connections",
             fields: &[],
@@ -2646,6 +2703,7 @@ pub(super) const PAGES: &[Page] = &[
         also: &[
             Also {
                 name: "updates",
+                service_sign_in: false,
                 router: crate::system_mcp::events::updates::router,
                 read: "/api/v1/organizations/{org}/updates",
                 fields: &[
@@ -2658,6 +2716,7 @@ pub(super) const PAGES: &[Page] = &[
             },
             Also {
                 name: "slackDirectMessages",
+                service_sign_in: false,
                 router: crate::chat::mine::router,
                 read: "/api/v1/organizations/{org}/chat/slack/direct-messages",
                 fields: &[
@@ -2723,6 +2782,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "networks",
+            service_sign_in: false,
             router: crate::providers::infrastructure::router,
             read: "/api/v1/infrastructure/networks",
             fields: &["connections"],
@@ -2963,7 +3023,7 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
         call(state, caller, page.router, Method::GET, page.read, None).await?;
     if !status.is_success() {
         return match refusal(status, &value) {
-            AppError::ReauthenticationRequired => {
+            AppError::ReauthenticationRequired | AppError::Unauthorized => {
                 needs_person(&mut entry, SIGN_IN);
                 Ok(entry)
             }
@@ -2981,7 +3041,8 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
                 | AppError::NotFound
                 | AppError::Unavailable(_)
                 | AppError::NotConfigured(_) => more = Value::Null,
-                AppError::ReauthenticationRequired => {
+                AppError::Unauthorized if also.service_sign_in => more = Value::Null,
+                AppError::ReauthenticationRequired | AppError::Unauthorized => {
                     needs_person(&mut entry, SIGN_IN);
                     return Ok(entry);
                 }
@@ -3032,7 +3093,7 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
         let forms: serde_json::Map<_, _> = offered
             .iter()
             .filter_map(|write| match write.send {
-                Send::Form(form) => Some((key(write), serde_json::from_str(form).ok()?)),
+                Send::Form { form, .. } => Some((key(write), serde_json::from_str(form).ok()?)),
                 Send::Shown { shown, .. } => Some((key(write), shown(&value))),
                 Send::Choice { form, .. } | Send::Fields { form, .. } => {
                     Some((key(write), serde_json::from_str(form).ok()?))
@@ -3083,12 +3144,12 @@ async fn change(
             return Err(AppError::Invalid("This change takes no value.".into()));
         }
         (
-            Send::Form(_) | Send::Shown { .. } | Send::Choice { .. } | Send::Fields { .. },
+            Send::Form { .. } | Send::Shown { .. } | Send::Choice { .. } | Send::Fields { .. },
             Some(form),
         ) if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) => {
             Some(form.to_owned())
         }
-        (Send::Form(_) | Send::Fields { .. }, _) => {
+        (Send::Form { .. } | Send::Fields { .. }, _) => {
             return Err(AppError::Invalid(
                 "Send the page's form as a JSON object, shaped as the read's forms show.".into(),
             ));
@@ -3107,7 +3168,7 @@ async fn change(
     };
     // A form naming none of the page's fields would leave a route to its defaults, which can
     // clear what the page shows.
-    if let (Send::Form(form), Some(body)) = (&write.send, &body)
+    if let (Send::Form { form, .. }, Some(body)) = (&write.send, &body)
         && !names_a_field(form, body)
     {
         return Err(AppError::Invalid(
@@ -3169,7 +3230,18 @@ async fn change(
                 None => Value::Object(fields).to_string(),
             })
         }
-        Send::Fixed(_) | Send::Form(_) => {
+        Send::Form { fits, .. } => {
+            let read = offered_now(state, caller, page, write).await?;
+            let fields = serde_json::from_str(body.as_deref().unwrap_or_default())
+                .map_err(|_| AppError::Invalid("Send the page's form as a JSON object.".into()))?;
+            if !fits(&read, &fields) {
+                return Err(AppError::Conflict(
+                    "The page doesn't show that part now. Read the page again.".into(),
+                ));
+            }
+            body
+        }
+        Send::Fixed(_) => {
             offered_now(state, caller, page, write).await?;
             body
         }
@@ -3184,7 +3256,10 @@ async fn change(
     )
     .await?;
     if !status.is_success() {
-        return Err(refusal(status, &answered));
+        return Err(match refusal(status, &answered) {
+            AppError::Unauthorized => AppError::ReauthenticationRequired,
+            error => error,
+        });
     }
     // The change has happened: a failed audit must not turn it into a reported failure.
     if let Err(error) = studio_identity::agent_access::audit_operation_on(
@@ -3503,8 +3578,9 @@ fn needs_person(entry: &mut Value, reason: &str) {
 }
 
 /// Whether the connection may see what the page shows: a whole-organization page needs a
-/// connection that covers every project in the organization, archived ones included, since
-/// the page still shows their names and history.
+/// connection that covers every live project in the organization. A connection can't cover an
+/// archived project, so the page still shows archived projects' names, grants, activity and
+/// usage to a connection that covers every live one.
 async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool> {
     match page.reach {
         Reach::Grant | Reach::Covered(_) | Reach::Person => Ok(true),
@@ -3514,7 +3590,7 @@ async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool
 
 pub(crate) async fn covers_organization(state: &AppState, grant: &Grant) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
-        "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND NOT agent_connection_covers($1,p.id))",
+        "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND p.archived_at IS NULL AND NOT agent_connection_covers($1,p.id))",
     )
     .bind(grant.id)
     .bind(grant.org_id)
@@ -3559,9 +3635,7 @@ async fn call(
 fn refusal(status: StatusCode, body: &Value) -> AppError {
     let message = body["error"].as_str().unwrap_or_default().to_owned();
     match status {
-        // The route runs as the person without a session, so a 401 is the installation's own
-        // service sign-in missing, not the person's.
-        StatusCode::UNAUTHORIZED => AppError::NotConfigured(NOT_SET_UP.into()),
+        StatusCode::UNAUTHORIZED => AppError::Unauthorized,
         StatusCode::NOT_IMPLEMENTED if message.is_empty() => {
             AppError::NotConfigured(NOT_SET_UP.into())
         }
@@ -3676,6 +3750,115 @@ fn secret(name: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A route that answers every request with 401, as an identity route does when the
+    /// person's recent sign-in is missing.
+    fn refusing_router() -> Router<AppState> {
+        Router::new().route(
+            "/api/v1/fixture/sign-in",
+            axum::routing::get(|| async { StatusCode::UNAUTHORIZED })
+                .post(|| async { StatusCode::UNAUTHORIZED }),
+        )
+    }
+
+    const SIGN_IN_WRITES: &[Write] = &[Write {
+        name: "save",
+        router: refusing_router,
+        method: Method::POST,
+        path: "/api/v1/fixture/sign-in",
+        send: Send::Fixed(None),
+        offered: always,
+        own: None,
+        whole_organization: false,
+        organization_action: None,
+        receipt: &[],
+    }];
+
+    /// A route's 401 means the person's recent sign-in: the read sends them to the page, the
+    /// read of another part does too, and a change asks for that sign-in.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+    async fn postgres_a_route_401_asks_for_the_persons_sign_in() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("settings_sign_in_401", |pool| async move {
+            use crate::system_mcp::events::tests::{member, state_for};
+            let state = state_for(pool.clone()).await?;
+            let grant = member(&state, "Sign-in fixture").await?;
+            let caller = Caller {
+                authority: Authority::Agent(&grant),
+                target: Target::Organization(grant.org_id),
+            };
+            let page = |router: fn() -> Router<AppState>,
+                        read: &'static str,
+                        also: &'static [Also]| Page {
+                key: "fixture",
+                scope: Scope::Organization,
+                label: "Fixture",
+                search_words: &[],
+                who: Who::Anyone,
+                router,
+                read,
+                fields: &[],
+                also,
+                writes: SIGN_IN_WRITES,
+                withhold: &[],
+                hidden: None,
+                reach: Reach::Grant,
+                link: Link::Page(SettingsPage::OrganizationPeople),
+            };
+            let own = read(
+                &state,
+                caller,
+                &page(refusing_router, "/api/v1/fixture/sign-in", &[]),
+            )
+            .await?;
+            assert_eq!(
+                (&own["state"], &own["reason"]),
+                (&json!("needs_person"), &json!(SIGN_IN)),
+                "{own}"
+            );
+            const PART: &[Also] = &[Also {
+                name: "part",
+                service_sign_in: false,
+                router: refusing_router,
+                read: "/api/v1/fixture/sign-in",
+                fields: &[],
+            }];
+            fn answering() -> Router<AppState> {
+                Router::new().route(
+                    "/api/v1/fixture/page",
+                    axum::routing::get(|| async { axum::Json(json!({})) }),
+                )
+            }
+            let part = read(
+                &state,
+                caller,
+                &page(answering, "/api/v1/fixture/page", PART),
+            )
+            .await?;
+            assert_eq!(
+                (&part["state"], &part["reason"]),
+                (&json!("needs_person"), &json!(SIGN_IN)),
+                "{part}"
+            );
+            let fixture = page(answering, "/api/v1/fixture/page", &[]);
+            let changed = change(
+                &state,
+                caller,
+                "fixture/save",
+                &fixture,
+                &SIGN_IN_WRITES[0],
+                None,
+            )
+            .await;
+            assert!(
+                matches!(changed, Err(AppError::ReauthenticationRequired)),
+                "{:?}",
+                changed.map(|_| ())
+            );
+            Ok(())
+        })
+        .await
+    }
+
     #[test]
     fn secret_strings_become_presence_and_counts_stay() {
         let mut answer = json!({
@@ -3740,7 +3923,7 @@ mod tests {
         ));
         assert!(matches!(
             refusal(StatusCode::UNAUTHORIZED, &Value::Null),
-            AppError::NotConfigured(text) if text == NOT_SET_UP
+            AppError::Unauthorized
         ));
         assert!(matches!(
             refusal(
@@ -3854,8 +4037,9 @@ mod tests {
                     page.key,
                     write.name
                 );
-                if let Send::Form(form) | Send::Choice { form, .. } | Send::Fields { form, .. } =
-                    write.send
+                if let Send::Form { form, .. }
+                | Send::Choice { form, .. }
+                | Send::Fields { form, .. } = write.send
                 {
                     assert!(serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()));
                 }

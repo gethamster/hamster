@@ -390,7 +390,7 @@ class StudioCase:
         prefixes = {"", f"projects/{self.project}/"} | (
             {self.setup["projectPath"]} if isinstance(getattr(self, "setup", {}).get("projectPath"), str) else set())
         # Members and their ids come from the older members read, or from the People or Project access setting.
-        member_paths = {"members", "settings/organization/people"} | {prefix + "settings/project/access" for prefix in prefixes}
+        member_paths = {prefix + path for prefix in prefixes for path in ("members", "settings/organization/people", "settings/project/access")}
         member_reads = [c for c in calls if c.get("server") == "hamster-instance"
                         and c.get("tool") == "read" and route(c) is not None and route(c)[0] in member_paths
                         and "result" in c and not c.get("isError")]

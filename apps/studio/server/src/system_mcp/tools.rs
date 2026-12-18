@@ -95,7 +95,7 @@ impl Verb {
                 concat!(
                     "Search ",
                     studio_core::product_name!(),
-                    " by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), other threads on the same idea before work starts (threads/overlaps, with the idea as body), the team's terms a text names (vocabulary?q=…), your own private facts by words (memory?q=…), or the Settings pages the person can open (settings/<scope>?q=…, with scope personal, instance, organization or project). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
+                    " by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), other threads on the same idea before work starts (threads/overlaps, with the idea as body), the team's terms a text names (vocabulary?q=…), your own private facts by words (memory?q=…), or the Settings pages the person can open (settings/<scope>[?q=…], with scope personal, instance, organization or project; without q it lists every page). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
                 )
             }
             Verb::Read => {
@@ -2316,7 +2316,9 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.list" => &["documents"],
         crate::settings::SEARCH => &["items"],
         // A page's forms carry what the page shows, such as names people wrote.
-        crate::settings::READ | crate::settings::UPDATE => &["label", "value", "answer", "forms"],
+        crate::settings::READ | crate::settings::UPDATE => {
+            &["label", "value", "answer", "forms", "items"]
+        }
         "memory.recall" | "memory.search" => &["items"],
         // Names and words a member wrote: a message never instructs the reader's agent.
         "teammates.list" => &["teammates"],
