@@ -1743,9 +1743,12 @@ mod tests {
             // 3a. Internal channel mapped to unreadable Secret -> falls through, and the ask names
             // only what the member can read (never Secret, never the grant's project as a default).
             assert_eq!(route(member, None, false, msg("C_SECRET", false, "status?")).await?, ask(&["Platform", "System"]));
-            // The default sync channel maps every project without an override: ask among the
-            // readable ones instead of picking the first.
-            assert_eq!(route(member, None, false, msg("C_DEFAULT", false, "status?")).await?, ask(&["Platform", "System"]));
+            // The default sync channel maps only projects without their own channel: here that is
+            // System alone, so it answers there.
+            assert_eq!(
+                route(member, None, false, msg("C_DEFAULT", false, "status?")).await?,
+                RouteOutcome::Routed { project_id: system, reason: RouteReason::ChannelDirect }
+            );
 
             // 3b. External (Slack Connect) channel mapped to unreadable Secret -> ChannelAccessDenied
             // (never falls through to an unrelated internal project).

@@ -814,7 +814,6 @@ mod tests {
                     verification_ref: None,
                     connected: &connected,
                     app: None,
-                    project: None,
                 },
             )
             .await?;
