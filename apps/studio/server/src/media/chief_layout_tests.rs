@@ -148,7 +148,10 @@ fn paths(layout: &Value, field: &str) -> Vec<String> {
 async fn postgres_chief_media_follows_changes_in_small_pages() -> anyhow::Result<()> {
     studio_db::test_util::isolated("media_chief_feed", |pool| async move {
         let authz = crate::authz::Authorization::new(pool.clone()).await?;
-        let state = state(&pool, authz);
+        let mut state = state(&pool, authz);
+        std::sync::Arc::get_mut(&mut state.config)
+            .unwrap()
+            .harness_service_secret = Some(Uuid::new_v4().to_string());
         let (org, owner, _, project) = project(&pool, &state).await?;
         let shown = thread(&pool, org, project, owner).await;
         let bytes = png(1200, 600);
@@ -161,6 +164,23 @@ async fn postgres_chief_media_follows_changes_in_small_pages() -> anyhow::Result
         fill(&pool, org, project, owner, item.id, 1_500).await?;
         let conv = conversation(&pool, org, project, owner).await;
         let ctx = chief(org, owner, project, conv);
+
+        let started = std::time::Instant::now();
+        let before = layout::layout(
+            &state,
+            &[owner],
+            org,
+            project,
+            &layout::Scope::Project,
+            layout::BUDGET,
+        )
+        .await?;
+        let before_size = serde_json::to_vec(&before)?.len();
+        println!(
+            "previous layout: {before_size} bytes, {:?}",
+            started.elapsed()
+        );
+        assert!(before_size > RELAY_LIMIT);
 
         // The first read takes every item, a page at a time, each far below the relay limit.
         let started = std::time::Instant::now();
@@ -195,7 +215,9 @@ async fn postgres_chief_media_follows_changes_in_small_pages() -> anyhow::Result
         crate::media::access::detach(&state, owner, attachment).await?;
         let (changed, gone, _, _, _) = read_feed(&state, &ctx, cursor).await?;
         assert_eq!(changed, vec![item.id.to_string()]);
-        assert_eq!(gone, vec![removed.to_string()]);
+        use sha2::{Digest, Sha256};
+        let key = Uuid::from_slice(&Sha256::digest(removed.as_bytes())[..16])?;
+        assert_eq!(gone, vec![key.to_string()]);
 
         // A previous agent still finds recent screenshots without preloading their bytes.
         let old = layout::execute_native(&state, &ctx, json!({"action": "layout"})).await?;
@@ -276,6 +298,34 @@ async fn postgres_chief_sees_its_conversation_media() -> anyhow::Result<()> {
         );
         assert!(paths(&placed, "items").is_empty());
         assert!(placed.to_string().contains(&screenshot.id.to_string()));
+
+        // Joining a Slack conversation narrows access even while the actor stays the same.
+        let mut joined = ctx.clone();
+        joined.audience.push(teammate);
+        let page = layout::execute_native(&state, &joined, json!({"action":"changes"})).await?;
+        for id in [screenshot.id.to_string(), prototype.clone()] {
+            assert!(!page.to_string().contains(&id));
+            assert!(
+                layout::execute_native(
+                    &state,
+                    &joined,
+                    json!({"action":"part","mediaId":id,"rendition":"original"})
+                )
+                .await
+                .is_err()
+            );
+        }
+        let html = layout::execute_native(
+            &state,
+            &ctx,
+            json!({"action":"part","mediaId":prototype,"rendition":"original"}),
+        )
+        .await?;
+        use base64::Engine;
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.decode(html["data"].as_str().unwrap())?,
+            PROTOTYPE.as_bytes()
+        );
 
         // A teammate's conversation never sees another member's DM media.
         let theirs = chief(

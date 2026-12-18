@@ -182,9 +182,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Native ops through L36. L37 Chief review, L38 knowledge.read page.ifNoneMatch, L39 team.comment milestone, L40 projects.search since/mergedAt, L41 delegation and judgment receipts, L42 team.source.list choose, L43 conversation.readers, L44 collaboration.decisions detail, q. L45 optional Chief knowledge deltas and media changes/lookup.",
+      "summary": "Native ops through L42. L43 conversation.readers, L44 collaboration.decisions detail, q. L45 optional Chief knowledge deltas and media changes/lookup. L46 opt-in projectFiles version in context, policyRevision and opaque removal keys.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 45},
+      "serves": {"min": 30, "max": 46},
       "consumers": {
         "agent": {"speaks": 40}
       }

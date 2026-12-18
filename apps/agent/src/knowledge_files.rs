@@ -49,8 +49,20 @@ pub enum Input {
         #[serde(default)]
         limit: Option<usize>,
     },
+    Grep {
+        query: String,
+        prefix: Option<String>,
+        after: Option<String>,
+    },
+    Glob {
+        query: String,
+        prefix: Option<String>,
+        after: Option<String>,
+    },
     Search {
         query: String,
+        #[serde(default)]
+        after: Option<String>,
         /// Only search files whose path starts with this folder or prefix.
         #[serde(default)]
         prefix: Option<String>,
@@ -88,10 +100,10 @@ pub enum Input {
 /// enum remains the strict per-action validator after model input is received.
 pub fn tool_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
-        "action":{"type":"string","enum":["read","list","search","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"]},
-        "query":{"type":"string","description":"Required for search; 3 to 200 characters matched in paths and content."},
+        "action":{"type":"string","enum":["read","list","search","grep","glob","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"]},
+        "query":{"type":"string","description":"Use search for a literal phrase in paths and content (3 to 200 characters), grep for a line regex, or glob for a path pattern with *, ** or ?. Grep and glob check 20 documents per page. Pass next as after until next is null, including on empty pages."},
         "prefix":{"type":"string","description":"Optional for list and search: only files whose path starts with this folder or prefix, for example decisions/."},
-        "after":{"type":"string","description":"Optional for list: the next value of the previous list page; lists the files after it."},
+        "after":{"type":"string","description":"For list or search, pass the previous page’s next value to continue."},
         "limit":{"type":"integer","minimum":1,"maximum":200,"description":"Optional for list: at most this many files (default 100). Use after=next for another page."},
         "paths":{"type":"array","items":{"type":"string"},"description":"For read: only these files, by relative path or file ID (from list or search). Choose up to 20 per read."},
         "applies_to":{"type":"string","description":"Optional for accepted; limit to accepted records whose supabuild.applies_to names this key."},
@@ -438,7 +450,11 @@ async fn candidates(
 // an old whole-project working copy or risk publishing it over a sparse draft.
 async fn older_studio(client: &StudioClient, input: Input) -> anyhow::Result<Value> {
     match input {
-        Input::Search { query, prefix } => {
+        Input::Search {
+            query,
+            prefix,
+            after: None,
+        } => {
             let found = client
                 .execute(
                     "knowledge.search",
@@ -506,6 +522,8 @@ pub async fn execute(
                 Input::Read { .. }
                     | Input::List { .. }
                     | Input::Search { .. }
+                    | Input::Grep { .. }
+                    | Input::Glob { .. }
                     | Input::Accepted { .. }
                     | Input::Suspend {}
             ),
@@ -556,13 +574,10 @@ pub async fn execute(
     let shared = if suspending_thread {
         None
     } else {
-        match published.sync(&client, "knowledge").await {
-            Ok(revision) => revision,
-            Err(error) if crate::project_files::unsupported(&error) => {
-                return older_studio(&client, input).await;
-            }
-            Err(error) => return Err(error),
+        if !crate::project_files::supported(&authority) {
+            return older_studio(&client, input).await;
         }
+        published.sync(&client, "knowledge").await?
     };
     let shared_revision = shared.as_deref();
     let saved = sandbox
@@ -731,6 +746,7 @@ pub async fn execute(
         .await?;
         return Ok(json!({"suspended":true,"draftPublished":false,"sandboxId":sandbox.id()}));
     }
+    let glob = matches!(input, Input::Glob { .. });
     let result = match input {
         Input::Suspend {} => unreachable!("handled above"),
         Input::Reconcile {} => {
@@ -867,7 +883,64 @@ pub async fn execute(
                 json!({"accepted":{"decisions":decisions,"more":refs["more"]},"sandboxId":sandbox_id(sandbox.as_ref())}),
             )
         }
-        Input::Search { query, prefix } => {
+        Input::Grep {
+            query,
+            prefix,
+            after,
+        }
+        | Input::Glob {
+            query,
+            prefix,
+            after,
+        } => {
+            ensure!(
+                !query.is_empty() && query.len() <= 256,
+                "Use a pattern of up to 256 bytes."
+            );
+            let pattern = if glob {
+                let pattern = regex::escape(&query)
+                    .replace(r"\*\*/", "(?:.*/)?")
+                    .replace(r"\*\*", ".*")
+                    .replace(r"\*", "[^/]*")
+                    .replace(r"\?", "[^/]");
+                format!("^{pattern}$")
+            } else {
+                query
+            };
+            let pattern = regex::RegexBuilder::new(&pattern)
+                .size_limit(1 << 20)
+                .build()?;
+            let rows = candidates(
+                &mut published,
+                &client,
+                &copy,
+                None,
+                prefix.as_deref().unwrap_or(""),
+                after.as_deref().unwrap_or(""),
+                21,
+            )
+            .await?;
+            let next = (rows.len() > 20).then(|| rows[19].1.clone());
+            let mut matches = Vec::new();
+            for (id, path, _) in rows.into_iter().take(20) {
+                if glob {
+                    if pattern.is_match(&path) {
+                        matches.push(json!({"id":id,"path":path}));
+                    }
+                } else if let Some(file) = working_file(&mut published, &copy, &id).await? {
+                    let lines:Vec<_>=file.content.lines().enumerate().filter(|(_,line)|pattern.is_match(line)).take(20).map(|(i,line)|json!({"line":i+1,"text":line.chars().take(200).collect::<String>()})).collect();
+                    if !lines.is_empty() {
+                        matches.push(json!({"id":id,"path":path,"lines":lines}));
+                    }
+                }
+            }
+            Ok(json!({"matches":matches,"next":next,"sharedRevision":shared_revision}))
+        }
+        Input::Search {
+            query,
+            prefix,
+            after,
+        } => {
             let needle = query.to_lowercase();
             let rows = candidates(
                 &mut published,
@@ -875,19 +948,20 @@ pub async fn execute(
                 &copy,
                 Some(&query),
                 prefix.as_deref().unwrap_or(""),
-                "",
-                20,
+                after.as_deref().unwrap_or(""),
+                21,
             )
             .await?;
+            let next = (rows.len() > 20).then(|| rows[19].1.clone());
             let mut matches = Vec::new();
-            for (id, path, _) in rows {
+            for (id, path, _) in rows.into_iter().take(20) {
                 if let Some(file) = working_file(&mut published, &copy, &id).await? {
                     let lines:Vec<_>=file.content.lines().enumerate().filter(|(_,l)|l.to_lowercase().contains(&needle)).take(5).map(|(n,l)|json!({"line":n+1,"text":l.chars().take(200).collect::<String>()})).collect();
                     matches.push(json!({"id":id,"path":path,"lines":lines}));
                 }
             }
             Ok(
-                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"matches":matches}),
+                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"matches":matches,"next":next}),
             )
         }
         Input::Move { id, path } => {
@@ -1577,7 +1651,7 @@ mod tests {
         }))
         .unwrap();
         assert!(
-            matches!(input, Input::Search { query, prefix: Some(prefix) }
+            matches!(input, Input::Search { query, prefix: Some(prefix), .. }
             if query == "routing" && prefix == "decisions/")
         );
         assert!(matches!(
@@ -1597,7 +1671,7 @@ mod tests {
             serde_json::from_value::<Input>(json!({
                 "action": "search", "query": "routing", "after": "decisions/a.md"
             }))
-            .is_err()
+            .is_ok()
         );
     }
     #[test]
