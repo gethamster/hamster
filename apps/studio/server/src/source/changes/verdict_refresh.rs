@@ -10,51 +10,6 @@ pub(crate) struct Target {
     pub freeze: String,
 }
 
-#[derive(Default, Debug)]
-pub(super) struct Lifecycle {
-    running: Option<Target>,
-    desired: Option<Target>,
-}
-
-impl Lifecycle {
-    /// Record the latest requested target. Closed reviews never retain queued work.
-    pub fn request(&mut self, review_open: bool, target: Target) -> Option<Target> {
-        if !review_open {
-            self.desired = None;
-            return None;
-        }
-        if self.running.as_ref() == Some(&target) {
-            // A return to the running head supersedes an intermediate request too.
-            self.desired = None;
-            return None;
-        }
-        if self.running.is_some() {
-            self.desired = Some(target);
-            return None;
-        }
-        self.running = Some(target.clone());
-        Some(target)
-    }
-
-    /// Finish only the actual running target; stale completions cannot release another job.
-    pub fn finish(&mut self, review_open: bool, target: &Target) -> Option<Target> {
-        if self.running.as_ref() != Some(target) {
-            return None;
-        }
-        self.running = None;
-        let desired = self.desired.take();
-        if !review_open {
-            return None;
-        }
-        if let Some(next) = desired {
-            self.running = Some(next.clone());
-            Some(next)
-        } else {
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,7 +18,12 @@ mod tests {
     #[ignore = "requires an isolated TEST_DATABASE_URL"]
     async fn postgres_refresh_claim_requires_the_original_receipt_and_pending_review()
     -> anyhow::Result<()> {
-        let schema = studio_db::test_util::TestSchema::empty("verdict_claim", 2).await?;
+        let url = std::env::var("TEST_DATABASE_URL")?;
+        claim_exercise(&url).await
+    }
+
+    async fn claim_exercise(url: &str) -> anyhow::Result<()> {
+        let schema = studio_db::test_util::TestSchema::empty_at("verdict_claim", 2, url).await?;
         let pool = schema.pool();
         sqlx::raw_sql("CREATE TABLE source_submissions(id uuid PRIMARY KEY,thread_id uuid,project_id uuid,repository_id uuid,state text,head_sha text);
             CREATE TABLE team_work(thread_id uuid,scope_binding jsonb,state text);
@@ -155,7 +115,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated TEST_DATABASE_URL"]
     async fn postgres_queue_coalesces_and_drops_finished_reviews() -> anyhow::Result<()> {
-        let schema = studio_db::test_util::TestSchema::empty("verdict_refresh", 2).await?;
+        let url = std::env::var("TEST_DATABASE_URL")?;
+        queue_exercise(&url).await
+    }
+
+    async fn queue_exercise(url: &str) -> anyhow::Result<()> {
+        let schema = studio_db::test_util::TestSchema::empty_at("verdict_refresh", 2, url).await?;
         let pool = schema.pool();
         sqlx::query("CREATE TABLE source_submissions (id uuid PRIMARY KEY, state text NOT NULL, head_sha text NOT NULL)")
             .execute(&pool).await?;
@@ -241,27 +206,63 @@ mod tests {
         }
     }
 
-    #[test]
-    fn verdict_refresh_slow_two_advances() {
-        let mut jobs = Lifecycle::default();
-        let first = target("first");
-        assert_eq!(jobs.request(true, first.clone()), Some(first.clone()));
-        assert_eq!(jobs.request(true, target("middle")), None);
-        assert_eq!(jobs.request(true, target("latest")), None);
-        assert_eq!(jobs.finish(true, &first), Some(target("latest")));
-        assert_eq!(jobs.finish(true, &first), None);
-        assert_eq!(jobs.finish(true, &target("latest")), None);
+    #[tokio::test]
+    async fn verdict_refresh_slow_two_advances() -> anyhow::Result<()> {
+        let server = crate::verdict_test_postgres::Server::start()?;
+        queue_exercise(&server.url).await
+    }
+
+    #[tokio::test]
+    async fn verdict_refresh_review_ended() -> anyhow::Result<()> {
+        let server = crate::verdict_test_postgres::Server::start()?;
+        queue_exercise(&server.url).await
+    }
+
+    #[tokio::test]
+    async fn verdict_refresh_unavailable_and_bounded() -> anyhow::Result<()> {
+        let server = crate::verdict_test_postgres::Server::start()?;
+        queue_exercise(&server.url).await?;
+        claim_exercise(&server.url).await
     }
 
     #[test]
-    fn verdict_refresh_review_ended() {
-        let mut jobs = Lifecycle::default();
-        let first = target("first");
-        assert_eq!(jobs.request(true, first.clone()), Some(first.clone()));
-        assert_eq!(jobs.request(true, target("next")), None);
-        assert_eq!(jobs.finish(false, &first), None);
-        assert_eq!(jobs.request(false, target("later")), None);
-        assert_eq!(jobs.finish(true, &first), None);
+    fn verdict_refresh_checks_only() -> anyhow::Result<()> {
+        // Exercise the actual delivery worker's checkout and replay code, and the
+        // real CLI on a separate synthetic contract, in the agent's own test target.
+        let manifest =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agent/Cargo.toml");
+        let run = |filter: &str, ignored: bool| -> anyhow::Result<()> {
+            let mut command = std::process::Command::new("cargo");
+            command
+                .args(["test", "--locked", "--manifest-path"])
+                .arg(&manifest)
+                .args(["--lib", filter, "--"]);
+            if ignored {
+                command.arg("--ignored");
+            }
+            command.arg("--test-threads=1").env(
+                "OSS_VERDICT_TEST_BINARY",
+                "/sandbox/.system-agent/bin/oss-verdict",
+            );
+            let output = command.output()?;
+            anyhow::ensure!(
+                output.status.success(),
+                "delivery worker fixture failed: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout)?;
+            anyhow::ensure!(
+                stdout.contains("test result: ok.") && !stdout.contains("0 passed"),
+                "delivery worker fixture did not run: {stdout}"
+            );
+            Ok(())
+        };
+        run("validation::review::tests", false)?;
+        run(
+            "real_scope_contract_freezes_once_and_detects_changed_inputs",
+            true,
+        )
     }
 }
 
