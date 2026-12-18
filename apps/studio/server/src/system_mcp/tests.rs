@@ -5506,7 +5506,7 @@ async fn instance_source_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let app = crate::router(state.clone());
     let admin = WebSearchAgent::new(&state, &grant);
     let outsider = WebSearchAgent::new(&state, &member(&state, "Project owner only").await?);
-    let key = "settings/instance/source/github-app";
+    let key = "settings/instance/source";
     assert_eq!(
         outsider.call("read", key, None).await?["error"]["code"],
         "not_found"
@@ -5519,24 +5519,15 @@ async fn instance_source_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
         );
         let result = admin.call("search", &search, None).await?;
         assert_eq!(result["items"].as_array().map(Vec::len), Some(1));
-        assert_eq!(result["items"][0]["key"], "source/github-app");
+        assert_eq!(result["items"][0]["key"], "source");
     }
     let mut external = own(4);
     external.own = None;
-    let unavailable = "This installation does not offer GitHub App management in Studio.";
-    for (saved, connections, reason) in [
-        (
-            Some(own(2)),
-            false,
-            "Manage the GitHub App and its credentials in signed-in Studio.",
-        ),
-        (
-            Some(own(3)),
-            true,
-            "Disconnect GitHub for everyone in signed-in Studio before changing the App.",
-        ),
-        (Some(external), true, unavailable),
-        (None, true, unavailable),
+    for (saved, connections, available) in [
+        (Some(own(2)), false, true),
+        (Some(own(3)), true, true),
+        (Some(external), true, false),
+        (None, true, false),
     ] {
         gateway.hold(saved);
         if connections {
@@ -5545,31 +5536,102 @@ async fn instance_source_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }
         let (status, browser) = browser_get(&app, "/api/v1/admin/github/app", &cookie).await?;
         assert_eq!(status.as_u16(), 200, "{browser}");
+        assert_eq!(browser["available"], available, "{browser}");
         let entry = admin.call("read", key, None).await?;
-        assert_eq!(entry["state"], "needs_person", "{entry}");
-        assert_eq!(entry["reason"], reason);
+        assert_eq!(entry["state"], "readable", "{entry}");
         assert_eq!(
             entry["url"],
             crate::system_mcp::links::SettingsPage::InstanceSource.url(state.config.origin())
         );
-        assert_eq!(
-            entry["value"],
-            json!({
-                "app":browser["app"]["slug"], "own":browser["app"]["own"],
-                "managementAvailable":browser["available"], "connectionsPresent":connections,
-            })
-        );
+        assert_eq!(entry["value"], browser);
+        assert!(entry.get("changes").is_none(), "{entry}");
         let update = admin
             .call("update", &format!("{key}?expectedValue=old"), Some("new"))
             .await?;
-        assert_eq!(update["error"]["code"], "forbidden", "{update}");
-        assert_eq!(
-            admin.call("read", key, None).await?["value"],
-            entry["value"]
-        );
+        assert_eq!(update["error"]["code"], "not_found", "{update}");
+        assert_eq!(admin.call("read", key, None).await?["value"], entry["value"]);
     }
     assert!(gateway.changes().is_empty());
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_instance_build_network_and_secret_settings_show_their_pages() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_INSTANCE_INFRASTRUCTURE_SETTINGS_TEST_CHILD";
+    const ISSUER: &str = "https://identity.example.test";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "system_mcp::tests::postgres_instance_build_network_and_secret_settings_show_their_pages", "--ignored", "--nocapture"])
+            .env(CHILD, "1").env("RUST_MIN_STACK", "33554432")
+            .env("STUDIO_OIDC_ISSUER", ISSUER).env("STUDIO_ZITADEL_API_URL", ISSUER)
+            .env("STUDIO_OIDC_CLIENT_ID", "studio").env("STUDIO_ZITADEL_ORG_ID", "installation")
+            .env("STUDIO_IDENTITY_ROLE_SYNC", "false")
+            .env("STUDIO_SANDBOX_ACCESS_TENANT", "infrastructure-fixture")
+            .env("STUDIO_SECRETS_KEYS", "fixture:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+            .env_remove("STUDIO_SECRETS_KEYS_FILE")
+            .status()?;
+        anyhow::ensure!(status.success(), "Instance infrastructure settings fixture failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_instance_infrastructure", |pool| async move {
+        use crate::settings::tests::{browser_get, web_search_browser_session};
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let admin_grant = member(&state, "Installation administrator").await?;
+        installation_administrator(&pool, &admin_grant, ISSUER).await?;
+        let identity = sqlx::query_scalar("SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2")
+            .bind(admin_grant.actor_id).bind(ISSUER).fetch_one(&pool).await?;
+        for (library, slot, label, config) in [
+            ("dagger", "dagger", "Fixture build Mac", json!({"concurrency": 2, "platforms": ["linux/arm64"], "sshHostAlias": "build-mac"})),
+            ("tailcat", "tailcat", "Fixture tailnet", json!({})),
+        ] {
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'infrastructure-fixture',$2,'connection',$3,'instance',$4,$5,$5,'',$6,'active')")
+                .bind(uuid::Uuid::new_v4()).bind(library).bind(slot).bind(admin_grant.actor_id).bind(label).bind(config).execute(&pool).await?;
+        }
+        let (cookie, _) = web_search_browser_session(&pool, &state, admin_grant.actor_id, identity).await?;
+        let app = crate::router(state.clone());
+        let admin = WebSearchAgent::new(&state, &admin_grant);
+        let outsider = WebSearchAgent::new(&state, &member(&state, "Project owner only").await?);
+        let mut page = std::collections::BTreeMap::new();
+        for path in ["/api/v1/infrastructure/builds", "/api/v1/infrastructure/networks", "/api/v1/admin/secret-keys"] {
+            let (status, read) = browser_get(&app, path, &cookie).await?;
+            assert_eq!(status.as_u16(), 200, "{path}: {read}");
+            page.insert(path, read);
+        }
+        assert_eq!(page["/api/v1/infrastructure/builds"]["connections"][0]["name"], "Fixture build Mac");
+        assert_eq!(page["/api/v1/infrastructure/networks"]["connections"][0]["name"], "Fixture tailnet");
+        assert_eq!(page["/api/v1/admin/secret-keys"]["currentKeyId"], "fixture");
+
+        for (key, query, url) in [
+            ("build-providers", "build%20providers", crate::system_mcp::links::SettingsPage::InstanceBuildProviders),
+            ("networks", "tailnet", crate::system_mcp::links::SettingsPage::InstanceNetworks),
+            ("secrets", "encryption%20keys", crate::system_mcp::links::SettingsPage::InstanceSecrets),
+        ] {
+            let found = admin.call("search", &format!("settings/instance?q={query}"), None).await?;
+            assert_eq!(found["items"][0]["key"], key, "{query}: {found}");
+            assert!(found["items"][0].get("value").is_none(), "{found}");
+            assert_eq!(outsider.call("search", &format!("settings/instance?q={query}"), None).await?["items"], json!([]), "{key}");
+            assert_eq!(outsider.call("read", &format!("settings/instance/{key}"), None).await?["error"]["code"], "not_found", "{key}");
+            let entry = admin.call("read", &format!("settings/instance/{key}"), None).await?;
+            assert_eq!(entry["state"], "readable", "{entry}");
+            assert_eq!(entry["url"], url.url(state.config.origin()));
+            assert!(entry.get("changes").is_none(), "{entry}");
+            match key {
+                "build-providers" => {
+                    let mut shown = page["/api/v1/infrastructure/builds"].clone();
+                    shown["networks"] = page["/api/v1/infrastructure/networks"].clone();
+                    assert_eq!(entry["value"], shown);
+                }
+                "networks" => assert_eq!(entry["value"], page["/api/v1/infrastructure/networks"]),
+                _ => {
+                    assert_eq!(entry["value"], page["/api/v1/admin/secret-keys"]);
+                    assert!(!entry.to_string().contains("AAECAwQF"), "{entry}");
+                }
+            }
+        }
+        Ok(())
+    }).await
 }
 
 #[tokio::test]
@@ -5641,6 +5703,9 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         assert_eq!(entry["state"], "readable", "{entry}");
         let mut shown = browser.clone();
         shown["status"].as_object_mut().unwrap().remove("error");
+        let (status, features) = browser_get(&app, "/api/v1/system/features", &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{features}");
+        shown["features"] = features;
         assert_eq!(entry["value"], shown);
         assert!(!entry.to_string().contains("Internal fixture diagnostics"));
         assert_eq!(entry["url"], crate::system_mcp::links::SettingsPage::InstanceUpdates.url(state.config.origin()));
