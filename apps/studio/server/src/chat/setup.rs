@@ -52,10 +52,21 @@ async fn status(
 ) -> AppResult<Json<Value>> {
     let provider = admin(&state, &user, org, &provider).await?;
     // Settings shows this load's answer when Slack replies quickly; a slow Slack only delays the
-    // result to the next load, the check keeps running in the background.
-    if let Some(check) = check_token_soon(&state, org, provider) {
-        let _ = tokio::time::timeout(TOKEN_CHECK_WAIT, check).await;
-    }
+    // result to the next load, the check keeps running in the background. Between full checks a
+    // refused mark is still re-checked (once a minute), so one load clears it once Slack accepts
+    // the token again.
+    let check = check_token_soon(&state, org, provider);
+    let _ = tokio::time::timeout(TOKEN_CHECK_WAIT, async {
+        match check {
+            Some(check) => drop(check.await),
+            None => {
+                if let Ok(Some(install)) = active_install(&state, org, provider).await {
+                    recheck_refused_token(&state, &install).await;
+                }
+            }
+        }
+    })
+    .await;
     view(&state, org, provider).await.map(Json)
 }
 
@@ -157,8 +168,8 @@ const REFUSED_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_
 
 /// For an install marked refused, asks Slack (`auth.test`) again, at most once per
 /// `REFUSED_RECHECK_INTERVAL` per install in this process, and clears the mark when the token
-/// works. The thread list sweep calls it, so Settings recovers without a page load. An install
-/// that is not marked costs one indexed read.
+/// works. The thread list sweep calls it for installs with a routing channel, and opening
+/// Settings calls it between full token checks. An install that is not marked costs one indexed read.
 pub(crate) async fn recheck_refused_token(state: &AppState, install: &super::Install) {
     static LAST: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<Uuid, std::time::Instant>>,
@@ -192,7 +203,11 @@ pub(crate) async fn recheck_refused_token(state: &AppState, install: &super::Ins
     }
 }
 
-async fn check_token(state: &AppState, org: Uuid, provider: Provider) -> AppResult<()> {
+async fn active_install(
+    state: &AppState,
+    org: Uuid,
+    provider: Provider,
+) -> AppResult<Option<super::Install>> {
     let id: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )
@@ -200,10 +215,14 @@ async fn check_token(state: &AppState, org: Uuid, provider: Provider) -> AppResu
     .bind(provider.as_str())
     .fetch_optional(&state.pool)
     .await?;
-    let Some(install) = (match id {
-        Some(id) => super::install(state, id).await?,
-        None => None,
-    }) else {
+    match id {
+        Some(id) => super::install(state, id).await,
+        None => Ok(None),
+    }
+}
+
+async fn check_token(state: &AppState, org: Uuid, provider: Provider) -> AppResult<()> {
+    let Some(install) = active_install(state, org, provider).await? else {
         return Ok(());
     };
     // A transport failure says nothing about the token, so it changes nothing.
