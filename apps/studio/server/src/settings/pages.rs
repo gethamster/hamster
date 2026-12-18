@@ -229,6 +229,16 @@ fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>
                 .is_some_and(|ids| !ids.is_empty())
         });
     }
+    let used: Vec<Value> = read["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|alert| alert["destinationId"].clone())
+        .filter(|id| !id.is_null())
+        .collect();
+    if let Some(destinations) = read["destinations"].as_array_mut() {
+        destinations.retain(|destination| used.contains(&destination["id"]));
+    }
 }
 
 /// While the service doesn't answer, the page lists no caches.
@@ -277,7 +287,8 @@ enum Reach {
     /// The page shows only what the connection's organization or project holds.
     Grant,
     /// The page lists the person's things in every organization they belong to, so the answer
-    /// keeps only the connection's organization and the projects it covers.
+    /// keeps only the connection's organization and the projects it covers. This narrows reads
+    /// only: a write on such a page checks the connection's coverage of what it changes itself.
     Covered(fn(&mut Value, Uuid, &BTreeSet<Uuid>)),
     /// The page shows every project in the organization, so only a connection covering all
     /// of them may see it.
@@ -927,7 +938,11 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[],
         writes: &[],
-        withhold: &["/items/*/lastDeliveryError"],
+        withhold: &[
+            "/items/*/lastDeliveryError",
+            "/items/*/agentId",
+            "/agents/*/id",
+        ],
         hidden: None,
         reach: Reach::Covered(covered_alerts),
         link: Link::Page(SettingsPage::InstanceAlerts),

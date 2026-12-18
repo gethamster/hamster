@@ -6322,8 +6322,21 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
             sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret) VALUES($1,$2,'thread.activity','studio',$3,'https://hooks.example/alert','whsec_fixture')")
                 .bind(format!("sub_0000000000000000000000000000c{n:03}")).bind(connection).bind(json!({"project": project.to_string()})).execute(&pool).await?;
         }
+        let mut destinations = std::collections::BTreeMap::new();
+        for name in ["Home pager", "Billing pager", "Unused pager"] {
+            let id = uuid::Uuid::new_v4();
+            sqlx::query("INSERT INTO alert_destinations(id,actor_id,name,url,headers,signing_secret,request_hash) VALUES($1,$2,$3,'https://pager.example/hook','{}',$4,'fixture')")
+                .bind(id).bind(whole.actor_id).bind(name).bind(format!("whsec_{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [5u8; 32]))).execute(&pool).await?;
+            destinations.insert(name, id);
+        }
+        studio_core::column_seal::backfill(&pool, None).await?;
         for (org, project, name) in [(first, home, "Home alert"), (first, uncovered, "Uncovered alert"), (second, elsewhere, "Second organization alert")] {
-            let definition = json!({"name": name, "projectId": project, "environment": "production", "service": "api", "kind": "log_count", "threshold": 1.0, "windowSeconds": 300, "durationSeconds": 0, "enabled": true});
+            let destination = match name {
+                "Home alert" => json!(destinations["Home pager"]),
+                "Second organization alert" => json!(destinations["Billing pager"]),
+                _ => json!(null),
+            };
+            let definition = json!({"name": name, "projectId": project, "destinationId": destination, "environment": "production", "service": "api", "kind": "log_count", "threshold": 1.0, "windowSeconds": 300, "durationSeconds": 0, "enabled": true});
             sqlx::query("INSERT INTO telemetry_alerts(id,actor_id,org_id,project_id,definition,enabled,last_delivery_error) VALUES($1,$2,$3,$4,$5,true,'fixture delivery diagnostics')")
                 .bind(uuid::Uuid::new_v4()).bind(whole.actor_id).bind(org).bind(project).bind(definition).execute(&pool).await?;
         }
@@ -6335,7 +6348,7 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
         let (status, agents) = browser_get(&app, "/api/v1/agent-connections", &cookie).await?;
         assert_eq!(status.as_u16(), 200, "{agents}");
         let (alerts_page, agents_page) = (alerts.to_string(), agents.to_string());
-        for shown in ["Uncovered alert", "Second organization alert", "Second organization project", "Uncovered project", "fixture delivery diagnostics"] {
+        for shown in ["Uncovered alert", "Second organization alert", "Second organization project", "Uncovered project", "fixture delivery diagnostics", "Billing pager", "Unused pager", "Home pager"] {
             assert!(alerts_page.contains(shown), "the Alerts page shows {shown}: {alerts}");
         }
         assert!(alerts_page.contains(&abroad.to_string()), "{alerts}");
@@ -6344,7 +6357,8 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
         }
         assert!(agents_page.contains(&second.to_string()), "{agents}");
 
-        let elsewhere_names = ["Second organization alert", "Second organization project", "Second organization agent", "fixture delivery diagnostics"];
+        assert!(alerts_page.contains(&whole.id.to_string()), "{alerts}");
+        let elsewhere_names = ["Second organization alert", "Second organization project", "Second organization agent", "fixture delivery diagnostics", "Billing pager", "Unused pager"];
         for (grant, covered) in [(&whole, true), (&narrow, false)] {
             let connection = WebSearchAgent::new(&state, grant);
             let found = connection.call("search", "settings/instance?q=alerts", None).await?;
@@ -6362,6 +6376,9 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
                 assert_eq!(text.contains("Uncovered"), covered, "{answer}");
             }
             assert!(alerts.to_string().contains("Home alert"), "{alerts}");
+            let shown: Vec<_> = alerts["value"]["destinations"].as_array().unwrap().iter().map(|destination| destination["name"].clone()).collect();
+            assert_eq!(shown, vec![json!("Home pager")], "{alerts}");
+            assert!(!alerts.to_string().contains(&whole.id.to_string()) && !alerts.to_string().contains(&narrow.id.to_string()), "connection ids stay out: {alerts}");
             let names: Vec<_> = alerts["value"]["items"].as_array().unwrap().iter().map(|alert| alert["name"].clone()).collect();
             assert_eq!(names, if covered { vec![json!("Home alert"), json!("Uncovered alert")] } else { vec![json!("Home alert")] });
             let labels: Vec<_> = agents["value"]["connections"].as_array().unwrap().iter().map(|connection| connection["label"].clone()).collect();
