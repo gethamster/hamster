@@ -22,6 +22,11 @@ struct Claims {
     /// The background run this isolated conversation exists for.
     #[serde(default)]
     dream_run: Option<String>,
+    /// The member who sent this turn, when it is not the conversation's owner (a participant
+    /// of a shared conversation). The session stays the owner's (`actor_id`); the turn's tool
+    /// calls act as the speaker (`client::acting_actor`).
+    #[serde(default)]
+    speaker_id: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +120,10 @@ fn verify_key(
             "studio_external_grant_id".into(),
             AuthAttributeValue::One(grant),
         );
+    }
+    if let Some(speaker) = claims.speaker_id {
+        uuid::Uuid::parse_str(&speaker).map_err(|_| denied())?;
+        attributes.insert("studio_speaker_id".into(), AuthAttributeValue::One(speaker));
     }
     Ok(SessionAuthContext {
         attributes,
@@ -383,6 +392,50 @@ mod tests {
             assert_eq!(scope(&auth, "studio_dream_run").unwrap(), run);
         }
         claims["dream_run"] = json!("anything");
+        assert!(
+            verify(
+                &token(&claims, &secret),
+                &secret,
+                "adam-studio",
+                &grants,
+                now
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_signed_speaker_acts_for_the_turn_and_the_session_stays_the_owners() {
+        let (mut claims, grants, secret, now) = fixture();
+        let owner = claims["actor_id"].as_str().unwrap().to_owned();
+        let plain = verify(
+            &token(&claims, &secret),
+            &secret,
+            "adam-studio",
+            &grants,
+            now,
+        )
+        .unwrap();
+        assert!(!plain.attributes.contains_key("studio_speaker_id"));
+        assert_eq!(crate::client::acting_actor(&plain), Some(owner.as_str()));
+        let speaker = uuid::Uuid::new_v4().to_string();
+        claims["speaker_id"] = json!(speaker);
+        let spoken = verify(
+            &token(&claims, &secret),
+            &secret,
+            "adam-studio",
+            &grants,
+            now,
+        )
+        .unwrap();
+        assert_eq!(scope(&spoken, "studio_actor_id").unwrap(), owner);
+        assert_eq!(crate::client::acting_actor(&spoken), Some(speaker.as_str()));
+        // The session's owner key is the owner's: the harness admits the turn to their session.
+        assert_eq!(
+            adam_harness::provider_safety::invocation_owner_key(Some(&plain)),
+            adam_harness::provider_safety::invocation_owner_key(Some(&spoken))
+        );
+        claims["speaker_id"] = json!("not a member id");
         assert!(
             verify(
                 &token(&claims, &secret),

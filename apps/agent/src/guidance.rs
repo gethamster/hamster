@@ -58,7 +58,7 @@ fn verify_scope(
     anyhow::ensure!(
         crate::session_proof::authenticated_principal(auth)? == *expected
             && context.organization_id == attribute(auth, "studio_organization_id")?
-            && context.actor_id == attribute(auth, "studio_actor_id")?
+            && Some(context.actor_id.as_str()) == crate::client::acting_actor(auth)
             && context.conversation_id.as_deref()
                 == Some(attribute(auth, "studio_conversation_id")?),
         "Guidance identity changed"

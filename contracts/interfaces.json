@@ -94,9 +94,9 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls /eve/v1/session, /eve/v1/info, /eve/v1/connections with assertion headers; all levels accept cancellation. L3: turn.failed data.failure. L4: ES384 proofs on P384 keys. L5: compatible endpoint selections. L6: signed knowledge review. L7: a call still rate limited after the agent's wait fails with personFacingReason model_provider_rate_limited or team_model_calls_full.",
+      "summary": "Studio calls /eve/v1/session, info, connections with assertion headers; all levels cancel. L3: turn.failed data.failure. L4: ES384 proofs on P384 keys. L5: compatible endpoint selections. L6: signed knowledge review. L7: a call still rate limited after the wait fails with model_provider_rate_limited or team_model_calls_full. L8: signed speaker_id; tools act as the speaker.",
       "provider": "agent",
-      "serves": {"min": 4, "max": 7},
+      "serves": {"min": 4, "max": 8},
       "consumers": {
         "studio": {"speaks": 6}
       }
