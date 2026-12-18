@@ -109,7 +109,7 @@ fn summary(verdict: &str, counts: &Value, running: &Value, installed: bool) -> S
         "error" => "The Verdict run stopped with an error before a verdict came back.".into(),
         "unavailable" if installed => "The Verdict service is unavailable.".into(),
         "unavailable" => "Verdict isn't installed on this instance.".into(),
-        _ => "Chief hasn't checked this change yet.".into(),
+        _ => "No trusted result is stored for this revision.".into(),
     }
 }
 
@@ -189,7 +189,17 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
             "needs_evidence" => Some("gather_evidence"),
             _ => None,
         };
-        rows.push(json!({"id":id,"name":name,"status":state,"result":result,"claim":check["explanation"],"value":value(check,state),
+        let duplicate = checks.iter().filter(|other| other["name"] == id).count() > 1;
+        let row_id = if duplicate {
+            format!(
+                "{}:{id}:{}",
+                check["resultKind"].as_str().unwrap_or("Verdict"),
+                rows.len()
+            )
+        } else {
+            id.to_owned()
+        };
+        rows.push(json!({"id":row_id,"obligationId":id,"name":name,"status":state,"result":result,"claim":check["explanation"],"value":value(check,state),
             "source":check["source"],"evidence_url":check["evidenceUrl"]}));
     }
     if editable && locked {
@@ -217,8 +227,43 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
     } else {
         &Value::Null
     };
+    let message = first["refreshFailure"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if verdict == "not_run" {
+                let reason = &first["coverageReason"];
+                let detail = if reason.is_null() {
+                    ""
+                } else if reason["runsSeen"] == 0 {
+                    "No run is recorded for this result."
+                } else if reason["reasons"]["missing_checkout"].as_u64().unwrap_or(0) > 0 {
+                    "A checkout path is missing."
+                } else if reason["reasons"]["different_checkout"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    > 0
+                {
+                    "Recorded runs use a different checkout."
+                } else if reason["reasons"]["missing_revision"].as_u64().unwrap_or(0) > 0 {
+                    "A recorded run has no checkout revision."
+                } else if reason["reasons"]["unclean_tree"].as_u64().unwrap_or(0) > 0 {
+                    "A recorded run used an unclean tree."
+                } else if reason["reasons"]["different_command"].as_u64().unwrap_or(0) > 0 {
+                    "Recorded runs use another command form."
+                } else {
+                    "Recorded runs do not match this checkout or a clean tree."
+                };
+                format!("No trusted result is stored for this revision. {detail}")
+                    .trim_end()
+                    .to_owned()
+            } else {
+                summary(verdict, &counts, &running, installed)
+            }
+        });
     Some(
-        json!({"scope":scope,"verdict":verdict,"summary":first["refreshFailure"].as_str().map(str::to_owned).unwrap_or_else(||summary(verdict,&counts,&running,installed)),"next":next,"counts":counts,"running":running,
+        json!({"scope":scope,"verdict":verdict,"summary":message,"next":next,"counts":counts,"running":running,
+        "coverageReason":first["coverageReason"],
         "contract":{"written_by":chief.then_some("chief"),"locked":locked},
         "obligations":rows,"screenshots":change["screenshots"].as_array().cloned().unwrap_or_default(),
         "run":{"commit":commit,"current_commit":change["headSha"],"ran_at":first["checkedAt"],"out_of_date":verdict=="out_of_date"},

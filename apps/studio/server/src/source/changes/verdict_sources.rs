@@ -20,7 +20,7 @@ pub(super) fn pending(binding: &Value, receipt: &Value, checkout: &str, mode: &s
         return vec![];
     }
     binding["verdictContract"]["obligations"].as_array().into_iter().flatten().map(|row|json!({
-        "name":row["id"],"displayName":row["claim"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],
+        "name":row["id"],"resultKind":"Task verdict","displayName":row["claim"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],
         "decisionRef":row["decisionRef"],"verdictMode":mode,"verdictSource":receipt["verdictSource"],
         "verdictScope":pin,"verdictRevision":binding["revision"],"verdictFreeze":format!("scope-freeze:{pin}")
     })).collect()
@@ -131,7 +131,7 @@ pub(super) async fn project_status(
         scope,
     )?;
     for row in status["obligations"].as_array_mut().into_iter().flatten() {
-        if let Some(id) = row["id"].as_str() {
+        if let Some(id) = row["obligationId"].as_str().or_else(|| row["id"].as_str()) {
             let query = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("tab", "evidence")
                 .append_pair("obligation", id)
