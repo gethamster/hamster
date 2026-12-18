@@ -12,13 +12,29 @@ use futures::{StreamExt, TryStreamExt, stream};
 
 /// Sandbox file calls in flight at once: enough to hide the gateway's round trips, few
 /// enough that a sandbox never runs more than this many helper processes for one tool call.
-pub(crate) const CONCURRENCY: usize = 16;
+/// Started low; raise it only with a Foundry measurement after release.
+pub(crate) const CONCURRENCY: usize = 8;
 
-/// Writes every `(path, text)`; the first failure is returned once the calls in flight end.
+/// Writes every `(path, text)`; each path once.
+///
+/// The first failure is returned at once and the writes still in flight are dropped, so on
+/// error the tree can be partly written. Callers write their completeness marker (the
+/// published `.revision` and `.file-ids.json`, the working copy's state file) only after
+/// this succeeds, so a retry finds no marker and rewrites everything.
 pub(crate) async fn write_all(
     sandbox: &dyn RuntimeSandboxSession,
     files: impl IntoIterator<Item = (String, String)>,
 ) -> anyhow::Result<()> {
+    let files: Vec<(String, String)> = files.into_iter().collect();
+    debug_assert!(
+        files
+            .iter()
+            .map(|(path, _)| path)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            == files.len(),
+        "write_all writes each path once; two writes to one path race"
+    );
     // Built before the stream, so no closure that borrows the sandbox is held across an
     // await: the tool's future must stay `Send` for every lifetime.
     let calls: Vec<_> = files

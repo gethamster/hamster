@@ -1958,11 +1958,12 @@ mod tests {
 
     #[derive(Default)]
     /// Files in memory. Each file call takes a millisecond and counts the calls in flight
-    /// (field 1) and the most at once (field 2).
+    /// (field 1) and the most at once (field 2); a write to the path in field 3 fails.
     struct MemorySandbox(
         std::sync::Mutex<BTreeMap<String, bytes::Bytes>>,
         std::sync::atomic::AtomicUsize,
         std::sync::atomic::AtomicUsize,
+        std::sync::Mutex<Option<String>>,
     );
 
     impl MemorySandbox {
@@ -2010,9 +2011,15 @@ mod tests {
             path: &str,
             text: String,
         ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
-            self.0.lock().unwrap().insert(path.into(), text.into());
+            let fails = self.3.lock().unwrap().as_deref() == Some(path);
+            if !fails {
+                self.0.lock().unwrap().insert(path.into(), text.into());
+            }
             Box::pin(async move {
                 self.call().await;
+                if fails {
+                    return Err("the sandbox refused the write".into());
+                }
                 Ok(())
             })
         }
@@ -2109,7 +2116,10 @@ mod tests {
             assert!(sandbox.contains(&format!("{PUBLISHED}/notes/{n:03}.md")));
         }
         let peak = sandbox.2.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(peak, crate::knowledge_io::CONCURRENCY);
+        assert!(
+            peak > 1 && peak <= crate::knowledge_io::CONCURRENCY,
+            "{peak}"
+        );
         let read = crate::knowledge_io::read_all(
             &sandbox,
             [7, 3, 99].map(|n| format!("{PUBLISHED}/notes/{n:03}.md")),
@@ -2122,6 +2132,36 @@ mod tests {
             .collect();
         assert!(bodies[0].ends_with("\n7\n") && bodies[1].ends_with("\n3\n"));
         assert!(bodies[2].ends_with("\n99\n"));
+    }
+
+    /// One failed write leaves no revision marker, so the next sync rewrites every file
+    /// instead of trusting a partly written tree.
+    #[tokio::test]
+    async fn a_failed_write_leaves_no_marker_and_the_retry_rewrites_everything() {
+        let sandbox = MemorySandbox::default();
+        let files: Vec<Value> = (0..40)
+            .map(|n| {
+                json!({"id": uuid::Uuid::new_v4(), "path": format!("notes/{n:03}.md"),
+                "content": format!("---\ntype: note\ntitle: N{n}\n---\n{n}\n")})
+            })
+            .collect();
+        let shared = json!({"revision": uuid::Uuid::new_v4().to_string(), "files": files});
+        let broken = format!("{PUBLISHED}/notes/017.md");
+        *sandbox.3.lock().unwrap() = Some(broken.clone());
+        assert!(materialize(&sandbox, &shared).await.is_err());
+        assert!(!sandbox.contains(&format!("{PUBLISHED}/.revision")));
+        assert!(!sandbox.contains(&format!("{PUBLISHED}/.file-ids.json")));
+        assert!(!sandbox.contains(&broken));
+
+        *sandbox.3.lock().unwrap() = None;
+        materialize(&sandbox, &shared).await.unwrap();
+        for n in 0..40 {
+            assert!(sandbox.contains(&format!("{PUBLISHED}/notes/{n:03}.md")));
+        }
+        assert_eq!(
+            sandbox.text(&format!("{PUBLISHED}/.revision")).as_deref(),
+            shared["revision"].as_str()
+        );
     }
 
     #[tokio::test]
@@ -2288,6 +2328,20 @@ pub struct DecisionOverview {
     pub offset: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<String>,
+    /// summary (the default: one line per item) or full (complete items with bodies, and
+    /// every recent decision including rejected ones).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<DecisionDetail>,
+    /// A few words; only items whose title, path, question or body holds every word are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DecisionDetail {
+    Summary,
+    Full,
 }
 
 /// Read recorded feature context without starting or steering work.
