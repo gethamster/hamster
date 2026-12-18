@@ -1,7 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Shield } from 'lucide-react';
 import { isTransientError, request } from '@/api';
 import { useAuth } from '@/auth/AuthBoundary';
 import { settingsQueryKey } from '@/workspace-query-keys.mjs';
@@ -10,7 +9,6 @@ import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
-import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
 import { SettingsActions, SettingsNote, SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
@@ -19,8 +17,7 @@ import { useAdminForm } from './useAdminForm';
 import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "../api-errors.mjs";
 import { ProjectInvite } from './InviteAccess';
-
-const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
+import { AccessGrants } from './AccessGrants';
 
 export function resourceAccessQueryKey(orgId: string, resourceId: string, userId: string) {
   return settingsQueryKey(orgId, resourceId, userId, 'resource-access');
@@ -127,7 +124,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
   const [effect, setEffect] = useState('allow');
   const [inheritance, setInheritance] = useState(false);
   const [moving, setMoving] = useState(false);
-  const [revoking, setRevoking] = useState<string | null>(null);
+  const [revoked, setRevoked] = useState<string[]>([]);
   const delegableId = useId();
   const resources = data.resources || [];
   const selected = data.projects.some(project => project.id === projectId) ? projectId : '';
@@ -209,16 +206,17 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
         </fieldset>
       </form>}
       <SettingsSection label="Who has access">
-      {!current.grants.length && <SettingsStatus label="No direct or inherited assignments." />}
-      <DividedList card>{current.grants.map(grant => {
-        const subject = grant.subjectName || (grant.subject_type === 'user' ? data.members.find(member => member.id === grant.subject_id)?.name : data.groups.find(group => group.id === grant.subject_id)?.name) || (grant.subject_type === 'group' ? 'Removed group' : 'Removed person');
-        const scope = grant.scopeName || resources.find(resource => resource.id === grant.resource_id)?.name || 'Parent resource';
-        return <DetailRow key={grant.id} icon={<Shield size={16} />} title={<>{subject} · {roleLabel(grant.roleName)}</>}
-          meta={<>{grant.effect === 'deny' ? 'Denied' : 'Allowed'}{grant.depth > 0 ? ` · Inherited from ${scope}` : ' · Direct access'}{grant.delegable && ' · May share'}{grant.expires_at && ` · ${new Date(grant.expires_at).getTime() <= Date.now() ? 'Expired' : 'Expires'} ${new Date(grant.expires_at).toLocaleString()}`}</>}
-          actions={grant.depth === 0 && grant.canRevoke && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} aria-expanded={revoking === grant.id} onClick={() => setRevoking(revoking === grant.id ? null : grant.id)}>Revoke</Button>}
-          panel={grant.depth === 0 && grant.canRevoke && revoking === grant.id && <ConfirmInline label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} message={`Revoke ${roleLabel(grant.roleName)} for ${subject}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
-            onConfirm={async () => { if (grant.canRevoke && grant.depth === 0 && await mutate(`${base}/grants/${grant.id}`, {}, { method: 'DELETE', toastId: 'admin:revoke-grant' })) { setRevoking(null); await reload(); } }} onCancel={() => setRevoking(null)} />} />;
-      })}</DividedList>
+      <AccessGrants grants={current.grants.filter(grant => !revoked.includes(grant.id))} busy={busy}
+        name={grant => grant.subjectName || (grant.subject_type === 'user' ? data.members.find(member => member.id === grant.subject_id)?.name : data.groups.find(group => group.id === grant.subject_id)?.name) || (grant.subject_type === 'group' ? 'Removed group' : 'Removed person')}
+        email={grant => grant.subject_type === 'user' ? data.members.find(member => member.id === grant.subject_id)?.email : null}
+        scope={grant => grant.scopeName || resources.find(resource => resource.id === grant.resource_id)?.name || 'Parent resource'}
+        onRevoke={async grant => {
+          if (!grant.canRevoke || grant.depth !== 0 || !await mutate(`${base}/grants/${grant.id}`, {}, { method: 'DELETE', toastId: 'admin:revoke-grant' })) return false;
+          // The grant is gone even if the reload below fails (it warns and keeps the old list), so hide it here.
+          setRevoked(ids => [...ids, grant.id]);
+          await reload();
+          return true;
+        }} />
       </SettingsSection>
     </>}
   </>;
