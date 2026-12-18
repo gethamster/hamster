@@ -1609,9 +1609,23 @@ async fn postgres_past_the_hourly_limit_items_go_to_one_live_summary() -> anyhow
 fn texts(blocks: &[Value]) -> String {
     blocks
         .iter()
-        .map(Value::to_string)
+        .map(|block| match block["type"].as_str() {
+            Some("context") => format!("{block}\n{}", context_line(block)),
+            _ => block.to_string(),
+        })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A context block's elements as Slack shows them on one line.
+fn context_line(block: &Value) -> String {
+    block["elements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|element| element["text"].as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[test]
@@ -1754,7 +1768,7 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
         "a card stands apart from the one above"
     );
     assert_eq!(
-        blocks[1]["elements"][0]["text"],
+        context_line(&blocks[1]),
         "*DECISION* For you · proposed by Max"
     );
     let statement_block = blocks[2]["text"]["text"].as_str().expect("statement block");
@@ -1814,7 +1828,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     // Block order mirrors the open card: divider, context header, bold title + why, source, outcome.
     assert_eq!(blocks[0]["type"], "divider");
     assert_eq!(
-        blocks[1]["elements"][0]["text"],
+        context_line(&blocks[1]),
         "*DECISION* For you · proposed by Max"
     );
     assert_eq!(
@@ -1917,7 +1931,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     let (text, blocks) = outcome_blocks(&lead(&bare_detail), &bare_detail);
     assert_eq!(blocks.len(), 4, "{blocks:?}");
     assert_eq!(
-        blocks[1]["elements"][0]["text"],
+        context_line(&blocks[1]),
         "*DECISION* For you · proposed by Max"
     );
     assert_eq!(blocks[2]["text"]["text"], "*Use one queue*");
@@ -1979,9 +1993,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     // Pending card: context line has clickable thread link, button opens doc in thread context.
     let options = item.detail["options"].as_array().unwrap().clone();
     let pending_blocks = prompt_card_blocks(card, Uuid::nil(), &options, &doc_in_thread_url);
-    let ctx = pending_blocks[1]["elements"][0]["text"]
-        .as_str()
-        .expect("context block");
+    let ctx = &context_line(&pending_blocks[1]);
     assert!(
         ctx.starts_with(&format!(
             "*DECISION* For you · proposed by Max · on <{thread_url}|"
@@ -2027,9 +2039,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
         "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
     let (_, resolved_blocks) = outcome_blocks(&lead(&detail), &detail);
-    let resolved_ctx = resolved_blocks[1]["elements"][0]["text"]
-        .as_str()
-        .expect("resolved context");
+    let resolved_ctx = &context_line(&resolved_blocks[1]);
     assert_eq!(resolved_ctx, ctx, "resolved card must keep thread link");
     let outcome_line = resolved_blocks
         .last()
@@ -2047,9 +2057,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     let mut special = card.clone();
     special["thread"]["title"] = json!("Fix A|B & <script>");
     let special_blocks = prompt_card_blocks(&special, Uuid::nil(), &options, &doc_in_thread_url);
-    let special_ctx = special_blocks[1]["elements"][0]["text"]
-        .as_str()
-        .expect("special context");
+    let special_ctx = &context_line(&special_blocks[1]);
     assert!(
         special_ctx.contains(&format!("<{thread_url}|Fix A∣B &amp; &lt;script&gt;>")),
         "escaped thread title link: {special_ctx}"
@@ -2072,7 +2080,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         &standalone_url,
     );
     assert_eq!(
-        fallback_blocks[1]["elements"][0]["text"],
+        context_line(&fallback_blocks[1]),
         "*DECISION* For you · proposed by Max"
     );
     let fallback_els = fallback_blocks
@@ -8375,7 +8383,7 @@ fn discovery_input_card_renders_project_thread_link_without_internal_context() {
         options,
         item.detail["link"].as_str().unwrap(),
     );
-    let open_json = serde_json::to_string(&open_blocks).unwrap();
+    let open_json = texts(&open_blocks);
     assert!(
         open_json.contains(&format!(
             "Input needed · System · on <{thread_url}|Slack Settings UX cleanup: auto-save channel pickers>"
@@ -8416,7 +8424,7 @@ fn discovery_input_card_renders_project_thread_link_without_internal_context() {
     assert_eq!(settled_detail["outcome"]["answer"], "Keep new thread");
     let (_, settled_blocks) =
         super::super::slack::outcome_blocks(&lead(&settled_detail), &settled_detail);
-    let settled_json = serde_json::to_string(&settled_blocks).unwrap();
+    let settled_json = texts(&settled_blocks);
     assert!(
         settled_json.contains(&format!(
             "Input needed · System · on <{thread_url}|Slack Settings UX cleanup: auto-save channel pickers>"

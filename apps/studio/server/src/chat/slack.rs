@@ -2428,49 +2428,50 @@ fn context(text: String) -> Value {
     json!({"type": "context", "elements": [{"type": "mrkdwn", "text": text}]})
 }
 
-/// A Slack mrkdwn hyperlink with label characters escaped so user text cannot break link syntax.
+/// A Slack mrkdwn hyperlink with label characters escaped so user text cannot break link syntax
+/// or format itself.
 fn slack_link(url: &str, label: &str) -> String {
-    let label = escaped(label).replace('|', "∣");
+    let label = unmarked(&escaped(label)).replace('|', "∣");
     format!("<{url}|{label}>")
 }
 
+/// A `plain_text` element: Slack shows its words exactly as written, never as formatting,
+/// mentions or links.
+fn plain(text: &str) -> Value {
+    json!({"type": "plain_text", "text": text, "emoji": false})
+}
+
 /// A card's grey first line: what it is, who and where (with clickable thread link when known),
-/// then when.
+/// then when. Who and where are people's words, so they are a `plain_text` element of their own.
 fn card_context(card: &Value) -> Option<Value> {
+    let mut elements = Vec::new();
     // A bold label first, so a code change to merge never reads as a decision proposal.
-    let tag = super::prompts::card_tag(card)
-        .map(|tag| format!("*{}*", tag.to_uppercase()))
-        .unwrap_or_default();
-    let words = literal(card["context"].as_str().unwrap_or_default());
-    let mut line = [tag.as_str(), words.as_str()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+    if let Some(tag) = super::prompts::card_tag(card) {
+        elements.push(json!({"type": "mrkdwn", "text": format!("*{}*", tag.to_uppercase())}));
+    }
+    if let Some(words) = card["context"].as_str().map(str::trim).filter(|w| !w.is_empty()) {
+        elements.push(plain(words));
+    }
+    let mut rest = Vec::new();
     if let Some(thread_title) = card["thread"]["title"]
         .as_str()
         .map(str::trim)
         .filter(|t| !t.is_empty())
     {
         let short = cut(thread_title, 60);
-        let thread_part = match card["thread"]["url"].as_str().filter(|u| !u.is_empty()) {
+        rest.push(match card["thread"]["url"].as_str().filter(|u| !u.is_empty()) {
             Some(url) => format!("on {}", slack_link(url, &short)),
-            None => format!("on “{}”", escaped(&short)),
-        };
-        line = [line, thread_part]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
+            None => format!("on “{}”", unmarked(&escaped(&short))),
+        });
     }
     if let Some(at) = card["at"].as_i64() {
-        line = [line, ago(at)]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
+        rest.push(ago(at));
     }
-    (!line.is_empty()).then(|| context(line))
+    if !rest.is_empty() {
+        let lead = if elements.is_empty() { "" } else { "· " };
+        elements.push(json!({"type": "mrkdwn", "text": format!("{lead}{}", rest.join(" · "))}));
+    }
+    (!elements.is_empty()).then(|| json!({"type": "context", "elements": elements}))
 }
 
 /// Formats a card's lead statement as a single-line Slack bold span (`*...*`), bounded to at most
@@ -2561,7 +2562,7 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
             .push(json!({"type": "section", "text": {"type": "mrkdwn", "text": lines.join("\n")}}));
     }
     if let Some(source) = words("source") {
-        blocks.push(context(literal(source)));
+        blocks.push(json!({"type": "context", "elements": [plain(source.trim())]}));
     }
     blocks
 }
@@ -3013,18 +3014,18 @@ pub(crate) fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// [`escaped`] words that also show Slack's formatting characters (`*`, `_`, `~`, `` ` ``)
-/// as typed: a zero-width space on each side stops each one opening or closing a span.
-fn literal(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in escaped(text).chars() {
-        if matches!(c, '*' | '_' | '~' | '`') {
-            out.extend(['\u{200b}', c, '\u{200b}']);
-        } else {
-            out.push(c);
-        }
-    }
-    out
+/// Words placed inside mrkdwn with Slack's formatting markers swapped for look-alikes
+/// (`∗`, `＿`, `∼`, `ˋ`), so a person's words cannot make themselves bold, italic, struck or code.
+fn unmarked(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '*' => '∗',
+            '_' => '＿',
+            '~' => '∼',
+            '`' => 'ˋ',
+            other => other,
+        })
+        .collect()
 }
 
 /// Plain-text card summary (full statement + optional quote and `Why:`) for Slack notification
@@ -6216,41 +6217,41 @@ mod tests {
         assert_eq!(click_btn.message_blocks.len(), 2);
     }
 
-    /// A name or repository with Slack formatting characters reads literally on the card's
-    /// context and source lines: it cannot bold, italicise, strike or code-format itself.
+    /// A name, repository or thread title with Slack formatting characters reads literally: the
+    /// card's people's words are `plain_text` elements, which Slack never formats, and a title
+    /// inside a link gets look-alike markers.
     #[test]
     fn card_context_and_source_show_formatting_characters_literally() {
-        let card = json!({"kind": "approval", "title": "Fix login",
+        let card = json!({"kind": "approval", "title": "Fix login", "at": 1_797_634_032,
             "context": "*Mallory* _x_ ~y~ `z` <!here> · repo",
+            "thread": {"title": "*Big* _plan_", "url": "https://studio.example/threads/t"},
             "source": "*2 files* · _Evidence_"});
         let blocks = card_top_blocks(&card);
-        let texts: Vec<&str> = blocks
+        let contexts: Vec<&Value> = blocks
             .iter()
             .filter(|block| block["type"] == "context")
-            .map(|block| block["elements"][0]["text"].as_str().unwrap())
             .collect();
-        let [context, source] = texts[..] else {
+        let [first, source] = contexts[..] else {
             panic!("{blocks:?}")
         };
-        assert!(context.starts_with("*CODE CHANGE* "), "{context}");
-        let words = context.trim_start_matches("*CODE CHANGE* ");
-        for line in [words, source] {
-            for mark in ['*', '_', '~', '`'] {
-                for (at, _) in line.match_indices(mark) {
-                    let before = line[..at].chars().next_back();
-                    let after = line[at + 1..].chars().next();
-                    assert_eq!(
-                        (before, after),
-                        (Some('\u{200b}'), Some('\u{200b}')),
-                        "{mark} at {at} in {line:?}"
-                    );
-                }
-            }
-        }
-        assert!(words.contains("&lt;!here&gt;"), "{words}");
+        let elements = first["elements"].as_array().unwrap();
         assert_eq!(
-            unescape(&words.replace('\u{200b}', "")),
-            "*Mallory* _x_ ~y~ `z` <!here> · repo"
+            elements[0],
+            json!({"type": "mrkdwn", "text": "*CODE CHANGE*"})
+        );
+        assert_eq!(
+            elements[1],
+            json!({"type": "plain_text", "text": "*Mallory* _x_ ~y~ `z` <!here> · repo", "emoji": false})
+        );
+        let rest = elements[2]["text"].as_str().unwrap();
+        assert_eq!(elements[2]["type"], "mrkdwn");
+        assert!(
+            rest.starts_with("· on <https://studio.example/threads/t|∗Big∗ ＿plan＿>"),
+            "{rest}"
+        );
+        assert_eq!(
+            source["elements"],
+            json!([{"type": "plain_text", "text": "*2 files* · _Evidence_", "emoji": false}])
         );
     }
 
