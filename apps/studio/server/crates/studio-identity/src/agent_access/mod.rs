@@ -515,7 +515,10 @@ pub async fn active_grant(state: &AppState, id: Uuid, project: Uuid) -> AppResul
 }
 
 /// Whether `grant` is an active, verified chat-link connection for `conversation` and `actor`
-/// in `org`. Read-only: never mutates `agent_connection_projects`.
+/// in `org`: `actor`'s own live link in the chat workspace an ask of `conversation` came from.
+/// That is the link that started it, or a teammate's in the same workspace who steers a shared
+/// conversation (whether they may is `conversations::readers`). Read-only: never mutates
+/// `agent_connection_projects`.
 pub async fn is_verified_chat_link<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     conversation: Uuid,
@@ -526,7 +529,8 @@ pub async fn is_verified_chat_link<'e>(
     Ok(sqlx::query_scalar(
         "SELECT EXISTS( \
             SELECT 1 FROM chat_asks a \
-            JOIN chat_links l ON l.id = a.link_id \
+            JOIN chat_links started ON started.id = a.link_id \
+            JOIN chat_links l ON l.install_id = started.install_id \
             JOIN chat_installs i ON i.id = l.install_id \
             JOIN agent_connections c ON c.id = l.connection_id \
             WHERE a.invocation_id = $1 AND l.connection_id = $2 AND l.actor_id = $3 \

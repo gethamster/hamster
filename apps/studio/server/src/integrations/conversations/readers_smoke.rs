@@ -211,6 +211,32 @@ async fn steering(
         crate::intelligence::turn_context(&f.state, f.org, conversation, outsider).await,
         Err(AppError::Forbidden)
     ));
+    // Through Slack, the participant's own link from the same workspace is a verified chat
+    // link for the conversation, as the starter's is: their turn may read every project they
+    // can, not only the channel's, so the sources an earlier turn read stay readable to them.
+    let link = |actor: Uuid| {
+        sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT id,connection_id FROM chat_links WHERE actor_id=$1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(actor)
+        .fetch_one(pool)
+    };
+    let (started, starter_grant) = link(f.starter).await?;
+    sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) VALUES($1,'C_TEAM','1700.1',$2,$3,'steer')")
+        .bind(f.install.id).bind(started).bind(conversation).execute(pool).await?;
+    let (_, participant_grant) = link(participant).await?;
+    for (actor, grant, verified) in [
+        (f.starter, starter_grant, true),
+        (participant, participant_grant, true),
+        (outsider, participant_grant, false),
+    ] {
+        assert_eq!(
+            crate::agent_access::is_verified_chat_link(pool, conversation, grant, actor, f.org)
+                .await?,
+            verified,
+            "chat link of {actor} for the conversation"
+        );
+    }
     // The turn's model calls run on the conversation's budget for the starter and a
     // participant alike; an outsider's never start.
     let mut conn = pool.acquire().await?;
