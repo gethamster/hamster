@@ -4085,7 +4085,12 @@ impl PreparedWaiting {
             counted(questions, false, "question", "questions"),
             counted(decisions, false, "decision", "decisions"),
             counted(reviews, false, "review", "reviews"),
-            counted(approvals, false, "code change to merge", "code changes to merge"),
+            counted(
+                approvals,
+                false,
+                "code change to merge",
+                "code changes to merge",
+            ),
             counted(mentions, false, "mention", "mentions"),
         ]
         .into_iter()
@@ -5605,10 +5610,7 @@ pub(crate) fn comment_mention_confirmation(detail: &Value) -> String {
             )
         }
         (Some(title), None) => {
-            format!(
-                "Posted your comment on {}.",
-                super::slack::escaped(title)
-            )
+            format!("Posted your comment on {}.", super::slack::escaped(title))
         }
         (None, Some(url)) => format!("Posted your comment on <{url}|the thread>."),
         (None, None) => "Posted your comment on the thread.".into(),
@@ -6524,6 +6526,50 @@ fn same_click_event(detail: &Value, event_id: &str) -> bool {
             || detail["outcome"]["event"].as_str() == Some(event_id))
 }
 
+/// What a click on a card with no project of its own acts in.
+enum Untargeted {
+    Project(Uuid),
+    /// The member can read several projects and chose none: they were asked which one.
+    Asked,
+    NoAccess,
+}
+
+/// The project for a click on a card with no project of its own, by the rule a direct message
+/// uses: the member's own DM project while they can read it, else their only readable project,
+/// else ask which one. Never the grant's project as a silent default.
+async fn untargeted_project(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    active: &worker::ActiveLink,
+) -> AppResult<Untargeted> {
+    let readable =
+        super::project_routing::readable_rows(state, active.actor_id, active.org_id, None).await?;
+    let chosen: Option<Uuid> =
+        sqlx::query_scalar("SELECT dm_project_id FROM chat_links WHERE id = $1")
+            .bind(active.link)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+    if let Some(project) = chosen.filter(|id| readable.iter().any(|c| c.id == *id)) {
+        return Ok(Untargeted::Project(project));
+    }
+    match readable.as_slice() {
+        [] => Ok(Untargeted::NoAccess),
+        [only] => Ok(Untargeted::Project(only.id)),
+        several => {
+            let names: Vec<String> = several.iter().map(|c| c.name.clone()).collect();
+            worker::tell(
+                install,
+                message,
+                &super::project_routing::ask_project_text(&names, message.direct),
+            )
+            .await?;
+            Ok(Untargeted::Asked)
+        }
+    }
+}
+
 /// Acts on a saved button click: answers the prompt as the member who clicked. Immediately
 /// updates the card with a transient progress state (removing buttons), records the answer, and
 /// shows the settled outcome directly without waiting for `show_next`.
@@ -6555,19 +6601,10 @@ pub(crate) async fn click(
     let target_proj = target_project(&state.pool, prompt.target).await?;
     let project = match target_proj {
         Some(project) => project,
-        None => {
-            let candidates = super::project_routing::readable_candidates(
-                state,
-                active.actor_id,
-                active.org_id,
-                None,
-            )
-            .await?;
-            if candidates.iter().any(|c| c.id == active.home_project_id) {
-                active.home_project_id
-            } else if let Some(first) = candidates.first() {
-                first.id
-            } else {
+        None => match untargeted_project(state, install, &message, &active).await? {
+            Untargeted::Project(project) => project,
+            Untargeted::Asked => return Ok(true),
+            Untargeted::NoAccess => {
                 if message.direct {
                     close_and_redact_dm_prompt(
                         state,
@@ -6585,7 +6622,7 @@ pub(crate) async fn click(
                 .await?;
                 return Ok(true);
             }
-        }
+        },
     };
     let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
     else {
@@ -7125,19 +7162,10 @@ pub(crate) async fn click_set(
     let target_proj = target_project(&state.pool, target).await?;
     let project = match target_proj {
         Some(project) => project,
-        None => {
-            let candidates = super::project_routing::readable_candidates(
-                state,
-                active.actor_id,
-                active.org_id,
-                None,
-            )
-            .await?;
-            if candidates.iter().any(|c| c.id == active.home_project_id) {
-                active.home_project_id
-            } else if let Some(first) = candidates.first() {
-                first.id
-            } else {
+        None => match untargeted_project(state, install, &message, &active).await? {
+            Untargeted::Project(project) => project,
+            Untargeted::Asked => return Ok(true),
+            Untargeted::NoAccess => {
                 if message.direct {
                     close_and_redact_dm_set(
                         state,
@@ -7157,7 +7185,7 @@ pub(crate) async fn click_set(
                 .await?;
                 return Ok(true);
             }
-        }
+        },
     };
     let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
     else {
@@ -7810,7 +7838,10 @@ async fn write_slack(
         SlackWrite::Switch(false) => (false, Some("none".to_owned())),
         SlackWrite::Switch(true) => {
             // On from Home only saves Balanced; a saved All or Balanced stays.
-            (true, (current.as_deref() == Some("none")).then(|| "balanced".to_owned()))
+            (
+                true,
+                (current.as_deref() == Some("none")).then(|| "balanced".to_owned()),
+            )
         }
     };
     sqlx::query("UPDATE chat_links SET dm_prompts=$2 WHERE install_id=$1 AND external_user_id=$3 AND revoked_at IS NULL")

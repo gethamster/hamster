@@ -297,6 +297,19 @@ async fn serve() -> anyhow::Result<()> {
             "Encrypted existing plaintext credential rows at rest"
         );
     }
+    match crate::chat::command::carry_over_dm_projects(&pool).await {
+        Ok(0) => {}
+        Ok(carried) => tracing::info!(
+            target: LOG_TARGET,
+            carried,
+            "Carried earlier Slack /hamster project choices into DM projects"
+        ),
+        Err(error) => tracing::warn!(
+            target: LOG_TARGET,
+            %error,
+            "Carrying earlier Slack /hamster project choices pending; the next start tries again"
+        ),
+    }
     crate::variables::start_app_secrets(&pool);
     if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
         let role_sync = studio_identity::auth::role_sync();

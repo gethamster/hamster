@@ -29,7 +29,12 @@ async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
 }
 
 /// A link with no saved Slack profile, as a new member has.
-async fn link(pool: &sqlx::PgPool, install: &Install, user: &str, to: &Grant) -> anyhow::Result<()> {
+async fn link(
+    pool: &sqlx::PgPool,
+    install: &Install,
+    user: &str,
+    to: &Grant,
+) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
         .bind(Uuid::new_v4()).bind(install.id).bind(user).bind(to.actor_id).bind(to.id).execute(pool).await?;
     Ok(())
@@ -95,9 +100,11 @@ async fn waiting(state: &AppState, grant: &Grant) -> anyhow::Result<Vec<(String,
 }
 
 async fn prompt_kinds(pool: &sqlx::PgPool) -> anyhow::Result<Vec<String>> {
-    Ok(sqlx::query_scalar("SELECT kind FROM chat_prompts ORDER BY kind")
-        .fetch_all(pool)
-        .await?)
+    Ok(
+        sqlx::query_scalar("SELECT kind FROM chat_prompts ORDER BY kind")
+            .fetch_all(pool)
+            .await?,
+    )
 }
 
 /// One real sweep each way. On Home only, a mention and a teammate's message reach Home, which
@@ -232,7 +239,7 @@ async fn postgres_needs_you_holds_mentions_and_pending_messages_the_member_can_r
 
         // Each new row changes the fingerprint, so an open Home is published again.
         let after = data::read(&state, &bob).await?;
-        let print = |read: &data::Read| cache::fingerprint(read, &[], bob.project_id, "none", false);
+        let print = |read: &data::Read| cache::fingerprint(read, &[], Some(bob.project_id), "none", false);
         assert_ne!(print(&before), print(&after));
         assert!(!format!("{:?}", waiting(&state, &bob).await?).contains("secret words"));
 
