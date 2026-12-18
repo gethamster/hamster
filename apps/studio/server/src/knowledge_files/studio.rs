@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub(super) mod browse;
 mod maintenance;
-pub(crate) use maintenance::DREAMING_SETTING;
 
 pub fn router() -> Router<AppState> {
     Router::new()

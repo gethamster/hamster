@@ -47,8 +47,9 @@ side (`SUPABUILD_DEV_SLOT=N`, ports shifted by `N×1000`, web on `28765 + N×100
 - Otherwise pick a free one (`docker ps | grep supabuild-dev` shows slots in use) and
   start it in the background from the checkout under test:
   `SUPABUILD_DEV_SLOT=4 cargo dev up --no-open`. The first start builds everything and
-  takes a while; it needs a `.env` (copy `.env.example`), a live AWS sign-in for the
-  `AWS_PROFILE` it names (Bedrock models), and about 20 GiB of free disk.
+  takes a while; it needs a `.env` (copy `.env.example`) and about 20 GiB of free disk.
+  With `AWS_PROFILE` set (and signed in) Chief runs on Bedrock; without it, connect a
+  provider in Studio's first-run setup before asking Chief anything.
 - For Studio or MCP-only checks (OAuth, setup, source, GitHub connect) that start no
   Discovery or Delivery work, `SUPABUILD_DEV_SLOT=4 cargo dev up --no-open --no-sandboxes`
   skips the sandbox images, OpenShell gateway and sandbox placement, so it starts much

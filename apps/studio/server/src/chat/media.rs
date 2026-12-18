@@ -270,10 +270,7 @@ pub(super) fn render_created(
     member_links: &[media::MemberLinks],
 ) -> Section {
     let origin = origin.trim_end_matches('/');
-    let all_member = items.iter().all(|(item, reach)| {
-        *reach == Reach::Member && member_links.iter().any(|l| l.media_id == item.id)
-    });
-    let mut text = format_section_header("Interactive prototypes", all_member);
+    let mut text = "\n\n**Interactive prototypes**:".to_string();
     let mut images = Vec::new();
     for (item, reach) in items {
         let link = (*reach != Reach::Shared)

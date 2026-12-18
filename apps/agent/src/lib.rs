@@ -47,6 +47,7 @@ pub mod conversation_sandbox;
 mod knowledge_dream;
 pub mod knowledge_fetch;
 pub mod knowledge_files;
+mod knowledge_io;
 mod knowledge_list;
 mod knowledge_pages;
 mod knowledge_scan;

@@ -2401,18 +2401,38 @@ mod tests {
         };
         let long = format!("First part {} last part", "x".repeat(4526));
         assert_eq!(long.len(), 4547);
-        ask.post_once_with(
-            state,
-            install,
-            "working",
-            "answered",
-            &long,
-            Some(&media),
-            Some(&action),
-            None,
-            None,
-        )
-        .await?;
+        let posted_in = ask
+            .post_once_with(
+                state,
+                install,
+                "working",
+                "answered",
+                &long,
+                Some(&media),
+                Some(&action),
+                None,
+                None,
+            )
+            .await?;
+        assert_eq!(posted_in.as_deref(), Some("1700.1"));
+        // A second claim of the same completed answer (a wake-up re-armed the ask while the
+        // first claim worked) posts nothing, and says so, so its reply card stays unposted.
+        let calls_before = calls.lock().unwrap().len();
+        let again = ask
+            .post_once_with(
+                state,
+                install,
+                "working",
+                "answered",
+                &long,
+                Some(&media),
+                Some(&action),
+                None,
+                None,
+            )
+            .await?;
+        assert_eq!(again, None);
+        assert_eq!(calls.lock().unwrap().len(), calls_before);
         {
             let mut log = calls.lock().unwrap();
             let first = &log.iter().find(|(m, _)| m == "/chat.update").unwrap().1;
@@ -2449,7 +2469,7 @@ mod tests {
         .execute(pool)
         .await?;
         let proto_media = crate::chat::media::Section {
-            text: "\n\n**Interactive prototypes** (sign in to Hamster to open):\n• [Thread page layout](https://example.org/api/v1/media/11111111-1111-1111-1111-111111111111)".into(),
+            text: "\n\n**Interactive prototypes**:\n• [Thread page layout](https://example.org/api/v1/media/11111111-1111-1111-1111-111111111111)".into(),
             images: Vec::new(),
             share_prototypes: Vec::new(),
         };

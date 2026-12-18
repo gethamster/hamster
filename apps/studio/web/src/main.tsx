@@ -6,6 +6,7 @@ import { initializeAppearance } from './appearance.mjs'
 import { AuthBoundary } from './auth/AuthBoundary'
 import { startSessionBootstrap } from './auth/session-bootstrap.mjs'
 import { StandaloneLoadingShell } from './components/LoadingShell'
+import { PageErrorBoundary } from './components/PageErrorBoundary'
 import { migrateBrowserStorage } from './storage-migration.mjs'
 import { finishAuthorizationPopup } from './authorization-window.mjs'
 import { installClientErrorBeacon } from './onboarding-beacon'
@@ -34,11 +35,13 @@ if (storageReady && !closingAuthorizationPopup) {
   initializeAppearance(window, document)
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-      {consent
-        ? <Suspense fallback={RouteFallback}><AgentConsent /></Suspense>
-        : gitDevice
-          ? <Suspense fallback={RouteFallback}><GitDevice /></Suspense>
-          : <AuthBoundary><App /></AuthBoundary>}
+      <PageErrorBoundary>
+        {consent
+          ? <Suspense fallback={RouteFallback}><AgentConsent /></Suspense>
+          : gitDevice
+            ? <Suspense fallback={RouteFallback}><GitDevice /></Suspense>
+            : <AuthBoundary><App /></AuthBoundary>}
+      </PageErrorBoundary>
       <Toaster />
     </React.StrictMode>,
   )
