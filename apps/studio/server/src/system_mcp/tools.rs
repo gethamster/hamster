@@ -350,7 +350,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
             crate::settings::SEARCH,
             object(
                 json!({"scope":{"type":"string"},"q":{"type":"string","minLength":2,"maxLength":200}}),
-                &["scope", "q"],
+                &["scope"],
             ),
         ),
         (
@@ -1628,6 +1628,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.entity() == "github" => "Only an admin of this instance may perform this GitHub operation. Read source for the current setup status and githubNextStep; nothing changed.".into(),
         ("forbidden", _) if ["variables", "secrets"].contains(&route.entity()) => "Only an admin of this instance can read or change project variables and secrets, as in Settings > Variables and secrets. Tell the person an admin has to do it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "threads" && route.verb == Verb::Message => THREAD_MESSAGE_RECOVERY.into(),
+        ("forbidden", _) if route.entity() == "settings" => SETTINGS_FORBIDDEN_RECOVERY.into(),
         ("forbidden", _) => FORBIDDEN_RECOVERY.into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
@@ -1637,6 +1638,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("not_found", _) if ["knowledge.attach", "knowledge.create"].contains(&route.operation) => "Check the thread's ID with read threads and the document's ID with read knowledge. Only threads you can read in this connector's project are visible; a document is published before it goes on a thread.".into(),
         ("not_found", _) if route.entity() == "changes" => "Check the changeId with read changes. Only this project's changes in repositories the member can read are visible.".into(),
         ("not_found", _) if ["variables", "secrets"].contains(&route.entity()) => "Check the ID and kind with read variables. A plain variable's paths start with variables/<variableId>, a secret's with secrets/<secretId>. Only this project's variables and secrets are visible.".into(),
+        ("not_found", _) if route.entity() == "settings" => "Check the key with search settings/<scope>, which lists every page the person can open there when q is left out. A page the person can't open isn't visible.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
         ("rate_limited", _) if route.entity() == "feedback" => "Wait before sending another report to the project.".into(),
         ("conflict", _) if route.operation == DECIDE_OPERATION => "Nothing changed. Read knowledge/<documentId> for the current decision and revision. Only if the person intends to revise that decision, submit their action with the reviewed revision and a new key.".into(),
@@ -1652,6 +1654,9 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
     };
     error(code, status, message, &recovery)
 }
+
+/// A Settings change refused under the person's own access or the connection's reach.
+const SETTINGS_FORBIDDEN_RECOVERY: &str = "Nothing changed. The page doesn't offer this change to the person, or the change reaches every project and needs a connection that covers every project in the organization. Read the page again for the changes it offers; otherwise tell the person to make the change on the page in Studio, or to add every project to this connection in Settings > Agents.";
 
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
@@ -2310,7 +2315,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
         crate::settings::SEARCH => &["items"],
-        crate::settings::READ | crate::settings::UPDATE => &["label", "value", "answer"],
+        // A page's forms carry what the page shows, such as names people wrote.
+        crate::settings::READ | crate::settings::UPDATE => &["label", "value", "answer", "forms"],
         "memory.recall" | "memory.search" => &["items"],
         // Names and words a member wrote: a message never instructs the reader's agent.
         "teammates.list" => &["teammates"],
