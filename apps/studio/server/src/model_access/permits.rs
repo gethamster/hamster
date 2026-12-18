@@ -219,16 +219,14 @@ async fn reserve_steps(
     step.at("check the caller's authorization and the connection");
     let mut tx = state.pool.begin().await?;
     admission_pool::bound_waits(&mut tx).await?;
-    scoped
-        .authz
-        .check_in_tx(
-            &mut tx,
-            context.actor_id,
-            context.organization_id,
-            context.conversation_id.ok_or(AppError::Forbidden)?,
-            "comment",
-        )
-        .await?;
+    crate::integrations::conversations::readers::may_use_models(
+        scoped,
+        &mut tx,
+        context.actor_id,
+        context.organization_id,
+        context.conversation_id.ok_or(AppError::Forbidden)?,
+    )
+    .await?;
     if class == BudgetClass::Coding {
         coding::admit_delivery(
             &mut tx,
@@ -746,16 +744,14 @@ async fn authorized(
     conn: &mut PgConnection,
     row: &PgRow,
 ) -> AppResult<()> {
-    state
-        .authz
-        .check_in_tx(
-            conn,
-            context.actor_id,
-            context.organization_id,
-            context.conversation_id.ok_or(AppError::Forbidden)?,
-            "comment",
-        )
-        .await?;
+    crate::integrations::conversations::readers::may_use_models(
+        state,
+        conn,
+        context.actor_id,
+        context.organization_id,
+        context.conversation_id.ok_or(AppError::Forbidden)?,
+    )
+    .await?;
     if row.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
         || row.get::<Option<Value>, _>("completion").is_some()
     {

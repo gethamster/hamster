@@ -211,6 +211,19 @@ async fn steering(
         crate::intelligence::turn_context(&f.state, f.org, conversation, outsider).await,
         Err(AppError::Forbidden)
     ));
+    // The turn's model calls run on the conversation's budget for the starter and a
+    // participant alike; an outsider's never start.
+    let mut conn = pool.acquire().await?;
+    for (member, admitted) in [(f.starter, true), (participant, true), (outsider, false)] {
+        let result =
+            super::readers::may_use_models(&f.state, &mut conn, member, f.org, conversation).await;
+        assert_eq!(
+            result.is_ok(),
+            admitted,
+            "model admission for {member}: {result:?}"
+        );
+    }
+    drop(conn);
 
     // A long conversation with many participants costs the same per turn.
     let warm = turn_cost(f, conversation, participant, 5).await?;

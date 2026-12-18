@@ -156,6 +156,43 @@ pub(crate) async fn access(
     slack_thread(state, actor, org, id).await
 }
 
+/// Whether `actor` may run a model call in the conversation `id` of `org`, inside the
+/// caller's transaction. The permission store answers for the starter and anyone who may
+/// comment on it. A participant of a shared Chief conversation reaches it only through
+/// [`access`], and its turns use the conversation's model budget like the starter's, so it
+/// is admitted too. The extra check runs only when the store refuses.
+pub(crate) async fn may_use_models(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    id: Uuid,
+) -> AppResult<()> {
+    match state
+        .authz
+        .check_in_tx(conn, actor, org, id, "comment")
+        .await
+    {
+        Err(AppError::Forbidden) => {}
+        other => return other,
+    }
+    let project: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT project_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND thread_id IS NULL AND creator_id<>$3",
+    )
+    .bind(id)
+    .bind(org)
+    .bind(actor)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(project) = project else {
+        return Err(AppError::Forbidden);
+    };
+    match access(state, actor, org, id, project).await? {
+        Ok(_) => Ok(()),
+        Err(_) => Err(AppError::Forbidden),
+    }
+}
+
 async fn slack_thread(
     state: &AppState,
     actor: Uuid,

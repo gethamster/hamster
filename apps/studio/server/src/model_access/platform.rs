@@ -152,16 +152,14 @@ async fn policy(
 ) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
     admission_pool::bound_waits(&mut tx).await?;
-    state
-        .authz
-        .check_in_tx(
-            &mut tx,
-            context.actor_id,
-            context.organization_id,
-            context.conversation_id.ok_or(AppError::Forbidden)?,
-            "comment",
-        )
-        .await?;
+    crate::integrations::conversations::readers::may_use_models(
+        state,
+        &mut tx,
+        context.actor_id,
+        context.organization_id,
+        context.conversation_id.ok_or(AppError::Forbidden)?,
+    )
+    .await?;
     connections::ensure_platform(
         &mut tx,
         &cfg.admission.tenant,
