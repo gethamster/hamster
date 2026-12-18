@@ -12116,7 +12116,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     managed: true,
                 };
 
-                // --- Part A: 4-part channel check for native video uploads ---
+                // --- Part A: 4-part channel check for native image uploads ---
                 assert!(
                     everyone_reads_thread(&state, &install, "C_OK", thread_id).await,
                     "private non-shared channel <=50 members where all humans are linked readers must allow native image upload"
