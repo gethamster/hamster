@@ -3057,7 +3057,8 @@ fn not_own(
     }
 }
 
-const OWN_ACCESS: &str = "This would change your own access. Make that change yourself in Studio.";
+pub(crate) const OWN_ACCESS: &str =
+    "This would change your own access. Make that change yourself in Studio.";
 
 /// Whether a sent id names the connection's own person, however the id is written.
 fn same_person(sent: Option<&Value>, grant: &Grant) -> bool {
@@ -3215,7 +3216,7 @@ async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool
     }
 }
 
-async fn covers_organization(state: &AppState, grant: &Grant) -> AppResult<bool> {
+pub(crate) async fn covers_organization(state: &AppState, grant: &Grant) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND NOT agent_connection_covers($1,p.id))",
     )

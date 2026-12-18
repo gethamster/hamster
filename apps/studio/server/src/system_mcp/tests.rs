@@ -3556,6 +3556,13 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{by_reader}"
     );
 
+    // A connection missing a project still reads members, so a grantor's agent can find the
+    // teammate it grants to; People's changes need every project, so cover Billing here.
+    let narrow = call(&admin, "read", json!({"path":"members"})).await?;
+    assert_eq!(narrow["isError"], false, "{narrow}");
+    sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+        .bind(admin.id).bind(admin.org_id).bind(other).execute(&pool).await?;
+
     // Members, with their grants, roles and groups.
     let members = call(&admin, "read", json!({"path":"members"})).await?;
     let read = &members["structuredContent"];
@@ -3608,13 +3615,14 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     let self_grant = call(&reader, "create", json!({"path": format!("grants?role={editor}&member={}&resource={}", reader.actor_id, admin.org_id)})).await?;
     assert_eq!(refused(&self_grant), "forbidden", "{self_grant}");
+    // The reader's own grant is their own access, refused before any role check.
     let by_reader = call(
         &reader,
         "update",
         json!({"path": format!("grants/{grant_id}/removal")}),
     )
     .await?;
-    assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
+    assert_eq!(refused(&by_reader), "invalid_input", "{by_reader}");
     let removed = call(
         &admin,
         "update",
@@ -3652,6 +3660,53 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
         tier_again["structuredContent"]["created"], false,
         "{tier_again}"
     );
+    let tier_id = tier["structuredContent"]["grantId"].as_str().unwrap().to_owned();
+    let by_reader = call(&reader, "update", json!({"path": format!("grants/{tier_id}/removal")})).await?;
+    assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
+
+    // The agent never changes its own person's access: not their grants, groups or membership.
+    let own = "This would change your own access. Make that change yourself in Studio.";
+    let group = group_with(&pool, admin.org_id, "Editor", "allow", false).await?;
+    let mine: uuid::Uuid = sqlx::query_scalar("SELECT id FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2 ORDER BY id LIMIT 1")
+        .bind(admin.org_id).bind(admin.actor_id).fetch_one(&pool).await?;
+    for (verb, path) in [
+        ("create", format!("grants?role={editor}&member={}", admin.actor_id)),
+        ("update", format!("grants/{mine}/removal")),
+        ("create", format!("members/{}/groups?group={group}", admin.actor_id)),
+        ("update", format!("members/{}/groups/{group}/removal", admin.actor_id)),
+        ("update", format!("members/{}/restoration", admin.actor_id)),
+    ] {
+        let refusal = call(&admin, verb, json!({"path": path})).await?;
+        assert_eq!(refusal["structuredContent"]["error"]["message"], own, "{path}: {refusal}");
+    }
+    let kept: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM authz_grants WHERE id=$1)").bind(mine).fetch_one(&pool).await?;
+    assert!(kept);
+
+    // A connection that no longer covers every project still grants on a project it covers,
+    // as a grantor's agent does for a teammate, but nothing wider and no People changes.
+    let elsewhere = call(&admin, "create", json!({"path": format!("grants?role={editor}&member={}&resource={other}", reader.actor_id)})).await?;
+    let elsewhere = elsewhere["structuredContent"]["grantId"].as_str().unwrap().to_owned();
+    sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1 AND project_id=$2")
+        .bind(admin.id).bind(other).execute(&pool).await?;
+    let on_project = call(&admin, "create", json!({"path": format!("grants?role={editor}&member={}&resource={}", reader.actor_id, admin.project_id)})).await?;
+    assert_eq!(on_project["structuredContent"]["created"], true, "{on_project}");
+    let on_project = on_project["structuredContent"]["grantId"].as_str().unwrap().to_owned();
+    for (verb, path) in [
+        ("create", format!("grants?role={editor}&member={}&resource={}", reader.actor_id, admin.org_id)),
+        ("create", format!("grants?role={editor}&member={}&resource={other}", reader.actor_id)),
+        ("update", format!("grants/{elsewhere}/removal")),
+        ("create", format!("members/{}/groups?group={group}", reader.actor_id)),
+        ("update", format!("members/{}/suspension", reader.actor_id)),
+        ("update", format!("members/{}/restoration", reader.actor_id)),
+    ] {
+        let refusal = call(&admin, verb, json!({"path": path})).await?;
+        assert_eq!(refused(&refusal), "forbidden", "{path}: {refusal}");
+        let recovery = refusal["structuredContent"]["error"]["recovery"].as_str().unwrap_or_default();
+        assert!(recovery.contains("Settings > Agents"), "{path}: {refusal}");
+    }
+    assert!(!in_group(&pool, admin.org_id, group, reader.actor_id).await?);
+    let removed = call(&admin, "update", json!({"path": format!("grants/{on_project}/removal")})).await?;
+    assert_eq!(removed["structuredContent"]["removed"], true, "{removed}");
 
     // This test connection has no mail and cannot create identity accounts, so it can invite
     // nobody: every caller gets the same handoff refusal before any role check (server.rs,

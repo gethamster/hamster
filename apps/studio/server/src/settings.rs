@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 mod pages;
 
+pub(crate) use pages::{OWN_ACCESS, covers_organization};
+
 pub(crate) const SEARCH: &str = "settings.search";
 pub(crate) const READ: &str = "settings.read";
 pub(crate) const UPDATE: &str = "settings.update";
