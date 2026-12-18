@@ -3103,7 +3103,6 @@ struct Reply {
     kind: ReplyKind,
 }
 
-#[cfg(test)]
 fn build_activity_reply(
     event: &Value,
     public: &str,
