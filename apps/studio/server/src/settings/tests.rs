@@ -70,11 +70,6 @@ const FIXTURES: &[SettingFixture] = &[
         expected: Some("fixture@example.test"),
         replacement: None,
     },
-    SettingFixture {
-        key: "agents/connections",
-        expected: None,
-        replacement: None,
-    },
 ];
 
 #[tokio::test]

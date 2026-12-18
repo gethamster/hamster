@@ -15,6 +15,7 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use studio_identity::{
     agent_access::Grant,
     settings::{Authority, Caller, Scope, Target},
@@ -172,6 +173,64 @@ fn live_git_connections(read: &mut Value) {
     }
 }
 
+/// Agents lists the person's connections in the connection's organization, each with only the
+/// projects this connection covers. Revoked ones and connection ids stay out, as before.
+fn covered_agent_connections(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>) {
+    let covers = |project: &Value| {
+        project
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_some_and(|id| covered.contains(&id))
+    };
+    if let Some(connections) = read["connections"].as_array_mut() {
+        connections.retain(|connection| {
+            connection["orgId"] == json!(organization) && connection["status"] != "revoked"
+        });
+        for connection in connections {
+            if !covers(&connection["projectId"]) {
+                connection["projectId"] = Value::Null;
+                connection["projectName"] = Value::Null;
+            }
+            if let Some(also) = connection["alsoProjects"].as_array_mut() {
+                also.retain(|project| covers(&project["id"]));
+            }
+        }
+    }
+    if let Some(organizations) = read["browserOnlyOrgIds"].as_array_mut() {
+        organizations.retain(|id| *id == json!(organization));
+    }
+}
+
+/// Alerts lists the person's alerts, the projects they can alert on and their agents' webhooks
+/// in every organization; an agent sees only its connection's organization and covered projects.
+fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>) {
+    let covers = |project: &Value| {
+        project
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_some_and(|id| covered.contains(&id))
+    };
+    if let Some(items) = read["items"].as_array_mut() {
+        items.retain(|alert| covers(&alert["projectId"]));
+    }
+    if let Some(projects) = read["projects"].as_array_mut() {
+        projects
+            .retain(|project| project["orgId"] == json!(organization) && covers(&project["id"]));
+    }
+    if let Some(agents) = read["agents"].as_array_mut() {
+        for agent in agents.iter_mut() {
+            if let Some(projects) = agent["projectIds"].as_array_mut() {
+                projects.retain(|project| covers(project));
+            }
+        }
+        agents.retain(|agent| {
+            agent["projectIds"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty())
+        });
+    }
+}
+
 /// While the service doesn't answer, the page lists no caches.
 fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
@@ -203,8 +262,8 @@ enum Who {
     Route,
     /// The page belongs to the installation's administrators, as its handler checks.
     InstallationAdministrator,
-    /// Every signed-in person opens the page, and its read writes or reaches outside Studio, so
-    /// search never runs it.
+    /// Every signed-in person opens the page, so search runs none of its reads: they write,
+    /// reach outside Studio or cost more than a search should.
     Anyone,
     /// The read route reaches outside Studio, so the same action its handler checks on the
     /// organization decides.
@@ -217,6 +276,9 @@ enum Who {
 enum Reach {
     /// The page shows only what the connection's organization or project holds.
     Grant,
+    /// The page lists the person's things in every organization they belong to, so the answer
+    /// keeps only the connection's organization and the projects it covers.
+    Covered(fn(&mut Value, Uuid, &BTreeSet<Uuid>)),
     /// The page shows every project in the organization, so only a connection covering all
     /// of them may see it.
     WholeOrganization,
@@ -827,6 +889,50 @@ pub(super) const PAGES: &[Page] = &[
         link: Link::Page(SettingsPage::PersonalSource),
     },
     Page {
+        key: "agents/connections",
+        scope: Scope::Personal,
+        label: "Agent connections",
+        search_words: &[
+            "agents",
+            "my agents",
+            "connected clients",
+            "agent project reach",
+            "last used",
+        ],
+        who: Who::Anyone,
+        router: crate::agent_access::router,
+        read: "/api/v1/agent-connections",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &["/connections/*/id"],
+        hidden: None,
+        reach: Reach::Covered(covered_agent_connections),
+        link: Link::Page(SettingsPage::PersonalAgents),
+    },
+    Page {
+        key: "alerts",
+        scope: Scope::Instance,
+        label: "Alerts",
+        search_words: &[
+            "alerts",
+            "telemetry alerts",
+            "alert destinations",
+            "webhooks",
+            "notify",
+        ],
+        who: Who::Anyone,
+        router: crate::alerts::router,
+        read: "/api/v1/alerts",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &["/items/*/lastDeliveryError"],
+        hidden: None,
+        reach: Reach::Covered(covered_alerts),
+        link: Link::Page(SettingsPage::InstanceAlerts),
+    },
+    Page {
         key: "build-providers",
         scope: Scope::Instance,
         label: "Build providers",
@@ -1048,6 +1154,15 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
     if let Some(hidden) = page.hidden {
         hidden(&mut value);
     }
+    if let Reach::Covered(narrow) = page.reach {
+        let grant = grant(caller)?;
+        let covered = studio_identity::agent_access::covered_projects(state, grant)
+            .await?
+            .into_iter()
+            .map(|project| project.id)
+            .collect();
+        narrow(&mut value, grant.org_id, &covered);
+    }
     withhold_secrets(&mut value);
     let changes: Vec<_> = page
         .writes
@@ -1198,7 +1313,7 @@ fn needs_person(entry: &mut Value, reason: &str) {
 /// the page still shows their names and history.
 async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool> {
     match page.reach {
-        Reach::Grant => Ok(true),
+        Reach::Grant | Reach::Covered(_) => Ok(true),
         Reach::WholeOrganization => Ok(sqlx::query_scalar(
             "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND NOT agent_connection_covers($1,p.id))",
         )
