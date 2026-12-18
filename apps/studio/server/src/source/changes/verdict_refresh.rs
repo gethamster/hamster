@@ -59,6 +59,65 @@ impl Lifecycle {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires an isolated TEST_DATABASE_URL"]
+    async fn postgres_queue_coalesces_and_drops_finished_reviews() -> anyhow::Result<()> {
+        let schema = studio_db::test_util::TestSchema::empty("verdict_refresh", 2).await?;
+        let pool = schema.pool();
+        sqlx::query("CREATE TABLE source_submissions (id uuid PRIMARY KEY, state text NOT NULL, head_sha text NOT NULL)")
+            .execute(&pool).await?;
+        sqlx::query(include_str!(
+            "../../../crates/studio-db/migrations/20261217234404_verdict_refresh_jobs.sql"
+        ))
+        .execute(&pool)
+        .await?;
+        let id = uuid::Uuid::new_v4();
+        let attempt = uuid::Uuid::new_v4();
+        let binding = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO source_submissions VALUES($1,'pending','first')")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        let first = target("first");
+        let mut tx = pool.begin().await?;
+        queue(&mut tx, id, &first, false).await?;
+        sqlx::query("UPDATE verdict_refresh_jobs SET running_head=$2,running_freeze_id=$3,running_attempt=$4,running_binding=$5 WHERE submission_id=$1")
+            .bind(id).bind(&first.head).bind(&first.freeze).bind(attempt).bind(binding)
+            .execute(&mut *tx).await?;
+        for head in ["middle", "latest", "latest"] {
+            sqlx::query("UPDATE source_submissions SET head_sha=$2 WHERE id=$1")
+                .bind(id)
+                .bind(head)
+                .execute(&mut *tx)
+                .await?;
+            queue(&mut tx, id, &target(head), true).await?;
+        }
+        assert!(finish_claim(&mut tx, id, &first, attempt).await?);
+        let row: (String, Option<String>, i64) = sqlx::query_as(
+            "SELECT desired_head,running_head,(SELECT count(*) FROM verdict_refresh_jobs) FROM verdict_refresh_jobs WHERE submission_id=$1",
+        ).bind(id).fetch_one(&mut *tx).await?;
+        assert_eq!(row, ("latest".into(), None, 1));
+        assert!(!finish_claim(&mut tx, id, &first, attempt).await?);
+        let next = target("latest");
+        let next_attempt = uuid::Uuid::new_v4();
+        sqlx::query("UPDATE verdict_refresh_jobs SET running_head=$2,running_freeze_id=$3,running_attempt=$4,running_binding=$5 WHERE submission_id=$1")
+            .bind(id).bind(&next.head).bind(&next.freeze).bind(next_attempt).bind(binding)
+            .execute(&mut *tx).await?;
+        sqlx::query("UPDATE source_submissions SET state='merged' WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        assert!(finish_claim(&mut tx, id, &next, next_attempt).await?);
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM verdict_refresh_jobs")
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(remaining, 0);
+        tx.commit().await?;
+        pool.close().await;
+        schema.drop().await?;
+        Ok(())
+    }
+
     fn target(head: &str) -> Target {
         Target {
             head: head.into(),
