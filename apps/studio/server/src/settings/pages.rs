@@ -280,6 +280,130 @@ fn infrastructure_disconnect_offered(read: &Value) -> bool {
     !infrastructure_disconnectable(read).is_empty()
 }
 
+/// Add business unit, as the Business units page shows it.
+const UNIT_WRITES: &[Write] = &[Write {
+    name: "add",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/units",
+    send: Send::Fields {
+        form: r#"{"name":"the business unit's name","parentId":"an id from units for its parent, or null for the organization"}"#,
+        fixed: None,
+        fits: unit_parent_fits,
+    },
+    offered: always,
+}];
+
+/// Add project, and Connect a repository beside each project without one.
+const PROJECT_WRITES: &[Write] = &[
+    Write {
+        name: "add",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/projects",
+        send: Send::Fields {
+            form: r#"{"name":"the project's name","unitId":"an id from units, or null for the organization","repositoryId":"an id from repositories, or null for no repository"}"#,
+            fixed: None,
+            fits: new_project_fits,
+        },
+        offered: always,
+    },
+    Write {
+        name: "connect",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/projects/{projectId}/connection",
+        send: Send::Fields {
+            form: r#"{"projectId":"the id of a project in projects whose executionConfigured is false","repositoryId":"an id from repositories"}"#,
+            fixed: None,
+            fits: project_connection_fits,
+        },
+        offered: projects_connectable,
+    },
+];
+
+/// Add group, as the Groups page shows it. Adding or removing members changes access and isn't
+/// here.
+const GROUP_WRITES: &[Write] = &[Write {
+    name: "add",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/groups",
+    send: Send::Fields {
+        form: r#"{"name":"the group's name"}"#,
+        fixed: None,
+        fits: any_fields,
+    },
+    offered: always,
+}];
+
+/// Add role, as the Roles page shows it. Editing a role changes what its holders can do and
+/// isn't here.
+const ROLE_WRITES: &[Write] = &[Write {
+    name: "add",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/roles",
+    send: Send::Fields {
+        form: r#"{"name":"the role's name","actions":"the actions it allows, from actions"}"#,
+        fixed: None,
+        fits: any_fields,
+    },
+    offered: always,
+}];
+
+fn always(_: &Value) -> bool {
+    true
+}
+
+/// `fields[field]` is null or an id in the read's `list`.
+fn none_or_shown(
+    read: &Value,
+    fields: &serde_json::Map<String, Value>,
+    field: &str,
+    list: &str,
+) -> bool {
+    fields
+        .get(field)
+        .is_some_and(|id| id.is_null() || ids_in(read, list).contains(id))
+}
+
+fn unit_parent_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    none_or_shown(read, fields, "parentId", "units")
+}
+
+fn new_project_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    none_or_shown(read, fields, "unitId", "units")
+        && none_or_shown(read, fields, "repositoryId", "repositories")
+}
+
+/// Projects that show Connect a repository: those not yet connected, while there's a repository.
+fn unconnected_projects(read: &Value) -> Vec<Value> {
+    if ids_in(read, "repositories").is_empty() {
+        return Vec::new();
+    }
+    read["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|project| project["executionConfigured"] != true)
+        .map(|project| project["id"].clone())
+        .collect()
+}
+
+fn projects_connectable(read: &Value) -> bool {
+    !unconnected_projects(read).is_empty()
+}
+
+fn project_connection_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    fields
+        .get("projectId")
+        .is_some_and(|project| unconnected_projects(read).contains(project))
+        && fields
+            .get("repositoryId")
+            .is_some_and(|id| ids_in(read, "repositories").contains(id))
+}
+
 /// Add alert, and Pause, Enable or an edit beside each alert, for alerts that notify one of
 /// the person's API destinations. An agent never sees agent ids, so alerts that notify an agent
 /// stay with the person.
@@ -891,7 +1015,7 @@ pub(super) const PAGES: &[Page] = &[
         read: OVERVIEW,
         fields: &["units"],
         also: &[],
-        writes: &[],
+        writes: UNIT_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -918,7 +1042,7 @@ pub(super) const PAGES: &[Page] = &[
             "repositoriesUnavailable",
         ],
         also: &[],
-        writes: &[],
+        writes: PROJECT_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::WholeOrganization,
@@ -934,7 +1058,7 @@ pub(super) const PAGES: &[Page] = &[
         read: OVERVIEW,
         fields: &["groups"],
         also: &[],
-        writes: &[],
+        writes: GROUP_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -957,7 +1081,7 @@ pub(super) const PAGES: &[Page] = &[
         read: OVERVIEW,
         fields: &["tiers", "roles", "actions"],
         also: &[],
-        writes: &[],
+        writes: ROLE_WRITES,
         withhold: &[],
         hidden: Some(custom_role_actions),
         reach: Reach::Grant,
