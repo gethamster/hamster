@@ -39,6 +39,8 @@ async fn postgres_main_update_queues_the_frozen_review() -> anyhow::Result<()> {
         let fixture = Fixture::new(pool.clone()).await?;
         let (thread, head) = fixture.thread("refresh.md").await?;
         let submission = fixture.submit(thread, &head, "pending").await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Refresh','Refresh fixture')")
+            .bind(thread).execute(&pool).await?;
         let (conversation, grant) = (Uuid::new_v4(), Uuid::new_v4());
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
             .bind(conversation).bind(fixture.org).bind(fixture.project).bind(thread).bind(fixture.actor).execute(&pool).await?;
