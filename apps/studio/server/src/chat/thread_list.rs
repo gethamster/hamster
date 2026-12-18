@@ -26,6 +26,13 @@ use uuid::Uuid;
 pub(crate) struct SweepCache {
     channel_stops: HashMap<(Uuid, String), Option<ChannelStop>>,
     channel_members: HashMap<(Uuid, String), Option<Vec<String>>>,
+    /// How long a card write waits for another Studio's card lock. `None` (the MCP Events
+    /// sweep) does not wait: the sweep is one sequential pass for every org, so a held lock
+    /// fails that thread's event now and the next pass tries it again.
+    card_lock_wait: Option<std::time::Duration>,
+    /// `(install, thread)` card locks another Studio held during this pass. That thread's
+    /// later events in the pass fail at once, so they are not posted ahead of the first one.
+    card_locks_busy: HashSet<(Uuid, Uuid)>,
 }
 
 impl SweepCache {
@@ -524,72 +531,43 @@ fn release_message_lock(key: &MessageLockKey, lock: std::sync::Arc<tokio::sync::
     }
 }
 
-type ParentWriteLockKey = (Uuid, Uuid);
-
-/// Per-`(install_id, thread_id)` async lock to serialize parent-card creation and updates
-/// between `show_in_list_with_cache` and `ensure_sync_link` so concurrent callers never post
-/// duplicate parent cards in the 2-way sync channel. Never holds a Postgres transaction across
-/// Slack HTTP calls.
-fn parent_write_locks() -> &'static std::sync::Mutex<
-    std::collections::HashMap<ParentWriteLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>,
-> {
-    static LOCKS: std::sync::OnceLock<
-        std::sync::Mutex<
-            std::collections::HashMap<ParentWriteLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>,
-        >,
-    > = std::sync::OnceLock::new();
-    LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-fn acquire_parent_write_lock(key: &ParentWriteLockKey) -> std::sync::Arc<tokio::sync::Mutex<()>> {
-    let mut map = parent_write_locks()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    map.entry(*key)
-        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
-}
-
-fn release_parent_write_lock(
-    key: &ParentWriteLockKey,
-    lock: &std::sync::Arc<tokio::sync::Mutex<()>>,
-) {
-    let mut map = parent_write_locks()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // Strong count 2 means only the map entry and our local `lock` hold references.
-    if std::sync::Arc::strong_count(lock) == 2 {
-        map.remove(key);
+/// Serializes parent-card creation and updates for one `(install_id, thread_id)` across every
+/// Studio that shares the database (replicas, and the old and new pod in a rolling deploy), so
+/// `show_in_list_with_cache` (live sweep and backfill) and `ensure_sync_link` never post
+/// duplicate parent cards in the two-way sync channel. Callers read the row only after they
+/// hold it.
+///
+/// A session advisory lock on a connection of its own ([`crate::db_lock::Exclusive`]), not a
+/// transaction lock on the pool: the work under it calls Slack, which can take a minute on 429
+/// retries, and must not keep one of the pool's few connections or an open transaction that
+/// long. Dropping the guard (normal exit, `?` error, panic, cancellation) closes the connection
+/// and so ends the lock; a Studio that dies while it holds one loses its session the same way.
+///
+/// With `wait`, it waits that long and then fails; without, it returns `None` at once when
+/// another Studio holds the lock.
+async fn lock_parent_write(
+    state: &AppState,
+    install: Uuid,
+    thread: Uuid,
+    wait: Option<std::time::Duration>,
+) -> AppResult<Option<crate::db_lock::Exclusive>> {
+    let key = format!("studio.thread-list-parent:{install}:{thread}");
+    match wait {
+        Some(wait) => crate::db_lock::Exclusive::take(&state.pool, &key, wait)
+            .await
+            .map(Some),
+        None => crate::db_lock::Exclusive::try_take(&state.pool, &key).await,
     }
 }
 
-/// RAII guard for [`parent_write_locks`] that releases the mutex and evicts the map entry
-/// on normal exit, `?` early error return, panic, or future cancellation.
-struct ParentWriteLockGuard {
-    permit: Option<tokio::sync::OwnedMutexGuard<()>>,
-    key: ParentWriteLockKey,
-    lock: std::sync::Arc<tokio::sync::Mutex<()>>,
-}
+/// How long a sync link or a backfill card waits for another Studio's card lock. One Slack
+/// call with 429 retries can take longer; the wait then fails and the caller tries later.
+const CARD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-impl ParentWriteLockGuard {
-    async fn lock(key: ParentWriteLockKey) -> Self {
-        let lock = acquire_parent_write_lock(&key);
-        let permit = lock.clone().lock_owned().await;
-        Self {
-            permit: Some(permit),
-            key,
-            lock,
-        }
-    }
-}
-
-impl Drop for ParentWriteLockGuard {
-    fn drop(&mut self) {
-        // Drop the owned mutex guard first so its internal Arc clone is released
-        // before `release_parent_write_lock` checks `Arc::strong_count == 2`.
-        self.permit.take();
-        release_parent_write_lock(&self.key, &self.lock);
-    }
+fn card_lock_busy() -> AppError {
+    AppError::Unavailable(
+        "Another Studio is writing this thread's Slack card. The next pass tries again.".into(),
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -662,8 +640,21 @@ pub(crate) async fn ensure_sync_link(
         return Ok(None);
     }
     let studio_url = thread_url_for_origin(&super::public_origin(state), thread_id);
-    let _guard = ParentWriteLockGuard::lock((install.id, thread_id)).await;
-    let existing = row(&state.pool, install.id, thread_id).await?;
+    // A card already in the channel needs no lock: only a post is guarded.
+    let unlocked = row(&state.pool, install.id, thread_id).await?;
+    let guard = if unlocked
+        .as_ref()
+        .is_some_and(|stored| stored.channel_id == list_channel)
+    {
+        None
+    } else {
+        lock_parent_write(state, install.id, thread_id, Some(CARD_LOCK_WAIT)).await?
+    };
+    let existing = if guard.is_some() {
+        row(&state.pool, install.id, thread_id).await?
+    } else {
+        unlocked
+    };
     if let Some(parent) = existing
         .as_ref()
         .filter(|stored| stored.channel_id == list_channel)
@@ -3307,8 +3298,43 @@ async fn show_in_list_with_cache(
     // not when this parent is posted. A public channel already stopped above.
     let hash = card.render_hash();
     let (existing, origin_channel, origin_thread, mut parent_ts) = {
-        let _guard = ParentWriteLockGuard::lock((install.id, thread_id)).await;
-        let existing = row(&state.pool, install.id, thread_id).await?;
+        let key = (install.id, thread_id);
+        if cache.card_locks_busy.contains(&key) {
+            return Err(card_lock_busy());
+        }
+        // Most events (comments, media, an unchanged card) write no card: read the row first
+        // and take the lock only to post or edit it, then read the row again under the lock.
+        // Without the lock the row read here decides `Same` below, so nothing is written.
+        let unlocked = row(&state.pool, install.id, thread_id).await?;
+        let writes = opens_parent(phase, unlocked.is_some())
+            && !matches!(
+                parent_write(
+                    unlocked.as_ref().map(|stored| stored.channel_id.as_str()),
+                    unlocked.as_ref().map(|stored| stored.parent_ts.as_str()),
+                    unlocked
+                        .as_ref()
+                        .map(|stored| stored.parent_body_hash.as_str()),
+                    list_channel,
+                    &hash,
+                ),
+                ParentWrite::Same(_)
+            );
+        let _guard = if writes {
+            let Some(guard) =
+                lock_parent_write(state, install.id, thread_id, cache.card_lock_wait).await?
+            else {
+                cache.card_locks_busy.insert(key);
+                return Err(card_lock_busy());
+            };
+            Some(guard)
+        } else {
+            None
+        };
+        let existing = if writes {
+            row(&state.pool, install.id, thread_id).await?
+        } else {
+            unlocked
+        };
         if !opens_parent(phase, existing.is_some()) {
             return Ok(());
         }
@@ -17123,7 +17149,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     .await?
                     .expect("install");
 
-                // 1. Concurrent `ensure_sync_link` + `project_with_cache` posts exactly 1 parent card.
+                // 1. Concurrent `ensure_sync_link` + `project_with_cache` (then its retry, as the
+                //    next sweep pass) posts exactly 1 parent card.
                 let updated_body = json!({
                     "name": "thread.updated",
                     "data": {
@@ -17140,7 +17167,12 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     project_with_cache(&state, &updated_body, &mut cache),
                 );
                 let sync = sync_res?.expect("sync thread link");
-                proj_res?;
+                // The sweep does not wait for a card lock: when the sync link held it, the
+                // event fails and the next pass delivers it, still without a second card.
+                if let Err(error) = proj_res {
+                    assert!(error.to_string().contains("Another Studio is writing"), "{error}");
+                    project_with_cache(&state, &updated_body, &mut SweepCache::default()).await?;
+                }
                 assert_eq!(sync.channel_id, "CSYNC");
                 assert_eq!(
                     sync.permalink,
@@ -17209,23 +17241,232 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
         result
     }
 
+    /// Two Studio copies (two pools on one database, as replicas or a rolling deploy) that
+    /// both see no card post exactly one. A copy whose post fails leaves no lock behind.
     #[tokio::test]
-    async fn parent_write_lock_guard_removes_entry_on_early_error_drop() {
-        let key = (Uuid::new_v4(), Uuid::new_v4());
-        async fn fail_inside_lock(key: ParentWriteLockKey) -> anyhow::Result<()> {
-            let _guard = ParentWriteLockGuard::lock(key).await;
-            assert!(
-                parent_write_locks().lock().unwrap().contains_key(&key),
-                "lock entry must be present while held"
-            );
-            anyhow::bail!("simulated transient Slack/Postgres error");
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn two_studio_copies_post_one_parent_card_and_a_failed_post_leaves_no_lock()
+    -> anyhow::Result<()> {
+        use axum::{Router, extract::Path as AxumPath, routing::post};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+
+        let posts = Arc::new(AtomicUsize::new(0));
+        let fail_next_post = Arc::new(AtomicBool::new(false));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let app = Router::new().route(
+            "/{method}",
+            post({
+                let (posts, fail_next_post) = (posts.clone(), fail_next_post.clone());
+                move |AxumPath(method): AxumPath<String>| {
+                    let (posts, fail_next_post) = (posts.clone(), fail_next_post.clone());
+                    async move {
+                        axum::Json(match method.as_str() {
+                            "conversations.info" => json!({"ok": true, "channel": {
+                                "id": "CSYNC", "is_private": true, "is_archived": false,
+                                "is_member": true, "is_ext_shared": false}}),
+                            "chat.postMessage" => {
+                                // Long enough that both copies are past their row read.
+                                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                                if fail_next_post.swap(false, Ordering::SeqCst) {
+                                    json!({"ok": false, "error": "restricted_action"})
+                                } else {
+                                    let n = posts.fetch_add(1, Ordering::SeqCst);
+                                    json!({"ok": true, "channel": "CSYNC", "ts": format!("1900.{n}")})
+                                }
+                            }
+                            _ => json!({"ok": true}),
+                        })
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let cli = std::env::temp_dir()
+            .join(format!("studio-slack-two-copies-{}", Uuid::new_v4()))
+            .join("gcloud");
+        std::fs::create_dir_all(cli.parent().unwrap())?;
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ \"$1\" = secrets ] && [ \"$2\" = versions ] && [ \"$3\" = access ]; then printf 'xoxb-two-copies-test'; exit 0; fi\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let prev: Vec<(&str, Option<String>)> = [
+            "STUDIO_SLACK_API_URL",
+            "STUDIO_PROJECT_SECRETS_GCLOUD",
+            "STUDIO_PROJECT_SECRETS_PROJECT",
+        ]
+        .into_iter()
+        .map(|name| (name, std::env::var(name).ok()))
+        .collect();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
         }
 
-        let err = fail_inside_lock(key).await;
-        assert!(err.is_err());
-        assert!(
-            !parent_write_locks().lock().unwrap().contains_key(&key),
-            "RAII ParentWriteLockGuard must evict map entry on early error return"
-        );
+        let result = studio_db::test_util::isolated("thread_list_two_copies", |pool| {
+            let (posts, fail_next_post) = (posts.clone(), fail_next_post.clone());
+            async move {
+                let other_pool = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(4)
+                    .connect_with(pool.connect_options().as_ref().clone())
+                    .await?;
+                let (copy_a, copy_b) = (test_state(pool.clone()).await, test_state(other_pool).await);
+                let owner = Uuid::new_v4();
+                let project = Uuid::new_v4();
+                let install_id = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'owner@two-copies.test','Ada')")
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let org = copy_a.authz.bootstrap_org(owner).await?;
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                    .bind(project)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','TSYNC','UBOT',$3,9,$4,'CSYNC')",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+                .bind(project)
+                .execute(&pool)
+                .await?;
+                let mut threads = Vec::new();
+                for title in ["Raced card", "Failed then posted", "Busy card", "Other card"] {
+                    let thread = Uuid::new_v4();
+                    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+                        .bind(thread)
+                        .bind(org)
+                        .bind(project)
+                        .bind(owner)
+                        .execute(&pool)
+                        .await?;
+                    sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,$2,$2,'delivery')")
+                        .bind(thread)
+                        .bind(title)
+                        .execute(&pool)
+                        .await?;
+                    threads.push(thread);
+                }
+                let install_a = crate::chat::install(&copy_a, install_id).await?.expect("install");
+                let install_b = crate::chat::install(&copy_b, install_id).await?.expect("install");
+
+                // 1. Both copies race on a thread with no card: one post, both get its link.
+                let (a, b) = tokio::join!(
+                    ensure_sync_link(&copy_a, &install_a, threads[0], Some("C_KICKOFF"), false),
+                    ensure_sync_link(&copy_b, &install_b, threads[0], Some("C_KICKOFF"), false),
+                );
+                let (a, b) = (a?.expect("copy A link"), b?.expect("copy B link"));
+                assert_eq!(posts.load(Ordering::SeqCst), 1, "two copies must post one card");
+                assert_eq!(a, b);
+
+                // 2. Copy A's post fails. Copy B then posts at once: no lock is left behind.
+                fail_next_post.store(true, Ordering::SeqCst);
+                assert!(
+                    ensure_sync_link(&copy_a, &install_a, threads[1], Some("C_KICKOFF"), false)
+                        .await
+                        .is_err()
+                );
+                let later = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    ensure_sync_link(&copy_b, &install_b, threads[1], Some("C_KICKOFF"), false),
+                )
+                .await
+                .expect("a failed post must not leave its lock held")?;
+                assert!(later.is_some());
+                assert_eq!(posts.load(Ordering::SeqCst), 2);
+                // 3. The sweep does not wait on a card lock another Studio holds: that thread's
+                //    events fail at once (the next pass retries them) and other threads post.
+                let event = |thread: Uuid, title: &str| {
+                    json!({"name": "thread.updated", "data": {
+                        "threadId": thread.to_string(), "title": title,
+                        "phase": "delivery", "change": "started"}})
+                    .to_string()
+                };
+                let lock_key = |thread: Uuid| format!("studio.thread-list-parent:{install_id}:{thread}");
+                let held = crate::db_lock::Exclusive::try_take(&pool, &lock_key(threads[2]))
+                    .await?
+                    .expect("no one holds the busy card's lock");
+                let mut sweep = SweepCache::default();
+                let started = std::time::Instant::now();
+                assert!(project_with_cache(&copy_a, &event(threads[2], "Busy card"), &mut sweep).await.is_err());
+                assert!(project_with_cache(&copy_a, &event(threads[2], "Busy card"), &mut sweep).await.is_err());
+                project_with_cache(&copy_a, &event(threads[3], "Other card"), &mut sweep).await?;
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(5),
+                    "a held card lock must not stall the sweep: {:?}",
+                    started.elapsed()
+                );
+                assert_eq!(posts.load(Ordering::SeqCst), 3, "only the other thread posted");
+                held.release().await?;
+
+                // 4. An event that changes no card takes no lock: it succeeds while another
+                //    Studio holds the thread's lock (the sweep would fail it at once otherwise).
+                project_with_cache(&copy_a, &event(threads[3], "Other card"), &mut SweepCache::default()).await?;
+                let held = crate::db_lock::Exclusive::try_take(&pool, &lock_key(threads[3]))
+                    .await?
+                    .expect("no one holds the other card's lock");
+                project_with_cache(&copy_b, &event(threads[3], "Other card"), &mut SweepCache::default())
+                    .await
+                    .expect("an unchanged card must not wait for or take the card lock");
+                assert_eq!(posts.load(Ordering::SeqCst), 3);
+                held.release().await?;
+
+                // No card lock outlives its write. A dropped lock's session ends a moment later.
+                let keys: Vec<String> = threads
+                    .iter()
+                    .map(|thread| format!("studio.thread-list-parent:{install_id}:{thread}"))
+                    .collect();
+                let mut held = 1_i64;
+                for _ in 0..40 {
+                    held = sqlx::query_scalar(
+                        "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted \
+                           AND ((classid::bigint<<32)|objid::bigint) \
+                               IN (SELECT hashtextextended(k,0) FROM unnest($1::text[]) k)",
+                    )
+                    .bind(&keys)
+                    .fetch_one(&pool)
+                    .await?;
+                    if held == 0 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                assert_eq!(held, 0);
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        unsafe {
+            for (name, value) in prev {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+        result
     }
 }
