@@ -6123,6 +6123,12 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         assert_eq!(queued["value"]["activeRun"]["state"], browser["activeRun"]["state"]);
         assert!(!queued.to_string().contains("fixture-only diagnostics"));
         assert!(!queued.to_string().contains(&run.to_string()));
+        sqlx::query("UPDATE knowledge_maintenance_runs SET state='running',started_at=now()-interval '7 days' WHERE id=$1")
+            .bind(run).execute(&pool).await?;
+        assert_eq!(connection.call("search", search, None).await?["items"][0]["key"], "knowledge");
+        let stale: String = sqlx::query_scalar("SELECT state FROM knowledge_maintenance_runs WHERE id=$1")
+            .bind(run).fetch_one(&pool).await?;
+        assert_eq!(stale, "running", "search must not expire a stale review");
 
         state.authz.check(reader.actor_id, owner.org_id, project, "read").await?;
         let reader_cookie = smoke_browser_session(&state, reader.actor_id).await?;
@@ -6174,7 +6180,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         assert!(github.get("githubWaitingAuthorizations").is_some(), "{github}");
         github.as_object_mut().unwrap().remove("githubWaitingAuthorizations");
         source["github"] = github;
-        source["ourGitAvailable"] = page(format!("{admin}/source/our-git/available")).await?;
+        assert!(source.get("exports").is_some(), "an administrator reads export targets: {source}");
+        assert_eq!(source["ourGitAvailable"], json!(false), "{source}");
         let mut signals = page(format!("{telemetry}/github")).await?;
         assert!(signals.is_object(), "{signals}");
         let (status, credentials) = browser_get(&app, &format!("{telemetry}?view=credentials"), &cookie).await?;
@@ -6217,6 +6224,20 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
                 assert_eq!(read["error"]["code"], "not_found", "{key}: {read}");
             }
         }
+
+        let merger = viewer(&state, &owner, "Project merger").await?;
+        let role = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Project merger',ARRAY['read','git_read','git_write','git_merge'])")
+            .bind(role).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(uuid::Uuid::new_v4()).bind(org).bind(project).bind(merger.actor_id).bind(role).execute(&pool).await?;
+        let merged = WebSearchAgent::new(&state, &merger).call("read", "settings/project/source", None).await?;
+        assert_eq!(merged["state"], "readable", "{merged}");
+        assert!(merged["value"].get("exports").is_none(), "export targets stay with administrators: {merged}");
+        let merger_cookie = smoke_browser_session(&state, merger.actor_id).await?;
+        let (status, browser) = browser_get(&app, &format!("{admin}/source"), &merger_cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{browser}");
+        assert!(browser.get("exports").is_none(), "{browser}");
         Ok(())
     }).await
 }

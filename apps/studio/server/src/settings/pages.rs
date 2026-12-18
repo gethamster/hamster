@@ -202,7 +202,7 @@ enum Who {
     /// organization decides.
     OrganizationAction(&'static str),
     /// The project page shows for this action on the project, as the Settings nav decides,
-    /// and its reads reach outside Studio or check less than the page does.
+    /// and its reads write, reach outside Studio, or check less than the page does.
     ProjectAction(&'static str),
 }
 
@@ -573,20 +573,12 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::source::router,
         read: "/api/v1/admin/organizations/{org}/projects/{project}/source",
         fields: &[],
-        also: &[
-            Also {
-                name: "github",
-                router: crate::github::router,
-                read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
-                fields: &[],
-            },
-            Also {
-                name: "ourGitAvailable",
-                router: crate::source::router,
-                read: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/available",
-                fields: &[],
-            },
-        ],
+        also: &[Also {
+            name: "github",
+            router: crate::github::router,
+            read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
+            fields: &[],
+        }],
         writes: &[],
         withhold: &["/github/githubWaitingAuthorizations"],
         hidden: None,
@@ -642,7 +634,7 @@ pub(super) const PAGES: &[Page] = &[
             "manual review",
             "background review",
         ],
-        who: Who::Route,
+        who: Who::ProjectAction("manage_access"),
         router: crate::knowledge_files::router,
         read: "/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true",
         fields: &[
