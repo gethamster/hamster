@@ -105,3 +105,72 @@ async fn postgres_inline_prototype_with_an_unlinked_person_offers_a_share_link()
     server.abort();
     res
 }
+
+/// Slack refuses a whole message when it cannot fetch one of its pictures. The reply is posted
+/// again without the picture, so its buttons stay.
+#[tokio::test]
+#[allow(unsafe_code)]
+async fn a_refused_picture_keeps_the_reply_buttons() -> anyhow::Result<()> {
+    use axum::{Json, Router, extract::Path, routing::post};
+    use std::sync::Mutex;
+
+    let _lock = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = bodies.clone();
+    let app = Router::new().route(
+        "/{method}",
+        post(move |Path(method): Path<String>, body: String| {
+            let seen = seen.clone();
+            async move {
+                assert_eq!(method, "chat.postMessage");
+                let refused = body.contains("image_url");
+                seen.lock().unwrap().push(body);
+                Json(if refused {
+                    json!({"ok": false, "error": "invalid_blocks", "errors": ["downloading image failed"]})
+                } else {
+                    json!({"ok": true, "channel": "C_INTERNAL", "ts": "1.2", "message": {"thread_ts": "1.1"}})
+                })
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    // SAFETY: SLACK_API_URL_LOCK serializes every test that sets this process-wide setting.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+
+    let install = crate::chat::Install {
+        id: Uuid::new_v4(),
+        provider: crate::chat::Provider::Slack,
+        app_user_id: "UAPP".into(),
+        token: "xoxb-test".into(),
+        project_id: None,
+        app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        managed: true,
+    };
+    let images = [crate::chat::media::Image {
+        media_id: Some(Uuid::new_v4()),
+        url: "http://localhost:31800/m/id/preview/1/sig".into(),
+        caption: "Pricing".into(),
+    }];
+    let shares = [crate::chat::media::SharePrototypeButton {
+        project_id: Uuid::new_v4(),
+        media_id: Uuid::new_v4(),
+        caption: "Pricing".into(),
+        share_enabled: true,
+        outside_readers: true,
+    }];
+    let posted = post_ask(
+        &install, None, "C_INTERNAL", "1.1", "Here it is.", &images, None, None, None, &shares,
+    )
+    .await;
+    server.abort();
+    posted?;
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2, "one refused post, then one without the picture");
+    assert!(!bodies[1].contains("image_url"), "{}", bodies[1]);
+    assert!(bodies[1].contains("actions"), "the buttons stay: {}", bodies[1]);
+    Ok(())
+}

@@ -6096,6 +6096,26 @@ async fn post_ask(
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(error) if super::slack::refused_blocks(&error) => {
+                tracing::warn!(%error, install = %install.id, "chat answer blocks refused");
+                // A picture Slack cannot fetch refuses the whole message: keep the buttons.
+                if let Some(kept) = without_images(&blocks) {
+                    match super::slack::api::update_blocks(
+                        &install.token,
+                        conversation,
+                        ts,
+                        body,
+                        kept,
+                    )
+                    .await
+                    {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => {}
+                        Err(error) if super::slack::refused_blocks(&error) => {
+                            tracing::warn!(%error, install = %install.id, "chat answer blocks refused without images");
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
                 let plain = super::slack::markdown::gfm_to_slack_mrkdwn(&fallback);
                 if super::slack::api::update_mrkdwn(&install.token, conversation, ts, &plain)
                     .await?
@@ -6106,12 +6126,24 @@ async fn post_ask(
             Err(error) => return Err(error),
         }
     }
-    match super::slack::api::post_in_thread(&install.token, conversation, thread, body, blocks)
-        .await
+    let kept = without_images(&blocks);
+    let mut posted =
+        super::slack::api::post_in_thread(&install.token, conversation, thread, body, blocks)
+            .await;
+    if let (Err(error), Some(kept)) = (&posted, kept)
+        && super::slack::refused_blocks(error)
     {
+        tracing::warn!(%error, install = %install.id, "chat answer blocks refused");
+        // A picture Slack cannot fetch refuses the whole message: keep the buttons.
+        posted =
+            super::slack::api::post_in_thread(&install.token, conversation, thread, body, kept)
+                .await;
+    }
+    match posted {
         // Slack also expands markdown_text into blocks. A definite block rejection must
         // bypass that renderer as well; retrying the same markdown can never deliver it.
         Err(error) if super::slack::refused_blocks(&error) => {
+            tracing::warn!(%error, install = %install.id, "chat answer posted as plain text");
             super::slack::api::post_in_thread_mrkdwn(
                 &install.token,
                 conversation,
@@ -6124,6 +6156,16 @@ async fn post_ask(
         }
         result => result,
     }
+}
+
+/// `blocks` without their image blocks, or `None` when there are none to drop.
+fn without_images(blocks: &[Value]) -> Option<Vec<Value>> {
+    let kept: Vec<Value> = blocks
+        .iter()
+        .filter(|block| block["type"] != "image")
+        .cloned()
+        .collect();
+    (kept.len() < blocks.len()).then_some(kept)
 }
 
 /// An open ask, as `next_answer` read it.
