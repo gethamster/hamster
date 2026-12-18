@@ -1016,7 +1016,10 @@ async fn run_report(
                     unreachable!()
                 };
                 output_tail = report_tail(&stderr);
-                if exit_code == Some(3) && no_contract_roots(directory) {
+                if exit_code == Some(3)
+                    && input.frozen_contract_path.is_none()
+                    && no_contract_roots(directory)
+                {
                     environment["verdictStatus"] = json!("no_contract");
                 }
             }
@@ -1305,7 +1308,10 @@ mod tests {
         temp
     }
 
-    async fn no_contract_run(temp: &tempfile::TempDir) -> Record {
+    async fn no_contract_run_with_scope(
+        temp: &tempfile::TempDir,
+        frozen_contract_path: Option<PathBuf>,
+    ) -> Record {
         use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir().unwrap();
         let executable = bin.path().join("oss-verdict");
@@ -1319,7 +1325,7 @@ mod tests {
                 "--all".into(),
             ],
             directory: None,
-            frozen_contract_path: None,
+            frozen_contract_path,
         };
         run_report(
             temp.path(),
@@ -1331,6 +1337,19 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    async fn no_contract_run(temp: &tempfile::TempDir) -> Record {
+        no_contract_run_with_scope(temp, None).await
+    }
+
+    #[tokio::test]
+    async fn no_contract_frozen_path_cannot_be_labelled_absent() {
+        let temp = no_contract_checkout(&[]);
+        let record =
+            no_contract_run_with_scope(&temp, Some(temp.path().join("missing-scope.md"))).await;
+        assert_eq!(record.exit_code, Some(3));
+        assert_ne!(record.environment["verdictStatus"], "no_contract");
     }
 
     const TEST_CONTRACT: &str = r#"project="sample"
