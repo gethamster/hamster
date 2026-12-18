@@ -32,6 +32,7 @@ pub mod our_git_child;
 pub mod our_git_listener;
 pub mod platform_telemetry;
 pub mod project_cutover;
+mod project_file_cursor;
 pub mod provider_models;
 pub mod providers;
 pub mod proxy_child;

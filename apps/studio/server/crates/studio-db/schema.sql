@@ -2481,7 +2481,9 @@ CREATE TABLE public.knowledge_file_acceptances (
 
 CREATE TABLE public.knowledge_file_heads (
     project_id uuid NOT NULL,
-    revision uuid
+    revision uuid,
+    indexed_revision uuid,
+    change_version bigint DEFAULT 0
 );
 
 --
@@ -2571,6 +2573,18 @@ CREATE TABLE public.knowledge_maintenance_runs (
     submitted_at timestamp with time zone,
     CONSTRAINT knowledge_maintenance_runs_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'completed'::text, 'failed'::text]))),
     CONSTRAINT knowledge_maintenance_runs_trigger_check CHECK ((trigger = ANY (ARRAY['scheduled'::text, 'manual'::text])))
+);
+
+--
+-- Name: knowledge_project_files; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.knowledge_project_files (
+    project_id uuid NOT NULL,
+    id uuid NOT NULL,
+    version bigint NOT NULL,
+    path text,
+    object_ref jsonb
 );
 
 --
@@ -2771,6 +2785,7 @@ CREATE TABLE public.media (
     expires_at timestamp with time zone,
     deleted_at timestamp with time zone,
     swept_at timestamp with time zone,
+    change_revision bigint DEFAULT 0,
     CONSTRAINT media_caption_check CHECK (((char_length(caption) >= 1) AND (char_length(caption) <= 200))),
     CONSTRAINT media_check CHECK ((((kind = 'image'::text) AND (media_type ~~ 'image/%'::text) AND (size <= 10485760)) OR ((kind = 'video'::text) AND (media_type ~~ 'video/%'::text) AND (size <= 52428800)) OR ((kind = 'html'::text) AND (media_type = 'text/html'::text) AND (size <= 2097152)))),
     CONSTRAINT media_check1 CHECK (((state <> 'ready'::text) OR ((object IS NOT NULL) AND (ready_at IS NOT NULL)))),
@@ -2832,6 +2847,15 @@ CREATE TABLE public.media_links (
     CONSTRAINT media_links_key_version_check CHECK ((key_version >= 1)),
     CONSTRAINT media_links_rendition_check CHECK ((rendition = ANY (ARRAY['original'::text, 'preview'::text]))),
     CONSTRAINT media_links_signature_sha256_check CHECK ((signature_sha256 ~ '^[0-9a-f]{64}$'::text))
+);
+
+--
+-- Name: media_project_clocks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.media_project_clocks (
+    project_id uuid NOT NULL,
+    revision bigint NOT NULL
 );
 
 --
@@ -6323,6 +6347,13 @@ ALTER TABLE ONLY public.knowledge_maintenance_runs
     ADD CONSTRAINT knowledge_maintenance_runs_pkey PRIMARY KEY (id);
 
 --
+-- Name: knowledge_project_files knowledge_project_files_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_project_files
+    ADD CONSTRAINT knowledge_project_files_pkey PRIMARY KEY (project_id, id);
+
+--
 -- Name: local_auth_attempts local_auth_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6482,6 +6513,13 @@ ALTER TABLE ONLY public.media_links
 
 ALTER TABLE ONLY public.media
     ADD CONSTRAINT media_pkey PRIMARY KEY (id);
+
+--
+-- Name: media_project_clocks media_project_clocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_project_clocks
+    ADD CONSTRAINT media_project_clocks_pkey PRIMARY KEY (project_id);
 
 --
 -- Name: media_share_links media_share_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -8256,6 +8294,12 @@ CREATE INDEX knowledge_maintenance_runs_recent ON public.knowledge_maintenance_r
 CREATE INDEX knowledge_maintenance_undone ON public.knowledge_maintenance_reviews USING btree (project_id, undone_revision) WHERE (undone_revision IS NOT NULL);
 
 --
+-- Name: knowledge_project_changes; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX knowledge_project_changes ON public.knowledge_project_files USING btree (project_id, version, id);
+
+--
 -- Name: mcp_card_approvals_expires_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8302,6 +8346,12 @@ CREATE INDEX media_links_expiry ON public.media_links USING btree (expires_at);
 --
 
 CREATE INDEX media_poster ON public.media USING btree (poster_id) WHERE (poster_id IS NOT NULL);
+
+--
+-- Name: media_project_changes; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_project_changes ON public.media USING btree (project_id, change_revision, id);
 
 --
 -- Name: media_share_links_expiry_idx; Type: INDEX; Schema: public; Owner: -

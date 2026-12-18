@@ -674,3 +674,6 @@ mod layout_db;
 
 #[path = "delivery_tests.rs"]
 mod delivery_db;
+
+#[path = "chief_layout_tests.rs"]
+mod chief_layout_db;

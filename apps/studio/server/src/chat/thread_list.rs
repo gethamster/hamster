@@ -5648,7 +5648,7 @@ pub(crate) async fn ensure_list_feed(
         Some(project) => Some(project),
         None => {
             let candidates: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM projects WHERE org_id=$1 AND archived_at IS NULL ORDER BY created_at, id",
+                "SELECT p.id FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id WHERE p.org_id=$1 AND p.archived_at IS NULL ORDER BY r.created_at, p.id",
             )
             .bind(org_id)
             .fetch_all(&state.pool)
@@ -5840,9 +5840,12 @@ pub fn router() -> Router<AppState> {
     )
 }
 
+/// Saves send `channel` every time, `null` to turn it off, so a form that leaves it out or
+/// misnames a field is refused instead of clearing the channel.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChannelInput {
+    #[serde(deserialize_with = "Option::deserialize")]
     channel: Option<String>,
     #[serde(default)]
     project_channels: Option<Vec<ProjectChannelInput>>,
@@ -7982,6 +7985,46 @@ pub(crate) mod tests {
             fallback_reply_text(origin, "Posted", std::slice::from_ref(&legacy_img), ""),
             format!("Posted\n<{}|Legacy shot>", legacy_img.url)
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_list_feed_without_a_chosen_project_picks_the_oldest_readable_project()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("slack_thread_list_no_project", |pool| async move {
+            let state = test_state(pool.clone()).await;
+            let owner = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Owner',$2)")
+                .bind(owner)
+                .bind(format!("{owner}@example.test"))
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(format!("sync-{project}"))
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let install_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT','token-ref',8,NULL,'C9')")
+                .bind(install_id)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+
+            ensure_list_feed(&state, install_id, owner, None).await?;
+            assert!(list_connection(&pool, install_id).await?.is_some());
+            Ok(())
+        })
+        .await
     }
 
     #[tokio::test]
@@ -16469,7 +16512,10 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                             url::form_urlencoded::parse(body.as_bytes())
                                 .into_owned()
                                 .collect();
-                        if method == "chat.postMessage" || method == "chat.update" {
+                        if matches!(
+                            method.as_str(),
+                            "chat.postMessage" | "chat.update" | "reactions.add"
+                        ) {
                             calls.lock().unwrap().push((method.clone(), fields.clone()));
                         }
                         match method.as_str() {
@@ -16735,14 +16781,14 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     "replayed comment entry must not post twice"
                 );
 
-                // Dispatch receipts reach the original conversation once, even when
-                // the member's comment already came from that Slack conversation.
+                // A comment that did not land reaches the original conversation once, even
+                // when the member's comment already came from that Slack conversation.
                 let receipt = json!({
                     "name": "thread.activity",
                     "data": {
                         "threadId": t_record, "entryId": Uuid::new_v4(), "change": "comment",
                         "by": { "memberId": owner, "name": "Edwin Chow" },
-                        "body": "The build received the comment from Edwin Chow.",
+                        "body": "The build did not confirm receipt of the comment from Edwin Chow.",
                         "data": { "agent": "delivery-sandbox", "deliveryReceipt": true,
                                   "replyTo": { "via": "slack", "entryId": Uuid::new_v4() } }
                     }
@@ -16756,7 +16802,27 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     assert_eq!(method, "chat.postMessage");
                     assert_eq!(fields["channel"], "D_DM");
                     assert_eq!(fields["thread_ts"], "1700.0001");
-                    assert_eq!(fields["text"], "The build received the comment from Edwin Chow.");
+                    assert_eq!(fields["text"], "The build did not confirm receipt of the comment from Edwin Chow.");
+                    log.clear();
+                }
+
+                // A build that takes a Slack reply puts :eyes: on that reply and posts nothing.
+                let reply = Uuid::new_v4();
+                sqlx::query("INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,body,data,operation_id) VALUES($1,$2,$3,$4,$5,'comment','Use weekly totals.',$6,$7)")
+                    .bind(reply).bind(org).bind(project_id).bind(t_record).bind(owner)
+                    .bind(json!({"via": "slack", "chatProven": true, "mediaIds": [],
+                                 "slackMessage": {"install": install_id, "channel": "CSYNC", "ts": "1700.0077"}}))
+                    .bind(format!("slack-reply-{reply}"))
+                    .execute(&pool).await?;
+                crate::chat::comment_receipt::acknowledge(&state, Some(reply)).await;
+                {
+                    let mut log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "one reaction and no message: {log:?}");
+                    let (method, fields) = &log[0];
+                    assert_eq!(method, "reactions.add");
+                    assert_eq!(fields["channel"], "CSYNC");
+                    assert_eq!(fields["timestamp"], "1700.0077");
+                    assert_eq!(fields["name"], "eyes");
                     log.clear();
                 }
 

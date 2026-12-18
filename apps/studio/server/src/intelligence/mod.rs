@@ -1308,7 +1308,15 @@ pub async fn execute(
         return crate::knowledge_files::execute_native(state, context, capability, &args).await;
     }
     match capability.split('.').next().unwrap_or("") {
-        "context" => Ok(serde_json::to_value(context).map_err(anyhow::Error::from)?),
+        "context" => {
+            // Negotiate in the ordinary context reply. Older agents reject extra
+            // fields, and older Studios ignore the opt-in and return no marker.
+            let mut result = serde_json::to_value(context).map_err(anyhow::Error::from)?;
+            if args["projectFiles"] == 1 {
+                result["projectFiles"] = serde_json::json!(1);
+            }
+            Ok(result)
+        }
         "workspace" => workspace::execute(state, context, capability, args).await,
         "signals" if capability == "signals.investigate" => {
             crate::telemetry_investigation::execute(state, context, args).await

@@ -1,6 +1,6 @@
-//! A session-owned filesystem working copy; System alone publishes shared revisions.
+//! A sparse, conversation-private draft over Chief’s shared published files.
 use crate::client::StudioClient;
-use crate::knowledge_pages::{read_published, read_published_if_changed};
+use crate::project_files::Project;
 use adam::{RuntimeSandboxSession, ToolContext};
 use anyhow::{Context, ensure};
 use schemars::JsonSchema;
@@ -14,9 +14,7 @@ use std::{
 use tokio::sync::Mutex;
 
 const STATE: &str = "/workspace/knowledge-copy.json";
-/// On-disk knowledge (ADR 0007): the exact published revision, read-only by
-/// convention, and this conversation's draft tree. Chief reads both with its
-/// file tools; System publishes and accepts.
+/// Previous placements are cleared on upgrade. Only drafts are session files.
 pub const PUBLISHED: &str = "/workspace/knowledge/published";
 pub const DRAFTS: &str = "/workspace/knowledge/drafts";
 pub const MAP: &str = "/workspace/knowledge/MAP.md";
@@ -36,7 +34,7 @@ pub struct Decision {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
     Read {
-        /// Only these files, by relative path or file ID. Omitted reads every file.
+        /// Relative paths or file IDs for a targeted read.
         #[serde(default)]
         paths: Option<Vec<String>>,
     },
@@ -51,8 +49,20 @@ pub enum Input {
         #[serde(default)]
         limit: Option<usize>,
     },
+    Grep {
+        query: String,
+        prefix: Option<String>,
+        after: Option<String>,
+    },
+    Glob {
+        query: String,
+        prefix: Option<String>,
+        after: Option<String>,
+    },
     Search {
         query: String,
+        #[serde(default)]
+        after: Option<String>,
         /// Only search files whose path starts with this folder or prefix.
         #[serde(default)]
         prefix: Option<String>,
@@ -90,12 +100,12 @@ pub enum Input {
 /// enum remains the strict per-action validator after model input is received.
 pub fn tool_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
-        "action":{"type":"string","enum":["read","list","search","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"]},
-        "query":{"type":"string","description":"Required for search; case-insensitive text matched in paths and content."},
+        "action":{"type":"string","enum":["read","list","search","grep","glob","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"]},
+        "query":{"type":"string","description":"Use search for a literal phrase in paths and content (3 to 200 characters), grep for a line regex, or glob for a path pattern with *, ** or ?. Grep and glob check 20 documents per page. Pass next as after until next is null, including on empty pages."},
         "prefix":{"type":"string","description":"Optional for list and search: only files whose path starts with this folder or prefix, for example decisions/."},
-        "after":{"type":"string","description":"Optional for list: the next value of the previous list page; lists the files after it."},
-        "limit":{"type":"integer","minimum":1,"maximum":200,"description":"Optional for list: at most this many files (default 100). A page names total, remaining and next; call list again with after=next until next is null."},
-        "paths":{"type":"array","items":{"type":"string"},"description":"For read: only these files, by relative path or file ID (from list or search). Omit only when every file's full content is needed; list returns paths and IDs without content."},
+        "after":{"type":"string","description":"For list or search, pass the previous page’s next value to continue."},
+        "limit":{"type":"integer","minimum":1,"maximum":200,"description":"Optional for list: at most this many files (default 100). Use after=next for another page."},
+        "paths":{"type":"array","items":{"type":"string"},"description":"For read: only these files, by relative path or file ID (from list or search). Choose up to 20 per read."},
         "applies_to":{"type":"string","description":"Optional for accepted; limit to accepted records whose supabuild.applies_to names this key."},
         "id":{"type":"string","format":"uuid","description":"Required for edit, move and delete; the file's stable ID (a new ID creates a file)."},
         "path":{"type":"string","description":"Required for edit and move; relative concept .md path."},
@@ -111,7 +121,10 @@ struct Copy {
     files: Vec<File>,
     #[serde(default)]
     checkpoint: Option<Checkpoint>,
-    /// 2: drafts live under `knowledge/drafts/`, published under `knowledge/published/`.
+    /// Only explicit deletions remove published files. Missing scratch files never do.
+    #[serde(default)]
+    removed: Vec<uuid::Uuid>,
+    /// Layout 3 stores only the conversation’s edits.
     #[serde(default)]
     layout: u32,
 }
@@ -124,41 +137,10 @@ struct Checkpoint {
     rejected: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct File {
-    id: uuid::Uuid,
-    path: String,
-    content: String,
-}
-/// The working files a read names, by relative path or file ID, in working-copy order. A
-/// read names files so one document does not cost the whole tree's content in context.
-fn selected(files: &[File], wanted: Option<&[String]>) -> anyhow::Result<Vec<File>> {
-    let Some(wanted) = wanted else {
-        return Ok(files.to_vec());
-    };
-    let picked: Vec<File> = files
-        .iter()
-        .filter(|file| {
-            wanted
-                .iter()
-                .any(|want| *want == file.path || *want == file.id.to_string())
-        })
-        .cloned()
-        .collect();
-    let missing: Vec<&str> = wanted
-        .iter()
-        .filter(|want| {
-            !files
-                .iter()
-                .any(|file| **want == file.path || **want == file.id.to_string())
-        })
-        .map(String::as_str)
-        .collect();
-    ensure!(
-        missing.is_empty(),
-        "No working file has path or ID {}; use action list to see them",
-        missing.join(", ")
-    );
-    Ok(picked)
+pub(crate) struct File {
+    pub(crate) id: uuid::Uuid,
+    pub(crate) path: String,
+    pub(crate) content: String,
 }
 fn file_path(path: &str) -> anyhow::Result<String> {
     ensure!(
@@ -221,186 +203,6 @@ fn record_saved(checkpoint: String) {
 pub fn saved_checkpoint() -> Option<String> {
     SAVED.lock().ok().and_then(|saved| saved.clone())
 }
-async fn read_local_revision(
-    sandbox: &dyn RuntimeSandboxSession,
-) -> anyhow::Result<Option<String>> {
-    let marker = format!("{PUBLISHED}/.revision");
-    let Some(bytes) = sandbox
-        .read_binary_file(&marker)
-        .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?
-    else {
-        return Ok(None);
-    };
-    let Ok(text) = std::str::from_utf8(bytes.as_ref()) else {
-        return Ok(None);
-    };
-    let revision = text.trim();
-    if uuid::Uuid::parse_str(revision).is_ok() {
-        Ok(Some(revision.to_owned()))
-    } else {
-        Ok(None)
-    }
-}
-
-async fn read_local_file_ids(
-    sandbox: &dyn RuntimeSandboxSession,
-) -> anyhow::Result<Option<Vec<uuid::Uuid>>> {
-    let marker = format!("{PUBLISHED}/.file-ids.json");
-    let Some(bytes) = sandbox
-        .read_binary_file(&marker)
-        .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?
-    else {
-        return Ok(None);
-    };
-    let Ok(mut ids) = serde_json::from_slice::<Vec<uuid::Uuid>>(bytes.as_ref()) else {
-        return Ok(None);
-    };
-    ids.sort();
-    Ok(Some(ids))
-}
-
-struct PublishedSync {
-    revision: Option<String>,
-    file_ids: Vec<uuid::Uuid>,
-}
-
-async fn sync_published<FI, FutI, FF, FutF>(
-    sandbox: &dyn RuntimeSandboxSession,
-    cold_published: Option<Value>,
-    read_if_changed: FI,
-    read_full: FF,
-) -> anyhow::Result<PublishedSync>
-where
-    FI: FnOnce(Option<String>) -> FutI,
-    FutI: std::future::Future<Output = anyhow::Result<Value>>,
-    FF: FnOnce() -> FutF,
-    FutF: std::future::Future<Output = anyhow::Result<Value>>,
-{
-    let shared = if let Some(published) = cold_published {
-        published
-    } else {
-        let local_revision = read_local_revision(sandbox).await?;
-        let local_file_ids = read_local_file_ids(sandbox).await?;
-        let known = local_revision.filter(|_| local_file_ids.is_some());
-        let candidate = read_if_changed(known).await?;
-        if candidate["unchanged"] == true {
-            let remote_ids =
-                serde_json::from_value::<Vec<uuid::Uuid>>(candidate["fileIds"].clone())
-                    .ok()
-                    .map(|mut ids| {
-                        ids.sort();
-                        ids
-                    });
-            if let (Some(local_ids), Some(remote_ids)) = (local_file_ids, remote_ids)
-                && remote_ids == local_ids
-            {
-                return Ok(PublishedSync {
-                    revision: candidate["revision"].as_str().map(str::to_owned),
-                    file_ids: remote_ids,
-                });
-            }
-            // Revision matches, but visible fileIds changed (for example a per-document ACL
-            // delta): fetch the full published revision so materialize() refreshes the tree.
-            read_full().await?
-        } else {
-            candidate
-        }
-    };
-    let revision = shared["revision"].as_str().map(str::to_owned);
-    materialize(sandbox, &shared).await?;
-    let file_ids: Vec<uuid::Uuid> = shared["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|file| file["id"].as_str()?.parse().ok())
-        .collect();
-    Ok(PublishedSync { revision, file_ids })
-}
-
-/// Mirror the exact published revision to disk, plus a map of where things are.
-/// Unchanged revisions with identical visible file IDs are left as they are;
-/// the published tree is not a draft.
-async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> anyhow::Result<()> {
-    let revision = shared["revision"].as_str().unwrap_or("none");
-    let files: Vec<File> = serde_json::from_value(shared["files"].clone()).unwrap_or_default();
-    let mut file_ids: Vec<uuid::Uuid> = files.iter().map(|file| file.id).collect();
-    file_ids.sort();
-    let marker = format!("{PUBLISHED}/.revision");
-    let ids_marker = format!("{PUBLISHED}/.file-ids.json");
-    if let Some(current) = sandbox
-        .read_binary_file(&marker)
-        .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?
-        && current.as_ref() == revision.as_bytes()
-        && read_local_file_ids(sandbox).await? == Some(file_ids.clone())
-    {
-        return Ok(());
-    }
-    let _ = sandbox
-        .remove_path(adam::sandbox::SandboxRemovePathOptions {
-            path: PUBLISHED.into(),
-            force: true,
-            recursive: true,
-            abort: None,
-        })
-        .await;
-    let mut map = format!(
-        "# Team knowledge on disk\n\nPublished revision: {revision}\n\n\
-         - `published/` is the exact published revision (do not edit; it is replaced on refresh).\n\
-         - `drafts/` is this conversation's working tree; edit there, then save or checkpoint.\n\n\
-         | Path | Type | Status | Applies to | Title |\n| --- | --- | --- | --- | --- |\n"
-    );
-    crate::knowledge_io::write_all(
-        sandbox,
-        files
-            .iter()
-            .map(|file| (format!("{PUBLISHED}/{}", file.path), file.content.clone())),
-    )
-    .await?;
-    let mut rows = Vec::new();
-    let mut vocabulary = Vec::new();
-    for file in &files {
-        let meta = frontmatter(&file.content);
-        if let Some(row) = term_row(&file.path, &file.content) {
-            vocabulary.push(row);
-        }
-        rows.push(format!(
-            "| published/{} | {} | {} | {} | {} |",
-            file.path,
-            meta.get("type").map_or("", String::as_str),
-            meta.get("status").map_or("reference", String::as_str),
-            meta.get("applies_to").map_or("", String::as_str),
-            meta.get("title").map_or("", String::as_str),
-        ));
-    }
-    rows.sort();
-    map.push_str(&rows.join("\n"));
-    map.push('\n');
-    if !vocabulary.is_empty() {
-        vocabulary.sort();
-        map.push_str(
-            "\n## Vocabulary\n\nThe project's own names. Use the term, never an avoided name; \
-             an alias means the same thing.\n\n| Term | Also called | Never say | Status | Path |\n| --- | --- | --- | --- | --- |\n",
-        );
-        map.push_str(&vocabulary.join("\n"));
-        map.push('\n');
-    }
-    sandbox
-        .write_text_file(MAP, map)
-        .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    sandbox
-        .write_text_file(&ids_marker, serde_json::to_string(&file_ids)?)
-        .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    sandbox
-        .write_text_file(&marker, revision.to_owned())
-        .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))
-}
-
 /// The Supabuild extension's frontmatter values and the top-level ones, flattened, the
 /// extension's first. Lists join
 /// with commas so list-valued `applies_to` and aliases tabulate; folded and block text
@@ -447,57 +249,13 @@ fn frontmatter(content: &str) -> BTreeMap<String, String> {
     found
 }
 
-/// One vocabulary row for a `type: term` file: preferred name, aliases, avoided names.
-fn term_row(path: &str, content: &str) -> Option<String> {
-    let normalized = content.replace("\r\n", "\n");
-    let (yaml, _) = normalized.strip_prefix("---\n")?.split_once("\n---")?;
-    let root: serde_yaml::Value = serde_yaml::from_str(yaml).ok()?;
-    if !root["type"].as_str()?.eq_ignore_ascii_case("term") {
-        return None;
-    }
-    let extension = &root["supabuild"];
-    let term = &extension["term"];
-    let names = |value: &serde_yaml::Value| {
-        value
-            .as_sequence()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().or_else(|| v["name"].as_str()))
-            .map(|n| n.replace('|', "/"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    Some(format!(
-        "| {} | {} | {} | {} | published/{path} |",
-        term["preferred"].as_str()?.replace('|', "/"),
-        names(&term["aliases"]),
-        names(&term["avoid"]),
-        extension["status"].as_str().unwrap_or("reference"),
-    ))
-}
-
-/// Files a checkpoint changes or adds, and the stable IDs it removes, against its base.
-fn delta(base: &[File], local: &[File]) -> (Vec<File>, Vec<uuid::Uuid>) {
-    let changed = local
-        .iter()
-        .filter(|f| !base.contains(f))
-        .cloned()
-        .collect();
-    let removed = base
-        .iter()
-        .filter(|b| !local.iter().any(|f| f.id == b.id))
-        .map(|b| b.id)
-        .collect();
-    (changed, removed)
-}
-
 /// Rebuild the draft list from disk. A file keeps its stable ID through its
 /// frontmatter `id`, or its earlier path; a new file gets a new ID. `published` are the
 /// IDs of the shared revision's documents.
 async fn rescan(
     sandbox: &dyn RuntimeSandboxSession,
     copy: &mut Copy,
-    published: &[uuid::Uuid],
+    published: &mut Project,
 ) -> anyhow::Result<()> {
     let Some(paths) = crate::knowledge_scan::draft_paths(sandbox).await? else {
         // Nothing on disk yet: keep the recorded tree rather than emptying it.
@@ -523,14 +281,23 @@ async fn rescan(
         let declared = frontmatter(&content)
             .get("id")
             .and_then(|id| uuid::Uuid::parse_str(id).ok());
-        let known =
-            |id: &uuid::Uuid| published.contains(id) || copy.files.iter().any(|f| f.id == *id);
-        // Staging, 16 November 2026: Chief wrote IDs such as 4c8e9b2a-7d3f-4a1e-9b5c-1f2e3d4c5b6a
-        // for new documents. An ID nothing issued is replaced with a random one.
-        let invented = declared.filter(|id| !known(id));
-        let id = declared
-            .filter(|id| known(id))
-            .or_else(|| copy.files.iter().find(|f| f.path == relative).map(|f| f.id))
+        let by_path = published.identity(&relative).await?;
+        let mut known = None;
+        if let Some(id) = declared
+            && (copy.files.iter().any(|file| file.id == id)
+                || published.identity(&id.to_string()).await?.is_some())
+        {
+            known = Some(id)
+        }
+        let invented = declared.filter(|_| known.is_none());
+        let id = known
+            .or_else(|| {
+                copy.files
+                    .iter()
+                    .find(|file| file.path == relative)
+                    .map(|file| file.id)
+            })
+            .or_else(|| by_path.map(|(id, _)| id))
             .unwrap_or_else(uuid::Uuid::new_v4);
         if let Some(invented) = invented {
             reissued.push((invented, id));
@@ -558,6 +325,7 @@ async fn rescan(
     let mut previous = copy.files.clone();
     previous.sort_by(|a, b| a.path.cmp(&b.path));
     if files != previous {
+        copy.removed.retain(|id| !files.iter().any(|f| f.id == *id));
         copy.files = files;
         copy.checkpoint = None;
         save(sandbox, copy).await?;
@@ -581,125 +349,155 @@ async fn autosave(client: &StudioClient, drafts: bool, copy: &Copy) -> anyhow::R
     if !drafts {
         return Ok(Value::Null);
     }
-    let digest = Sha256::digest(serde_json::to_vec(&(&copy.revision, &copy.files))?);
+    let digest = Sha256::digest(serde_json::to_vec(&(
+        &copy.revision,
+        &copy.files,
+        &copy.removed,
+    ))?);
     let operation = format!("autosave-{}", &format!("{digest:x}")[..40]);
     save_draft(client, copy, &operation).await
 }
 
-/// Saves the draft tree as its changes against the base revision, so the request stays
-/// small whatever the size of the corpus. A Studio from before draft changes refuses that
-/// form as an invalid checkpoint; the whole tree is then sent, as before.
 async fn save_draft(client: &StudioClient, copy: &Copy, operation: &str) -> anyhow::Result<Value> {
-    let whole = json!({"action":"save","operationId":operation,"baseRevision":copy.revision,"files":copy.files});
-    let Some(revision) = &copy.revision else {
-        return client.execute("knowledge.draft", whole).await;
+    let args = if copy.revision.is_some() {
+        json!({"action":"save","operationId":operation,"baseRevision":copy.revision,"changed":copy.files,"removed":copy.removed})
+    } else {
+        json!({"action":"save","operationId":operation,"baseRevision":null,"files":copy.files})
     };
-    let base = base_files(client, revision).await?;
-    let (changed, removed) = delta(&base, &copy.files);
-    let changes = json!({"action":"save","operationId":operation,"baseRevision":revision,"changed":changed,"removed":removed});
-    match client.execute("knowledge.draft", changes).await {
-        Err(error) if refuses_draft_changes(&error) => {
-            client.execute("knowledge.draft", whole).await
-        }
-        result => result,
+    client.execute("knowledge.draft", args).await
+}
+
+async fn visible(
+    client: &StudioClient,
+    ids: Vec<uuid::Uuid>,
+) -> anyhow::Result<std::collections::BTreeSet<uuid::Uuid>> {
+    let mut allowed = std::collections::BTreeSet::new();
+    for chunk in ids.chunks(200) {
+        let value = client
+            .execute("knowledge.read", json!({"visible":chunk}))
+            .await?;
+        allowed.extend(serde_json::from_value::<Vec<uuid::Uuid>>(
+            value["visible"].clone(),
+        )?);
     }
+    Ok(allowed)
 }
 
-fn refuses_draft_changes(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<crate::client::CapabilityError>()
-        .is_some_and(|refused| {
-            refused.status == reqwest::StatusCode::BAD_REQUEST
-                && refused.message.contains("Invalid draft checkpoint")
-        })
-}
-
-/// The files a restored draft checkpoint holds: its changes applied over the base revision,
-/// or the whole tree from a Studio from before draft changes.
-async fn restored_files(client: &StudioClient, restored: &Value) -> anyhow::Result<Vec<File>> {
-    let Some(changed) = restored.get("changed") else {
-        return Ok(serde_json::from_value(restored["files"].clone())?);
-    };
-    let revision = restored["baseRevision"]
-        .as_str()
-        .context("A restored draft change has no base revision")?;
-    let changed: Vec<File> = serde_json::from_value(changed.clone())?;
-    let removed: Vec<uuid::Uuid> = serde_json::from_value(restored["removed"].clone())?;
-    Ok(apply_changes(
-        &base_files(client, revision).await?,
-        changed,
-        &removed,
-    ))
-}
-
-fn apply_changes(base: &[File], changed: Vec<File>, removed: &[uuid::Uuid]) -> Vec<File> {
-    let mut files: Vec<File> = base
+async fn working_file(
+    project: &mut Project,
+    copy: &Copy,
+    key: &str,
+) -> anyhow::Result<Option<File>> {
+    if let Some(file) = copy
+        .files
         .iter()
-        .filter(|f| !removed.contains(&f.id) && !changed.iter().any(|c| c.id == f.id))
-        .cloned()
-        .collect();
-    files.extend(changed);
-    files
-}
-
-/// The files published at `revision`, read in pages once per revision by this process:
-/// each draft save and checkpoint compares the working copy with its base.
-async fn base_files(client: &StudioClient, revision: &str) -> anyhow::Result<Vec<File>> {
-    static BASE: std::sync::Mutex<Option<(String, Vec<File>)>> = std::sync::Mutex::new(None);
-    if let Ok(cached) = BASE.lock()
-        && let Some((cached, files)) = cached.as_ref()
-        && cached == revision
+        .find(|file| file.path == key || file.id.to_string() == key)
     {
-        return Ok(files.clone());
+        return Ok(Some(file.clone()));
     }
-    let files: Vec<File> =
-        serde_json::from_value(read_published(client, Some(revision)).await?["files"].clone())?;
-    if let Ok(mut cached) = BASE.lock() {
-        *cached = Some((revision.to_owned(), files.clone()));
-    }
-    Ok(files)
+    Ok(project.file(key).await?.filter(|file| {
+        !copy.removed.contains(&file.id) && !copy.files.iter().any(|local| local.id == file.id)
+    }))
 }
 
-/// Refuses a checkpoint that would publish as removed a file still in the draft folder
-/// that the working copy does not hold: the rescan did not see it, and publishing would
-/// delete a document nobody removed.
-async fn refuse_unseen_removals(
-    sandbox: &dyn RuntimeSandboxSession,
-    base: &[File],
-    local: &[File],
-    removed: &[uuid::Uuid],
-) -> anyhow::Result<()> {
-    let removed: Vec<String> = base
+/// Resolve a bounded page through the private overlay. Only these candidates cross the
+/// live permission boundary. Search reads Markdown for matching documents alone.
+async fn candidates(
+    project: &mut Project,
+    client: &StudioClient,
+    copy: &Copy,
+    query: Option<&str>,
+    prefix: &str,
+    after: &str,
+    limit: usize,
+) -> anyhow::Result<Vec<(String, String, i64)>> {
+    let mut rows = project
+        .hits(
+            "knowledge",
+            query,
+            prefix,
+            after,
+            limit + copy.files.len() + copy.removed.len(),
+        )
+        .await?;
+    rows.retain(|(id, _, _)| {
+        !copy.removed.iter().any(|x| x.to_string() == *id)
+            && !copy.files.iter().any(|f| f.id.to_string() == *id)
+    });
+    for f in &copy.files {
+        if f.path.starts_with(prefix)
+            && f.path.as_str() > after
+            && query.is_none_or(|q| {
+                f.path.to_lowercase().contains(&q.to_lowercase())
+                    || f.content.to_lowercase().contains(&q.to_lowercase())
+            })
+        {
+            rows.push((f.id.to_string(), f.path.clone(), f.content.len() as i64));
+        }
+    }
+    rows.sort_by(|a, b| a.1.cmp(&b.1));
+    rows.truncate(limit);
+    let ids = rows
         .iter()
-        .filter(|file| removed.contains(&file.id))
-        .map(|file| file.path.clone())
-        .collect();
-    let kept: Vec<String> = local.iter().map(|file| file.path.clone()).collect();
-    let unseen = crate::knowledge_scan::unseen_removals(&removed, &kept, |path| async move {
-        Ok(sandbox
-            .read_binary_file(&file_path(&path)?)
-            .await
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?
-            .is_some())
-    })
-    .await?;
-    ensure!(
-        unseen.is_empty(),
-        "This checkpoint would remove {} documents that are still in the draft folder (for \
-         example {}). Nothing was published. Run the checkpoint again; if this repeats, \
-         report it",
-        unseen.len(),
-        unseen
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    Ok(())
+        .map(|r| r.0.parse())
+        .collect::<Result<Vec<_>, _>>()?;
+    let allowed = visible(client, ids).await?;
+    rows.retain(|row| row.0.parse().is_ok_and(|id| allowed.contains(&id)));
+    Ok(rows)
 }
 
-/// Every call checks current native authority before returning retained workspace bytes.
+// During a rolling upgrade keep targeted published reads available. Do not bootstrap
+// an old whole-project working copy or risk publishing it over a sparse draft.
+async fn older_studio(client: &StudioClient, input: Input) -> anyhow::Result<Value> {
+    match input {
+        Input::Search {
+            query,
+            prefix,
+            after: None,
+        } => {
+            let found = client
+                .execute(
+                    "knowledge.search",
+                    json!({"query":query,"path":prefix,"limit":20}),
+                )
+                .await?;
+            Ok(
+                json!({"sharedRevision":found["revision"],"matches":found["results"],"publishedOnly":true}),
+            )
+        }
+        Input::List {
+            prefix,
+            after,
+            limit,
+        } => {
+            let found = client
+                .execute(
+                    "knowledge.list",
+                    json!({"path":prefix,"after":after,"limit":limit.unwrap_or(20).clamp(1,20)}),
+                )
+                .await?;
+            Ok(
+                json!({"sharedRevision":found["revision"],"files":found["documents"],"next":found["next"],"publishedOnly":true}),
+            )
+        }
+        Input::Read { paths: Some(paths) } if paths.len() <= 20 => {
+            let mut files = Vec::new();
+            for path in paths {
+                let args = if let Ok(id) = path.parse::<uuid::Uuid>() {
+                    json!({"id":id})
+                } else {
+                    json!({"path":path})
+                };
+                files.push(client.execute("knowledge.get", args).await?["document"].clone());
+            }
+            Ok(json!({"files":files,"publishedOnly":true}))
+        }
+        _ => anyhow::bail!(
+            "Studio needs an update before you can work with private drafts. Search or read published documents for now."
+        ),
+    }
+}
+
 pub async fn execute(
     client: StudioClient,
     context: &dyn ToolContext,
@@ -724,6 +522,8 @@ pub async fn execute(
                 Input::Read { .. }
                     | Input::List { .. }
                     | Input::Search { .. }
+                    | Input::Grep { .. }
+                    | Input::Glob { .. }
                     | Input::Accepted { .. }
                     | Input::Suspend {}
             ),
@@ -734,7 +534,7 @@ pub async fn execute(
         .capabilities
         .iter()
         .any(|c| c == "knowledge.draft");
-    let project = authority.project_id.context("Select a project")?;
+    let project = authority.project_id.clone().context("Select a project")?;
     let capability = if matches!(input, Input::Save { .. }) {
         "knowledge.draft"
     } else if matches!(
@@ -767,62 +567,67 @@ pub async fn execute(
         None if crate::minion::active() => crate::minion::operation_lease()?,
         None => anyhow::bail!("Filesystem knowledge requires provider-owned operation fencing"),
     };
-    if let Input::Accepted { applies_to } = &input {
-        let accepted = client
-            .execute("knowledge.accepted", json!({"appliesTo":applies_to}))
-            .await?;
-        // Keep accepted evidence separate from the editable proposal working copy.
-        for decision in accepted["decisions"].as_array().into_iter().flatten() {
-            let id: uuid::Uuid = serde_json::from_value(decision["file"]["id"].clone())?;
-            let revision: uuid::Uuid =
-                serde_json::from_value(decision["acceptance"]["revision"].clone())?;
-            let path = format!("/workspace/accepted/{revision}/{id}.md");
-            sandbox
-                .write_text_file(
-                    &path,
-                    decision["file"]["content"]
-                        .as_str()
-                        .context("Missing accepted bytes")?
-                        .into(),
-                )
-                .await
-                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-            ensure!(
-                sandbox
-                    .read_binary_file(&path)
-                    .await
-                    .map_err(|e| anyhow::anyhow!(e.to_string()))?
-                    .context("Accepted file missing")?
-                    .as_ref()
-                    == decision["file"]["content"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .as_bytes(),
-                "Accepted working-copy verification failed"
-            );
+    let mut published = Project::open(&authority).await?;
+    // A delivery sandbox has no editable published tree. Suspending its compute
+    // must never bootstrap a project index just to record a private checkpoint.
+    let suspending_thread = crate::minion::thread_minion() && matches!(input, Input::Suspend {});
+    let shared = if suspending_thread {
+        None
+    } else {
+        if !crate::project_files::supported(&authority) {
+            return older_studio(&client, input).await;
         }
-        observe(&client, sandbox.as_ref(), "active").await?;
-        return Ok(json!({"accepted":accepted,"sandboxId":sandbox_id(sandbox.as_ref())}));
-    }
+        published.sync(&client, "knowledge").await?
+    };
+    let shared_revision = shared.as_deref();
     let saved = sandbox
         .read_binary_file(STATE)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let mut cold_published: Option<Value> = None;
     let mut copy: Copy = if let Some(bytes) = saved {
-        let copy: Copy = serde_json::from_slice(&bytes)?;
+        let mut copy: Copy = serde_json::from_slice(&bytes)?;
         ensure!(
             copy.project == project && copy.session == *session,
             "Working copy identity mismatch"
         );
+        if copy.layout < 3 {
+            // Only retire a legacy draft that still matches the exact publication on disk.
+            // Preserve edits across upgrade, including files changed through write_file.
+            let mut edits = Vec::new();
+            for file in copy.files {
+                let path = file_path(&file.path)?;
+                let bytes = sandbox
+                    .read_binary_file(&path)
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                let old = sandbox
+                    .read_binary_file(&format!("{PUBLISHED}/{}", file.path))
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                if bytes.is_some() && bytes == old {
+                    remove(sandbox.as_ref(), &path).await?;
+                } else if bytes.is_some() {
+                    edits.push(file)
+                }
+            }
+            copy.files = edits;
+            for path in [PUBLISHED, MAP] {
+                sandbox
+                    .remove_path(adam::sandbox::SandboxRemovePathOptions {
+                        path: path.into(),
+                        recursive: true,
+                        force: true,
+                        abort: None,
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            }
+            copy.layout = 3;
+            save(sandbox.as_ref(), &copy).await?;
+        }
         copy
     } else {
-        // A replacement workspace first restores this conversation's durable draft.
-        let restored = if authority
-            .capabilities
-            .iter()
-            .any(|c| c == "knowledge.draft")
-        {
+        let restored = if drafts {
             client
                 .execute(
                     "knowledge.draft",
@@ -830,74 +635,65 @@ pub async fn execute(
                 )
                 .await?
         } else {
-            json!({"checkpoint":null})
+            Value::Null
         };
-        let (revision, files) = if restored["checkpoint"].is_null() {
-            let published = read_published(&client, None).await?;
-            let revision = published["revision"].as_str().map(str::to_owned);
-            let files = serde_json::from_value::<Vec<File>>(published["files"].clone())?;
-            cold_published = Some(published);
-            (revision, files)
-        } else {
-            (
-                restored["baseRevision"].as_str().map(str::to_owned),
-                restored_files(&client, &restored).await?,
-            )
-        };
-        let copy = Copy {
+        let mut copy = Copy {
             project,
             session: session.clone(),
-            revision,
-            files,
+            revision: shared.clone(),
+            files: Vec::new(),
+            removed: Vec::new(),
             checkpoint: None,
-            layout: 2,
+            layout: 3,
         };
-        let drafts = copy
-            .files
-            .iter()
-            .map(|file| Ok((file_path(&file.path)?, file.content.clone())))
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        crate::knowledge_io::write_all(sandbox.as_ref(), drafts).await?;
+        if !restored["checkpoint"].is_null() {
+            copy.revision = restored["baseRevision"].as_str().map(str::to_owned);
+            copy.files = serde_json::from_value(
+                restored
+                    .get("changed")
+                    .unwrap_or(&restored["files"])
+                    .clone(),
+            )?;
+            if let Some(removed) = restored.get("removed") {
+                copy.removed = serde_json::from_value(removed.clone())?;
+            }
+            crate::knowledge_io::write_all(
+                sandbox.as_ref(),
+                copy.files
+                    .iter()
+                    .map(|file| Ok((file_path(&file.path)?, file.content.clone())))
+                    .collect::<anyhow::Result<Vec<_>>>()?,
+            )
+            .await?;
+        }
         save(sandbox.as_ref(), &copy).await?;
         copy
     };
-    if copy.layout < 2 {
-        // Earlier copies kept drafts directly under knowledge/; move them to drafts/.
-        for file in &copy.files {
-            sandbox
-                .write_text_file(&file_path(&file.path)?, file.content.clone())
-                .await
-                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-            let _ = remove(
-                sandbox.as_ref(),
-                &format!("/workspace/knowledge/{}", file.path),
-            )
-            .await;
-        }
-        copy.layout = 2;
-        save(sandbox.as_ref(), &copy).await?;
+    if !suspending_thread {
+        rescan(sandbox.as_ref(), &mut copy, &mut published).await?;
     }
-    // Even an old working copy must revalidate live project access before returning data.
-    let synced = sync_published(
-        sandbox.as_ref(),
-        cold_published,
-        |known| {
-            let client = &client;
-            async move { read_published_if_changed(client, known.as_deref()).await }
-        },
-        || {
-            let client = &client;
-            async move { read_published(client, None).await }
-        },
-    )
-    .await?;
-    let shared_revision = synced.revision.as_deref();
-    // Files Chief wrote or removed with its own file tools are part of the draft.
-    if !matches!(
-        input,
-        Input::Edit { .. } | Input::Move { .. } | Input::Delete { .. }
-    ) {
-        rescan(sandbox.as_ref(), &mut copy, &synced.file_ids).await?;
+    if !suspending_thread
+        && copy.files.is_empty()
+        && copy.removed.is_empty()
+        && copy.checkpoint.as_ref().is_none_or(|p| p.receipt.is_some())
+    {
+        copy.revision = shared.clone();
+    }
+    if let Input::Move { id, .. } | Input::Delete { id } = &input
+        && !copy.files.iter().any(|f| f.id == *id)
+    {
+        let file = working_file(&mut published, &copy, &id.to_string())
+            .await?
+            .context("Unknown document")?;
+        ensure!(
+            visible(&client, vec![*id]).await?.contains(id),
+            "The conversation cannot read this document."
+        );
+        sandbox
+            .write_text_file(&file_path(&file.path)?, file.content.clone())
+            .await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        copy.files.push(file);
     }
     if matches!(input, Input::Suspend {}) {
         // Flush and verify all permitted draft bytes before stopping compute.
@@ -950,6 +746,7 @@ pub async fn execute(
         .await?;
         return Ok(json!({"suspended":true,"draftPublished":false,"sandboxId":sandbox.id()}));
     }
+    let glob = matches!(input, Input::Glob { .. });
     let result = match input {
         Input::Suspend {} => unreachable!("handled above"),
         Input::Reconcile {} => {
@@ -959,56 +756,59 @@ pub async fn execute(
                     .is_none_or(|p| p.receipt.is_some() || p.rejected),
                 "Retry the uncertain checkpoint before reconciliation"
             );
-            for file in &mut copy.files {
-                let bytes = sandbox
-                    .read_binary_file(&file_path(&file.path)?)
-                    .await
-                    .map_err(|e| anyhow::anyhow!(e.to_string()))?
-                    .context("Working file missing")?;
-                file.content = String::from_utf8(bytes.to_vec())?;
+            let ids: Vec<_> = copy
+                .files
+                .iter()
+                .map(|f| f.id)
+                .chain(copy.removed.iter().copied())
+                .collect();
+            if let Some(base) = &copy.revision {
+                for chunk in ids.chunks(200) {
+                    let check = client
+                        .execute("knowledge.read", json!({"revision":base,"visible":chunk}))
+                        .await?;
+                    for id in chunk {
+                        let key = id.to_string();
+                        let now = published.file(&key).await?;
+                        let fingerprint = now
+                            .as_ref()
+                            .map(|file| {
+                                json!([file.path, format!("{:x}", Sha256::digest(&file.content))])
+                            })
+                            .unwrap_or(Value::Null);
+                        ensure!(
+                            check["base"][&key] == fingerprint
+                                || now.as_ref() == copy.files.iter().find(|f| f.id == *id),
+                            "Shared and local changes overlap. Resolve the edit before publishing."
+                        );
+                    }
+                }
             }
-            let base = if let Some(revision) = &copy.revision {
-                serde_json::from_value::<Vec<File>>(
-                    read_published(&client, Some(revision)).await?["files"].clone(),
-                )?
-            } else {
-                Vec::new()
-            };
-            let latest = read_published(&client, None).await?;
-            let shared: Vec<File> = serde_json::from_value(latest["files"].clone())?;
-            let merged = merge_files(&base, &copy.files, &shared)?;
-            for file in &merged {
-                sandbox
-                    .write_text_file(&file_path(&file.path)?, file.content.clone())
-                    .await
-                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-            }
-            copy.files = merged;
-            copy.revision = latest["revision"].as_str().map(str::to_owned);
+            copy.revision = shared.clone();
             copy.checkpoint = None;
             save(sandbox.as_ref(), &copy).await?;
             Ok(
-                json!({"baseRevision":copy.revision,"files":copy.files.iter().map(|f| json!({
-                "id":f.id,"path":f.path,"bytes":f.content.len(),"sha256":format!("{:x}",Sha256::digest(f.content.as_bytes()))
-            })).collect::<Vec<_>>(),"published":false,
-                "guidance":"Reconciled files are available in the working tree. Read only the paths needed for the current task."}),
+                json!({"baseRevision":copy.revision,"drafts":copy.files.iter().map(|f|&f.path).collect::<Vec<_>>(),"published":false}),
             )
         }
-        Input::Accepted { .. } => {
-            anyhow::bail!("Accepted read must resolve before working-copy mutation")
-        }
         Input::Read { paths } => {
-            let mut files = selected(&copy.files, paths.as_deref())?;
-            for file in &mut files {
-                let bytes = sandbox
-                    .read_binary_file(&file_path(&file.path)?)
-                    .await
-                    .map_err(|e| anyhow::anyhow!(e.to_string()))?
-                    .context("Working file missing")?;
-                file.content = String::from_utf8(bytes.to_vec())?;
+            let paths = paths.context("Choose document paths or IDs from search or list.")?;
+            ensure!(paths.len() <= 20, "Read up to 20 documents at once.");
+            let mut files = Vec::new();
+            for path in paths {
+                files.push(
+                    working_file(&mut published, &copy, &path)
+                        .await?
+                        .context("No matching document. Search again.")?,
+                );
             }
+            let allowed = visible(&client, files.iter().map(|f| f.id).collect()).await?;
+            ensure!(
+                files.iter().all(|f| allowed.contains(&f.id)),
+                "The conversation cannot read this document."
+            );
             Ok(
-                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"requiresReconciliation":shared_revision != copy.revision.as_deref(),"files":files,"sandboxId":sandbox_id(sandbox.as_ref())}),
+                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"requiresReconciliation":shared_revision!=copy.revision.as_deref(),"files":files,"sandboxId":sandbox_id(sandbox.as_ref())}),
             )
         }
         Input::Save { operation_id } => {
@@ -1029,66 +829,140 @@ pub async fn execute(
             after,
             limit,
         } => {
-            let ids: Vec<String> = copy.files.iter().map(|f| f.id.to_string()).collect();
-            let entries: Vec<crate::knowledge_list::Entry<'_>> = copy
-                .files
-                .iter()
-                .zip(&ids)
-                .map(|(f, id)| crate::knowledge_list::Entry {
-                    id,
-                    path: &f.path,
-                    bytes: f.content.len(),
-                })
-                .collect();
-            let mut page = crate::knowledge_list::page(
-                &entries,
-                &crate::knowledge_list::Request {
-                    prefix: prefix.as_deref(),
-                    after: after.as_deref(),
-                    limit,
-                },
-            );
-            page["baseRevision"] = json!(copy.revision);
-            page["sandboxId"] = json!(sandbox_id(sandbox.as_ref()));
-            Ok(page)
-        }
-        Input::Search { query, prefix } => {
-            ensure!(
-                !query.trim().is_empty() && query.len() <= 200,
-                "Provide a bounded search query"
-            );
-            let needle = query.to_lowercase();
-            let mut matches = Vec::new();
-            for file in &copy.files {
-                if prefix
-                    .as_ref()
-                    .is_some_and(|prefix| !file.path.starts_with(prefix))
-                {
-                    continue;
-                }
-                let bytes = sandbox
-                    .read_binary_file(&file_path(&file.path)?)
-                    .await
-                    .map_err(|e| anyhow::anyhow!(e.to_string()))?
-                    .context("Working file missing")?;
-                let text = String::from_utf8(bytes.to_vec())?;
-                let lines: Vec<_> = text
-                    .lines()
-                    .enumerate()
-                    .filter(|(_, l)| l.to_lowercase().contains(&needle))
-                    .take(5)
-                    .map(
-                        |(n, l)| json!({"line":n+1,"text":l.chars().take(200).collect::<String>()}),
-                    )
-                    .collect();
-                if !lines.is_empty() || file.path.to_lowercase().contains(&needle) {
-                    matches.push(json!({"id":file.id,"path":file.path,"lines":lines}));
-                }
-                if matches.len() >= 20 {
+            let limit = limit.unwrap_or(100).clamp(1, 200);
+            let rows = candidates(
+                &mut published,
+                &client,
+                &copy,
+                None,
+                prefix.as_deref().unwrap_or(""),
+                after.as_deref().unwrap_or(""),
+                limit + 1,
+            )
+            .await?;
+            let mut files = Vec::new();
+            let mut size = 0;
+            for (id, path, bytes) in &rows {
+                let entry = json!({"id":id,"path":path,"bytes":bytes});
+                size += entry.to_string().len();
+                if size > 40 * 1024 || files.len() == limit {
                     break;
                 }
+                files.push(entry);
             }
-            Ok(json!({"baseRevision":copy.revision,"matches":matches}))
+            let next = if files.len() < rows.len() {
+                files.last().map(|v| &v["path"])
+            } else {
+                None
+            };
+            Ok(
+                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"files":files,"returned":files.len(),"next":next}),
+            )
+        }
+        Input::Accepted { applies_to } => {
+            // Studio determines acceptance. Resolve only those references at the pinned head.
+            let refs = client
+                .execute(
+                    "knowledge.accepted",
+                    json!({"appliesTo":applies_to,"referencesAt":shared_revision}),
+                )
+                .await?;
+            let mut decisions = Vec::new();
+            for reference in refs["references"]
+                .as_array()
+                .context("Expected decision references from Studio.")?
+            {
+                let key = reference["fileId"]
+                    .as_str()
+                    .context("Missing decision ID")?;
+                if let Some(file) = published.file(key).await? {
+                    decisions.push(json!({"acceptance":reference,"file":file}));
+                }
+            }
+            Ok(
+                json!({"accepted":{"decisions":decisions,"more":refs["more"]},"sandboxId":sandbox_id(sandbox.as_ref())}),
+            )
+        }
+        Input::Grep {
+            query,
+            prefix,
+            after,
+        }
+        | Input::Glob {
+            query,
+            prefix,
+            after,
+        } => {
+            ensure!(
+                !query.is_empty() && query.len() <= 256,
+                "Use a pattern of up to 256 bytes."
+            );
+            let pattern = if glob {
+                let pattern = regex::escape(&query)
+                    .replace(r"\*\*/", "(?:.*/)?")
+                    .replace(r"\*\*", ".*")
+                    .replace(r"\*", "[^/]*")
+                    .replace(r"\?", "[^/]");
+                format!("^{pattern}$")
+            } else {
+                query
+            };
+            let pattern = regex::RegexBuilder::new(&pattern)
+                .size_limit(1 << 20)
+                .build()?;
+            let rows = candidates(
+                &mut published,
+                &client,
+                &copy,
+                None,
+                prefix.as_deref().unwrap_or(""),
+                after.as_deref().unwrap_or(""),
+                21,
+            )
+            .await?;
+            let next = (rows.len() > 20).then(|| rows[19].1.clone());
+            let mut matches = Vec::new();
+            for (id, path, _) in rows.into_iter().take(20) {
+                if glob {
+                    if pattern.is_match(&path) {
+                        matches.push(json!({"id":id,"path":path}));
+                    }
+                } else if let Some(file) = working_file(&mut published, &copy, &id).await? {
+                    let lines:Vec<_>=file.content.lines().enumerate().filter(|(_,line)|pattern.is_match(line)).take(20).map(|(i,line)|json!({"line":i+1,"text":line.chars().take(200).collect::<String>()})).collect();
+                    if !lines.is_empty() {
+                        matches.push(json!({"id":id,"path":path,"lines":lines}));
+                    }
+                }
+            }
+            Ok(json!({"matches":matches,"next":next,"sharedRevision":shared_revision}))
+        }
+        Input::Search {
+            query,
+            prefix,
+            after,
+        } => {
+            let needle = query.to_lowercase();
+            let rows = candidates(
+                &mut published,
+                &client,
+                &copy,
+                Some(&query),
+                prefix.as_deref().unwrap_or(""),
+                after.as_deref().unwrap_or(""),
+                21,
+            )
+            .await?;
+            let next = (rows.len() > 20).then(|| rows[19].1.clone());
+            let mut matches = Vec::new();
+            for (id, path, _) in rows.into_iter().take(20) {
+                if let Some(file) = working_file(&mut published, &copy, &id).await? {
+                    let lines:Vec<_>=file.content.lines().enumerate().filter(|(_,l)|l.to_lowercase().contains(&needle)).take(5).map(|(n,l)|json!({"line":n+1,"text":l.chars().take(200).collect::<String>()})).collect();
+                    matches.push(json!({"id":id,"path":path,"lines":lines}));
+                }
+            }
+            Ok(
+                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"matches":matches,"next":next}),
+            )
         }
         Input::Move { id, path } => {
             ensure!(
@@ -1096,6 +970,13 @@ pub async fn execute(
                 "Reconcile the pending checkpoint before moving files"
             );
             let target = file_path(&path)?;
+            ensure!(
+                published
+                    .identity(&path)
+                    .await?
+                    .is_none_or(|(id, _)| copy.removed.contains(&id)),
+                "Target path already holds a document."
+            );
             ensure!(
                 !copy.files.iter().any(|f| f.path == path),
                 "Target path already holds a file"
@@ -1138,6 +1019,9 @@ pub async fn execute(
             remove(sandbox.as_ref(), &file_path(&copy.files[index].path)?).await?;
             copy.checkpoint = None;
             let removed = copy.files.remove(index);
+            if published.identity(&id.to_string()).await?.is_some() {
+                copy.removed.push(id);
+            }
             save(sandbox.as_ref(), &copy).await?;
             let durable = autosave(&client, drafts, &copy).await?;
             Ok(
@@ -1151,6 +1035,7 @@ pub async fn execute(
             );
             copy.checkpoint = None;
             let local = file_path(&path)?;
+            copy.removed.retain(|removed| *removed != id);
             ensure!(
                 content.len() <= MAX_FILE_BYTES,
                 "The document is larger than 1 MiB; split it into smaller documents"
@@ -1159,6 +1044,12 @@ pub async fn execute(
                 !copy.files.iter().any(|f| f.path == path && f.id != id),
                 "Path belongs to another file"
             );
+            if let Some((other, _)) = published.identity(&path).await? {
+                ensure!(
+                    other == id || copy.removed.contains(&other),
+                    "Path belongs to another document."
+                );
+            }
             let index = copy.files.iter().position(|f| f.id == id);
             if let Some(i) = index {
                 ensure!(
@@ -1199,14 +1090,35 @@ pub async fn execute(
                 );
                 pending.request.clone()
             } else {
+                let mut removed = Vec::new();
+                for id in &copy.removed {
+                    if let Some((_, path)) = published.identity(&id.to_string()).await? {
+                        removed.push(path);
+                    }
+                }
+                let kept = copy
+                    .files
+                    .iter()
+                    .map(|file| file.path.clone())
+                    .collect::<Vec<_>>();
+                let session = sandbox.as_ref();
+                let unseen =
+                    crate::knowledge_scan::unseen_removals(&removed, &kept, |path| async move {
+                        Ok(session
+                            .read_binary_file(&file_path(&path)?)
+                            .await
+                            .map_err(|e| anyhow::anyhow!(e.to_string()))?
+                            .is_some())
+                    })
+                    .await?;
+                ensure!(
+                    unseen.is_empty(),
+                    "A document marked for deletion still has a draft. Check the draft and retry."
+                );
                 // Against a published base, send only what changed; Studio keeps the rest.
                 let request = match &copy.revision {
                     Some(revision) => {
-                        let base = base_files(&client, revision).await?;
-                        let (changed, removed) = delta(&base, &copy.files);
-                        refuse_unseen_removals(sandbox.as_ref(), &base, &copy.files, &removed)
-                            .await?;
-                        json!({"operationId":operation_id,"expectedRevision":revision,"changed":changed,"removed":removed})
+                        json!({"operationId":operation_id,"expectedRevision":revision,"changed":copy.files,"removed":copy.removed})
                     }
                     None => {
                         json!({"operationId":operation_id,"expectedRevision":null,"files":copy.files})
@@ -1245,6 +1157,12 @@ pub async fn execute(
                     .context("Missing publication revision")?
                     .into(),
             );
+            save(sandbox.as_ref(), &copy).await?;
+            for file in &copy.files {
+                remove(sandbox.as_ref(), &file_path(&file.path)?).await?;
+            }
+            copy.files.clear();
+            copy.removed.clear();
             save(sandbox.as_ref(), &copy).await?;
             Ok(
                 json!({"publication":receipt,"accepted":false,"sandboxId":sandbox_id(sandbox.as_ref())}),
@@ -1341,49 +1259,6 @@ async fn observe_saved(
         .await?;
     Ok(())
 }
-// Three-way reconciliation preserves independent edits and refuses overlapping changes.
-fn merge_files(base: &[File], local: &[File], shared: &[File]) -> anyhow::Result<Vec<File>> {
-    let by_id = |files: &[File]| {
-        files
-            .iter()
-            .map(|f| (f.id, f.clone()))
-            .collect::<BTreeMap<_, _>>()
-    };
-    let base = by_id(base);
-    let local = by_id(local);
-    let shared = by_id(shared);
-    let ids = base
-        .keys()
-        .chain(local.keys())
-        .chain(shared.keys())
-        .copied()
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut merged = Vec::new();
-    for id in ids {
-        let original = base.get(&id);
-        let draft = local.get(&id);
-        let upstream = shared.get(&id);
-        let chosen = if draft == original {
-            upstream
-        } else if upstream == original || draft == upstream {
-            draft
-        } else {
-            anyhow::bail!(
-                "Shared and local edits overlap for file {id}; retained draft is unchanged. Resolve explicitly before publishing"
-            );
-        };
-        if let Some(file) = chosen {
-            file_path(&file.path)?;
-            ensure!(
-                !merged.iter().any(|f: &File| f.path == file.path),
-                "Reconciliation has a path collision"
-            );
-            merged.push(file.clone());
-        }
-    }
-    Ok(merged)
-}
-
 /// A question for a person, in Chief's accepted shape (decision "A question from Chief is one
 /// short line with real options"): a line they read in a list, the answers they choose from,
 /// background for agents and the links they open to decide.
@@ -1701,24 +1576,6 @@ mod tests {
     }
 
     use super::*;
-    /// A restored draft is its changes over the base: kept, replaced, removed and added.
-    #[test]
-    fn restored_changes_apply_over_the_base() {
-        let file = |path: &str, content: &str| File {
-            id: uuid::Uuid::new_v4(),
-            path: path.into(),
-            content: content.into(),
-        };
-        let base = vec![file("a.md", "a"), file("b.md", "b"), file("c.md", "c")];
-        let replaced = File {
-            content: "b2".into(),
-            ..base[1].clone()
-        };
-        let added = file("d.md", "d");
-        let files = apply_changes(&base, vec![replaced.clone(), added.clone()], &[base[2].id]);
-        assert_eq!(files, vec![base[0].clone(), replaced, added]);
-    }
-
     #[test]
     fn a_suspension_outside_a_turn_names_the_copy_last_saved() {
         // No copy saved yet: a woken generation names none, and Studio records the
@@ -1752,57 +1609,7 @@ mod tests {
         assert_eq!(listed["applies_to"], "releases, cohorts");
     }
     #[test]
-    fn the_map_lists_terms_with_their_aliases_and_avoided_names() {
-        let row = term_row(
-            "vocabulary/cohort.md",
-            "---\ntype: term\ntitle: Release cohort\nsupabuild:\n  status: accepted\n  term:\n    preferred: Release cohort\n    aliases: [cohort]\n    avoid:\n      - {name: tenant group, reason: retired}\n    definition: A set.\n---\n",
-        );
-        assert_eq!(
-            row.as_deref(),
-            Some(
-                "| Release cohort | cohort | tenant group | accepted | published/vocabulary/cohort.md |"
-            )
-        );
-        assert_eq!(term_row("notes/a.md", "---\ntype: note\n---\n"), None);
-    }
-    #[test]
-    fn a_checkpoint_delta_names_only_changed_and_removed_files() {
-        let file = |id: u128, content: &str| File {
-            id: uuid::Uuid::from_u128(id),
-            path: format!("notes/{id}.md"),
-            content: content.into(),
-        };
-        let base = [file(1, "a"), file(2, "b"), file(3, "c")];
-        let local = [file(1, "a"), file(2, "b2"), file(4, "d")];
-        let (changed, removed) = delta(&base, &local);
-        assert_eq!(changed, vec![file(2, "b2"), file(4, "d")]);
-        assert_eq!(removed, vec![uuid::Uuid::from_u128(3)]);
-    }
-    #[test]
     fn a_read_names_files_by_path_or_id() {
-        let file = |id: u128, path: &str| File {
-            id: uuid::Uuid::from_u128(id),
-            path: path.into(),
-            content: String::new(),
-        };
-        let files = vec![
-            file(1, "scopes/a.md"),
-            file(2, "decisions/b.md"),
-            file(3, "c.md"),
-        ];
-        let all = selected(&files, None).unwrap();
-        assert_eq!(all.len(), 3);
-        let wanted = vec![
-            "decisions/b.md".to_owned(),
-            uuid::Uuid::from_u128(3).to_string(),
-        ];
-        let picked = selected(&files, Some(&wanted)).unwrap();
-        assert_eq!(
-            picked.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
-            ["decisions/b.md", "c.md"]
-        );
-        let error = selected(&files, Some(&["missing.md".to_owned()])).unwrap_err();
-        assert!(error.to_string().contains("missing.md"));
         let input: Input =
             serde_json::from_value(json!({"action":"read","paths":["scopes/a.md"]})).unwrap();
         assert!(matches!(input, Input::Read { paths: Some(p) } if p == ["scopes/a.md"]));
@@ -1844,7 +1651,7 @@ mod tests {
         }))
         .unwrap();
         assert!(
-            matches!(input, Input::Search { query, prefix: Some(prefix) }
+            matches!(input, Input::Search { query, prefix: Some(prefix), .. }
             if query == "routing" && prefix == "decisions/")
         );
         assert!(matches!(
@@ -1864,79 +1671,9 @@ mod tests {
             serde_json::from_value::<Input>(json!({
                 "action": "search", "query": "routing", "after": "decisions/a.md"
             }))
-            .is_err()
+            .is_ok()
         );
     }
-    #[test]
-    fn reconciliation_preserves_independent_changes_and_rejects_overlap() {
-        let a = File {
-            id: uuid::Uuid::new_v4(),
-            path: "a.md".into(),
-            content: "base".into(),
-        };
-        let b = File {
-            id: uuid::Uuid::new_v4(),
-            path: "b.md".into(),
-            content: "untouched".into(),
-        };
-        let mut draft = a.clone();
-        draft.content = "private draft".into();
-        let mut updated = b.clone();
-        updated.content = "shared update".into();
-        let merged = merge_files(
-            &[a.clone(), b.clone()],
-            &[draft.clone(), b.clone()],
-            &[a.clone(), updated.clone()],
-        )
-        .unwrap();
-        assert!(merged.contains(&draft) && merged.contains(&updated));
-        let mut conflict = a.clone();
-        conflict.content = "different shared edit".into();
-        assert!(merge_files(&[a], &[draft], &[conflict]).is_err());
-    }
-    #[test]
-    fn moves_and_deletes_reconcile_by_stable_id() {
-        let file = |id: u128, path: &str, content: &str| File {
-            id: uuid::Uuid::from_u128(id),
-            path: path.into(),
-            content: content.into(),
-        };
-        let base = vec![
-            file(1, "a.md", "one"),
-            file(2, "b.md", "two"),
-            file(3, "c.md", "three"),
-        ];
-        // Local: move 1, delete 2. Shared: independent edit of 3.
-        let local = vec![file(1, "decisions/a.md", "one"), file(3, "c.md", "three")];
-        let shared = vec![
-            file(1, "a.md", "one"),
-            file(2, "b.md", "two"),
-            file(3, "c.md", "three v2"),
-        ];
-        let merged = merge_files(&base, &local, &shared).unwrap();
-        assert_eq!(
-            merged,
-            vec![
-                file(1, "decisions/a.md", "one"),
-                file(3, "c.md", "three v2")
-            ]
-        );
-        // A local move of a document someone else edited is an overlap, not a silent choice.
-        let edited = vec![
-            file(1, "a.md", "one v2"),
-            file(2, "b.md", "two"),
-            file(3, "c.md", "three"),
-        ];
-        assert!(merge_files(&base, &local, &edited).is_err());
-        // Moving onto a path another document now occupies is refused.
-        let occupied = vec![
-            file(2, "b.md", "two"),
-            file(3, "c.md", "three"),
-            file(4, "decisions/a.md", "new"),
-        ];
-        assert!(merge_files(&base, &local, &occupied).is_err());
-    }
-
     #[test]
     fn paths_cannot_escape_or_replace_bundle_metadata() {
         for path in [
@@ -1953,324 +1690,6 @@ mod tests {
         assert_eq!(
             file_path("decisions/review.md").unwrap(),
             "/workspace/knowledge/drafts/decisions/review.md"
-        );
-    }
-
-    #[derive(Default)]
-    /// Files in memory. Each file call takes a millisecond and counts the calls in flight
-    /// (field 1) and the most at once (field 2).
-    struct MemorySandbox(
-        std::sync::Mutex<BTreeMap<String, bytes::Bytes>>,
-        std::sync::atomic::AtomicUsize,
-        std::sync::atomic::AtomicUsize,
-    );
-
-    impl MemorySandbox {
-        async fn call(&self) {
-            use std::sync::atomic::Ordering::SeqCst;
-            let now = self.1.fetch_add(1, SeqCst) + 1;
-            self.2.fetch_max(now, SeqCst);
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            self.1.fetch_sub(1, SeqCst);
-        }
-    }
-
-    impl MemorySandbox {
-        fn contains(&self, path: &str) -> bool {
-            self.0.lock().unwrap().contains_key(path)
-        }
-        fn text(&self, path: &str) -> Option<String> {
-            self.0
-                .lock()
-                .unwrap()
-                .get(path)
-                .map(|b| String::from_utf8(b.to_vec()).unwrap())
-        }
-    }
-
-    impl adam::SandboxSession for MemorySandbox {
-        fn id(&self) -> &str {
-            "memory-sandbox"
-        }
-        fn resolve_path(&self, path: &str) -> String {
-            path.into()
-        }
-        fn read_binary_file(
-            &self,
-            path: &str,
-        ) -> adam::BoxFuture<'_, Result<Option<bytes::Bytes>, adam::BoxError>> {
-            let value = self.0.lock().unwrap().get(path).cloned();
-            Box::pin(async move {
-                self.call().await;
-                Ok(value)
-            })
-        }
-        fn write_text_file(
-            &self,
-            path: &str,
-            text: String,
-        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
-            self.0.lock().unwrap().insert(path.into(), text.into());
-            Box::pin(async move {
-                self.call().await;
-                Ok(())
-            })
-        }
-        fn remove_path(
-            &self,
-            options: adam::sandbox::SandboxRemovePathOptions,
-        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
-            self.0
-                .lock()
-                .unwrap()
-                .retain(|path, _| !path.starts_with(&options.path));
-            Box::pin(async { Ok(()) })
-        }
-        fn run(
-            &self,
-            _: adam::SandboxRunOptions,
-        ) -> adam::BoxFuture<'_, Result<adam::SandboxCommandResult, adam::BoxError>> {
-            unimplemented!()
-        }
-        fn spawn(
-            &self,
-            _: adam::SandboxRunOptions,
-        ) -> adam::BoxFuture<'_, Result<Box<dyn adam::SandboxProcess>, adam::BoxError>> {
-            unimplemented!()
-        }
-        fn read_file(
-            &self,
-            _: &str,
-        ) -> adam::BoxFuture<
-            '_,
-            Result<
-                Option<futures::stream::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>>>,
-                adam::BoxError,
-            >,
-        > {
-            unimplemented!()
-        }
-        fn read_text_file(
-            &self,
-            _: adam::sandbox::SandboxReadTextFileOptions,
-        ) -> adam::BoxFuture<'_, Result<Option<String>, adam::BoxError>> {
-            unimplemented!()
-        }
-        fn write_file(
-            &self,
-            _: &str,
-            _: futures::stream::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>>,
-        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
-            unimplemented!()
-        }
-        fn write_binary_file(
-            &self,
-            _: &str,
-            _: bytes::Bytes,
-        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
-            unimplemented!()
-        }
-        fn set_network_policy(
-            &self,
-            _: adam::SandboxNetworkPolicy,
-        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
-            unimplemented!()
-        }
-    }
-
-    impl RuntimeSandboxSession for MemorySandbox {
-        fn delete(
-            &self,
-            _: adam::sandbox::SandboxDeleteOptions,
-        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
-            unimplemented!()
-        }
-        fn stop(&self) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
-            unimplemented!()
-        }
-    }
-
-    /// Foundry, 15 December 2026: the first list in a conversation took 10.7 s, one sandbox
-    /// file call after another for about 500 files. The calls now overlap, bounded.
-    #[tokio::test]
-    async fn materialize_writes_files_concurrently_and_reads_come_back_in_order() {
-        let sandbox = MemorySandbox::default();
-        let files: Vec<Value> = (0..100)
-            .map(|n| {
-                json!({"id": uuid::Uuid::new_v4(), "path": format!("notes/{n:03}.md"),
-                "content": format!("---\ntype: note\ntitle: N{n}\n---\n{n}\n")})
-            })
-            .collect();
-        let revision = uuid::Uuid::new_v4().to_string();
-        materialize(&sandbox, &json!({"revision": revision, "files": files}))
-            .await
-            .unwrap();
-        for n in 0..100 {
-            assert!(sandbox.contains(&format!("{PUBLISHED}/notes/{n:03}.md")));
-        }
-        let peak = sandbox.2.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(peak, crate::knowledge_io::CONCURRENCY);
-        let read = crate::knowledge_io::read_all(
-            &sandbox,
-            [7, 3, 99].map(|n| format!("{PUBLISHED}/notes/{n:03}.md")),
-        )
-        .await
-        .unwrap();
-        let bodies: Vec<String> = read
-            .into_iter()
-            .map(|b| String::from_utf8(b.unwrap().to_vec()).unwrap())
-            .collect();
-        assert!(bodies[0].ends_with("\n7\n") && bodies[1].ends_with("\n3\n"));
-        assert!(bodies[2].ends_with("\n99\n"));
-    }
-
-    #[tokio::test]
-    async fn cold_sync_reuses_published_and_warm_unchanged_skips_materialize() {
-        let sandbox = MemorySandbox::default();
-        let rev = uuid::Uuid::new_v4().to_string();
-        let id_a = uuid::Uuid::new_v4();
-        let id_b = uuid::Uuid::new_v4();
-        let mut expected_ids = vec![id_a, id_b];
-        expected_ids.sort();
-        let cold_payload = json!({
-            "revision": rev,
-            "files": [
-                {"id": id_a, "path": "notes/a.md", "content": "---\ntype: note\ntitle: A\n---\na\n"},
-                {"id": id_b, "path": "notes/b.md", "content": "---\ntype: note\ntitle: B\n---\nb\n"},
-            ]
-        });
-
-        // Cold sync: reuses cold_published without calling read_if_changed or read_full.
-        let if_changed_calls = std::sync::atomic::AtomicUsize::new(0);
-        let full_calls = std::sync::atomic::AtomicUsize::new(0);
-        let cold = sync_published(
-            &sandbox,
-            Some(cold_payload),
-            |_| {
-                if_changed_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async { panic!("cold sync must not call read_if_changed") }
-            },
-            || {
-                full_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async { panic!("cold sync must not call read_full") }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            if_changed_calls.load(std::sync::atomic::Ordering::SeqCst),
-            0
-        );
-        assert_eq!(full_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert_eq!(cold.revision.as_deref(), Some(rev.as_str()));
-        assert_eq!(
-            sandbox.text(&format!("{PUBLISHED}/.revision")).as_deref(),
-            Some(rev.as_str())
-        );
-        assert_eq!(
-            read_local_file_ids(&sandbox).await.unwrap(),
-            Some(expected_ids.clone())
-        );
-
-        // Plant a sentinel inside published/ to prove warm unchanged skips materialize().
-        sandbox
-            .0
-            .lock()
-            .unwrap()
-            .insert(format!("{PUBLISHED}/.sentinel"), bytes::Bytes::from("kept"));
-
-        let seen_known = std::sync::Mutex::new(None);
-        let warm = sync_published(
-            &sandbox,
-            None,
-            |known| {
-                *seen_known.lock().unwrap() = known;
-                let rev = rev.clone();
-                let ids = expected_ids.clone();
-                async move {
-                    Ok(json!({
-                        "revision": rev,
-                        "unchanged": true,
-                        "fileIds": ids,
-                        "files": [],
-                        "next": null,
-                    }))
-                }
-            },
-            || {
-                full_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async { panic!("matching fileIds must not call read_full") }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(*seen_known.lock().unwrap(), Some(rev.clone()));
-        assert_eq!(full_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert_eq!(warm.file_ids, expected_ids);
-        assert!(
-            sandbox.contains(&format!("{PUBLISHED}/.sentinel")),
-            "warm unchanged hit must skip materialize()"
-        );
-    }
-
-    #[tokio::test]
-    async fn acl_delta_on_unchanged_revision_triggers_full_rematerialize() {
-        let sandbox = MemorySandbox::default();
-        let rev = uuid::Uuid::new_v4().to_string();
-        let id_a = uuid::Uuid::new_v4();
-        let id_b = uuid::Uuid::new_v4();
-        let initial = json!({
-            "revision": rev,
-            "files": [
-                {"id": id_a, "path": "notes/a.md", "content": "---\ntype: note\ntitle: A\n---\na\n"},
-                {"id": id_b, "path": "notes/b.md", "content": "---\ntype: note\ntitle: B\n---\nb\n"},
-            ]
-        });
-        materialize(&sandbox, &initial).await.unwrap();
-        assert!(sandbox.contains(&format!("{PUBLISHED}/notes/b.md")));
-
-        // Studio reports same revision (unchanged: true), but doc_b is no longer visible.
-        let full_calls = std::sync::atomic::AtomicUsize::new(0);
-        let synced = sync_published(
-            &sandbox,
-            None,
-            |_| {
-                let rev = rev.clone();
-                async move {
-                    Ok(json!({
-                        "revision": rev,
-                        "unchanged": true,
-                        "fileIds": [id_a],
-                        "files": [],
-                        "next": null,
-                    }))
-                }
-            },
-            || {
-                full_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let rev = rev.clone();
-                async move {
-                    Ok(json!({
-                        "revision": rev,
-                        "files": [
-                            {"id": id_a, "path": "notes/a.md", "content": "---\ntype: note\ntitle: A\n---\na\n"},
-                        ]
-                    }))
-                }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(full_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(synced.file_ids, vec![id_a]);
-        assert!(sandbox.contains(&format!("{PUBLISHED}/notes/a.md")));
-        assert!(
-            !sandbox.contains(&format!("{PUBLISHED}/notes/b.md")),
-            "revoked document must be removed from published/ on ACL delta"
-        );
-        assert_eq!(
-            read_local_file_ids(&sandbox).await.unwrap(),
-            Some(vec![id_a])
         );
     }
 }

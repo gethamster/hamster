@@ -615,6 +615,9 @@ pub(crate) async fn attach_in_tx(
     .bind(actor)
     .fetch_optional(&mut *conn)
     .await?;
+    if inserted.is_some() && item.state == State::Ready {
+        super::layout::changed(conn, &[item.id]).await?;
+    }
     let row = match inserted {
         Some(row) => row,
         None => sqlx::query(&format!(
@@ -707,6 +710,7 @@ pub(crate) async fn detach(state: &AppState, actor: Uuid, attachment: Uuid) -> A
         .bind(media)
         .fetch_one(&mut *tx)
         .await?;
+    super::layout::changed(&mut tx, &[media]).await?;
     tx.commit().await?;
     if deleted {
         tracing::info!(%media, "A media item lost its last attachment and was deleted");
