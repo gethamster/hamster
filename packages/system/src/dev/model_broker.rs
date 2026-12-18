@@ -1,14 +1,16 @@
 //! The model broker every `cargo dev` stack runs: it holds the stack's model credential,
 //! as the hosted broker does. Chief, the lifecycle owner and the sandboxes reach models only
 //! through it, with Studio's budget on each call. The model path is AWS Bedrock with the
-//! developer's own AWS sign-in by default, or OpenRouter (`DEV_MODEL_PROVIDER=openrouter`)
-//! with the OpenRouter key `.env` names. Only the broker process receives that credential,
-//! because every child starts from a cleared environment (`stack::command`).
+//! developer's own AWS sign-in when one is configured, or OpenRouter
+//! (`DEV_MODEL_PROVIDER=openrouter`) with the OpenRouter key `.env` names. Only the broker
+//! process receives that credential, because every child starts from a cleared environment
+//! (`stack::command`). With neither, the stack has no installation model and runs no broker:
+//! the person connects a provider in Studio's first-run setup, as on a Standalone install.
 use super::{
     layout::{Layout, Ports, ports, slot},
     secrets::{private_dir, private_file, token},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,6 +25,11 @@ use uuid::Uuid;
 /// `DEV_MODEL_PROVIDER=openrouter`.
 pub const KEY: &str = "MODEL_BROKER_INSTALL_OPENROUTER_API_KEY";
 pub const DEV_MODEL_PROVIDER: &str = "DEV_MODEL_PROVIDER";
+/// `DEV_MODEL_PROVIDER=none`: no installation model even with AWS configured.
+const NO_PROVIDER: &str = "none";
+/// The model a Standalone Mac install packages its agent with (`native-local-darwin-smoke.py`
+/// requires `chatgpt`): only the fallback when Studio has no model choice for a call.
+const STANDALONE_AGENT_MODEL: (&str, &str) = ("chatgpt", "gpt-6.1-sol");
 pub const DEV_BEDROCK_REGION: &str = "DEV_BEDROCK_REGION";
 pub const DEV_BEDROCK_MODEL_ID: &str = "DEV_BEDROCK_MODEL_ID";
 pub const DEFAULT_BEDROCK_REGION: &str = "us-west-2";
@@ -78,16 +85,43 @@ pub fn openrouter_key_present() -> bool {
     env::var_os(KEY).is_some_and(|key| !key.is_empty())
 }
 
-/// The stack's model path, from `.env` and the shell. Bedrock unless
-/// `DEV_MODEL_PROVIDER=openrouter`.
-pub fn selected() -> Result<ModelPath> {
+/// Whether `.env` or the shell names an AWS sign-in (a profile or exported keys).
+fn aws_configured() -> bool {
+    aws_configured_from(
+        env::var("AWS_PROFILE").ok().as_deref(),
+        env::var("AWS_ACCESS_KEY_ID").ok().as_deref(),
+    )
+}
+
+/// A blank value (`AWS_PROFILE=` in `.env`) names nothing.
+fn aws_configured_from(profile: Option<&str>, access_key: Option<&str>) -> bool {
+    [profile, access_key]
+        .into_iter()
+        .any(|value| value.is_some_and(|value| !value.trim().is_empty()))
+}
+
+/// Ends each Bedrock sign-in error: the way to start without Bedrock.
+const WITHOUT_BEDROCK: &str = "To start without Bedrock and choose a provider in Studio's \
+     first-run setup instead, set DEV_MODEL_PROVIDER=none";
+
+/// The stack's installation model, from `.env` and the shell: `DEV_MODEL_PROVIDER` when
+/// set, otherwise Bedrock when AWS is configured. `None` leaves the choice to the person in
+/// Studio's first-run setup.
+pub fn selected() -> Result<Option<ModelPath>> {
     select_from_vars(
         env::var(DEV_MODEL_PROVIDER).ok().as_deref(),
         env::var(DEV_BEDROCK_REGION).ok().as_deref(),
         env::var("AWS_REGION").ok().as_deref(),
         env::var(DEV_BEDROCK_MODEL_ID).ok().as_deref(),
         openrouter_key_present(),
+        aws_configured(),
     )
+}
+
+/// The agent's `SYSTEM_AGENT_MODEL_PROVIDER` and `SYSTEM_AGENT_MODEL_ID`: the installation
+/// model, or with none the model a Standalone install packages.
+pub fn agent_model(path: Option<&ModelPath>) -> (&'static str, &str) {
+    path.map_or(STANDALONE_AGENT_MODEL, ModelPath::agent_model)
 }
 
 fn select_from_vars(
@@ -96,12 +130,17 @@ fn select_from_vars(
     aws_region: Option<&str>,
     model_id: Option<&str>,
     openrouter_key: bool,
-) -> Result<ModelPath> {
+    aws_configured: bool,
+) -> Result<Option<ModelPath>> {
     match provider.map(str::trim).unwrap_or_default() {
+        "" if !aws_configured => return Ok(None),
+        NO_PROVIDER => return Ok(None),
         "" | "bedrock" => {}
-        "openrouter" if openrouter_key => return Ok(ModelPath::OpenRouter),
+        "openrouter" if openrouter_key => return Ok(Some(ModelPath::OpenRouter)),
         "openrouter" => bail!("{DEV_MODEL_PROVIDER}=openrouter needs {KEY} in .env"),
-        other => bail!("{DEV_MODEL_PROVIDER} must be `bedrock` or `openrouter`, not `{other}`"),
+        other => bail!(
+            "{DEV_MODEL_PROVIDER} must be `bedrock`, `openrouter` or `{NO_PROVIDER}`, not `{other}`"
+        ),
     }
     let region = dev_region
         .map(str::trim)
@@ -115,7 +154,7 @@ fn select_from_vars(
         .unwrap_or(DEFAULT_BEDROCK_MODEL_ID)
         .to_owned();
     validate_bedrock(&region, &model_id)?;
-    Ok(ModelPath::Bedrock(BedrockConfig { region, model_id }))
+    Ok(Some(ModelPath::Bedrock(BedrockConfig { region, model_id })))
 }
 
 /// Matches `apps/studio/server/src/model_access/platform.rs` (`Binding::validate`).
@@ -163,10 +202,10 @@ fn aws_sign_in() -> Result<AwsSignIn> {
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
     if let Some(profile) = profile {
-        validate_aws_profile(&profile)?;
+        validate_aws_profile(&profile).map_err(|error| anyhow!("{error}. {WITHOUT_BEDROCK}"))?;
         return Ok(AwsSignIn::Profile(profile));
     }
-    if env::var_os("AWS_ACCESS_KEY_ID").is_some_and(|value| !value.is_empty()) {
+    if aws_configured_from(None, env::var("AWS_ACCESS_KEY_ID").ok().as_deref()) {
         return Ok(AwsSignIn::Environment);
     }
     bail!(
@@ -179,10 +218,11 @@ fn aws_sign_in() -> Result<AwsSignIn> {
 /// settings learns they no longer do anything.
 fn missing_sign_in(google_settings: bool) -> String {
     let mut message = format!(
-        "cargo dev calls AWS Bedrock with your own AWS sign-in: set AWS_PROFILE in .env to \
-         the profile you sign in with (for example an SSO profile; `aws configure \
-         list-profiles` lists them), or set {DEV_MODEL_PROVIDER}=openrouter with {KEY}. \
-         See apps/cli/README.md"
+        "{DEV_MODEL_PROVIDER}=bedrock calls AWS Bedrock with your own AWS sign-in: set \
+         AWS_PROFILE in .env to the profile you sign in with (for example an SSO profile; \
+         `aws configure list-profiles` lists them), set {DEV_MODEL_PROVIDER}=openrouter with \
+         {KEY}, or remove {DEV_MODEL_PROVIDER} to choose a provider in Studio's first-run \
+         setup. See apps/cli/README.md"
     );
     if google_settings {
         message.push_str(
@@ -245,13 +285,14 @@ fn check_sign_in(mut command: Command, sign_in: &AwsSignIn, region: &str) -> Res
     match sign_in {
         AwsSignIn::Profile(profile) => bail!(
             "AWS profile `{profile}` has no live sign-in ({reason}). Run `aws sso login \
-             --profile {profile}` (or sign in to that profile your usual way) and start again"
+             --profile {profile}` (or sign in to that profile your usual way) and start again. \
+             {WITHOUT_BEDROCK}"
         ),
         AwsSignIn::Environment => bail!(
             "The AWS CLI could not use the keys exported in your shell (AWS_ACCESS_KEY_ID; \
              {reason}). \
              Session keys expire: export fresh ones, or set AWS_PROFILE to a profile you sign \
-             in to, and start again"
+             in to, and start again. {WITHOUT_BEDROCK}"
         ),
     }
 }
@@ -591,6 +632,7 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("ExpiredToken"), "{error}");
+        assert!(error.contains("DEV_MODEL_PROVIDER=none"), "{error}");
 
         let (live, _) = fake_aws(
             dir.path(),
@@ -614,6 +656,7 @@ mod tests {
             "configure export-credentials --profile dev-sso --format process keys=none"
         );
         assert!(error.contains("aws sso login --profile dev-sso"), "{error}");
+        assert!(error.contains("DEV_MODEL_PROVIDER=none"), "{error}");
     }
 
     #[test]
@@ -626,6 +669,7 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("no longer used"), "{message}");
+        assert!(message.contains("first-run setup"), "{message}");
     }
 
     #[test]
@@ -638,28 +682,30 @@ mod tests {
     }
 
     #[test]
-    fn bedrock_is_the_default_and_openrouter_needs_its_key() {
-        let defaults = bedrock("us-west-2", "us.anthropic.claude-sonnet-4-6");
+    fn bedrock_is_the_default_with_aws_and_openrouter_needs_its_key() {
+        let defaults = Some(bedrock("us-west-2", "us.anthropic.claude-sonnet-4-6"));
+        let select = |provider, model, openrouter, aws| {
+            select_from_vars(provider, None, None, model, openrouter, aws)
+        };
+        assert_eq!(select(None, None, false, true).unwrap(), defaults);
+        assert_eq!(select(Some("bedrock"), None, true, true).unwrap(), defaults);
+        // Chosen explicitly, Bedrock stays the path (the preflight then names the sign-in).
         assert_eq!(
-            select_from_vars(None, None, None, None, false).unwrap(),
+            select(Some("bedrock"), None, false, false).unwrap(),
             defaults
         );
         assert_eq!(
-            select_from_vars(Some("bedrock"), None, None, None, true).unwrap(),
-            defaults
+            select(Some("openrouter"), None, true, false).unwrap(),
+            Some(ModelPath::OpenRouter)
         );
-        assert_eq!(
-            select_from_vars(Some("openrouter"), None, None, None, true).unwrap(),
-            ModelPath::OpenRouter
-        );
-        assert!(select_from_vars(Some("openrouter"), None, None, None, false).is_err());
+        assert!(select(Some("openrouter"), None, false, true).is_err());
         for retired in ["vertex", "openai"] {
-            assert!(select_from_vars(Some(retired), None, None, None, true).is_err());
+            assert!(select(Some(retired), None, true, true).is_err());
         }
 
         assert_eq!(
-            select_from_vars(None, None, Some("us-east-1"), None, false).unwrap(),
-            bedrock("us-east-1", "us.anthropic.claude-sonnet-4-6")
+            select_from_vars(None, None, Some("us-east-1"), None, false, true).unwrap(),
+            Some(bedrock("us-east-1", "us.anthropic.claude-sonnet-4-6"))
         );
         assert_eq!(
             select_from_vars(
@@ -667,10 +713,11 @@ mod tests {
                 Some("eu-west-1"),
                 Some("us-east-1"),
                 Some("anthropic.claude-sonnet-4-6"),
-                false
+                false,
+                true,
             )
             .unwrap(),
-            bedrock("eu-west-1", "anthropic.claude-sonnet-4-6")
+            Some(bedrock("eu-west-1", "anthropic.claude-sonnet-4-6"))
         );
 
         for bad in [
@@ -681,16 +728,82 @@ mod tests {
             "eu.anthropic.claude-sonnet-4-6",
         ] {
             assert!(
-                select_from_vars(None, None, None, Some(bad), false).is_err(),
+                select(None, Some(bad), false, true).is_err(),
                 "expected invalid model `{bad}`"
             );
         }
         for bad in ["us-west-2.evil.test", "us-west", "US-WEST-2", "us-west-a"] {
             assert!(
-                select_from_vars(None, Some(bad), None, None, false).is_err(),
+                select_from_vars(None, Some(bad), None, None, false, true).is_err(),
                 "expected invalid region `{bad}`"
             );
         }
+    }
+
+    #[test]
+    fn aws_is_configured_by_a_profile_or_shell_keys_never_by_blanks() {
+        assert!(aws_configured_from(Some("dev-sso"), None));
+        assert!(aws_configured_from(None, Some("ASIATESTKEY")));
+        assert!(aws_configured_from(Some(""), Some("ASIATESTKEY")));
+        for (profile, key) in [(None, None), (Some(""), None), (Some("  "), Some(""))] {
+            assert!(!aws_configured_from(profile, key), "{profile:?} {key:?}");
+        }
+        // An invalid profile still counts, so its start error names it.
+        assert!(aws_configured_from(Some("-bad"), None));
+        let error = validate_aws_profile("-bad")
+            .map_err(|error| anyhow!("{error}. {WITHOUT_BEDROCK}"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("DEV_MODEL_PROVIDER=none"), "{error}");
+    }
+
+    /// The fallback is the model the Standalone agent starts with: the smoke check that
+    /// qualifies a Standalone Mac release requires `chatgpt`, and the agent's own default
+    /// for `chatgpt` names the model. A change to either shows up here.
+    #[test]
+    fn the_fallback_agent_model_is_the_standalone_one() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let smoke = fs::read_to_string(root.join("scripts/native-local-darwin-smoke.py")).unwrap();
+        let (provider, model) = STANDALONE_AGENT_MODEL;
+        assert!(
+            smoke.contains(&format!(
+                "execution.get(\"modelProvider\") != \"{provider}\""
+            )),
+            "the Standalone smoke check no longer requires `{provider}`"
+        );
+        let execution = fs::read_to_string(root.join("apps/agent/src/execution.rs")).unwrap();
+        assert!(
+            execution.contains(&format!(
+                "\"{provider}\" => (ModelProvider::ChatGpt, \"{model}\")"
+            )),
+            "the agent's default `{provider}` model is no longer `{model}`"
+        );
+    }
+
+    #[test]
+    fn without_aws_the_person_chooses_a_provider_in_studio() {
+        // No AWS sign-in and no provider named: no installation model, whatever the key.
+        for openrouter in [false, true] {
+            assert_eq!(
+                select_from_vars(None, None, None, None, openrouter, false).unwrap(),
+                None
+            );
+            assert_eq!(
+                select_from_vars(Some(" "), None, None, None, openrouter, false).unwrap(),
+                None
+            );
+        }
+        // `none` asks for the first-run choice even with AWS configured.
+        assert_eq!(
+            select_from_vars(Some("none"), None, None, None, true, true).unwrap(),
+            None
+        );
+        // The agent then starts with the model a Standalone install packages.
+        assert_eq!(agent_model(None), ("chatgpt", "gpt-6.1-sol"));
+        assert_eq!(
+            agent_model(Some(&ModelPath::OpenRouter)),
+            ("openrouter", OPENROUTER_MODEL_ID)
+        );
     }
 
     #[test]

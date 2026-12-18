@@ -21,14 +21,10 @@ use crate::{
     AppState,
     auth::{
         CurrentUser,
-        identity::{
-            IdentityConfig, installation_admin, installation_administrator,
-            require_recent_authentication,
-        },
+        identity::{IdentityConfig, installation_admin, require_recent_authentication},
     },
     error::{AppError, AppResult},
     sandbox_access::SandboxAccess,
-    system_mcp::links::SettingsPage,
 };
 use axum::{
     Json,
@@ -42,108 +38,12 @@ use std::{
     collections::{BTreeSet, HashMap},
     sync::Arc,
 };
-use studio_identity::settings::{
-    Authority, Caller, Definition, Entries, Field, Resolution, SafeValue, Scope, ValueKind,
-    Visibility,
-};
 use system_github_authority::{self as authority, wire};
 use uuid::Uuid;
 
 #[cfg(test)]
 #[path = "own_app_tests.rs"]
 mod tests;
-
-pub(crate) const SETTING: Definition = Definition {
-    key: "source/github-app",
-    scope: Scope::Instance,
-    page: "instance-source",
-    label: "GitHub App",
-    search_words: &[
-        "source",
-        "instance source",
-        "github app",
-        "connect github",
-        "disconnect github",
-    ],
-    entries: Entries::One {
-        kind: ValueKind::Fields {
-            fields: &[
-                Field {
-                    name: "app",
-                    kind: ValueKind::Text { max_chars: None },
-                },
-                Field {
-                    name: "own",
-                    kind: ValueKind::Boolean,
-                },
-                Field {
-                    name: "managementAvailable",
-                    kind: ValueKind::Boolean,
-                },
-                Field {
-                    name: "connectionsPresent",
-                    kind: ValueKind::Boolean,
-                },
-            ],
-        },
-        visibility: Visibility::Hidden,
-        resolve: |state, caller| Box::pin(read_setting(state, caller)),
-        change: None,
-    },
-};
-
-async fn read_setting(state: &AppState, caller: Caller<'_>) -> AppResult<Resolution> {
-    let is_admin = match caller.authority {
-        Authority::Browser(user) => match IdentityConfig::from_env()? {
-            Some(identity) => installation_admin(&state.pool, &user, &identity.issuer).await?,
-            None => false,
-        },
-        Authority::Agent(grant) => installation_administrator(&state.pool, grant.actor_id).await?,
-    };
-    if !is_admin {
-        return Ok(Resolution::Refused);
-    }
-    setting_status(state, GitHub::get()?).await
-}
-
-async fn setting_status(state: &AppState, github: &GitHub) -> AppResult<Resolution> {
-    let app = in_use(github).await?;
-    let available = management_available(github, app.as_deref());
-    let (installations, members) = page_connections(state, github, app.as_deref()).await?;
-    let value = SafeValue::Fields(
-        [
-            (
-                "app",
-                app.as_ref()
-                    .map_or(SafeValue::Absent, |app| SafeValue::Text(app.slug.clone())),
-            ),
-            (
-                "own",
-                app.as_ref()
-                    .and_then(|app| app.own())
-                    .map_or(SafeValue::Absent, SafeValue::Boolean),
-            ),
-            ("managementAvailable", SafeValue::Boolean(available)),
-            (
-                "connectionsPresent",
-                SafeValue::Boolean(installations != 0 || members != 0),
-            ),
-        ]
-        .into(),
-    );
-    let reason = if !available {
-        "This installation does not offer GitHub App management in Studio."
-    } else if installations != 0 || members != 0 {
-        "Disconnect GitHub for everyone in signed-in Studio before changing the App."
-    } else {
-        "Manage the GitHub App and its credentials in signed-in Studio."
-    };
-    Ok(Resolution::NeedsPerson {
-        value,
-        reason,
-        url: SettingsPage::InstanceSource.url(state.config.origin()),
-    })
-}
 
 /// Where GitHub returns the code for an App created from the manifest.
 const CREATED: &str = "/api/v1/admin/github/app/created";

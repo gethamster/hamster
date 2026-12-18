@@ -565,7 +565,7 @@ fn images(layout: &Layout, adam: &Adam) -> Result<(String, String, PathBuf)> {
 fn sandbox_agent(layout: &Layout, adam: &Path) -> Result<PathBuf> {
     const WHAT: &str = "Build sandbox agent";
     let model = super::model_broker::selected()?;
-    let (provider, model_id) = model.agent_model();
+    let (provider, model_id) = super::model_broker::agent_model(model.as_ref());
     let digest = fingerprint(
         &sources(layout, AGENT_RECIPE, Some(adam), Some((provider, model_id)))?,
         "bundle",

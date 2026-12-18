@@ -223,11 +223,11 @@ model_refusals! {
     /// the call after the agent waited it out (`model_rate_limit::exhausted`). A later
     /// message can succeed without anyone changing anything.
     ModelProviderRateLimited: "model_provider_rate_limited", true,
-        "The model provider is rate limiting calls, so the model was not asked. Try again in a few minutes.";
+        "The model provider is rate limiting the selected model, so the model was not asked. Try again in a few minutes, or choose another model in Settings.";
     /// The agent's own reason: the team's share of the model broker still turned the call
     /// away after the agent waited it out.
     TeamModelCallsFull: "team_model_calls_full", true,
-        "Too many model calls are running for this team, so the model was not asked. Try again in a minute.";
+        "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.";
 }
 
 impl std::fmt::Display for ModelRefusal {

@@ -1272,7 +1272,7 @@ async fn an_openrouter_rate_limit_reset_reaches_the_client_as_its_wait() {
                 .insert_header("x-ratelimit-remaining", "0")
                 .insert_header("x-ratelimit-reset", (now_ms + 30_000).to_string().as_str())
                 .set_body_json(json!({"error":{"code":429,"message":"Rate limit exceeded",
-                    "metadata":{"error_type":"rate_limit_exceeded"}}})),
+                    "metadata":{"error_type":"rate_limit_exceeded","provider_name":"particle-ai"}}})),
         )
         .mount(&f.upstream)
         .await;
@@ -1303,6 +1303,7 @@ async fn an_openrouter_rate_limit_reset_reaches_the_client_as_its_wait() {
     assert_eq!(lines.len(), 1, "{lines:#?}");
     for field in [
         "status=429",
+        "provider_name=\"particle-ai\"",
         "upstream_message=\"Rate limit exceeded\"",
         "new_account_limit=false",
         "ratelimit_limit=20",
@@ -1311,6 +1312,51 @@ async fn an_openrouter_rate_limit_reset_reaches_the_client_as_its_wait() {
     ] {
         assert!(lines[0].contains(field), "{field} in {}", lines[0]);
     }
+}
+
+/// A 402 for credit used up stays a provider error even with OpenRouter's rate-limit
+/// headers: the client is not told to wait, and the call records no wait.
+#[tokio::test]
+async fn a_402_for_credits_with_rate_limit_headers_is_not_a_rate_limit() {
+    let logs = Logs::capture();
+    let f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    Mock::given(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(402)
+                .insert_header("x-ratelimit-limit", "20")
+                .insert_header("x-ratelimit-remaining", "0")
+                .insert_header("x-ratelimit-reset", (now_ms + 30_000).to_string().as_str())
+                .set_body_json(json!({"error":{"code":402,"message":"Insufficient credits",
+                    "metadata":{"error_type":"insufficient_credits"}}})),
+        )
+        .mount(&f.upstream)
+        .await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(response.headers().get("retry-after").is_none());
+    let calls = logs.lines("model_call ");
+    assert!(
+        calls
+            .iter()
+            .any(|line| line.contains("error=\"provider_error\"")),
+        "{calls:#?}"
+    );
+    assert!(
+        calls.iter().all(|line| !line.contains("retry_after_ms=2")),
+        "{calls:#?}"
+    );
 }
 
 #[tokio::test]
