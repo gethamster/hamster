@@ -101,6 +101,32 @@ fn external_sharing_managed(read: &Value) -> bool {
     read["externalSharing"]["canManage"] == true
 }
 
+/// Delivery's controls show to everyone who can open the page: its read already needs an
+/// organization admin.
+fn delivery_shown(_: &Value) -> bool {
+    true
+}
+
+/// The knowledge dreaming switch is enabled for someone who may change it.
+fn knowledge_changeable(read: &Value) -> bool {
+    read["canChange"] == true
+}
+
+/// Comparisons per review shows while dreaming is on.
+fn knowledge_comparisons(read: &Value) -> bool {
+    knowledge_changeable(read) && read["enabled"] == true
+}
+
+/// Run a review now: dreaming is on, no review is queued or running, and the last one's
+/// cooldown has passed.
+fn knowledge_run(read: &Value) -> bool {
+    let cooling = read["cooldownUntil"]
+        .as_str()
+        .and_then(|until| chrono::DateTime::parse_from_rfc3339(until).ok())
+        .is_some_and(|until| until > chrono::Utc::now());
+    knowledge_comparisons(read) && read["activeRun"].is_null() && !cooling
+}
+
 /// Rebuild caches: the person may approve, the service answers, and a cache failed.
 fn dependencies_retry(read: &Value) -> bool {
     let failed = |preparation: &Value| {
@@ -701,7 +727,16 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: &[Write {
+            name: "save",
+            router: crate::delivery_settings::router,
+            method: Method::PUT,
+            path: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
+            send: Send::Form(
+                r#"{"docker":"optional: automatic, always or off (dockerModes)","size":"optional: a value from sizes, when chooseSize","largestSize":"optional: a value from sizes, not smaller than size","previewLinks":"optional: true or false, when previewLinks.offered. Send at least one; the others keep their value"}"#,
+            ),
+            offered: delivery_shown,
+        }],
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -817,7 +852,36 @@ pub(super) const PAGES: &[Page] = &[
             "lastReview",
         ],
         also: &[],
-        writes: &[],
+        writes: &[
+            Write {
+                name: "dreaming",
+                router: crate::knowledge_files::router,
+                method: Method::PUT,
+                path: "/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true",
+                send: Send::Form(
+                    r#"{"enabled":"required: true or false","comparisons":"required: the comparisons the read shows; this switch keeps the stored number"}"#,
+                ),
+                offered: knowledge_changeable,
+            },
+            Write {
+                name: "comparisons",
+                router: crate::knowledge_files::router,
+                method: Method::PUT,
+                path: "/api/v1/projects/{project}/knowledge/maintenance",
+                send: Send::Form(
+                    r#"{"enabled":"required: the enabled the read shows","comparisons":"required: 1 to 12 per review"}"#,
+                ),
+                offered: knowledge_comparisons,
+            },
+            Write {
+                name: "run",
+                router: crate::knowledge_files::router,
+                method: Method::POST,
+                path: "/api/v1/projects/{project}/knowledge/maintenance/run",
+                send: Send::Fixed(None),
+                offered: knowledge_run,
+            },
+        ],
         withhold: &["/activeRun/id", "/activeRun/deferredReason"],
         hidden: None,
         reach: Reach::Grant,

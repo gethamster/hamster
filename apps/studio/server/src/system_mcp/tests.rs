@@ -6152,6 +6152,7 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         assert_eq!(entry["state"], "readable");
         assert_eq!(entry["url"], format!("{}/#settings/projects/{project}/knowledge", state.config.origin().trim_end_matches('/')));
         assert_eq!(entry["value"], json!({"enabled": true, "comparisons": 7, "canChange": true, "activeRun": null, "cooldownUntil": null, "lastReview": null}));
+        assert_eq!(entry["changes"], json!(["knowledge/dreaming", "knowledge/comparisons", "knowledge/run"]), "{entry}");
         assert!(browser.get("modelCalls").is_some(), "{browser}");
         assert_eq!(connection.call("search", search, None).await?["items"][0]["key"], "knowledge");
         let update = connection.call("update", &format!("{prefixed}?expectedValue=true"), Some("false")).await?;
@@ -6159,6 +6160,31 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         let enabled: bool = sqlx::query_scalar("SELECT enabled FROM knowledge_maintenance_projects WHERE project_id=$1")
             .bind(project).fetch_one(&pool).await?;
         assert!(enabled);
+
+        // Each change runs the page's own save; the browser then reads what it saved.
+        let stored = || async { anyhow::Ok(browser_get(&app, &endpoint, &cookie).await?.1) };
+        let budget = connection.call("update", &format!("{prefixed}/comparisons"), Some(r#"{"enabled":true,"comparisons":9}"#)).await?;
+        assert_eq!(budget["changed"], true, "{budget}");
+        assert_eq!(stored().await?["comparisons"], 9);
+        // The switch keeps the stored budget, as the page's switch does.
+        let off = connection.call("update", &format!("{prefixed}/dreaming"), Some(r#"{"enabled":false,"comparisons":2}"#)).await?;
+        assert_eq!(off["changed"], true, "{off}");
+        let read = stored().await?;
+        assert_eq!((&read["enabled"], &read["comparisons"]), (&json!(false), &json!(9)), "{read}");
+        assert_eq!(connection.call("read", &prefixed, None).await?["changes"], json!(["knowledge/dreaming"]));
+        for (change, form) in [("comparisons", r#"{"enabled":true,"comparisons":13}"#), ("dreaming", r#"{"enabled":true}"#)] {
+            let refused = connection.call("update", &format!("{prefixed}/{change}"), Some(form)).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{change}: {refused}");
+        }
+        let refused = connection.call("update", &format!("{prefixed}/run"), None).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "dreaming is off: {refused}");
+        connection.call("update", &format!("{prefixed}/dreaming"), Some(r#"{"enabled":true,"comparisons":9}"#)).await?;
+        let started = connection.call("update", &format!("{prefixed}/run"), None).await?;
+        assert_eq!((&started["changed"], &started["answer"]["alreadyActive"]), (&json!(true), &json!(false)), "{started}");
+        let queued = connection.call("read", &prefixed, None).await?;
+        assert_eq!(queued["value"]["activeRun"]["trigger"], "manual", "{queued}");
+        assert_eq!(queued["changes"], json!(["knowledge/dreaming", "knowledge/comparisons"]), "a review is queued: {queued}");
+        sqlx::query("DELETE FROM knowledge_maintenance_runs WHERE project_id=$1").bind(project).execute(&pool).await?;
 
         let run = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO knowledge_maintenance_runs(id,project_id,state,trigger,error) \
@@ -6184,6 +6210,12 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         let reader_connection = WebSearchAgent::new(&state, &reader);
         assert_eq!(reader_connection.call("search", search, None).await?["items"], json!([]));
         assert_eq!(reader_connection.call("read", &prefixed, None).await?["error"]["code"], "not_found");
+        for (change, form) in [("dreaming", Some(r#"{"enabled":false,"comparisons":9}"#)), ("comparisons", Some(r#"{"enabled":true,"comparisons":1}"#)), ("run", None)] {
+            let refused = reader_connection.call("update", &format!("{prefixed}/{change}"), form).await?;
+            assert_eq!(refused["error"]["code"], "forbidden", "{change}: {refused}");
+        }
+        let read = stored().await?;
+        assert_eq!((&read["enabled"], &read["comparisons"]), (&json!(true), &json!(9)), "{read}");
         Ok(())
     }).await
 }
@@ -6285,7 +6317,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             let entry = connection.call("read", &format!("settings/project/{key}"), None).await?;
             assert_eq!(entry["state"], "readable", "{entry}");
             assert_eq!(entry["url"], link.url(state.config.origin(), project));
-            assert!(entry.get("changes").is_none(), "{entry}");
+            let changes = if key == "delivery/general" { json!(["delivery/general/save"]) } else { Value::Null };
+            assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
             assert_eq!(&entry["value"], shown, "{key}");
             let hits = reader_connection.call("search", &format!("settings/project?q={query}"), None).await?;
             let read = reader_connection.call("read", &format!("settings/project/{key}"), None).await?;
@@ -6297,6 +6330,18 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
                 assert_eq!(read["error"]["code"], "not_found", "{key}: {read}");
             }
         }
+
+        // Delivery saves through the page's own route; the browser then reads what it saved.
+        let saved = connection.call("update", "settings/project/delivery/general/save", Some(r#"{"docker":"off"}"#)).await?;
+        assert_eq!(saved["changed"], true, "{saved}");
+        assert_eq!(page(format!("{admin}/delivery-settings")).await?["docker"], "off");
+        for form in ["{}", r#"{"docker":"sometimes"}"#, r#"{"docker":"always","colour":"red"}"#] {
+            let refused = connection.call("update", "settings/project/delivery/general/save", Some(form)).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
+        }
+        let refused = reader_connection.call("update", "settings/project/delivery/general/save", Some(r#"{"docker":"always"}"#)).await?;
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        assert_eq!(page(format!("{admin}/delivery-settings")).await?["docker"], "off");
 
         let owner_source = connection.call("read", "settings/project/source", None).await?;
         assert!(!owner_source.to_string().contains(ELSEWHERE), "{owner_source}");
