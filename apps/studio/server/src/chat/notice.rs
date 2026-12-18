@@ -2,6 +2,7 @@
 //!
 //! One status card follows each delivery. A question is its own message under it.
 mod asked;
+mod review_ask;
 pub(super) mod review;
 
 use adam_channel_slack::card::{CardChild, CardElement, TextStyle};
@@ -132,9 +133,6 @@ pub(crate) struct CardState {
     /// The open question's own message, closed when work moves on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<asked::Asked>,
-    /// Even after the bounded timeline drops the first review, don't ping the asker again.
-    #[serde(default)]
-    announced_review: bool,
     /// (stage, unix seconds), oldest first.
     #[serde(default)]
     pub timeline: Vec<(String, i64)>,
@@ -270,6 +268,16 @@ pub(crate) fn card_with_sync(
             }
         }
         "submitted" => format!("{dot} *{stage_name}*"),
+        // Who stopped it, and why when they said: "Stopped by Max, taking over locally."
+        "stopped" if words(&data["stoppedBy"]).is_some() => {
+            let reason = words(&data["stoppedReason"])
+                .map(|reason| format!(", {}", provider.escape(&cut(reason.trim_end_matches('.'), 120))))
+                .unwrap_or_default();
+            format!(
+                "{dot} *{stage_name}* — Stopped by {}{reason}.",
+                provider.mention(words(&data["stoppedBy"]).unwrap_or_default())
+            )
+        }
         "question" => format!("{dot} *{stage_name}* — {}", asked::waiting_line()),
         // It waits on the person who started it, who answers by replying here.
         "ready" if starter.is_some() && !is_dm => format!(
@@ -461,6 +469,18 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
                 }
             }
         }
+        let stopped;
+        let data = if change == "stopped" {
+            stopped = with_stopper(&state.pool, origin.install, delivery, data)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, %delivery, "stopped card does not name who stopped it");
+                    data.clone()
+                });
+            &stopped
+        } else {
+            data
+        };
         let now = chrono::Utc::now().timestamp();
         if !handle(&state.pool, &install, &origin, change, &key, data, now).await? {
             continue;
@@ -505,19 +525,7 @@ async fn handle(
         save(pool, origin, &previous, last.as_deref()).await?;
         return Err(error);
     }
-    let first_review = change == "submitted" && !card.announced_review;
-    card.announced_review |= first_review;
     save(pool, origin, &card, Some(key)).await?;
-    // An edit is silent. Point to it once, after saving the live message even if
-    // the pointer fails. A first post and named reviewer notifications already alert.
-    if let Some(ts) = card.ts.as_deref()
-        && before.0.ts.as_deref() == Some(ts)
-        && origin.review.as_ref().is_some_and(|review| review.notify)
-        && first_review
-        && let Err(error) = review::point(install, origin, ts).await
-    {
-        tracing::warn!(%error, "could not point to the live review");
-    }
     Ok(true)
 }
 
@@ -627,6 +635,33 @@ async fn write<'e>(
     Ok(())
 }
 
+/// `data` with the linked chat user who stopped the delivery, and the reason they gave.
+async fn with_stopper(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    thread: Uuid,
+    data: &Value,
+) -> AppResult<Value> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=$2 AND l.actor_id=e.actor_id \
+           AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1), e.data->>'reason' \
+         FROM thread_activity e WHERE e.thread_id=$1 AND e.kind='outcome' AND e.data->>'state'='stopped' \
+         ORDER BY e.created_at DESC LIMIT 1",
+    )
+    .bind(thread)
+    .bind(install)
+    .fetch_optional(pool)
+    .await?;
+    let mut data = data.clone();
+    if let Some((Some(user), reason)) = row {
+        data["stoppedBy"] = Value::String(user);
+        if let Some(reason) = reason {
+            data["stoppedReason"] = Value::String(reason);
+        }
+    }
+    Ok(data)
+}
+
 /// The linked chat users of the members the delivery's questions wait on, in question order.
 async fn respondents(pool: &sqlx::PgPool, install: Uuid, data: &Value) -> AppResult<Vec<String>> {
     let mut members: Vec<Uuid> = Vec::new();
@@ -697,9 +732,23 @@ async fn show(
     if change == "question" {
         asked::waiting_on(provider, &origin.respondents, &mut live);
     }
+    // A review that waits on the starter is asked in its own message; the card only says so.
+    let reviewer = origin
+        .review
+        .as_ref()
+        .filter(|review| change == "submitted" && review.notify)
+        .zip(origin.starter.as_deref());
+    if let Some((_, user)) = reviewer
+        && let Some(CardChild::Text { content, .. }) = live.children.first_mut()
+    {
+        content.push_str(" — ");
+        content.push_str(&review_ask::waiting_line(provider, user));
+    }
     let text = fallback(change, data);
     card.review = origin.review.as_ref().map(|review| {
-        review.render(&mut live, install);
+        if reviewer.is_none() {
+            review.render(&mut live, install);
+        }
         review.version.clone()
     });
     card.lifecycle = origin.controls.as_ref().map(|controls| {
@@ -709,6 +758,7 @@ async fn show(
     let verdict = origin
         .review
         .as_ref()
+        .filter(|_| reviewer.is_none())
         .and_then(|review| review.verdict.as_ref());
     let text = verdict.map_or(text.as_str(), |status| status.text.as_str());
     let blocks = || {
@@ -744,8 +794,11 @@ async fn show(
         card.ts = Some(ts);
     }
     card.edited = Some(now);
-    // Whatever comes next, a new question included, the last question's buttons go.
-    if let Some(previous) = card.asked.take()
+    // Whatever comes next, a new question included, the last question's buttons go. A review
+    // stays open until the review itself ends.
+    if let Some(previous) = card
+        .asked
+        .take_if(|asked| !asked.review || change == "question" || review_ask::ends_review(change))
         && let Err(error) = provider
             .update_card(
                 install,
@@ -773,7 +826,11 @@ async fn show(
                         &notification,
                     )
                     .await?;
-                card.asked = Some(asked::Asked { ts, text: closed });
+                card.asked = Some(asked::Asked {
+                    ts,
+                    text: closed,
+                    review: false,
+                });
             }
             None => {
                 let mut prompt = question_prompt(provider, data);
@@ -789,6 +846,24 @@ async fn show(
                     .await?;
             }
         }
+    }
+    if let Some((review, user)) = reviewer {
+        // A new message alerts the person it names; the card's edit is silent.
+        let (message, title) = review_ask::message(install, review, user);
+        let ts = provider
+            .post_card(
+                install,
+                &origin.conversation,
+                Some(&origin.thread),
+                super::slack::card_blocks(&message, install.app_version),
+                &review_ask::notification(provider, review, user),
+            )
+            .await?;
+        card.asked = Some(asked::Asked {
+            ts,
+            text: title,
+            review: true,
+        });
     }
     Ok(())
 }

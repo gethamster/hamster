@@ -16,6 +16,10 @@ pub(crate) struct Asked {
     pub ts: String,
     /// The title and question, kept to show after its buttons are gone.
     pub text: String,
+    /// A review that waits on one person rather than a question; it stays open until the
+    /// review ends (`review_ask::ends_review`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
 }
 
 pub(super) const REPLY: &str = "Or reply in this thread to answer.";
@@ -88,6 +92,15 @@ pub(super) fn notification(provider: Provider, data: &Value, respondents: &[Stri
 /// The question message once it is answered or work moved on: no buttons, and never the
 /// answer itself, which may have been given privately.
 pub(super) fn closed(asked: &Asked, change: &str) -> CardElement {
+    if asked.review {
+        let state = match change {
+            "approved" => "Approved.",
+            "merged" => "Merged.",
+            "rejected" => "Closed without merging.",
+            _ => "No longer waiting on a review.",
+        };
+        return super::review_ask::one_line(&format!("{} · {state}", asked.text));
+    }
     let state = if change == "answered" {
         "Answered."
     } else {
