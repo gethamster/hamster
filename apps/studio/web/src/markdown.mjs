@@ -376,3 +376,9 @@ export function linkifySettingsPaths(markdown) {
   if (plainBuf) out += linkifyInlineMarkdown(plainBuf);
   return out;
 }
+
+/** `text` with each Markdown link `[label](http(s)://…)` replaced by its label, for views that show
+ * text plainly (a title, a list row). Studio stores team questions with such links. */
+export function markdownLinkLabels(text) {
+  return String(text ?? "").replace(/\[([^\[\]\n]{1,200})\]\((https?:\/\/[^\s()<>]+)\)/g, "$1");
+}

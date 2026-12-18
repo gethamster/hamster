@@ -563,45 +563,48 @@ fn map_plain_markdown(text: &str, plain: &dyn Fn(&str, &mut String)) -> String {
 }
 
 /// How a delivery question names the project's Source settings page: "the project's Source
-/// settings" in any case, or "Source settings" written as the page's name. The sandbox knows no
-/// Studio address, so Studio links these words where it knows the thread's project, whether the
-/// model kept the sandbox's sentence word for word or put it in its own words. Lower-case
-/// "source settings" ("open source settings") is not the page; see [`names_the_page`].
+/// settings" in any case, or a bare "Source settings" that [`names_the_page`] accepts. The
+/// sandbox knows no Studio address, so Studio links these words where it knows the thread's
+/// project, whether the model kept the sandbox's sentence word for word or put it in its own words.
 static SOURCE_SETTINGS_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(?i:the project['’]s source settings)\b|\bSource settings\b")
         .expect("valid regex")
 });
 
-/// Whether a [`SOURCE_SETTINGS_WORDS`] match at `start` names the project's page. A bare
-/// "Source settings" after a capitalised word ("Personal Source settings", "Open Source
-/// settings") may be another page or a product name, so only "the project's" form links there.
+/// Whether a [`SOURCE_SETTINGS_WORDS`] match names the project's page. A bare "Source settings"
+/// does only straight after "in" or "open" ("in Source settings", "Open Source settings"): after
+/// a possessive ("the instance's"), an article ("the Source settings of GitHub") or a breadcrumb
+/// arrow it names another page.
 fn names_the_page(before: &str, found: &str) -> bool {
     if !found.starts_with("Source") {
         return true;
     }
-    let previous = before.strip_suffix(' ').and_then(|text| text.split(' ').next_back());
-    !previous.is_some_and(|word| word.starts_with(|c: char| c.is_uppercase()))
+    let previous = before.trim_end().rsplit(char::is_whitespace).next().unwrap_or("");
+    before.ends_with(' ')
+        && (previous.eq_ignore_ascii_case("in") || previous.eq_ignore_ascii_case("open"))
 }
 
 /// [`linkify_settings`] for a delivery question, which may also link the one project-scoped
 /// page the sandbox names: [`SOURCE_SETTINGS_WORDS`] becomes a link to `project`'s Source
-/// settings. Words already inside a link, or in code, are left as they are.
+/// settings. Settings breadcrumbs ("Settings → Instance → Source") are linked first and keep their
+/// own pages. Words already inside a link, or in code, are left as they are.
 pub(crate) fn linkify_delivery_question(text: &str, origin: &str, project: Uuid) -> String {
     let Some(base) = validated_origin(origin) else {
         return text.to_owned();
     };
     let url = crate::source::readiness::settings_url(base, project);
-    map_plain_markdown(text, &|plain, out| {
+    let with_breadcrumbs = linkify_settings(text, base);
+    map_plain_markdown(&with_breadcrumbs, &|plain, out| {
         let mut last = 0;
         for found in SOURCE_SETTINGS_WORDS.find_iter(plain) {
             if !names_the_page(&plain[..found.start()], found.as_str()) {
                 continue;
             }
-            linkify_plain_settings(&plain[last..found.start()], base, out);
+            out.push_str(&plain[last..found.start()]);
             out.push_str(&format!("[{}]({url})", found.as_str()));
             last = found.end();
         }
-        linkify_plain_settings(&plain[last..], base, out);
+        out.push_str(&plain[last..]);
     })
 }
 
@@ -1281,14 +1284,31 @@ mod tests {
             linkify_delivery_question("Check the project's source settings.", origin, project),
             format!("Check [the project's source settings]({url}).")
         );
+        // A bare "Source settings" after "in" or "open" is the project's page.
+        assert_eq!(
+            linkify_delivery_question("Open Source settings, then retry.", origin, project),
+            format!("Open [Source settings]({url}), then retry.")
+        );
         // Words that are not the project's page stay plain.
         for plain in [
             "Change the open source settings of the repository.",
-            "Open Source settings are elsewhere.",
             "Check your Personal Source settings.",
             "Personal source settings apply.",
+            "Ask an admin to check the instance's Source settings.",
+            "Check in your organization's Source settings.",
+            "Check the Source settings of GitHub.",
         ] {
             assert_eq!(linkify_delivery_question(plain, origin, project), plain);
+        }
+        // An instance breadcrumb keeps its own page, as linkify_settings links it.
+        for breadcrumb in [
+            "Open Settings → Instance → Source settings to allow it.",
+            "Open Settings → Instance → Source to allow it.",
+        ] {
+            let linked = linkify_delivery_question(breadcrumb, origin, project);
+            assert_eq!(linked, linkify_settings(breadcrumb, origin), "{breadcrumb}");
+            assert!(linked.contains("#settings/instance-source"), "{linked}");
+            assert!(!linked.contains(&url), "{linked}");
         }
     }
 
