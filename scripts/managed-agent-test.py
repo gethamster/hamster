@@ -163,5 +163,17 @@ class SandboxAgent(unittest.TestCase):
                 self.build(artifacts)
 
 
+class MacSandboxAgentRecipe(unittest.TestCase):
+    """The Mac sandbox agent is the agent's own build, so it rebuilds whenever the agent does."""
+
+    def test_it_is_built_from_every_source_the_agent_is(self):
+        agent = json.loads((ROOT / '.dagger/agent.json').read_text())
+        mac = json.loads((ROOT / '.dagger/sandbox-agent-darwin.json').read_text())
+        self.assertEqual(set(mac['source_paths']) - {'.dagger/sandbox-agent-darwin.json'},
+                         set(agent['source_paths']) - {'.dagger/agent.json'})
+        self.assertEqual(mac['source_inputs'], agent['source_inputs'])
+        self.assertEqual(mac['build'], 'build-sandbox-agent')
+
+
 if __name__ == '__main__':
     unittest.main()

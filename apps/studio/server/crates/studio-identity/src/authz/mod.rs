@@ -27,7 +27,7 @@ pub use request_cache::{
     with_request_cache, without_request_cache,
 };
 pub use tiers::{
-    ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,
+    ADMIN_ONLY_ACTIONS, ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,
     delegated_actions, tier_roles,
 };
 /// Project scope, resource scope, approved read sources and their revisions.
