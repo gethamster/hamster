@@ -6338,7 +6338,6 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             assert_eq!(entry["url"], link.url(state.config.origin(), project));
             let changes = match key {
                 "delivery/general" => json!(["delivery/general/save"]),
-                "source" => json!(["source/github"]),
                 _ => Value::Null,
             };
             assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
@@ -6380,18 +6379,6 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         assert_eq!(status.as_u16(), 200, "{picker}");
         assert!(picker["repositories"].to_string().contains(ELSEWHERE), "{picker}");
 
-        // GitHub's picker saves the whole set through its own route; the route checks it.
-        let saved = connection.call("update", "settings/project/source/github", Some(r#"{"repositories":[]}"#)).await?;
-        assert_eq!((&saved["changed"], &saved["answer"]["github"]["projectRepositories"]), (&json!(true), &json!([])), "{saved}");
-        assert!(!saved.to_string().contains(ELSEWHERE) && !saved.to_string().contains("fixture-owner"), "{saved}");
-        let two_accounts = r#"{"repositories":[{"installationId":71,"repositoryId":1,"baseBranch":null},{"installationId":72,"repositoryId":2,"baseBranch":null}]}"#;
-        for form in [two_accounts, r#"{"repositories":[],"colour":"red"}"#, "{}"] {
-            let refused = connection.call("update", "settings/project/source/github", Some(form)).await?;
-            assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
-        }
-        let refused = reader_connection.call("update", "settings/project/source/github", Some(r#"{"repositories":[]}"#)).await?;
-        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
-
         // Built-in Git's picker selects among the project's own repositories.
         unsafe { std::env::set_var("STUDIO_OUR_GIT_URL", "http://127.0.0.1:1/git/") };
         let mut ours = Vec::new();
@@ -6406,7 +6393,7 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             ours.push(repository);
         }
         let entry = connection.call("read", "settings/project/source", None).await?;
-        assert_eq!(entry["changes"], json!(["source/github", "source/our-git"]), "{entry}");
+        assert_eq!(entry["changes"], json!(["source/our-git"]), "{entry}");
         let selected = || async {
             anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM our_git_repositories WHERE project_id=$1 AND selected ORDER BY full_name")
                 .bind(project).fetch_all(&pool).await?)
@@ -7177,18 +7164,25 @@ async fn postgres_organization_source_settings_run_the_github_overview_route() -
                 .bind(owner.org_id).bind(installation).bind(account).execute(&pool).await?;
         }
         let entry = connection.call("read", key, None).await?;
-        let acme = json!({"installation": 81, "account": "acme"});
-        assert_eq!(entry["forms"]["source/disconnect"], json!([acme, {"installation": 82, "account": "beta"}]), "{entry}");
+        assert!(entry.get("changes").is_none(), "the page shows no Disconnect without a working GitHub App: {entry}");
+        let github = std::sync::Arc::new(crate::github::app::GitHubApp::fixture("http://127.0.0.1:9"));
+        let _github = crate::github::app::install_test_app(github);
+        let entry = connection.call("read", key, None).await?;
+        assert_eq!(entry["changes"], json!(["source/disconnect"]), "{entry}");
+        assert!(entry["forms"]["source/disconnect"]["installation"].is_string(), "{entry}");
+        let acme = json!({"installation": 81});
         let connected = || async {
             anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT installation_id FROM github_installations WHERE org_id=$1 ORDER BY installation_id")
                 .bind(owner.org_id).fetch_all(&pool).await?)
         };
-        for form in [json!({"installation": 81, "account": "beta"}), json!({"installation": 99, "account": "acme"}), json!({"installation": "81/../82", "account": "acme"})] {
+        for form in [json!({"installation": 99}), json!({"installation": "81/../82"}), json!({"installation": "81"})] {
             let refused = connection.call("update", &format!("{key}/disconnect"), Some(&form.to_string())).await?;
             assert_eq!(refused["error"]["code"], "conflict", "{form}: {refused}");
         }
-        let refused = connection.call("update", &format!("{key}/disconnect"), None).await?;
-        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        for form in [None, Some(r#"{"installation":81,"account":"acme"}"#), Some("{}")] {
+            let refused = connection.call("update", &format!("{key}/disconnect"), form).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form:?}: {refused}");
+        }
         assert_eq!(connected().await?, vec![81, 82]);
         let gone = connection.call("update", &format!("{key}/disconnect"), Some(&acme.to_string())).await?;
         assert_eq!(gone["changed"], true, "{gone}");
@@ -7215,7 +7209,7 @@ async fn postgres_organization_source_settings_run_the_github_overview_route() -
         assert_eq!(narrow["state"], "needs_person", "{narrow}");
         assert!(!narrow.to_string().contains("Sibling source project"), "{narrow}");
         // A connection that no longer covers every project can't disconnect an account.
-        let beta = json!({"installation": 82, "account": "beta"}).to_string();
+        let beta = json!({"installation": 82}).to_string();
         let refused = connection.call("update", &format!("{key}/disconnect"), Some(&beta)).await?;
         assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
         let refused = reader.call("update", &format!("{key}/disconnect"), Some(&beta)).await?;
