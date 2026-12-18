@@ -6063,11 +6063,11 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         assert_eq!(entry["value"], shown);
         assert!(!entry.to_string().contains("Internal fixture diagnostics"));
         assert_eq!(entry["url"], crate::system_mcp::links::SettingsPage::InstanceUpdates.url(state.config.origin()));
-        assert_eq!(entry["changes"], json!(["updates/check", "updates/install"]));
+        assert_eq!(entry["changes"], json!(["updates/check", "updates/install", "updates/track", "updates/automatic", "updates/schedule"]));
         let release = json!({"release_id": "available-2", "catalog_sha256": "ab".repeat(32)});
         assert_eq!(entry["forms"]["updates/install"], release, "{entry}");
         let confirmed = release.to_string();
-        let refused = admin.call("update", "settings/instance/updates/automatic", None).await?;
+        let refused = admin.call("update", "settings/instance/updates/policy", None).await?;
         assert_eq!(refused["error"]["code"], "not_found", "{refused}");
         let valued = admin.call("update", "settings/instance/updates/check", Some("install")).await?;
         assert_eq!(valued["error"]["code"], "invalid_input", "{valued}");
@@ -6136,6 +6136,39 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
             assert_eq!(refused["error"]["code"], "conflict", "{phase}: {refused}");
             assert!(!path.join("request.json").exists(), "{phase}");
         }
+
+        // The release track and the update policy send what the page's controls send.
+        let mut status: Value = serde_json::from_str(&std::fs::read_to_string(path.join("status.json"))?)?;
+        status["phase"] = json!("checked");
+        std::fs::write(path.join("status.json"), status.to_string())?;
+        for (change, body, why) in [
+            ("track", r#"{"track":"nightly"}"#, "the route's own check"),
+            ("track", "{}", "no track"),
+            ("schedule", r#"{"schedule":{"enabled":true,"minute_utc":1440}}"#, "the route's own check"),
+            ("schedule", r#"{"schedule":{"enabled":true,"minute_utc":60},"action":"install"}"#, "a field the form doesn't name"),
+            ("automatic", "{}", "a button takes no value"),
+        ] {
+            let refused = admin.call("update", &format!("settings/instance/updates/{change}"), Some(body)).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{change} {why}: {refused}");
+            assert!(!path.join("request.json").exists(), "{change} {why}");
+        }
+        for (change, body, sent) in [
+            ("track", Some(r#"{"track":"developer-preview"}"#), json!({"action": "track", "track": "developer-preview"})),
+            ("schedule", Some(r#"{"schedule":{"enabled":false,"minute_utc":195}}"#), json!({"action": "schedule", "schedule": {"enabled": false, "minute_utc": 195}})),
+            ("automatic", None, json!({"action": "automatic"})),
+        ] {
+            let changed = admin.call("update", &format!("settings/instance/updates/{change}"), body).await?;
+            assert_eq!(changed["changed"], true, "{change}: {changed}");
+            let request: Value = serde_json::from_str(&std::fs::read_to_string(path.join("request.json"))?)?;
+            assert_eq!(request["action"], sent, "{change}");
+            std::fs::remove_file(path.join("request.json"))?;
+        }
+        // With automatic updates on, the page offers no Use automatic updates.
+        status["automatic_updates"] = json!(true);
+        std::fs::write(path.join("status.json"), status.to_string())?;
+        let automatic = admin.call("read", key, None).await?;
+        assert!(!automatic["changes"].to_string().contains("updates/automatic"), "{automatic}");
+        assert_eq!(outsider.call("update", "settings/instance/updates/track", Some(r#"{"track":"early-release"}"#)).await?["error"]["code"], "forbidden");
         Ok(())
     }).await
 }
@@ -6775,6 +6808,28 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         let refused = reader_connection.call("update", "settings/project/source/our-git", Some(&json!({"repositoryIds": []}).to_string())).await?;
         assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
         assert_eq!(selected().await?, vec![ours[1]]);
+
+        // Force sync shows only beside a diverged export, and only an administrator reads exports.
+        for (repository, state) in [(ours[0], "current"), (ours[1], "diverged")] {
+            sqlx::query("INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by,state) VALUES($1,$2,'github','https://github.com/fixture/copy','secret-ref',$3,$4)")
+                .bind(repository).bind(project).bind(owner.actor_id).bind(state).execute(&pool).await?;
+        }
+        let entry = connection.call("read", "settings/project/source", None).await?;
+        assert_eq!(entry["changes"], json!(["source/our-git", "source/export-force-sync"]), "{entry}");
+        let attempted = |repository: uuid::Uuid| {
+            let pool = pool.clone();
+            async move { anyhow::Ok(sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>("SELECT attempted_at FROM source_export_targets WHERE repository_id=$1").bind(repository).fetch_one(&pool).await?) }
+        };
+        for form in [json!({"repository": ours[0]}), json!({"repository": uuid::Uuid::new_v4()}), json!({})] {
+            let refused = connection.call("update", "settings/project/source/export-force-sync", Some(&form.to_string())).await?;
+            assert!(refused.get("error").is_some(), "{form}: {refused}");
+        }
+        let refused = reader_connection.call("update", "settings/project/source/export-force-sync", Some(&json!({"repository": ours[1]}).to_string())).await?;
+        assert!(refused.get("error").is_some(), "{refused}");
+        assert_eq!((attempted(ours[0]).await?, attempted(ours[1]).await?), (None, None), "a refused force sync reaches no route");
+        let tried = connection.call("update", "settings/project/source/export-force-sync", Some(&json!({"repository": ours[1]}).to_string())).await?;
+        assert!(tried.get("error").is_some(), "the fixture's other host can't be reached: {tried}");
+        assert!(attempted(ours[1]).await?.is_some(), "the administrator's force sync reached the route: {tried}");
         Ok(())
     }).await
 }
@@ -6912,7 +6967,7 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
             async move { anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM telemetry_alerts WHERE definition->>'name'=$1").bind(name).fetch_one(&pool).await?) }
         };
         let entry = connection.call("read", "settings/instance/alerts", None).await?;
-        assert_eq!(entry["changes"], json!(["alerts/add", "alerts/edit", "alerts/delete"]), "{entry}");
+        assert_eq!(entry["changes"], json!(["alerts/add", "alerts/edit", "alerts/delete", "alerts/test-destination"]), "{entry}");
         let alert = |project: uuid::Uuid, destination: uuid::Uuid| json!({"name": "Agent alert", "projectId": project, "destinationId": destination, "environment": "production", "service": "api", "kind": "log_count", "message": "panic", "statusCode": null, "threshold": 2.0, "windowSeconds": 300, "durationSeconds": 0, "enabled": true});
         let with = |mut form: Value, key: &str, value: Value| { form[key] = value; form };
         let operation = uuid::Uuid::new_v4();
@@ -6954,7 +7009,15 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
         let deleted = connection.call("update", "settings/instance/alerts/delete", Some(&json!({"alert": operation}).to_string())).await?;
         assert_eq!(deleted["changed"], true, "{deleted}");
         assert_eq!(count().await?, 4, "only the alert the agent added is gone");
-        for answer in [&saved, &edited, &deleted] {
+        // Test reaches only a destination the page shows, and answers with the delivery's failure.
+        for target in [destinations["Billing pager"], destinations["Unused pager"]] {
+            let refused = connection.call("update", "settings/instance/alerts/test-destination", Some(&json!({"destination": target}).to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        }
+        let tested = connection.call("update", "settings/instance/alerts/test-destination", Some(&json!({"destination": destinations["Home pager"]}).to_string())).await?;
+        assert_eq!(tested["error"]["code"], "unavailable", "the unreachable receiver's failure comes back: {tested}");
+        assert!(!tested["error"]["message"].as_str().unwrap_or_default().is_empty(), "{tested}");
+        for answer in [&saved, &edited, &deleted, &tested] {
             let text = answer.to_string();
             assert!(!text.contains("whsec_") && !text.contains("fixture delivery diagnostics") && !text.contains(&narrow.id.to_string()), "{text}");
         }
