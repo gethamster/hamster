@@ -280,6 +280,75 @@ fn infrastructure_disconnect_offered(read: &Value) -> bool {
     !infrastructure_disconnectable(read).is_empty()
 }
 
+/// Add business unit, as the Business units page shows it.
+const UNIT_WRITES: &[Write] = &[Write {
+    name: "add",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/units",
+    send: Send::Fields {
+        form: r#"{"name":"the business unit's name","parentId":"an id from units for its parent, or null for the organization"}"#,
+        fixed: None,
+        fits: unit_parent_fits,
+    },
+    offered: always,
+}];
+
+/// Add group, as the Groups page shows it. Adding or removing members changes access and isn't
+/// here.
+const GROUP_WRITES: &[Write] = &[Write {
+    name: "add",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/groups",
+    send: Send::Fields {
+        form: r#"{"name":"the group's name"}"#,
+        fixed: None,
+        fits: new_group_name,
+    },
+    offered: always,
+}];
+
+/// Add role, as the Roles page shows it. Editing a role changes what its holders can do and
+/// isn't here.
+const ROLE_WRITES: &[Write] = &[Write {
+    name: "add",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/roles",
+    send: Send::Fields {
+        form: r#"{"name":"the role's name","actions":"the actions it allows, from actions"}"#,
+        fixed: None,
+        fits: any_fields,
+    },
+    offered: always,
+}];
+
+fn always(_: &Value) -> bool {
+    true
+}
+
+/// No group has the name yet, so sending the same group again adds nothing.
+fn new_group_name(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let name = fields.get("name").and_then(Value::as_str).map(str::trim);
+    !read["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|group| group["name"].as_str().map(str::trim) == name)
+}
+
+/// The parent is one the page shows, and no unit there has the name yet, so sending the
+/// same unit again adds nothing.
+fn unit_parent_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let parent = fields.get("parentId").unwrap_or(&Value::Null);
+    let name = fields.get("name").and_then(Value::as_str).map(str::trim);
+    (parent.is_null() || ids_in(read, "units").contains(parent))
+        && !read["units"].as_array().into_iter().flatten().any(|unit| {
+            unit["parent_id"] == *parent && unit["name"].as_str().map(str::trim) == name
+        })
+}
+
 /// Add alert, and Pause, Enable or an edit beside each alert, for alerts that notify one of
 /// the person's API destinations. An agent never sees agent ids, so alerts that notify an agent
 /// stay with the person.
@@ -891,7 +960,7 @@ pub(super) const PAGES: &[Page] = &[
         read: OVERVIEW,
         fields: &["units"],
         also: &[],
-        writes: &[],
+        writes: UNIT_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -934,7 +1003,7 @@ pub(super) const PAGES: &[Page] = &[
         read: OVERVIEW,
         fields: &["groups"],
         also: &[],
-        writes: &[],
+        writes: GROUP_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -957,7 +1026,7 @@ pub(super) const PAGES: &[Page] = &[
         read: OVERVIEW,
         fields: &["tiers", "roles", "actions"],
         also: &[],
-        writes: &[],
+        writes: ROLE_WRITES,
         withhold: &[],
         hidden: Some(custom_role_actions),
         reach: Reach::Grant,
