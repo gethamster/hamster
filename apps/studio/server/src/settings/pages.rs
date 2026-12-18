@@ -294,34 +294,6 @@ const UNIT_WRITES: &[Write] = &[Write {
     offered: always,
 }];
 
-/// Add project, and Connect a repository beside each project without one.
-const PROJECT_WRITES: &[Write] = &[
-    Write {
-        name: "add",
-        router: crate::authz::router,
-        method: Method::POST,
-        path: "/api/v1/admin/organizations/{org}/projects",
-        send: Send::Fields {
-            form: r#"{"name":"the project's name","unitId":"an id from units, or null for the organization","repositoryId":"an id from repositories, or null for no repository"}"#,
-            fixed: None,
-            fits: new_project_fits,
-        },
-        offered: always,
-    },
-    Write {
-        name: "connect",
-        router: crate::authz::router,
-        method: Method::POST,
-        path: "/api/v1/admin/organizations/{org}/projects/{projectId}/connection",
-        send: Send::Fields {
-            form: r#"{"projectId":"the id of a project in projects whose executionConfigured is false","repositoryId":"an id from repositories"}"#,
-            fixed: None,
-            fits: project_connection_fits,
-        },
-        offered: projects_connectable,
-    },
-];
-
 /// Add group, as the Groups page shows it. Adding or removing members changes access and isn't
 /// here.
 const GROUP_WRITES: &[Write] = &[Write {
@@ -332,7 +304,7 @@ const GROUP_WRITES: &[Write] = &[Write {
     send: Send::Fields {
         form: r#"{"name":"the group's name"}"#,
         fixed: None,
-        fits: any_fields,
+        fits: new_group_name,
     },
     offered: always,
 }];
@@ -356,52 +328,25 @@ fn always(_: &Value) -> bool {
     true
 }
 
-/// `fields[field]` is null or an id in the read's `list`.
-fn none_or_shown(
-    read: &Value,
-    fields: &serde_json::Map<String, Value>,
-    field: &str,
-    list: &str,
-) -> bool {
-    fields
-        .get(field)
-        .is_some_and(|id| id.is_null() || ids_in(read, list).contains(id))
-}
-
-fn unit_parent_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
-    none_or_shown(read, fields, "parentId", "units")
-}
-
-fn new_project_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
-    none_or_shown(read, fields, "unitId", "units")
-        && none_or_shown(read, fields, "repositoryId", "repositories")
-}
-
-/// Projects that show Connect a repository: those not yet connected, while there's a repository.
-fn unconnected_projects(read: &Value) -> Vec<Value> {
-    if ids_in(read, "repositories").is_empty() {
-        return Vec::new();
-    }
-    read["projects"]
+/// No group has the name yet, so sending the same group again adds nothing.
+fn new_group_name(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let name = fields.get("name").and_then(Value::as_str).map(str::trim);
+    !read["groups"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|project| project["executionConfigured"] != true)
-        .map(|project| project["id"].clone())
-        .collect()
+        .any(|group| group["name"].as_str().map(str::trim) == name)
 }
 
-fn projects_connectable(read: &Value) -> bool {
-    !unconnected_projects(read).is_empty()
-}
-
-fn project_connection_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
-    fields
-        .get("projectId")
-        .is_some_and(|project| unconnected_projects(read).contains(project))
-        && fields
-            .get("repositoryId")
-            .is_some_and(|id| ids_in(read, "repositories").contains(id))
+/// The parent is one the page shows, and no unit there has the name yet, so sending the
+/// same unit again adds nothing.
+fn unit_parent_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let parent = fields.get("parentId").unwrap_or(&Value::Null);
+    let name = fields.get("name").and_then(Value::as_str).map(str::trim);
+    (parent.is_null() || ids_in(read, "units").contains(parent))
+        && !read["units"].as_array().into_iter().flatten().any(|unit| {
+            unit["parent_id"] == *parent && unit["name"].as_str().map(str::trim) == name
+        })
 }
 
 /// Add alert, and Pause, Enable or an edit beside each alert, for alerts that notify one of
@@ -1042,7 +987,7 @@ pub(super) const PAGES: &[Page] = &[
             "repositoriesUnavailable",
         ],
         also: &[],
-        writes: PROJECT_WRITES,
+        writes: &[],
         withhold: &[],
         hidden: None,
         reach: Reach::WholeOrganization,

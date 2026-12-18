@@ -7027,15 +7027,15 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
             }
             assert_eq!(entry["url"], format!("{}/#settings/{page}?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
             let changes = match page {
-                "activity" => Value::Null,
+                "activity" | "projects" => Value::Null,
                 _ => json!([format!("{page}/add")]),
             };
-            assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "no repository to connect: {entry}");
+            assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
             let write = connection.call("update", &format!("settings/organization/{page}/create"), None).await?;
             assert_eq!(write["error"]["code"], "not_found", "{write}");
         }
 
-        // Add business unit, group, role and project, as the pages' own forms do.
+        // Add business unit, group and role, as the pages' own forms do.
         let add = |page: &'static str, form: Value| {
             let connection = &connection;
             async move { connection.call("update", &format!("settings/organization/{page}/add"), Some(&form.to_string())).await }
@@ -7044,8 +7044,7 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
         for (page, form, code) in [
             ("units", json!({"name": "Agent unit", "parentId": uuid::Uuid::new_v4()}), "conflict"),
             ("units", json!({"name": "Agent unit"}), "invalid_input"),
-            ("projects", json!({"name": "Agent project", "unitId": uuid::Uuid::new_v4(), "repositoryId": null}), "conflict"),
-            ("projects", json!({"name": "Agent project", "unitId": null, "repositoryId": null, "slug": "chosen"}), "invalid_input"),
+            ("units", json!({"name": "Agent unit", "parentId": null, "slug": "chosen"}), "invalid_input"),
             ("roles", json!({"name": "Agent admin", "actions": ["manage_org"]}), "invalid_input"),
         ] {
             let refused = add(page, form.clone()).await?;
@@ -7057,7 +7056,11 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
         assert_eq!(unit_added["changed"], true, "{unit_added}");
         assert!(unit_added["answer"]["units"].to_string().contains("Agent unit"), "{unit_added}");
         assert_eq!(count("SELECT count(*) FROM business_units WHERE name='Agent unit' AND parent_id IS NOT NULL").await?, 1);
+        let replayed = add("units", json!({"name": "Agent unit", "parentId": unit})).await?;
+        assert_eq!(replayed["error"]["code"], "conflict", "sending it again adds no second unit: {replayed}");
+        assert_eq!(count("SELECT count(*) FROM business_units WHERE name='Agent unit'").await?, 1);
         assert_eq!(add("groups", json!({"name": "Agent group"})).await?["changed"], true);
+        assert_eq!(add("groups", json!({"name": "Agent group"})).await?["error"]["code"], "conflict", "a group name already shown");
         assert_eq!(add("roles", json!({"name": "Agent reader", "actions": ["read"]})).await?["changed"], true);
         assert_eq!(count("SELECT count(*) FROM authz_groups WHERE name='Agent group'").await? + count("SELECT count(*) FROM authz_roles WHERE name='Agent reader'").await?, 2);
 
@@ -7065,11 +7068,6 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
         let refused = plain.call("update", "settings/organization/groups/add", Some(&json!({"name": "Viewer group"}).to_string())).await?;
         assert!(refused.get("error").is_some(), "{refused}");
         assert_eq!(count("SELECT count(*) FROM authz_groups WHERE name='Viewer group'").await?, 0);
-        // A new project lands where the person put it; the connection, bound to the projects it
-        // had, no longer covers the whole organization after it.
-        let project_added = add("projects", json!({"name": "Agent project", "unitId": unit, "repositoryId": null})).await?;
-        assert_eq!(project_added["changed"], true, "{project_added}");
-        assert_eq!(count("SELECT count(*) FROM projects WHERE name='Agent project' AND archived_at IS NULL").await?, 1);
         for (page, query, _, _) in pages {
             assert_eq!(plain.call("search", &format!("settings/organization?q={query}"), None).await?["items"], json!([]), "{page}");
             assert_eq!(plain.call("read", &format!("settings/organization/{page}"), None).await?["error"]["code"], "not_found", "{page}");
