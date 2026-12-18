@@ -98,7 +98,7 @@ pub(super) async fn overview(
         ));
     }
     viewer.authorize(state).await?;
-    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let limit = query.limit.unwrap_or(detail.default_limit()).clamp(1, 100);
     let mut groups: BTreeMap<&str, Vec<Value>> =
         names.into_iter().map(|name| (name, vec![])).collect();
     let knowledge = match &viewer {

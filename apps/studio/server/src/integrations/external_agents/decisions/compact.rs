@@ -28,6 +28,16 @@ impl Detail {
             Some(_) => None,
         }
     }
+
+    /// Items per group when the reader names no limit. A summary answer names a few items
+    /// per group and the totals; more rows only made the answer longer (local stack,
+    /// 18 December 2026: 20 rows per group gave answers of about 2,000 output tokens).
+    pub(super) fn default_limit(self) -> usize {
+        match self {
+            Self::Summary => 10,
+            Self::Full => 20,
+        }
+    }
 }
 
 /// Most characters of a question's prompt in a summary row.
@@ -127,7 +137,7 @@ pub(super) fn encode(value: &str) -> String {
 }
 
 /// What the summary holds and how to read more, for the reading agent.
-pub(super) const GUIDANCE: &str = "One line per item. mine and waitingOnOthers hold open proposals and questions; recent holds accepted decisions, newest first. choice is the decision's first line; for its full text read its file at knowledge/published/<path> (call knowledge_files list first in a new conversation). Use nextRead to page a group. Group totals count readable recorded items; when a group is incomplete, an empty list means no readable items were found, not that nobody is waiting.";
+pub(super) const GUIDANCE: &str = "One line per item. mine and waitingOnOthers hold open proposals and questions; recent holds accepted decisions, newest first. choice is the decision's first line; for its full text read its file at knowledge/published/<path> (call knowledge_files list first in a new conversation). In a summary answer, name the few most relevant items of each group with the group's total, and list every item only when asked. Use nextRead to page a group. Group totals count readable recorded items; when a group is incomplete, an empty list means no readable items were found, not that nobody is waiting.";
 
 #[cfg(test)]
 mod tests {
@@ -143,6 +153,8 @@ mod tests {
             Some(Detail::Summary)
         );
         assert_eq!(Detail::resolve(Some("everything"), true), None);
+        assert_eq!(Detail::Summary.default_limit(), 10);
+        assert_eq!(Detail::Full.default_limit(), 20);
     }
 
     #[test]
