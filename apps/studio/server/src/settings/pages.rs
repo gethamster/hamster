@@ -1316,12 +1316,12 @@ fn live_git_connections(read: &mut Value) {
     }
 }
 
-/// Agents lists the person's connections in the connection's organization, each with only the
-/// projects this connection covers. Revoked ones and connection ids stay out, as before.
 /// Rename, a notification level and Revoke beside each of the person's agents in the
-/// connection's organization, Test and Remove beside each webhook, and the person's Slack
-/// direct messages level. Adding an agent, its projects, a new token and a webhook's address
-/// stay with the person.
+/// connection's organization, Remove beside each webhook, and the person's Slack direct messages
+/// level. Each change to an agent or webhook can cut off projects this connection doesn't cover,
+/// so only a connection covering every project makes it, and none touches the connection in use.
+/// Adding an agent, its projects, a new token, a webhook's address and its test stay with the
+/// person.
 const AGENT_CONNECTION_WRITES: &[Write] = &[
     Write {
         name: "rename",
@@ -1339,7 +1339,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         },
         offered: |read| !agent_connections(read).is_empty(),
         own: None,
-        whole_organization: false,
+        whole_organization: true,
     },
     Write {
         name: "notifications",
@@ -1353,12 +1353,13 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
                 fields
                     .get("target")
                     .is_some_and(|connection| agent_connections(read).contains(connection))
-                    && notification_level(fields.get("profile"))
             },
         },
         offered: |read| !agent_connections(read).is_empty(),
-        own: None,
-        whole_organization: false,
+        own: Some(|_, fields, grant| {
+            same_id(fields.get("target"), grant.id).then_some(OWN_CONNECTION)
+        }),
+        whole_organization: true,
     },
     Write {
         name: "revoke",
@@ -1373,25 +1374,9 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         },
         offered: |read| !agent_connections(read).is_empty(),
         own: Some(|_, fields, grant| {
-            same_id(fields.get("connection"), grant.id)
-                .then_some("This is the connection you're using. Revoke it yourself in Studio.")
+            same_id(fields.get("connection"), grant.id).then_some(OWN_CONNECTION)
         }),
-        whole_organization: false,
-    },
-    Write {
-        name: "webhook-test",
-        router: crate::system_mcp::events::settings::router,
-        method: Method::POST,
-        path: "/api/v1/agent-connections/{connection}/webhook/test",
-        send: Send::Choice {
-            form: r#"{"connection":"the connectionId of a webhook in updates.destinations; it gets a signed test event"}"#,
-            name: "connection",
-            ids: webhooks,
-            request: None,
-        },
-        offered: |read| !webhooks(read).is_empty(),
-        own: None,
-        whole_organization: false,
+        whole_organization: true,
     },
     Write {
         name: "webhook-remove",
@@ -1405,8 +1390,10 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
             request: None,
         },
         offered: |read| !webhooks(read).is_empty(),
-        own: None,
-        whole_organization: false,
+        own: Some(|_, fields, grant| {
+            same_id(fields.get("connection"), grant.id).then_some(OWN_CONNECTION)
+        }),
+        whole_organization: true,
     },
     Write {
         name: "slack-direct-messages",
@@ -1416,7 +1403,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         send: Send::Fields {
             form: r#"{"profile":"all, balanced or none (Home only), as levels describes them"}"#,
             fixed: None,
-            fits: |_, fields| notification_level(fields.get("profile")),
+            fits: any_fields,
         },
         offered: |read| read["slackDirectMessages"]["linked"] == true,
         own: None,
@@ -1435,13 +1422,10 @@ fn agent_connections(read: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn notification_level(profile: Option<&Value>) -> bool {
-    profile
-        .and_then(Value::as_str)
-        .is_some_and(|profile| matches!(profile, "all" | "balanced" | "none"))
-}
+const OWN_CONNECTION: &str =
+    "This is the connection you're using. Make that change yourself in Studio.";
 
-/// Webhooks the Webhooks & notifications card lists, each with Test and Remove.
+/// Webhooks the Webhooks & notifications card lists, each with Remove.
 fn webhooks(read: &Value) -> Vec<Value> {
     read["updates"]["destinations"]
         .as_array()
@@ -1453,6 +1437,8 @@ fn webhooks(read: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// Agents lists the person's connections in the connection's organization, each with only the
+/// projects this connection covers. Revoked ones stay out, as before.
 fn covered_agent_connections(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>) {
     let covers = |project: &Value| {
         project
@@ -2401,13 +2387,28 @@ pub(super) const PAGES: &[Page] = &[
                 name: "updates",
                 router: crate::system_mcp::events::updates::router,
                 read: "/api/v1/organizations/{org}/updates",
-                fields: &[],
+                fields: &[
+                    "setUp",
+                    "declined",
+                    "destinations",
+                    "lastDeliveredAt",
+                    "slack",
+                ],
             },
             Also {
                 name: "slackDirectMessages",
                 router: crate::chat::mine::router,
                 read: "/api/v1/organizations/{org}/chat/slack/direct-messages",
-                fields: &[],
+                fields: &[
+                    "installed",
+                    "linked",
+                    "enabled",
+                    "adminEnabled",
+                    "profile",
+                    "workspaceName",
+                    "appName",
+                    "openInSlackUrl",
+                ],
             },
         ],
         writes: AGENT_CONNECTION_WRITES,

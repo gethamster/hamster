@@ -6147,14 +6147,21 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
         let removal = client.call("update", &format!("{key}/removal?expectedValue=1"), None).await?;
         assert_eq!(removal["error"]["code"], "not_found");
 
-        // Rename, a notification level, Revoke and the webhook's Test and Remove, as the page
-        // offers them; never on the connection the agent itself uses.
+        // Rename, a notification level, Revoke and Remove beside a webhook, as the page offers
+        // them, only on a connection covering every project and never on the connection in use.
         let sibling = sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM agent_connections WHERE label='Visible sibling'").fetch_one(&pool).await?;
         let elsewhere = sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM agent_connections WHERE label='Different organization'").fetch_one(&pool).await?;
         sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES($1,$2,'message.updated','{}','https://receiver.example/hook','whsec_fixture','studio')")
             .bind("sub_00000000000000000000000000000a11").bind(sibling).execute(&pool).await?;
+        let narrow = client.call("read", key, None).await?;
+        assert!(narrow.get("changes").is_none(), "{narrow}");
+        assert!(narrow["value"]["slackDirectMessages"].is_object() && narrow["value"]["slackDirectMessages"].get("projectName").is_none(), "{narrow}");
+        let refused = client.call("update", &format!("{key}/revoke"), Some(&json!({"connection": sibling}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+            .bind(caller.id).bind(caller.org_id).bind(sibling_only).execute(&pool).await?;
         let entry = client.call("read", key, None).await?;
-        assert_eq!(entry["changes"], json!(["agents/connections/rename", "agents/connections/notifications", "agents/connections/revoke", "agents/connections/webhook-test", "agents/connections/webhook-remove"]), "{entry}");
+        assert_eq!(entry["changes"], json!(["agents/connections/rename", "agents/connections/notifications", "agents/connections/revoke", "agents/connections/webhook-remove"]), "{entry}");
         assert_eq!(entry["value"]["updates"]["destinations"][0]["host"], "receiver.example", "{entry}");
         assert!(!entry.to_string().contains("receiver.example/hook") && !entry.to_string().contains("whsec_fixture"), "{entry}");
         let change = |name: &'static str, form: Value| {
@@ -6164,10 +6171,11 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
         let live = |id: uuid::Uuid| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, bool>("SELECT revoked_at IS NULL FROM agent_connections WHERE id=$1").bind(id).fetch_one(&pool).await?) } };
         for (name, form, code) in [
             ("revoke", json!({"connection": caller.id}), "invalid_input"),
+            ("notifications", json!({"target": caller.id, "profile": "all"}), "invalid_input"),
             ("revoke", json!({"connection": elsewhere}), "conflict"),
             ("rename", json!({"connection": elsewhere, "label": "Moved"}), "conflict"),
             ("rename", json!({"connection": sibling}), "invalid_input"),
-            ("notifications", json!({"target": sibling, "profile": "loud"}), "conflict"),
+            ("notifications", json!({"target": sibling, "profile": "loud"}), "invalid_input"),
             ("webhook-remove", json!({"connection": caller.id}), "conflict"),
         ] {
             let refused = change(name, form.clone()).await?;
