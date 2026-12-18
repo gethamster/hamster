@@ -5582,13 +5582,17 @@ async fn postgres_instance_build_network_and_secret_settings_show_their_pages() 
         installation_administrator(&pool, &admin_grant, ISSUER).await?;
         let identity = sqlx::query_scalar("SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2")
             .bind(admin_grant.actor_id).bind(ISSUER).fetch_one(&pool).await?;
-        for (library, slot, label, config) in [
-            ("dagger", "dagger", "Fixture build Mac", json!({"concurrency": 2, "platforms": ["linux/arm64"], "sshHostAlias": "build-mac"})),
-            ("tailcat", "tailcat", "Fixture tailnet", json!({})),
+        for (library, slot, label, config, connection_state) in [
+            ("dagger", "dagger", "Fixture build Mac", json!({"concurrency": 2, "platforms": ["linux/arm64"], "sshHostAlias": "build-mac"}), "active"),
+            ("tailcat", "tailcat", "Fixture tailnet", json!({}), "active"),
+            ("tailcat", "tailcat", "Leaving tailnet", json!({}), "revoking"),
         ] {
-            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'infrastructure-fixture',$2,'connection',$3,'instance',$4,$5,$5,'',$6,'active')")
-                .bind(uuid::Uuid::new_v4()).bind(library).bind(slot).bind(admin_grant.actor_id).bind(label).bind(config).execute(&pool).await?;
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'infrastructure-fixture',$2,'connection',$3,'instance',$4,$5,$5,'',$6,$7)")
+                .bind(uuid::Uuid::new_v4()).bind(library).bind(slot).bind(admin_grant.actor_id).bind(label).bind(config).bind(connection_state).execute(&pool).await?;
         }
+        crate::variables::sealed::register(&pool);
+        const SEALED: &str = "fixture sealed secret value";
+        let reference = crate::variables::sealed::store(admin_grant.project_id, uuid::Uuid::new_v4(), SEALED).await?;
         let (cookie, _) = web_search_browser_session(&pool, &state, admin_grant.actor_id, identity).await?;
         let app = crate::router(state.clone());
         let admin = WebSearchAgent::new(&state, &admin_grant);
@@ -5602,6 +5606,8 @@ async fn postgres_instance_build_network_and_secret_settings_show_their_pages() 
         assert_eq!(page["/api/v1/infrastructure/builds"]["connections"][0]["name"], "Fixture build Mac");
         assert_eq!(page["/api/v1/infrastructure/networks"]["connections"][0]["name"], "Fixture tailnet");
         assert_eq!(page["/api/v1/admin/secret-keys"]["currentKeyId"], "fixture");
+        assert_eq!(page["/api/v1/admin/secret-keys"]["keys"][0]["secrets"], 1);
+        assert_eq!(page["/api/v1/infrastructure/networks"]["connections"].as_array().map(Vec::len), Some(2));
 
         for (key, query, url) in [
             ("build-providers", "build%20providers", crate::system_mcp::links::SettingsPage::InstanceBuildProviders),
@@ -5620,13 +5626,16 @@ async fn postgres_instance_build_network_and_secret_settings_show_their_pages() 
             match key {
                 "build-providers" => {
                     let mut shown = page["/api/v1/infrastructure/builds"].clone();
-                    shown["networks"] = page["/api/v1/infrastructure/networks"].clone();
+                    let network = &page["/api/v1/infrastructure/networks"]["connections"][0];
+                    assert_eq!(network["name"], "Fixture tailnet");
+                    shown["networks"] = json!({"connections": [{"id": network["id"], "name": "Fixture tailnet"}]});
                     assert_eq!(entry["value"], shown);
                 }
                 "networks" => assert_eq!(entry["value"], page["/api/v1/infrastructure/networks"]),
                 _ => {
                     assert_eq!(entry["value"], page["/api/v1/admin/secret-keys"]);
-                    assert!(!entry.to_string().contains("AAECAwQF"), "{entry}");
+                    let answer = entry.to_string();
+                    assert!(!answer.contains("AAECAwQF") && !answer.contains(&reference) && !answer.contains(SEALED), "{entry}");
                 }
             }
         }
@@ -5703,9 +5712,6 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         assert_eq!(entry["state"], "readable", "{entry}");
         let mut shown = browser.clone();
         shown["status"].as_object_mut().unwrap().remove("error");
-        let (status, features) = browser_get(&app, "/api/v1/system/features", &cookie).await?;
-        assert_eq!(status.as_u16(), 200, "{features}");
-        shown["features"] = features;
         assert_eq!(entry["value"], shown);
         assert!(!entry.to_string().contains("Internal fixture diagnostics"));
         assert_eq!(entry["url"], crate::system_mcp::links::SettingsPage::InstanceUpdates.url(state.config.origin()));

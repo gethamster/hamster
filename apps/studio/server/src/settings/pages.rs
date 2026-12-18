@@ -93,6 +93,16 @@ fn custom_role_actions(read: &mut Value) {
     }
 }
 
+/// Build's Network picker offers only connected networks, by name.
+fn build_network_choices(read: &mut Value) {
+    if let Some(networks) = read["networks"]["connections"].as_array_mut() {
+        networks.retain(|network| network["state"] == "active");
+        for network in networks {
+            *network = json!({"id": network["id"], "name": network["name"]});
+        }
+    }
+}
+
 /// While the service doesn't answer, the page lists no caches.
 fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
@@ -463,7 +473,7 @@ pub(super) const PAGES: &[Page] = &[
         }],
         writes: &[],
         withhold: &[],
-        hidden: None,
+        hidden: Some(build_network_choices),
         reach: Reach::Grant,
         link: Link::Page(SettingsPage::InstanceBuildProviders),
     },
@@ -557,12 +567,7 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::system_updates::router,
         read: "/api/v1/system/updates",
         fields: &[],
-        also: &[Also {
-            name: "features",
-            router: crate::system_updates::router,
-            read: "/api/v1/system/features",
-            fields: &[],
-        }],
+        also: &[],
         writes: &[Write {
             name: "check",
             path: "/api/v1/system/updates",
