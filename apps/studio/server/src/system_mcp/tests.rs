@@ -5622,7 +5622,12 @@ async fn postgres_instance_build_network_and_secret_settings_show_their_pages() 
             let entry = admin.call("read", &format!("settings/instance/{key}"), None).await?;
             assert_eq!(entry["state"], "readable", "{entry}");
             assert_eq!(entry["url"], url.url(state.config.origin()));
-            assert!(entry.get("changes").is_none(), "{entry}");
+            let changes = match key {
+                "build-providers" => json!(["build-providers/capacity", "build-providers/disconnect"]),
+                "networks" => json!(["networks/disconnect"]),
+                _ => Value::Null,
+            };
+            assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
             match key {
                 "build-providers" => {
                     let mut shown = page["/api/v1/infrastructure/builds"].clone();
@@ -5639,6 +5644,49 @@ async fn postgres_instance_build_network_and_secret_settings_show_their_pages() 
                 }
             }
         }
+
+        // Settings and Disconnect act on a connection the page shows beside them, at the
+        // revision the person saw.
+        let connection = |label: &'static str| {
+            let pool = pool.clone();
+            async move { anyhow::Ok(sqlx::query_as::<_, (uuid::Uuid, String, i64, Value)>("SELECT id,state,revision,public_config FROM provider_connections WHERE label=$1").bind(label).fetch_one(&pool).await?) }
+        };
+        let (tailnet, ..) = connection("Fixture tailnet").await?;
+        sqlx::query("UPDATE provider_connections SET public_config=public_config||jsonb_build_object('network',$1::text,'daggerPort',8080) WHERE label='Fixture build Mac'")
+            .bind(tailnet.to_string()).execute(&pool).await?;
+        let (mac, _, revision, _) = connection("Fixture build Mac").await?;
+        let capacity = |revision: i64| json!({"connection": mac, "revision": revision, "concurrency": 4, "platforms": ["linux/amd64", "linux/arm64"]});
+        let refused = outsider.call("update", "settings/instance/build-providers/capacity", Some(&capacity(revision).to_string())).await?;
+        assert!(refused["error"]["code"] == "forbidden" || refused["error"]["code"] == "not_found", "{refused}");
+        let stale = admin.call("update", "settings/instance/build-providers/capacity", Some(&capacity(revision + 1).to_string())).await?;
+        assert_eq!(stale["error"]["code"], "conflict", "{stale}");
+        for form in [json!({"connection": mac, "revision": revision, "concurrency": 4}), {let mut form = capacity(revision); form["sshHostAlias"] = json!("elsewhere"); form}] {
+            let refused = admin.call("update", "settings/instance/build-providers/capacity", Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
+        }
+        assert_eq!(connection("Fixture build Mac").await?.2, revision, "nothing changed");
+        let saved = admin.call("update", "settings/instance/build-providers/capacity", Some(&capacity(revision).to_string())).await?;
+        assert_eq!(saved["changed"], true, "{saved}");
+        let (_, _, revision, config) = connection("Fixture build Mac").await?;
+        assert_eq!(config, json!({"concurrency": 4, "platforms": ["linux/amd64", "linux/arm64"], "sshHostAlias": "build-mac", "network": tailnet.to_string(), "daggerPort": 8080}));
+
+        let (leaving, _, leaving_revision, _) = connection("Leaving tailnet").await?;
+        let refused = admin.call("update", "settings/instance/networks/disconnect", Some(&json!({"connection": leaving, "revision": leaving_revision}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "a disconnect already under way: {refused}");
+        let (_, _, tailnet_revision, _) = connection("Fixture tailnet").await?;
+        let refused = admin.call("update", "settings/instance/build-providers/disconnect", Some(&json!({"connection": tailnet, "revision": tailnet_revision}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        assert!(refused["error"]["message"].as_str().unwrap().starts_with("The page doesn't show that item now"), "the Build providers page refuses its network picker's id itself: {refused}");
+        let stale = admin.call("update", "settings/instance/networks/disconnect", Some(&json!({"connection": tailnet, "revision": tailnet_revision + 1}).to_string())).await?;
+        assert_eq!(stale["error"]["code"], "conflict", "{stale}");
+        assert_eq!(connection("Fixture tailnet").await?.1, "active");
+        let gone = admin.call("update", "settings/instance/networks/disconnect", Some(&json!({"connection": tailnet, "revision": tailnet_revision}).to_string())).await?;
+        assert_eq!(gone["changed"], true, "{gone}");
+        assert_eq!(connection("Fixture tailnet").await?.1, "revoked");
+        let gone = admin.call("update", "settings/instance/build-providers/disconnect", Some(&json!({"connection": mac, "revision": revision}).to_string())).await?;
+        assert_eq!(gone["changed"], true, "{gone}");
+        assert_eq!(connection("Fixture build Mac").await?.1, "revoked");
+        assert!(!gone["answer"]["connections"].to_string().contains(&mac.to_string()), "the page no longer lists it: {gone}");
         Ok(())
     }).await
 }
@@ -5665,7 +5713,8 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
         let mut state = state_for(pool.clone()).await?;
         std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("inference-browser-fixture".into());
         crate::variables::sealed::register(&pool);
-        crate::provider_models::catalog::set_for_test(json!([])).await;
+        crate::provider_models::catalog::set_for_test(json!([{"id": "particle-ai/particle-1", "context_length": 1_048_576,
+            "reasoning": {"supported_efforts": ["high", "medium", "low"], "default_effort": "medium"}}])).await;
         let owner = member(&state, "Inference owner").await?;
         let elsewhere = member(&state, "Other organization owner").await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true) ON CONFLICT DO NOTHING")
@@ -5783,6 +5832,53 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
                 assert!(!text.contains(KEY) && ids.values().all(|(_, reference)| !text.contains(reference.as_str())), "{text}");
             }
         }
+
+        // The Models tabs change only their own scope's choices, with every field the form
+        // marks required, and the instance tab only for an installation administrator.
+        let instance_models = connection.call("read", "settings/instance/inference/models", None).await?;
+        assert!(instance_models.get("changes").is_none(), "not an installation administrator: {instance_models}");
+        let models_key = "settings/personal/inference/models";
+        let personal_models = connection.call("read", models_key, None).await?;
+        assert_eq!(personal_models["changes"], json!(["inference/models/default", "inference/models/coding-agent"]), "Codex advertises no reasoning levels: {personal_models}");
+        assert!(personal_models["forms"]["inference/models/default"].get("scope").is_none(), "{personal_models}");
+        let defaults = "SELECT scope, model_id FROM provider_model_defaults WHERE role='system' ORDER BY scope, owner_user_id NULLS FIRST";
+        let before = sqlx::query_as::<_, (String, String)>(defaults).fetch_all(&pool).await?;
+        let refused = connection.call("update", "settings/instance/inference/models/default", Some(&json!({"role": "decisions", "connectionId": null, "modelId": null}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        let personal_codex = ids["Personal Codex"].0;
+        for form in [json!({"role": "system"}), json!({"role": "system", "connectionId": personal_codex, "modelId": "gpt-5-codex", "scope": "instance"}), json!({})] {
+            let refused = connection.call("update", &format!("{models_key}/default"), Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
+        }
+        assert_eq!(sqlx::query_as::<_, (String, String)>(defaults).fetch_all(&pool).await?, before, "a refused form changed nothing");
+        let saved = connection.call("update", &format!("{models_key}/default"), Some(&json!({"role": "system", "connectionId": personal_codex, "modelId": "gpt-5-codex"}).to_string())).await?;
+        assert_eq!(saved["changed"], true, "{saved}");
+        assert!(saved["answer"]["defaults"].as_array().unwrap().iter().any(|default| default["scope"] == "personal" && default["modelId"] == "gpt-5-codex"), "{saved}");
+        let owned = sqlx::query_scalar::<_, String>("SELECT model_id FROM provider_model_defaults WHERE role='system' AND scope='personal' AND owner_user_id=$1").bind(owner.actor_id).fetch_one(&pool).await?;
+        assert_eq!(owned, "gpt-5-codex");
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT model_id FROM provider_model_defaults WHERE role='decisions' AND scope='instance'").fetch_one(&pool).await?, "instance-decisions-model");
+        let openrouter = uuid::Uuid::new_v4();
+        let name = openrouter.simple().to_string();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'inference-fixture','openrouter','api-key','openrouter','personal',$2,$2,'Personal OpenRouter',$3,$4,'active',true)")
+            .bind(openrouter).bind(owner.actor_id).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+        let discovery = connection.call("update", &format!("{models_key}/default"), Some(&json!({"role": "discovery", "connectionId": openrouter, "modelId": "particle-ai/particle-1"}).to_string())).await?;
+        assert_eq!(discovery["changed"], true, "{discovery}");
+        let reread = connection.call("read", models_key, None).await?;
+        assert!(reread["changes"].as_array().unwrap().contains(&json!("inference/models/reasoning")), "the model advertises levels: {reread}");
+        let refused = connection.call("update", &format!("{models_key}/reasoning"), Some("{}")).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        let set = connection.call("update", &format!("{models_key}/reasoning"), Some(&json!({"effort": "high"}).to_string())).await?;
+        assert_eq!(set["changed"], true, "{set}");
+        assert_eq!(set["answer"]["reasoning"], json!([{"scope": "personal", "role": "discovery", "effort": "high"}]), "{set}");
+        let cleared = connection.call("update", &format!("{models_key}/reasoning"), Some(&json!({"effort": null}).to_string())).await?;
+        assert_eq!(cleared["changed"], true, "{cleared}");
+        let efforts = sqlx::query_scalar::<_, String>("SELECT scope FROM provider_model_reasoning ORDER BY scope").fetch_all(&pool).await?;
+        assert_eq!(efforts, ["instance"], "the personal level is cleared and the instance's stays");
+        let refused = connection.call("update", &format!("{models_key}/coding-agent"), Some("{}")).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        let chosen = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": "codex"}).to_string())).await?;
+        assert_eq!(chosen["changed"], true, "{chosen}");
+        assert_eq!(chosen["answer"]["codingAgent"], "codex", "{chosen}");
 
         // Use provider and Disconnect act on a connection the page shows beside them, at the
         // revision the person saw.
@@ -6701,6 +6797,61 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
             let labels: Vec<_> = agents["value"]["connections"].as_array().unwrap().iter().map(|connection| connection["label"].clone()).collect();
             assert!(labels.contains(&json!("Narrow agent")), "{agents}");
         }
+
+        // The narrow connection adds, edits and deletes alerts only on the project it covers and
+        // to a destination its page shows.
+        let connection = WebSearchAgent::new(&state, &narrow);
+        let alert_id = |name: &'static str| {
+            let pool = pool.clone();
+            async move { anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM telemetry_alerts WHERE definition->>'name'=$1").bind(name).fetch_one(&pool).await?) }
+        };
+        let entry = connection.call("read", "settings/instance/alerts", None).await?;
+        assert_eq!(entry["changes"], json!(["alerts/add", "alerts/edit", "alerts/delete"]), "{entry}");
+        let alert = |project: uuid::Uuid, destination: uuid::Uuid| json!({"name": "Agent alert", "projectId": project, "destinationId": destination, "environment": "production", "service": "api", "kind": "log_count", "message": "panic", "statusCode": null, "threshold": 2.0, "windowSeconds": 300, "durationSeconds": 0, "enabled": true});
+        let with = |mut form: Value, key: &str, value: Value| { form[key] = value; form };
+        let operation = uuid::Uuid::new_v4();
+        let added = with(alert(home, destinations["Home pager"]), "operationId", json!(operation));
+        for form in [with(alert(uncovered, destinations["Home pager"]), "operationId", json!(operation)), with(alert(home, destinations["Unused pager"]), "operationId", json!(operation)), with(alert(elsewhere, destinations["Billing pager"]), "operationId", json!(operation))] {
+            let refused = connection.call("update", "settings/instance/alerts/add", Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "not on the page: {form}: {refused}");
+        }
+        for form in [alert(home, destinations["Home pager"]), with(added.clone(), "agentId", json!(narrow.id))] {
+            let refused = connection.call("update", "settings/instance/alerts/add", Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
+        }
+        let count = || { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM telemetry_alerts").fetch_one(&pool).await?) } };
+        assert_eq!(count().await?, 3, "a refused alert isn't saved");
+        let saved = connection.call("update", "settings/instance/alerts/add", Some(&added.to_string())).await?;
+        assert_eq!(saved["changed"], true, "{saved}");
+        assert!(saved["answer"]["items"].as_array().unwrap().iter().any(|item| item["id"] == json!(operation)), "{saved}");
+        assert_eq!(sqlx::query_scalar::<_, uuid::Uuid>("SELECT project_id FROM telemetry_alerts WHERE id=$1").bind(operation).fetch_one(&pool).await?, home);
+
+        let paused = with(with(alert(home, destinations["Home pager"]), "alert", json!(operation)), "enabled", json!(false));
+        for (target, project) in [(alert_id("Uncovered alert").await?, home), (alert_id("Second organization alert").await?, home), (operation, uncovered)] {
+            let form = with(with(paused.clone(), "alert", json!(target)), "projectId", json!(project));
+            let refused = connection.call("update", "settings/instance/alerts/edit", Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{form}: {refused}");
+        }
+        let edited = connection.call("update", "settings/instance/alerts/edit", Some(&paused.to_string())).await?;
+        assert_eq!(edited["changed"], true, "{edited}");
+        assert!(!sqlx::query_scalar::<_, bool>("SELECT enabled FROM telemetry_alerts WHERE id=$1").bind(operation).fetch_one(&pool).await?, "paused");
+
+        let agent_alert = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO telemetry_alerts(id,actor_id,org_id,project_id,agent_id,definition,enabled) VALUES($1,$2,$3,$4,$5,$6,true)")
+            .bind(agent_alert).bind(whole.actor_id).bind(first).bind(home).bind(narrow.id)
+            .bind(json!({"name": "Agent-notifying alert", "projectId": home, "agentId": narrow.id, "environment": "production", "service": "api", "kind": "log_count", "message": "panic", "threshold": 1.0, "windowSeconds": 300, "durationSeconds": 0, "enabled": true})).execute(&pool).await?;
+        for target in [alert_id("Uncovered alert").await?, alert_id("Second organization alert").await?, agent_alert] {
+            let refused = connection.call("update", "settings/instance/alerts/delete", Some(&json!({"alert": target}).to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        }
+        assert_eq!(count().await?, 5);
+        let deleted = connection.call("update", "settings/instance/alerts/delete", Some(&json!({"alert": operation}).to_string())).await?;
+        assert_eq!(deleted["changed"], true, "{deleted}");
+        assert_eq!(count().await?, 4, "only the alert the agent added is gone");
+        for answer in [&saved, &edited, &deleted] {
+            let text = answer.to_string();
+            assert!(!text.contains("whsec_") && !text.contains("fixture delivery diagnostics") && !text.contains(&narrow.id.to_string()), "{text}");
+        }
         Ok(())
     }).await
 }
@@ -6875,12 +7026,48 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
                 assert!(entry["value"].get(withheld).is_none(), "{page} shows {withheld}");
             }
             assert_eq!(entry["url"], format!("{}/#settings/{page}?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
-            assert!(entry.get("changes").is_none(), "{entry}");
+            let changes = match page {
+                "activity" | "projects" => Value::Null,
+                _ => json!([format!("{page}/add")]),
+            };
+            assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
             let write = connection.call("update", &format!("settings/organization/{page}/create"), None).await?;
             assert_eq!(write["error"]["code"], "not_found", "{write}");
         }
 
+        // Add business unit, group and role, as the pages' own forms do.
+        let add = |page: &'static str, form: Value| {
+            let connection = &connection;
+            async move { connection.call("update", &format!("settings/organization/{page}/add"), Some(&form.to_string())).await }
+        };
+        let count = |sql: &'static str| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, i64>(sql).fetch_one(&pool).await?) } };
+        for (page, form, code) in [
+            ("units", json!({"name": "Agent unit", "parentId": uuid::Uuid::new_v4()}), "conflict"),
+            ("units", json!({"name": "Agent unit"}), "invalid_input"),
+            ("units", json!({"name": "Agent unit", "parentId": null, "slug": "chosen"}), "invalid_input"),
+            ("roles", json!({"name": "Agent admin", "actions": ["manage_org"]}), "invalid_input"),
+        ] {
+            let refused = add(page, form.clone()).await?;
+            assert_eq!(refused["error"]["code"], code, "{page} {form}: {refused}");
+        }
+        assert_eq!(count("SELECT count(*) FROM business_units").await?, 1);
+        assert_eq!(count("SELECT count(*) FROM authz_roles WHERE name='Agent admin'").await?, 0);
+        let unit_added = add("units", json!({"name": "Agent unit", "parentId": unit})).await?;
+        assert_eq!(unit_added["changed"], true, "{unit_added}");
+        assert!(unit_added["answer"]["units"].to_string().contains("Agent unit"), "{unit_added}");
+        assert_eq!(count("SELECT count(*) FROM business_units WHERE name='Agent unit' AND parent_id IS NOT NULL").await?, 1);
+        let replayed = add("units", json!({"name": "Agent unit", "parentId": unit})).await?;
+        assert_eq!(replayed["error"]["code"], "conflict", "sending it again adds no second unit: {replayed}");
+        assert_eq!(count("SELECT count(*) FROM business_units WHERE name='Agent unit'").await?, 1);
+        assert_eq!(add("groups", json!({"name": "Agent group"})).await?["changed"], true);
+        assert_eq!(add("groups", json!({"name": "Agent group"})).await?["error"]["code"], "conflict", "a group name already shown");
+        assert_eq!(add("roles", json!({"name": "Agent reader", "actions": ["read"]})).await?["changed"], true);
+        assert_eq!(count("SELECT count(*) FROM authz_groups WHERE name='Agent group'").await? + count("SELECT count(*) FROM authz_roles WHERE name='Agent reader'").await?, 2);
+
         let plain = WebSearchAgent::new(&state, &viewer(&state, &owner, "Admin viewer").await?);
+        let refused = plain.call("update", "settings/organization/groups/add", Some(&json!({"name": "Viewer group"}).to_string())).await?;
+        assert!(refused.get("error").is_some(), "{refused}");
+        assert_eq!(count("SELECT count(*) FROM authz_groups WHERE name='Viewer group'").await?, 0);
         for (page, query, _, _) in pages {
             assert_eq!(plain.call("search", &format!("settings/organization?q={query}"), None).await?["items"], json!([]), "{page}");
             assert_eq!(plain.call("read", &format!("settings/organization/{page}"), None).await?["error"]["code"], "not_found", "{page}");

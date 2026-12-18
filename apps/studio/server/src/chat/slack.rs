@@ -6261,6 +6261,7 @@ mod tests {
             media_id: m1,
             caption: "Pricing Simulator".into(),
             share_enabled: false,
+            outside_readers: false,
         }];
         let blocks = ask_reply_blocks_with_shares("Prototype ready.", &[], None, None, None, &disabled)
             .expect("blocks");
@@ -6279,18 +6280,21 @@ mod tests {
                 media_id: m1,
                 caption: "One".into(),
                 share_enabled: true,
+                outside_readers: false,
             },
             crate::chat::media::SharePrototypeButton {
                 project_id: project,
                 media_id: m2,
                 caption: "Two".into(),
                 share_enabled: true,
+                outside_readers: false,
             },
             crate::chat::media::SharePrototypeButton {
                 project_id: project,
                 media_id: m3,
                 caption: "Three".into(),
                 share_enabled: true,
+                outside_readers: false,
             },
         ];
         let blocks = ask_reply_blocks_with_shares("Three prototypes.", &[], None, None, None, &three)

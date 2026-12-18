@@ -5282,7 +5282,7 @@ mod tests {
         let line = |sentence: &str| Some(format!("Delivery execution failed: {sentence}"));
         let fixed =
             line("A model call failed. The work before it stands. Send a message to continue.");
-        let unknown = line("Chief stopped before it finished. Send a message to continue.");
+        let unknown = line("Hamster stopped before it finished. Send a message to continue.");
         // A provider's upstream text never becomes the thread's failure text.
         assert_eq!(
             failed(

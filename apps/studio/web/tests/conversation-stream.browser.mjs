@@ -296,7 +296,7 @@ try {
     await assertOwnMark(false, `${terminal} ends only Chief's own activity.`);
     const failedTurn = page.getByRole('log', { name: 'Conversation', exact: true }).locator('p.failed-turn[role="alert"]');
     if (terminal.endsWith('.failed')) {
-      assert.equal(await failedTurn.filter({ hasText: 'Chief stopped before it finished. Send a message to continue.' }).count(), 1, `${terminal} shows one failed-turn row in the conversation`);
+      assert.equal(await failedTurn.filter({ hasText: 'Hamster stopped before it finished. Send a message to continue.' }).count(), 1, `${terminal} shows one failed-turn row in the conversation`);
       assert.equal(await composerAlerts(), 0, `${terminal} puts nothing in the composer's error slot`);
     } else assert.equal(await failedTurn.count(), 0, `${terminal} shows no failed-turn row`);
     assert.equal(fixture.streams.at(-1).writableEnded, false, 'Terminal work is consumed before HTTP EOF.');
