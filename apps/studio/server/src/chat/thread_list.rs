@@ -14001,37 +14001,28 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     direct,
                     files: Vec::new(),
                 };
-                let sync_ask = super::super::addressee::ask_text(
-                    &state,
-                    &install,
-                    &msg("CSYNC", false),
-                    project_id,
-                )
-                .await;
-                assert!(sync_ask.contains("Slack two-way sync channel"));
-                assert!(sync_ask.contains("Hamster Slack app"));
-                assert!(sync_ask.contains("Start your answer with \"Edwin Chow — \"."));
-                assert!(!sync_ask.contains("agent's session"));
-
-                let chan_ask = super::super::addressee::ask_text(
-                    &state,
-                    &install,
-                    &msg("COTHER", false),
-                    project_id,
-                )
-                .await;
-                assert!(chan_ask.contains("Slack channel via the Hamster Slack app"));
-                assert!(!chan_ask.contains("two-way sync"));
-
-                let dm_ask = super::super::addressee::ask_text(
-                    &state,
-                    &install,
-                    &msg("D12345", true),
-                    project_id,
-                )
-                .await;
-                assert!(dm_ask.contains("Slack direct message via the Hamster Slack app"));
-                assert!(!dm_ask.contains("Start your answer with"));
+                // The words are the speaker's own, after their name; where they came from is
+                // said beside them (`addressee::origin`).
+                let sync = &msg("CSYNC", false);
+                let sync_ask =
+                    super::super::addressee::ask_text(&state, &install, sync, project_id).await;
+                assert_eq!(sync_ask, "Edwin Chow: I don't like the icon");
+                let origin =
+                    super::super::addressee::origin(&state, &install, sync, project_id).await;
+                assert_eq!(origin, serde_json::json!({"place":"sync","speaker":"Edwin Chow"}));
+                let chan = &msg("COTHER", false);
+                assert_eq!(
+                    super::super::addressee::origin(&state, &install, chan, project_id).await["place"],
+                    "channel"
+                );
+                let dm = &msg("D12345", true);
+                let dm_ask =
+                    super::super::addressee::ask_text(&state, &install, dm, project_id).await;
+                assert!(!dm_ask.contains("Start your answer with") && !dm_ask.contains("Slack app"));
+                assert_eq!(
+                    super::super::addressee::origin(&state, &install, dm, project_id).await["place"],
+                    "direct"
+                );
 
                 // 7. End-to-end image-only upload reply in the 2-way sync origin Slack thread:
                 //    downloads PNG from Slack, attaches it to the Hamster thread as a `via=slack`

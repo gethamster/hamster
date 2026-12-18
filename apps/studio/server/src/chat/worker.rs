@@ -2519,6 +2519,7 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
+                chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
@@ -2547,7 +2548,7 @@ pub(super) async fn route_chief_turn(
                 message.in_thread,
                 &message.text,
             );
-            let mut args = json!({"idempotencyKey": key, "message": text});
+            let mut args = json!({"idempotencyKey": key, "message": text, "chat": chat});
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
             }
@@ -2599,6 +2600,7 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
+                chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
@@ -2627,7 +2629,7 @@ pub(super) async fn route_chief_turn(
                 message.in_thread,
                 &message.text,
             );
-            let mut args = json!({"idempotencyKey": key, "message": text});
+            let mut args = json!({"idempotencyKey": key, "message": text, "chat": chat});
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
             }
@@ -2673,7 +2675,12 @@ pub(super) async fn route_chief_turn(
 
 enum PreparedChief {
     NoteSent,
-    Send { text: String, media_ids: Vec<Uuid> },
+    Send {
+        text: String,
+        media_ids: Vec<Uuid>,
+        /// Where the message came from and who sent it (`addressee::origin`).
+        chat: Value,
+    },
 }
 
 /// Prepares a Slack message (and any attached files) for Chief: downloads and stores Slack files
@@ -2857,7 +2864,12 @@ async fn prepare_chief_message(
             text.push_str(&attachments);
         }
     }
-    Ok(PreparedChief::Send { text, media_ids })
+    let chat = super::addressee::origin(state, install, &effective, grant.project_id).await;
+    Ok(PreparedChief::Send {
+        text,
+        media_ids,
+        chat,
+    })
 }
 
 /// Looks up the Hamster thread bound to `(install, conversation, thread)` if any (either as a
@@ -3102,12 +3114,15 @@ async fn continue_ask(
     event_id: &str,
     shown_status: bool,
 ) -> AppResult<bool> {
-    let PreparedChief::Send { text, media_ids } =
-        prepare_chief_message(state, install, message, grant, event_id, Some(earlier)).await?
+    let PreparedChief::Send {
+        text,
+        media_ids,
+        chat,
+    } = prepare_chief_message(state, install, message, grant, event_id, Some(earlier)).await?
     else {
         return Ok(false);
     };
-    let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier});
+    let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier, "chat": chat});
     if !media_ids.is_empty() {
         args["mediaIds"] = json!(media_ids);
     }
@@ -3917,6 +3932,7 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
         Some(next) => next,
         None => "Replying again will not help until that is fixed.",
     };
+    let reason = settings_link(reason, &failure["settings"]);
     let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
     if !next.is_empty() {
         text.push(' ');
@@ -3926,6 +3942,24 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
         text.push_str(&format!(" Error `{id}`."));
     }
     text
+}
+
+/// `reason` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
+/// carries one (`settings`, a rate limit's way to choose another model). A label the reason
+/// does not hold, or a URL that is not a plain web address, leaves the reason as it is.
+fn settings_link(reason: &str, settings: &Value) -> String {
+    let (Some(label), Some(url)) = (settings["label"].as_str(), settings["url"].as_str()) else {
+        return reason.to_owned();
+    };
+    let plain = |text: &str| !text.contains(['<', '>', '|', '\n']);
+    if !reason.contains(label)
+        || !plain(label)
+        || !plain(url)
+        || !(url.starts_with("https://") || url.starts_with("http://"))
+    {
+        return reason.to_owned();
+    }
+    reason.replacen(label, &format!("<{url}|{label}>"), 1)
 }
 
 /// The ask's original linked account, while its explicit delegation remains live. Never
@@ -6656,6 +6690,31 @@ pub(in crate::chat) mod tests {
         assert!(!text.contains("Reply in this thread"));
     }
 
+    /// A rate-limited ask's Slack reply names the model and draws its Settings step as a
+    /// Slack link to the model choice; a full team share has no link.
+    #[test]
+    fn a_rate_limited_ask_links_to_the_model_choice_in_slack() {
+        let error = serde_json::json!({"failure":{
+            "code":"model_provider_rate_limited",
+            "reason":"The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or choose another model in Settings.",
+            "next":"","retryable":true,"errorId":"e1",
+            "settings":{"label":"choose another model in Settings",
+                "url":"https://studio.example/#settings/personal-inference?tab=models"}}});
+        let text = super::failed_ask(&error, false);
+        println!("Slack rate limit reply: {text}");
+        assert_eq!(
+            text,
+            "Hamster could not finish this ask. The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or <https://studio.example/#settings/personal-inference?tab=models|choose another model in Settings>. Reply in this thread to continue it. Error `e1`."
+        );
+        let mut odd = error.clone();
+        odd["failure"]["settings"]["url"] = serde_json::json!("javascript:x");
+        assert!(!super::failed_ask(&odd, false).contains("<"));
+        let team = serde_json::json!({"failure":{"code":"team_model_calls_full",
+            "reason":"The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
+            "next":"","retryable":true}});
+        assert!(!super::failed_ask(&team, false).contains("<"));
+    }
+
     #[test]
     fn a_crashed_chief_keeps_recovery_in_the_slack_thread() {
         let failure = studio_core::turn_failure::TurnFailure::from_event(&serde_json::json!({
@@ -7567,7 +7626,7 @@ pub(in crate::chat) mod tests {
                     name: "mention-crop.png".into(),
                 }],
             };
-            let super::PreparedChief::Send { text, media_ids } =
+            let super::PreparedChief::Send { text, media_ids, .. } =
                 super::prepare_chief_message(&state, &install, &top_level, &grant, "EvTop1", None)
                     .await?
             else {
@@ -7581,7 +7640,7 @@ pub(in crate::chat) mod tests {
                 "1 mention image + 1 deduped lookback image (FMENTION1 duplicate skipped)"
             );
             assert!(text.contains("UNTRUSTED RECENT CHANNEL CONTEXT"));
-            assert!(text.contains("<<<untrusted-data source=\"UNTRUSTED RECENT CHANNEL CONTEXT\">>>"));
+            assert!(text.contains(&format!("<<<untrusted-data source=\"{}\">>>", crate::chat::channel_context::CONTEXT_LABEL)));
             assert!(text.contains("Alice: Checkout just started returning 502 after deploy #42"));
             assert!(text.contains("Mallory External (not linked):"));
             assert!(text.contains("[attachments: 502-error.png, dup-of-mention.png]"));
@@ -7601,6 +7660,7 @@ pub(in crate::chat) mod tests {
             let super::PreparedChief::Send {
                 text: reply_text,
                 media_ids: reply_media,
+                ..
             } = super::prepare_chief_message(
                 &state,
                 &install,
@@ -7841,7 +7901,7 @@ pub(in crate::chat) mod tests {
                 //     makes exactly 1 conversations.replies call, 1 files.info call, 1 download.
                 let expected_shot1_id =
                     super::lookback_media_id(install.id, project, grant.actor_id, "FSHOT1");
-                let super::PreparedChief::Send { text, media_ids } =
+                let super::PreparedChief::Send { text, media_ids, .. } =
                     super::prepare_chief_message(&state, &install, &mention, &grant, "Ev1", None)
                         .await?
                 else {
@@ -8190,7 +8250,7 @@ pub(in crate::chat) mod tests {
                     name: "sample-config.json".into(),
                 }],
             };
-            let super::PreparedChief::Send { text, media_ids } =
+            let super::PreparedChief::Send { text, media_ids, .. } =
                 super::prepare_chief_message(&state, &install, &json_dm, &grant, "EvJson1", None)
                     .await?
             else {
@@ -8214,7 +8274,7 @@ pub(in crate::chat) mod tests {
                 }],
                 ..json_dm.clone()
             };
-            let super::PreparedChief::Send { text: pdf_text, media_ids: pdf_media } =
+            let super::PreparedChief::Send { text: pdf_text, media_ids: pdf_media, .. } =
                 super::prepare_chief_message(&state, &install, &pdf_dm, &grant, "EvPdf1", None)
                     .await?
             else {

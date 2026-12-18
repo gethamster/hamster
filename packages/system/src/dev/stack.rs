@@ -7,7 +7,7 @@ use super::{
     layout::{Layout, Slot, ports, slot},
     leftovers, login,
     model_broker::{self, ModelPath, Prepared as PreparedBroker},
-    secrets,
+    model_choice, secrets,
     secrets::Secrets,
     services::{self, listening},
     supervise::{self, Supervisor, stopping},
@@ -146,8 +146,7 @@ fn chief(
     layout: &Layout,
     secrets: &Secrets,
     artifacts: &Artifacts,
-    model: &ModelPath,
-    broker: &PreparedBroker,
+    model: Option<(&ModelPath, &PreparedBroker)>,
 ) -> Result<Command> {
     let mut chief = command(&artifacts.agent);
     for name in ["SYSTEM_SESSION_PRINCIPAL", "SYSTEM_STUDIO_IDENTITY_FILE"] {
@@ -199,17 +198,23 @@ fn chief(
             secrets.service_secret.clone(),
         ),
     ]);
-    broker_environment(&mut chief, model, broker);
+    model_environment(&mut chief, model);
     Ok(chief)
 }
 
-/// The model settings Chief and the lifecycle owner share: the stack's model, reached
-/// only through the local broker over the loopback TLS proxy, as hosted reaches its broker.
-fn broker_environment(command: &mut Command, model: &ModelPath, broker: &PreparedBroker) {
-    let (provider, model_id) = model.agent_model();
+/// The model settings Chief and the lifecycle owner share: the stack's installation model,
+/// reached only through the local broker over the loopback TLS proxy, as hosted reaches its
+/// broker. With none, they start as a Standalone install's agent does and use the provider
+/// the person connects in Studio.
+fn model_environment(command: &mut Command, model: Option<(&ModelPath, &PreparedBroker)>) {
+    let (provider, model_id) = model_broker::agent_model(model.map(|(path, _)| path));
     command
         .env("SYSTEM_AGENT_MODEL_PROVIDER", provider)
-        .env("SYSTEM_AGENT_MODEL_ID", model_id)
+        .env("SYSTEM_AGENT_MODEL_ID", model_id);
+    let Some((_, broker)) = model else {
+        return;
+    };
+    command
         .env(
             "SYSTEM_AGENT_MODEL_BROKER_URL",
             format!("https://127.0.0.1:{}/", ports().model_broker_tls),
@@ -225,12 +230,11 @@ fn compile_chief(
     layout: &Layout,
     secrets: &Secrets,
     artifacts: &Artifacts,
-    model: &ModelPath,
-    broker: &PreparedBroker,
+    model: Option<(&ModelPath, &PreparedBroker)>,
 ) -> Result<()> {
     let source = layout.system.join("apps/agent");
     eprintln!("==> Compile Chief's definitions");
-    let status = chief(layout, secrets, artifacts, model, broker)?
+    let status = chief(layout, secrets, artifacts, model)?
         .arg("adam-compile")
         .arg(&source)
         .status()?;
@@ -458,8 +462,7 @@ fn owner(
     layout: &Layout,
     _secrets: &Secrets,
     artifacts: &Artifacts,
-    model: &ModelPath,
-    broker: &PreparedBroker,
+    model: Option<(&ModelPath, &PreparedBroker)>,
 ) -> Result<Command> {
     let mut owner = command(&artifacts.agent);
     if let Some(deployments) = env::var_os("ADAM_COMPATIBLE_DEPLOYMENTS_JSON") {
@@ -484,7 +487,7 @@ fn owner(
         .arg(layout.path("policies/thread-minion.yaml"))
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"));
-    broker_environment(&mut owner, model, broker);
+    model_environment(&mut owner, model);
     owner
         .arg("--sandbox-agent")
         .arg(&artifacts.sandbox_agent)
@@ -593,9 +596,12 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     super::preparation::retire_legacy(layout)?;
     check_ports()?;
     layout.load_dotenv()?;
-    // The developer's own model sign-in: stop before any build when it cannot work.
+    // The developer's own model sign-in: stop before any build when it cannot work. With
+    // none, the person chooses a provider in Studio's first-run setup.
     let model = model_broker::selected()?;
-    model_broker::preflight(&model)?;
+    if let Some(model) = &model {
+        model_broker::preflight(model)?;
+    }
     let integrations = super::integrations::environment(layout)?;
     let secrets = secrets::ensure(layout)?;
     super::orphans::record(layout)?;
@@ -668,26 +674,36 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
             listening(ports().model_broker_tls) && listening(ports().studio_tls)
         })?;
     }
-    let (mut broker, prepared_broker) = model_broker::prepare(
-        layout,
-        &artifacts.model_broker,
-        &secrets.organization,
-        &model,
-    )?;
-    supervisor.spawn("model-broker", &mut broker)?;
-    wait_for(&mut supervisor, "model-broker", || {
-        listening(ports().model_broker)
-    })?;
+    let prepared_broker = match &model {
+        Some(model) => {
+            let (mut broker, prepared) = model_broker::prepare(
+                layout,
+                &artifacts.model_broker,
+                &secrets.organization,
+                model,
+            )?;
+            supervisor.spawn("model-broker", &mut broker)?;
+            wait_for(&mut supervisor, "model-broker", || {
+                listening(ports().model_broker)
+            })?;
+            Some(prepared)
+        }
+        None => None,
+    };
+    let installation_model = model.as_ref().zip(prepared_broker.as_ref());
     timed("Chief's definitions", || {
-        compile_chief(layout, &secrets, &artifacts, &model, &prepared_broker)
+        compile_chief(layout, &secrets, &artifacts, installation_model)
     })?;
     let mut studio = studio(layout, &secrets, &artifacts)?;
     studio.envs(integrations);
-    studio.envs(model_broker::studio_environment(
-        &prepared_broker.authority,
-        &model,
-        &env::var("STUDIO_MODEL_INTERACTIVE_POLICY_JSON").unwrap_or_else(|_| local_model_policy()),
-    ));
+    if let Some((model, broker)) = installation_model {
+        studio.envs(model_broker::studio_environment(
+            &broker.authority,
+            model,
+            &env::var("STUDIO_MODEL_INTERACTIVE_POLICY_JSON")
+                .unwrap_or_else(|_| local_model_policy()),
+        ));
+    }
     let mut preparation_ready = false;
     if let Some(preparation) = &preparation {
         preparation.studio(layout, &secrets, &artifacts.minion_image, &mut studio);
@@ -717,7 +733,7 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
             &mut preparation.controller(layout, &secrets),
         )?;
     }
-    let mut chief_process = chief(layout, &secrets, &artifacts, &model, &prepared_broker)?;
+    let mut chief_process = chief(layout, &secrets, &artifacts, installation_model)?;
     chief_process
         .env("ADAM_FROZEN_ARTIFACTS", "1")
         .arg("serve")
@@ -733,13 +749,30 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     if sandboxes {
         supervisor.spawn(
             "owner",
-            &mut owner(layout, &secrets, &artifacts, &model, &prepared_broker)?,
+            &mut owner(layout, &secrets, &artifacts, installation_model)?,
         )?;
     }
     supervisor.spawn("web", &mut vite)?;
     wait_for(&mut supervisor, "web", || listening(ports().web))?;
     // Studio requests the fixture project's team workspace itself; the owner places it.
     let link = banner(layout, &secrets)?;
+    if let Some(notice) = model_choice::remember(&layout.path(model_choice::FILE), model.as_ref()) {
+        eprintln!("{notice}\n");
+    }
+    if model.is_none() {
+        eprintln!(
+            "No installation model: Studio asks you to connect a provider and choose Chief's \
+             model on first sign-in. To run on Bedrock or OpenRouter instead, see \
+             apps/cli/README.md.\n"
+        );
+        if model_broker::openrouter_key_present() {
+            eprintln!(
+                "{} is set but unused: add {}=openrouter to run on it.\n",
+                model_broker::KEY,
+                model_broker::DEV_MODEL_PROVIDER
+            );
+        }
+    }
     eprintln!(
         "Ready in {:.0}s: builds {:.0}s, then startup {:.0}s.\n",
         started.elapsed().as_secs_f64(),

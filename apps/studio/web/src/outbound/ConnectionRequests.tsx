@@ -20,7 +20,8 @@ function owningChallenge(value: Connection): string | undefined {
 }
 export function ConnectionRequests({ conversationId, active, revision, onRevoked }: { conversationId?: string; active: boolean; revision: number; onRevoked: () => void }) {
   const [connections, setConnections] = useState<Connection[]>([]);
-  // Shown only while no connection is listed: a refused read drops the list, any other failure keeps it. A refusal stays until a good read.
+  // Shown only while no connection is listed; any other failure keeps the list. A refused read drops the list and says nothing:
+  // the conversation itself says the person has no access, so a second refusal line here would repeat it.
   const [error, setError] = useState("");
   // The next read follows the person's revoke (onRevoked bumps the revision), so the person started it.
   const revoked = useRef(false);
@@ -45,7 +46,7 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
         if (abort.signal.aborted) return;
         revoked.current = false;
         const outcome = failedReadOutcome(cause, { shown: shown.current, started: followsRevoke });
-        if (outcome === "refused") { shown.current = false; setConnections([]); setError(userMessage(cause)); }
+        if (outcome === "refused") { shown.current = false; setConnections([]); setError(""); }
         else if (outcome === "toast") reloadWarning("connection requests", "outbound:reload", cause);
         else if (outcome === "in-place" && !isTransientError(cause)) setError(current => current || userMessage(cause));
       }
