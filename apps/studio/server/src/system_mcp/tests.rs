@@ -6221,6 +6221,12 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         let reference = crate::variables::sealed::store(install, uuid::Uuid::new_v4(), TOKEN).await?;
         sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','Agents workspace','UBOT',$3,1,$4)")
             .bind(install).bind(owner.org_id).bind(&reference).bind(owner.project_id).execute(&pool).await?;
+        let connection = WebSearchAgent::new(&state, &owner);
+        for query in ["slack", "thread list", "external sharing"] {
+            let found = connection.call("search", &format!("settings/organization?q={query}"), None).await?;
+            assert_eq!(found["items"][0]["key"], "agents", "{query}: {found}");
+        }
+        assert_eq!(listed.load(Ordering::SeqCst), 0, "search reached Slack");
         let cookie = smoke_browser_session(&state, owner.actor_id).await?;
         let app = crate::router(state.clone());
         let org = format!("/api/v1/admin/organizations/{}", owner.org_id);
@@ -6231,13 +6237,7 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
             page.insert(name, read);
         }
         assert_eq!(page["threadList"]["options"][0]["name"], "agents-list");
-        let connection = WebSearchAgent::new(&state, &owner);
-        let before = listed.load(Ordering::SeqCst);
-        for query in ["slack", "thread list", "external sharing"] {
-            let found = connection.call("search", &format!("settings/organization?q={query}"), None).await?;
-            assert_eq!(found["items"][0]["key"], "agents", "{query}: {found}");
-        }
-        assert_eq!(listed.load(Ordering::SeqCst), before, "search reached Slack");
+        assert!(listed.load(Ordering::SeqCst) > 0, "the page's channel read asks Slack");
 
         let agents = connection.call("read", "settings/organization/agents", None).await?;
         assert_eq!(agents["state"], "readable", "{agents}");
@@ -6247,7 +6247,11 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         assert_eq!(object.remove("threadList").unwrap(), page["threadList"]);
         assert_eq!(object.remove("alignmentChannel").unwrap(), page["alignmentChannel"]);
         assert_eq!(object.remove("externalSharing").unwrap(), json!({"enabled": page["externalSharing"]["enabled"], "canManage": true}));
-        assert_eq!(value, page["status"]);
+        let mut status = page["status"].clone();
+        // The quiet time between unprompted posts is not on the Agents page.
+        assert!(status.as_object_mut().unwrap().remove("cooldownMinutes").is_some());
+        status.as_object_mut().unwrap().remove("provider");
+        assert_eq!(value, status);
         assert_eq!(agents["value"]["install"]["workspaceName"], "Agents workspace");
         assert_eq!(agents["value"]["install"]["projectId"], json!(owner.project_id));
         assert!(!agents.to_string().contains(TOKEN) && !agents.to_string().contains(&reference), "{agents}");

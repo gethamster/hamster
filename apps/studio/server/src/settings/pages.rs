@@ -338,7 +338,7 @@ pub(super) const PAGES: &[Page] = &[
         who: Who::OrganizationAction("manage_org"),
         router: crate::chat::setup::router,
         read: "/api/v1/admin/organizations/{org}/chat/slack",
-        fields: &[],
+        fields: &["available", "requestUrl", "setup", "install", "pending"],
         also: &[
             Also {
                 name: "threadList",
