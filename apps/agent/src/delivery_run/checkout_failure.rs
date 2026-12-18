@@ -15,9 +15,11 @@ pub(super) enum Cause {
     NoBaseBranch,
     /// The host answered that the repository does not exist or refused the credential.
     NotFoundOrNoAccess,
-    /// The sandbox could not reach the host: the egress proxy refused it, or DNS or the
-    /// connection failed.
+    /// The sandbox's egress proxy refused the host: an administrator has to allow it.
     HostRefused,
+    /// The host's name did not resolve or it did not answer: often a mistyped, moved or
+    /// deleted repository address, or a host that is down.
+    HostUnreachable,
     /// Anything else.
     Other,
 }
@@ -33,14 +35,17 @@ impl Cause {
         } else if any(&[
             "from proxy after connect",
             "connect tunnel failed",
-            "could not resolve host",
             "could not resolve proxy",
-            "failed to connect to",
-            "connection refused",
-            "connection timed out",
             "returned error: 407",
         ]) {
             Self::HostRefused
+        } else if any(&[
+            "could not resolve host",
+            "failed to connect to",
+            "connection refused",
+            "connection timed out",
+        ]) {
+            Self::HostUnreachable
         } else if any(&[
             "repository not found",
             "' not found",
@@ -72,7 +77,10 @@ impl Cause {
                 "A repository this work needs was not found, or Hamster has no access to it. How should the work go on?"
             }
             Self::HostRefused => {
-                "The sandbox cannot reach the host of a repository this work needs. How should the work go on?"
+                "The sandbox is not allowed to reach the host of a repository this work needs. How should the work go on?"
+            }
+            Self::HostUnreachable => {
+                "The host of a repository this work needs did not answer. How should the work go on?"
             }
             Self::Other => {
                 "A repository this work needs cannot be checked out in the sandbox. How should the work go on?"
@@ -88,9 +96,14 @@ impl Cause {
             Self::NoBaseBranch => "Retry after a first commit is pushed",
             Self::NotFoundOrNoAccess => "Retry after access is fixed",
             Self::HostRefused => "Retry after an admin allows the host",
+            Self::HostUnreachable => "Retry after the address is fixed",
             Self::Other => "Retry the checkout",
         };
-        ["Continue without it (recommended)", retry, "Stop this thread"]
+        [
+            "Continue without it (recommended)",
+            retry,
+            "Stop this thread",
+        ]
     }
 
     /// The step that fixes the cause, for the question's context.
@@ -106,7 +119,10 @@ impl Cause {
                 "Check that the repository still exists under this name, and that Hamster can still read it, in the project's Source settings. Then retry."
             }
             Self::HostRefused => {
-                "Studio prepares the sandbox's repository access. If the host is refused, an administrator has to allow it for sandboxes."
+                "Studio prepares the sandbox's repository access. The sandbox refused this host, so an administrator has to allow it for sandboxes."
+            }
+            Self::HostUnreachable => {
+                "Check that the repository's address is right and its host is up, in the project's Source settings. Then retry."
             }
             Self::Other => {
                 "Studio prepares the sandbox's repository access. Check the repository in the project's Source settings, then retry."
@@ -123,7 +139,10 @@ mod tests {
     #[test]
     fn each_git_failure_has_its_own_cause() {
         let cases = [
-            ("Git operation timed out: deadline has elapsed", Cause::Timeout),
+            (
+                "Git operation timed out: deadline has elapsed",
+                Cause::Timeout,
+            ),
             (
                 "Git operation failed: fatal: Remote branch main not found in upstream origin",
                 Cause::NoBaseBranch,
@@ -150,9 +169,16 @@ mod tests {
             ),
             (
                 "Git operation failed: fatal: unable to access 'https://h/x.git/': Could not resolve host: h",
-                Cause::HostRefused,
+                Cause::HostUnreachable,
             ),
-            ("The project's repositories could not be listed: 503", Cause::Other),
+            (
+                "Git operation failed: fatal: unable to access 'https://h/x.git/': Failed to connect to h port 443: Connection refused",
+                Cause::HostUnreachable,
+            ),
+            (
+                "The project's repositories could not be listed: 503",
+                Cause::Other,
+            ),
         ];
         for (error, cause) in cases {
             assert_eq!(Cause::of(error), cause, "{error}");
@@ -166,6 +192,7 @@ mod tests {
             Cause::NoBaseBranch,
             Cause::NotFoundOrNoAccess,
             Cause::HostRefused,
+            Cause::HostUnreachable,
             Cause::Other,
         ] {
             assert!(cause.question().chars().count() <= 140, "{cause:?}");
@@ -176,5 +203,12 @@ mod tests {
         // The sandbox's host admission is named only when the host was refused.
         assert!(Cause::HostRefused.fix().contains("administrator"));
         assert!(!Cause::NotFoundOrNoAccess.fix().contains("administrator"));
+        // A mistyped or deleted host is not an administrator's job: it points at Source settings.
+        assert!(!Cause::HostUnreachable.fix().contains("administrator"));
+        assert!(
+            Cause::HostUnreachable
+                .fix()
+                .contains("the project's Source settings")
+        );
     }
 }

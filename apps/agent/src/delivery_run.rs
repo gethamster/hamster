@@ -1984,8 +1984,9 @@ fn blocked(report: Report) -> Value {
 /// egress proxy refused Our Git's host for a recovered sandbox, the checkout error left the
 /// tool call as a plain failure, and the thread showed running with no session and no question.
 ///
-/// Each cause Git shows (a time limit, no base branch, not found or no access, a refused host)
-/// gets its own question and fix; continuing without the repository is offered first.
+/// Each cause Git shows (a time limit, no base branch, not found or no access, a refused or
+/// unreachable host) gets its own question and fix; continuing without the repository is
+/// offered first.
 fn checkout_blocked(what: &str, error: &str) -> Value {
     let cause = checkout_failure::Cause::of(error);
     let fix = cause.fix();
@@ -1993,7 +1994,11 @@ fn checkout_blocked(what: &str, error: &str) -> Value {
     context.truncate(context.floor_char_boundary(600 - fix.len() - 2));
     // Git's own text often has no closing stop; the fix is a new sentence.
     let context = context.trim_end();
-    let stop = if context.ends_with(['.', '!', '?']) { "" } else { "." };
+    let stop = if context.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
     let context = format!("{context}{stop} {fix}");
     let report = json!({"status":"blocked",
         "blocked":cause.question(),

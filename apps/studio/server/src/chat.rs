@@ -930,6 +930,50 @@ impl Provider {
         }
     }
 
+    /// [`Self::escape`], except that a Markdown link to a page of this Studio (`origin`, from a
+    /// Studio URL) stays a link, such as the Source settings link Studio adds to a delivery
+    /// question. Any other link stays inert text.
+    pub fn escape_keeping_studio_links(self, text: &str, origin: Option<&str>) -> String {
+        static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\[([^\[\]\n]{1,200})\]\((https?://[^\s()<>|]+)\)")
+                .expect("valid regex")
+        });
+        let origin = origin.and_then(crate::system_mcp::links::validated_origin);
+        let ours = |url: &str| {
+            origin.is_some_and(|origin| {
+                url.strip_prefix(origin)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '#', '?']))
+            })
+        };
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for link in LINK.captures_iter(text) {
+            let (whole, label, url) = (&link[0], &link[1], &link[2]);
+            if !ours(url) {
+                continue;
+            }
+            let at = link.get(0).map_or(0, |m| m.start());
+            out.push_str(&self.escape(&text[last..at]));
+            match self {
+                Provider::Slack => out.push_str(&format!(
+                    "<{url}|{}>",
+                    self.escape(&label.replace('|', "/"))
+                )),
+            }
+            last = at + whole.len();
+        }
+        out.push_str(&self.escape(&text[last..]));
+        out
+    }
+
+    /// The origin (`scheme://host[:port]`) of a Studio URL, for [`Self::escape_keeping_studio_links`].
+    pub fn studio_origin(url: &str) -> Option<String> {
+        url::Url::parse(url)
+            .ok()
+            .map(|url| url.origin().ascii_serialization())
+            .filter(|origin| origin != "null")
+    }
+
     /// A time of day (unix seconds) that each reader sees in their own time zone.
     pub fn time(self, unix: i64) -> String {
         match self {
@@ -1132,6 +1176,27 @@ pub fn router() -> axum::Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::{Message, Named, Provider, app_label, app_name, named};
+
+    #[test]
+    fn a_studio_link_in_card_text_stays_a_slack_link_and_others_stay_inert() {
+        let origin = Provider::studio_origin("https://acme.example/threads/1").unwrap();
+        assert_eq!(origin, "https://acme.example");
+        let text = "Push a commit, or fix it in [the project's Source settings](https://acme.example/#settings/projects/p/source). See [this](https://evil.example/x) & <@U1>.";
+        assert_eq!(
+            Provider::Slack.escape_keeping_studio_links(text, Some(&origin)),
+            "Push a commit, or fix it in <https://acme.example/#settings/projects/p/source|the project's Source settings>. See [this](https://evil.example/x) &amp; &lt;@U1&gt;."
+        );
+        // A look-alike host is not this Studio, and no origin links nothing.
+        let lookalike = "[x](https://acme.example.evil/a)";
+        assert_eq!(
+            Provider::Slack.escape_keeping_studio_links(lookalike, Some(&origin)),
+            lookalike
+        );
+        assert_eq!(
+            Provider::Slack.escape_keeping_studio_links(text, None),
+            Provider::Slack.escape(text)
+        );
+    }
 
     #[test]
     fn the_app_name_capitalizes_the_instance_word_only_for_display() {

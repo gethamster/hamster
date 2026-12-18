@@ -474,7 +474,7 @@ fn linkify_plain_settings(plain: &str, origin: &str, out: &mut String) {
     out.push_str(&plain[last..]);
 }
 
-fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
+fn linkify_inline_markdown(chunk: &str, plain: &dyn Fn(&str, &mut String), out: &mut String) {
     let bytes = chunk.as_bytes();
     let mut i = 0;
     let mut plain_start = 0;
@@ -482,7 +482,7 @@ fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
         match bytes[i] {
             b'`' => {
                 if let Some(end) = find_inline_code_end(bytes, i) {
-                    linkify_plain_settings(&chunk[plain_start..i], origin, out);
+                    plain(&chunk[plain_start..i], out);
                     out.push_str(&chunk[i..end]);
                     i = end;
                     plain_start = end;
@@ -492,7 +492,7 @@ fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
             }
             b'[' => {
                 if let Some(end) = find_markdown_link_end(bytes, i) {
-                    linkify_plain_settings(&chunk[plain_start..i], origin, out);
+                    plain(&chunk[plain_start..i], out);
                     out.push_str(&chunk[i..end]);
                     i = end;
                     plain_start = end;
@@ -502,7 +502,7 @@ fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
             }
             b'<' => {
                 if let Some(end) = find_autolink_end(chunk, i) {
-                    linkify_plain_settings(&chunk[plain_start..i], origin, out);
+                    plain(&chunk[plain_start..i], out);
                     out.push_str(&chunk[i..end]);
                     i = end;
                     plain_start = end;
@@ -513,7 +513,7 @@ fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
             _ => i += 1,
         }
     }
-    linkify_plain_settings(&chunk[plain_start..], origin, out);
+    plain(&chunk[plain_start..], out);
 }
 
 /// Deterministically hyperlinks bare canonical `Settings → ...` breadcrumb paths in Markdown prose
@@ -524,6 +524,14 @@ pub fn linkify_settings(text: &str, origin: &str) -> String {
     let Some(origin) = validated_origin(origin) else {
         return text.to_owned();
     };
+    map_plain_markdown(text, &|plain, out| {
+        linkify_plain_settings(plain, origin, out)
+    })
+}
+
+/// Rewrites only the plain prose of Markdown `text` with `plain`: fenced code blocks, inline code
+/// spans, existing Markdown links and autolinks pass through unchanged, so a link never nests.
+fn map_plain_markdown(text: &str, plain: &dyn Fn(&str, &mut String)) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -539,7 +547,7 @@ pub fn linkify_settings(text: &str, origin: &str) -> String {
             }
         } else if let Some(opened) = parse_fence_open(stripped) {
             if !plain_buf.is_empty() {
-                linkify_inline_markdown(&plain_buf, origin, &mut out);
+                linkify_inline_markdown(&plain_buf, plain, &mut out);
                 plain_buf.clear();
             }
             out.push_str(line);
@@ -549,39 +557,36 @@ pub fn linkify_settings(text: &str, origin: &str) -> String {
         }
     }
     if !plain_buf.is_empty() {
-        linkify_inline_markdown(&plain_buf, origin, &mut out);
+        linkify_inline_markdown(&plain_buf, plain, &mut out);
     }
     out
 }
 
-/// The words a sandbox's delivery question uses for the project's Source settings page. The
-/// sandbox knows no Studio address, so Studio links them where it knows the thread's project.
-const SOURCE_SETTINGS_WORDS: &str = "the project's Source settings";
+/// How a delivery question names the project's Source settings page ("the project's Source
+/// settings", "Source settings", any case). The sandbox knows no Studio address, so Studio links
+/// these words where it knows the thread's project, whether the model kept the sandbox's
+/// sentence word for word or put it in its own words.
+static SOURCE_SETTINGS_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:the project's |the project’s )?source settings\b").expect("valid regex")
+});
 
 /// [`linkify_settings`] for a delivery question, which may also link the one project-scoped
-/// path the sandbox names: [`SOURCE_SETTINGS_WORDS`] becomes a link to `project`'s Source
-/// settings. An occurrence already inside a link, or in code, is left as it is.
+/// page the sandbox names: [`SOURCE_SETTINGS_WORDS`] becomes a link to `project`'s Source
+/// settings. Words already inside a link, or in code, are left as they are.
 pub(crate) fn linkify_delivery_question(text: &str, origin: &str, project: Uuid) -> String {
-    let text = linkify_settings(text, origin);
     let Some(base) = validated_origin(origin) else {
-        return text;
+        return text.to_owned();
     };
     let url = crate::source::readiness::settings_url(base, project);
-    let mut out = String::with_capacity(text.len() + url.len() + 4);
-    let mut rest = text.as_str();
-    while let Some(at) = rest.find(SOURCE_SETTINGS_WORDS) {
-        let (before, from) = rest.split_at(at);
-        let linked = before.ends_with('[') || before.matches('`').count() % 2 == 1;
-        out.push_str(before);
-        if linked {
-            out.push_str(SOURCE_SETTINGS_WORDS);
-        } else {
-            out.push_str(&format!("[{SOURCE_SETTINGS_WORDS}]({url})"));
+    map_plain_markdown(text, &|plain, out| {
+        let mut last = 0;
+        for found in SOURCE_SETTINGS_WORDS.find_iter(plain) {
+            linkify_plain_settings(&plain[last..found.start()], base, out);
+            out.push_str(&format!("[{}]({url})", found.as_str()));
+            last = found.end();
         }
-        rest = &from[SOURCE_SETTINGS_WORDS.len()..];
-    }
-    out.push_str(rest);
-    out
+        linkify_plain_settings(&plain[last..], base, out);
+    })
 }
 
 /// `{origin}/projects/{project}/knowledge/{id}`: the document's current version. A link never pins
@@ -1231,6 +1236,30 @@ mod tests {
             linkify_delivery_question(question, "not a url", project),
             question
         );
+    }
+
+    #[test]
+    fn a_delivery_question_links_source_settings_in_its_own_words_and_never_nests() {
+        let project = Uuid::nil();
+        let origin = "https://example.com";
+        let url = crate::source::readiness::settings_url(origin, project);
+        // A model that rewrote the sandbox's sentence still gets the link.
+        assert_eq!(
+            linkify_delivery_question("Fix the branch in Source settings.", origin, project),
+            format!("Fix the branch in [Source settings]({url}).")
+        );
+        // Code earlier in the text does not hide a later occurrence.
+        assert_eq!(
+            linkify_delivery_question(
+                "Run `git push`, then open the project's Source settings.",
+                origin,
+                project
+            ),
+            format!("Run `git push`, then open [the project's Source settings]({url}).")
+        );
+        // Words inside another link's label stay that link: no link inside a link.
+        let other = "See [why the project's Source settings matter](https://example.com/doc).";
+        assert_eq!(linkify_delivery_question(other, origin, project), other);
     }
 
     #[test]

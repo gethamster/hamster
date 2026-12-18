@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { GitPullRequest, Network, Play } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
-import { cardModel, changeRows, changesSaidMerged, changeStep, decideOutcome, fence, operationFor, POLL_FLOOR_MS, pictureSource, previewToLoad, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadNote, threadMeta, type MediaImage, type PictureLoad, type ThreadAction, type ThreadCard, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeRows, changesSaidMerged, changeStep, decideOutcome, fence, operationFor, POLL_FLOOR_MS, pictureSource, previewToLoad, proseParts, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadNote, threadMeta, type MediaImage, type PictureLoad, type ThreadAction, type ThreadCard, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Remainder, Rows, Section, StudioButton, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
@@ -198,6 +198,13 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
   </div>;
 }
 
+/** A question's text, with Studio's own links (such as the project's Source settings) as links that open in Studio. */
+function Prose({ text, studioUrl }: { text: string; studioUrl: string }) {
+  return <p className="mcp-apps-prose" dir="auto">{proseParts(text, studioUrl).map((part, index) => part.href
+    ? <a key={index} href={part.href} className="mcp-apps-title-link" onClick={event => { event.preventDefault(); void bridge.open(part.href!); }}>{part.text}</a>
+    : part.text)}</p>;
+}
+
 /** The inline card, the decision card's anatomy: title and pill (the change's state once it has one) with Expand on
  * one row, the muted meta line, the media strip, what stops this person from acting, then at most two actions.
  * A delivered thread's title opens Studio. */
@@ -212,13 +219,13 @@ function Compact({ card }: { card: ThreadCard }) {
   if (card.verdict) return <CardFrame full={false}>
     <Verdict verdict={card.verdict} full={false} review={actions.find((action): action is Action => !!action && (action.id === "submit" || action.id === "approve"))} />
     {card.waiting && card.actionRequired && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
-    {first && first.question !== card.waiting && <p className="mcp-apps-prose" dir="auto">{first.question}</p>}
+    {first && first.question !== card.waiting && <Prose text={first.question} studioUrl={card.studioUrl} />}
     {notice}
   </CardFrame>;
   return <CardFrame full={false}>
     <Heading title={card.title} pill={card.change?.label ?? card.state} href={delivered ? card.studioUrl || undefined : undefined} trailing={<ExpandButton />} />
     {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
-    {first && first.question !== card.waiting && <p className="mcp-apps-prose" dir="auto">{first.question}</p>}
+    {first && first.question !== card.waiting && <Prose text={first.question} studioUrl={card.studioUrl} />}
     {line && <p className="mcp-apps-muted">{line}</p>}
     <Strip card={card} />
     <SourceChangeLinks card={card} limit={overflow ? changes.limit : undefined} />
