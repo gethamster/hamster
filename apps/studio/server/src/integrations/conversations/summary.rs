@@ -160,9 +160,34 @@ pub(crate) fn outputs(events: &[Value]) -> Vec<Output> {
 /// a question): the thread the turn opened, else the document it published, else, when an agent
 /// started the conversation, the question Chief asked it, else the first message's first
 /// sentence. `None` while the first turn is still running.
+#[cfg(test)]
 pub(crate) fn title(
     events: &[Value],
     started_by: &str,
+    thread_title: &dyn Fn(Uuid) -> Option<String>,
+) -> Option<Title> {
+    title_for(events, started_by, None, thread_title)
+}
+
+/// The person's own words in a message: without fenced data, and without their name in front
+/// (`addressee::said`, a chat app's `Name: words`) when `starter` is that name.
+fn own_words(text: &str, starter: Option<&str>) -> String {
+    let words = super::host_context::without_data(text);
+    let trimmed = words.trim_start();
+    match starter.map(super::host_context::neutralize) {
+        Some(name) if !name.trim().is_empty() => trimmed
+            .strip_prefix(&format!("{}: ", name.trim()))
+            .unwrap_or(trimmed)
+            .to_owned(),
+        _ => words,
+    }
+}
+
+/// [`title`], for a conversation started by the member named `starter`.
+pub(crate) fn title_for(
+    events: &[Value],
+    started_by: &str,
+    starter: Option<&str>,
     thread_title: &dyn Fn(Uuid) -> Option<String>,
 ) -> Option<Title> {
     let first = events
@@ -211,10 +236,11 @@ pub(crate) fn title(
             source: "question",
         });
     }
-    let message = first_sentence(&super::host_context::without_data(
+    let message = first_sentence(&own_words(
         events[first]["data"]["message"]
             .as_str()
             .unwrap_or_default(),
+        starter,
     ));
     Some(Title {
         text: clip(if message.is_empty() {
@@ -274,7 +300,7 @@ pub(crate) async fn record(
             .execute(&mut *conn)
             .await?;
     }
-    let row = sqlx::query("SELECT title,started_by FROM agent_conversations WHERE id=$1")
+    let row = sqlx::query("SELECT c.title,c.started_by,(SELECT u.name FROM users u WHERE u.id=c.creator_id) AS starter,u.name AS starter FROM agent_conversations c LEFT JOIN users u ON u.id=c.creator_id WHERE c.id=$1")
         .bind(conversation)
         .fetch_optional(&mut *conn)
         .await?;
@@ -283,6 +309,7 @@ pub(crate) async fn record(
         return Ok(());
     }
     let started_by: String = row.get("started_by");
+    let starter: Option<String> = row.get("starter");
     let stored: Vec<Value> = sqlx::query_scalar("SELECT event FROM conversation_events WHERE conversation_id=$1 ORDER BY generation,harness_index LIMIT $2")
         .bind(conversation)
         .bind(TITLE_EVENTS)
@@ -296,7 +323,9 @@ pub(crate) async fn record(
         })
         .collect();
     let names = thread_titles(conn, &opened).await?;
-    if let Some(title) = title(&stored, &started_by, &|id| names.get(&id).cloned()) {
+    if let Some(title) = title_for(&stored, &started_by, starter.as_deref(), &|id| {
+        names.get(&id).cloned()
+    }) {
         sqlx::query(
             "UPDATE agent_conversations SET title=$2,title_source=$3 WHERE id=$1 AND title IS NULL",
         )
@@ -350,7 +379,7 @@ pub(crate) async fn backfill_one(pool: &PgPool) -> AppResult<bool> {
 /// Chief asked an agent's ask, the thread the first ask links to, or the first ask's first
 /// sentence. With none of those it reads "Conversation with Chief" and leaves the backfill.
 async fn title_from_ask(conn: &mut PgConnection, conversation: Uuid) -> AppResult<()> {
-    let row = sqlx::query("SELECT c.title,c.started_by,
+    let row = sqlx::query("SELECT c.title,c.started_by,(SELECT u.name FROM users u WHERE u.id=c.creator_id) AS starter,
           (SELECT b.request->>'text' FROM backend_operations b WHERE b.resource_id=c.id AND b.org_id=c.org_id AND b.action='agent_message' AND b.actor_id=c.creator_id ORDER BY b.updated_at,b.operation_id LIMIT 1) AS first_ask,
           (SELECT i.native_request->>'prompt' FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.native_request->>'kind'='question' ORDER BY i.created_at LIMIT 1) AS question
         FROM agent_conversations c WHERE c.id=$1")
@@ -367,6 +396,10 @@ async fn title_from_ask(conn: &mut PgConnection, conversation: Uuid) -> AppResul
     let linked: Vec<Uuid> = linked_threads(&first_ask);
     let names = thread_titles(conn, &linked).await?;
     let thread = linked.iter().find_map(|id| names.get(id).cloned());
+    let first_ask = own_words(
+        &first_ask,
+        row.get::<Option<String>, _>("starter").as_deref(),
+    );
     let title = ask_title(
         &row.get::<String, _>("started_by"),
         row.get::<Option<String>, _>("question").as_deref(),
@@ -775,6 +808,19 @@ mod tests {
         assert_eq!(
             ask_title("studio", None, None, &message).text,
             "Which threads in this project are open right now?"
+        );
+        // A chat app's message is the starter's name, then their words.
+        let named = [
+            received("Max Tuzzolino: Which threads are open? Five lines."),
+            completed(),
+        ];
+        assert_eq!(
+            title_for(&named, "own_agent", Some("Max Tuzzolino"), NO_THREADS).map(|t| t.text),
+            Some("Which threads are open?".into())
+        );
+        assert_eq!(
+            own_words("Note: keep this", Some("Max Tuzzolino")),
+            "Note: keep this"
         );
     }
 

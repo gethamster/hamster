@@ -794,7 +794,34 @@ pub(super) async fn send_with_provenance(
         MessageOrigin::Ordinary("human")
     };
     send_scoped(
-        state, actor, id, operation, text, files, file_ids, provenance, origin,
+        state, actor, id, operation, text, files, file_ids, provenance, origin, None,
+    )
+    .await
+}
+
+/// A chat app's message: as [`send_with_provenance`] for an external agent, with `chat`
+/// (`{"place","speaker"}`) saying where it came from (`host_context::message`).
+pub(crate) async fn send_chat(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    operation: &str,
+    text: &str,
+    files: &[Value],
+    file_ids: &[Uuid],
+    chat: &Value,
+) -> AppResult<Value> {
+    send_scoped(
+        state,
+        actor,
+        id,
+        operation,
+        text,
+        files,
+        file_ids,
+        None,
+        MessageOrigin::Ordinary("external_agent"),
+        Some(chat),
     )
     .await
 }
@@ -818,6 +845,7 @@ pub(crate) async fn send_system(
         &[],
         None,
         MessageOrigin::Ordinary("system"),
+        None,
     )
     .await
 }
@@ -838,6 +866,7 @@ pub(crate) async fn send_team(
         &[],
         None,
         MessageOrigin::Team,
+        None,
     )
     .await
 }
@@ -925,6 +954,7 @@ async fn send_scoped(
     file_ids: &[Uuid],
     provenance: Option<&Value>,
     origin: MessageOrigin,
+    chat: Option<&Value>,
 ) -> AppResult<Value> {
     if !matches!(origin, MessageOrigin::Team) {
         let managed: bool =
@@ -959,6 +989,11 @@ async fn send_scoped(
     let mut payload = json!({"text":text,"sourceKind":source_kind});
     if let Some(provenance) = provenance {
         payload["provenance"] = provenance.clone();
+    }
+    // Where a chat app's message came from, kept beside the words for the send (and a queued
+    // send) to tell the agent as host context.
+    if let Some(chat) = chat {
+        payload["chat"] = chat.clone();
     }
     if !file_ids.is_empty() {
         payload["attachments"] = json!(file_ids);
@@ -1511,10 +1546,23 @@ async fn send_upstream_once(
     } else {
         None
     };
+    let chat: Option<Value> = if chat_client.is_some() {
+        sqlx::query_scalar("SELECT request->'chat' FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4 AND action='agent_message'")
+            .bind(conversation.org)
+            .bind(actor)
+            .bind(operation)
+            .bind(conversation.id)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten()
+    } else {
+        None
+    };
     context.extend(host_context::message(
         source_kind,
         chat_client.as_deref(),
         provenance,
+        chat.as_ref(),
     ));
     let mut body = json!({"message":message});
     if !context.is_empty() {
@@ -1806,6 +1854,15 @@ async fn history_from(
     if conversation.reader {
         projection["starterName"] = json!(starter.filter(|n| !n.trim().is_empty()));
     }
+    // The names a message here may start with (`Name: words`, as a chat app sends a person's
+    // words): its starter and everyone who sent a message, so the page shows each under them.
+    let speakers: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT u.name FROM users u WHERE btrim(u.name)<>'' AND (u.id=(SELECT creator_id FROM agent_conversations WHERE id=$1) OR u.id IN (SELECT b.actor_id FROM backend_operations b WHERE b.resource_id=$1 AND b.action='agent_message'))",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    projection["speakers"] = json!(speakers);
     projection["events"] = json!(page.events);
     projection["pendingMessages"] = json!(admission::pending(state, conversation, actor).await?);
     // Older stored events remain; fetch them with `?before=` (never from the harness).
