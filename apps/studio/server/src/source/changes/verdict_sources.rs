@@ -20,7 +20,7 @@ pub(super) fn pending(binding: &Value, receipt: &Value, checkout: &str, mode: &s
         return vec![];
     }
     binding["verdictContract"]["obligations"].as_array().into_iter().flatten().map(|row|json!({
-        "name":row["id"],"displayName":row["claim"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],
+        "name":row["id"],"requirementId":row["id"].as_str().map(|id| studio_core::verdict::requirement_id(pin, binding["revision"].as_str().unwrap_or(pin), id)),"mandatory":row["mandatory"],"displayName":row["claim"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],
         "decisionRef":row["decisionRef"],"verdictMode":mode,"verdictSource":receipt["verdictSource"],
         "verdictScope":pin,"verdictRevision":binding["revision"],"verdictFreeze":format!("scope-freeze:{pin}")
     })).collect()
@@ -123,9 +123,31 @@ pub(super) async fn project_status(
     if !change.checks.iter().any(|c| c["reportOnly"] == true) {
         return None;
     }
+    let retry_eligible = if let Ok(ChangeId::Submission(id)) = ChangeId::parse(&change.id) {
+        let allowed = state
+            .authz
+            .check(actor, org, change.thread_id.unwrap_or_default(), "execute")
+            .await
+            .is_ok();
+        let eligible: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM source_submissions s JOIN projects p ON p.id=s.project_id AND p.archived_at IS NULL JOIN team_work w ON w.thread_id=s.thread_id \
+             JOIN thread_source_bindings b ON b.thread_id=s.thread_id JOIN our_git_repositories r ON r.id=s.repository_id \
+             JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') \
+             JOIN team_validation_runs f ON f.thread_id=s.thread_id AND f.operation_id='scope-freeze:' || (w.scope_binding->'scope'->>'contentSha256') \
+             AND f.command->>0='/sandbox/.system-agent/bin/oss-verdict' AND f.command->>1='freeze' AND f.exit_code=0 AND f.missing_toolchain IS NULL \
+             AND f.environment->'verdictTrusted'='true'::jsonb AND f.environment->>'verdictScope'=w.scope_binding->'scope'->>'contentSha256' \
+             AND f.environment->>'verdictRevision'=w.scope_binding->>'revision' AND f.environment->>'workingDirectory'='/sandbox/repos/' || \
+             COALESCE(b.checkout_paths->>s.repository_id::text, CASE WHEN jsonb_array_length(b.repositories)=1 THEN regexp_replace(r.full_name, '^.*/', '') END) \
+             AND length(f.environment->>'verdictStoreSha256')=64 WHERE s.id=$1 AND s.state='pending' AND w.state='completed' \
+             AND jsonb_typeof(w.scope_binding->'verdictContract')='object')"
+        ).bind(id).fetch_one(&state.pool).await.unwrap_or(false);
+        allowed && eligible
+    } else {
+        false
+    };
     let mut status = studio_core::verdict::status(
         &json!({
-            "checks":change.checks,"threadId":change.thread_id,"state":change.state,"headSha":change.head_sha,
+            "checks":change.checks,"threadId":change.thread_id,"state":change.state,"headSha":change.head_sha,"retryEligible":retry_eligible,
             "verdictSettingsUrl":format!("/#settings/projects/{project}/variables")
         }),
         scope,
@@ -151,9 +173,9 @@ pub(super) async fn project_status(
         .await
     {
         let screenshots:Vec<_>=items.into_iter().filter(|i|matches!(i.media.kind,crate::media::Kind::Image)).map(|item|{
-            let current=item.attachment.head_sha.as_ref().is_none_or(|h|h.eq_ignore_ascii_case(&change.head_sha));
+            let binding=studio_core::verdict::image_binding(Some(&change.head_sha), item.attachment.head_sha.as_deref());
             json!({"id":item.media.id,"caption":item.media.caption,"side":item.attachment.side,
-                "status":if current{"passed"}else{"out_of_date"},"url":format!("/api/v1/media/{}",item.media.id)})
+                "status":if binding == "previous" {"out_of_date"} else {"passed"},"binding":binding,"url":format!("/api/v1/media/{}",item.media.id)})
         }).collect();
         status["screenshots"] = json!(screenshots);
     }
