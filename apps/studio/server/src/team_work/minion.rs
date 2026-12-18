@@ -1654,6 +1654,90 @@ mod given_up_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated TEST_DATABASE_URL"]
+    async fn postgres_frozen_review_retains_only_its_pending_sandbox() -> anyhow::Result<()> {
+        let schema = studio_db::test_util::TestSchema::empty("verdict_retention", 2).await?;
+        let pool = schema.pool();
+        sqlx::raw_sql("CREATE TABLE project_variables(project_id uuid,name text,environment text,kind text,value text);
+            CREATE TABLE source_submissions(thread_id uuid,project_id uuid,state text);
+            CREATE TABLE team_validation_runs(thread_id uuid,operation_id text,command jsonb,exit_code int,environment jsonb);
+            CREATE TABLE env(thread_id uuid,phase text,sandbox_id text,wake_requested_at timestamptz,retire_reason text,last_preview_at timestamptz);
+            CREATE TABLE team_work(thread_id uuid,org_id uuid,grant_id uuid,state text,scope_binding jsonb);
+            CREATE TABLE project(archived_at timestamptz);
+            CREATE TABLE resources(org_id uuid,parent_id uuid,kind text,data jsonb,created_at timestamptz);
+            CREATE TABLE team_delivery_bindings(thread_id uuid,preview_ports int[]);
+            CREATE TABLE agent_connections(id uuid,actor_id uuid,revoked_at timestamptz,expires_at timestamptz,client_id text,token_hash text);
+            CREATE TABLE users(id uuid,active bool);")
+            .execute(&pool).await?;
+        let (thread, project) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO env(thread_id,phase,sandbox_id) VALUES($1,'suspended','fixture')")
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO team_work(thread_id,state,scope_binding) VALUES($1,'completed',$2)",
+        )
+        .bind(thread)
+        .bind(json!({"scope":{"contentSha256":"pin"}}))
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO project VALUES(NULL)")
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO source_submissions VALUES($1,$2,'pending')")
+            .bind(thread)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO project_variables VALUES($1,'VERDICT_MODE','','variable','report')",
+        )
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO team_validation_runs VALUES($1,'scope-freeze:pin',$2,0,$3)")
+            .bind(thread)
+            .bind(json!(["/sandbox/.system-agent/bin/oss-verdict", "freeze"]))
+            .bind(json!({"verdictTrusted":true}))
+            .execute(&pool)
+            .await?;
+        let query = format!(
+            "SELECT {} FROM env e JOIN team_work w USING(thread_id) CROSS JOIN project p",
+            want()
+        );
+        let desired = || sqlx::query_scalar::<_, String>(&query).fetch_one(&pool);
+        assert_eq!(desired().await?, "stop");
+        sqlx::query("UPDATE env SET wake_requested_at=now()")
+            .execute(&pool)
+            .await?;
+        assert_eq!(desired().await?, "run");
+        sqlx::query("UPDATE env SET wake_requested_at=NULL")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE source_submissions SET state='merged'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(desired().await?, "retire");
+        sqlx::query("UPDATE source_submissions SET state='pending'")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE project_variables SET value='off'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(desired().await?, "retire");
+        sqlx::query("UPDATE project_variables SET value='report'")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE env SET retire_reason='capacity'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(desired().await?, "retire");
+        pool.close().await;
+        schema.drop().await?;
+        Ok(())
+    }
     #[test]
     fn derived_keys_are_binding_scoped_and_hide_the_service_secret() {
         let secret = "s".repeat(64);
