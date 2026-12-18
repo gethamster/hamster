@@ -1990,8 +1990,11 @@ fn checkout_blocked(what: &str, error: &str) -> Value {
     let cause = checkout_failure::Cause::of(error);
     let fix = cause.fix();
     let mut context = format!("{what} could not be checked out in this sandbox: {error}");
-    context.truncate(context.floor_char_boundary(600 - fix.len() - 1));
-    context = format!("{context} {fix}");
+    context.truncate(context.floor_char_boundary(600 - fix.len() - 2));
+    // Git's own text often has no closing stop; the fix is a new sentence.
+    let context = context.trim_end();
+    let stop = if context.ends_with(['.', '!', '?']) { "" } else { "." };
+    let context = format!("{context}{stop} {fix}");
     let report = json!({"status":"blocked",
         "blocked":cause.question(),
         "options":cause.options(),
