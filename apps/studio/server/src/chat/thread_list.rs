@@ -2991,6 +2991,7 @@ pub(crate) async fn project_with_cache(
         let Some(install) = super::install(state, install_id).await? else {
             continue;
         };
+        setup::recheck_refused_token(state, &install).await;
         let Some(list_channel) = resolve_channel_for_project(
             &state.pool,
             install.id,
@@ -3022,6 +3023,7 @@ pub(crate) async fn project_with_cache(
             // `slack_thread_list_rows` and `slack_thread_list_events` keep retries idempotent.
             if is_permanent_list_error(&error) {
                 tracing::warn!(%error, install = %install.id, "thread list skipped a post");
+                setup::note_refused_token(&state.pool, install.id, &error).await;
             } else {
                 tracing::warn!(%error, install = %install.id, "thread list delivery failed transiently; will retry next sweep");
                 if transient_error.is_none() {
@@ -3034,6 +3036,15 @@ pub(crate) async fn project_with_cache(
         return Err(error);
     }
     Ok(())
+}
+
+/// What Channel routing says in place of Slack's raw refusal once the install's token is
+/// refused, with the Slack Settings link where an admin reconnects.
+fn refused_token_note(origin: &str) -> String {
+    format!(
+        "Slack no longer accepts this app. Reinstall it in Slack, then choose Replace credentials in Slack Settings: {}",
+        crate::system_mcp::links::SettingsPage::OrganizationAgents.url(origin.trim_end_matches('/'))
+    )
 }
 
 /// Slack errors that will not clear on a retry and must not wedge the durable sweep cursor.
@@ -5929,6 +5940,7 @@ async fn show(
     }
     let stored = channel(&state.pool, install_id).await?;
     let overrides = project_channel_overrides(&state.pool, install_id).await?;
+    let mut token_refused = false;
     let mut unique_channels = Vec::new();
     let mut seen_channels = HashSet::new();
     if let Some(id) = stored.as_ref()
@@ -5963,17 +5975,36 @@ async fn show(
                 AppResult::Ok(pairs.into_iter().collect::<HashMap<_, _>>())
             };
             let (channels_res, notices_res) = tokio::join!(channels_fut, notices_fut);
-            let notices = notices_res?;
+            // A refused token marks the install broken; Settings says so once, above this list.
+            let notices = match notices_res {
+                Err(error) if setup::token_refused(&error) => {
+                    setup::note_refused_token(&state.pool, install.id, &error).await;
+                    token_refused = true;
+                    HashMap::new()
+                }
+                other => other?,
+            };
             let (options, options_error) = match channels_res {
-                Ok(channels) => (
-                    json!(
-                        channels
-                            .iter()
-                            .map(|(id, name)| json!({"id": id, "name": name}))
-                            .collect::<Vec<_>>()
-                    ),
-                    None,
-                ),
+                Ok(channels) => {
+                    // A refresh skips the cache, so Slack just listed channels with this token.
+                    if query.refresh {
+                        setup::note_token_works(&state.pool, install.id).await;
+                    }
+                    (
+                        json!(
+                            channels
+                                .iter()
+                                .map(|(id, name)| json!({"id": id, "name": name}))
+                                .collect::<Vec<_>>()
+                        ),
+                        None,
+                    )
+                }
+                Err(error) if setup::token_refused(&error) => {
+                    setup::note_refused_token(&state.pool, install.id, &error).await;
+                    token_refused = true;
+                    (json!([]), Some(refused_token_note(&state.config.origin())))
+                }
                 Err(error) => (json!([]), Some(error.to_string())),
             };
             (options, options_error, notices)
@@ -6017,6 +6048,10 @@ async fn show(
         "unlinked": unlinked,
         "projectChannels": project_channels,
     });
+    if token_refused {
+        // Settings reloads the install row, which then shows the reconnect warning.
+        body["tokenRefused"] = json!(true);
+    }
     if let Some(error) = options_error {
         body["optionsError"] = json!(error);
     }

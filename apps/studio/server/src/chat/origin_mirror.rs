@@ -277,6 +277,7 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
                     return Err(error);
                 }
                 tracing::warn!(%error, install = %install.id, "origin proposal reply unavailable");
+                super::setup::note_refused_token(&state.pool, install.id, &error).await;
             }
             continue;
         }
@@ -345,6 +346,7 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
             Err(error) => {
                 if list::is_permanent_list_error(&error) || super::slack::api::lost_thread(&error) {
                     tracing::warn!(%error, install = %install.id, "origin conversation skipped a post");
+                    super::setup::note_refused_token(&state.pool, install.id, &error).await;
                     continue;
                 }
                 // Let the next sweep try again.

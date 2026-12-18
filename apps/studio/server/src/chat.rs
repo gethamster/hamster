@@ -390,6 +390,14 @@ impl Provider {
         }
     }
 
+    /// Where an admin installs the app in the provider again, to get a new token. An app the
+    /// admin made by hand (no `app_id`) gets the provider's list of apps.
+    fn reinstall_url(self, app_id: Option<&str>) -> String {
+        match self {
+            Provider::Slack => slack::reinstall_url(app_id),
+        }
+    }
+
     fn credentials(self, input: &Value) -> AppResult<Credentials> {
         match self {
             Provider::Slack => slack::credentials(input),
