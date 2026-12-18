@@ -2000,15 +2000,15 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     let review_btn = action_els
         .iter()
         .find(|e| e["action_id"] == "hamster_review_card")
-        .expect("single Review & decide modal button");
+        .expect("single Read proposal modal button");
     assert!(
         review_btn.get("url").is_none(),
         "in-Slack modal button must not open a browser tab"
     );
-    assert_eq!(review_btn["text"]["text"], "Review & decide");
+    assert_eq!(review_btn["text"]["text"], "Read proposal");
     assert!(
         !action_els.iter().any(|e| e["action_id"] == "open_decision"),
-        "pending DM decision cards must not duplicate Review & decide with a second Read proposal button"
+        "pending DM decision cards must not show a second Read proposal button"
     );
     let pending_footer = pending_blocks
         .last()
@@ -2083,9 +2083,9 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     let fallback_btn = fallback_els
         .iter()
         .find(|e| e["action_id"] == "hamster_review_card")
-        .expect("fallback Review & decide button");
+        .expect("fallback Read proposal button");
     assert!(fallback_btn.get("url").is_none());
-    assert_eq!(fallback_btn["text"]["text"], "Review & decide");
+    assert_eq!(fallback_btn["text"]["text"], "Read proposal");
     assert!(
         !fallback_els
             .iter()
@@ -6659,7 +6659,7 @@ async fn postgres_approval_card_updates_in_place_across_pushes_instead_of_postin
         assert_eq!(update_blocks.len(), 1, "expected exactly 1 in-place chat.update");
         assert!(update_blocks[0].contains("3 files, +65 −2"), "{}", update_blocks[0]);
         assert!(
-            update_blocks[0].contains("\"Approve\"") && update_blocks[0].contains("\"Reject\""),
+            update_blocks[0].contains("\"Approve and merge\"") && update_blocks[0].contains("\"Reject\""),
             "refresh_next must preserve prompt_options buttons instead of stripping them: {}",
             update_blocks[0]
         );
@@ -8554,7 +8554,7 @@ fn approval_item_populates_inline_approve_and_reject_options_when_head_sha_is_pr
     assert_eq!(opts[1]["label"], "Reject");
     assert_eq!(opts[1]["style"], "danger");
 
-    // Slack card renders Approve, Reject, and Review in Hamster alongside each other.
+    // Slack card renders Approve and merge, Reject, and Review changes alongside each other.
     let prompt_id = Uuid::new_v4();
     let blocks = super::super::slack::prompt_card_blocks(
         &item.detail["card"],

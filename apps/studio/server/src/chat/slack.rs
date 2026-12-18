@@ -2589,7 +2589,7 @@ pub(crate) fn prompt_card_blocks(
         .flatten()
     {
         elements.push(views::button(
-            "Review & decide",
+            "Read proposal",
             views::CARD,
             &format!("{prompt}:{revision}"),
         ));
@@ -2605,7 +2605,7 @@ pub(crate) fn prompt_card_blocks(
     if !link.is_empty() {
         let parsed_doc = super::decision_view::parse_open_decision_value(link);
         if has_review_modal {
-            // DM decision cards use the single merged "Review & decide" form button; keep
+            // DM decision cards use the single merged "Read proposal" form button; keep
             // "Open in Hamster" only as a small secondary footer link.
             secondary_open = Some(format!("<{link}|Open in {PRODUCT_NAME}>"));
         } else if card["kind"] == "decision" || parsed_doc.is_some() {

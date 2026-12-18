@@ -737,7 +737,7 @@ fn safe_open_button(link: &CardLink, action_id: &str) -> Value {
 
 /// Renders a compact native Slack Block Kit card for a single `CardKind::Decision` hit on a Chief
 /// reply: title + standing badge, project/path metadata, concise rationale (quote-free), and
-/// inline `Accept` / `Reject` (when permitted at an exact revision), `Review & decide` / `Read in
+/// inline `Accept` / `Reject` (when permitted at an exact revision), `Read proposal` / `Read in
 /// Slack` (in-Slack modal), and `Open in Hamster`.
 pub fn decision_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Option<Vec<Value>> {
     let kind = card.get("kind")?.as_str().and_then(CardKind::parse)?;
@@ -823,7 +823,7 @@ pub fn decision_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> O
             (None, _) => did.to_string(),
         };
         let label = if is_proposed {
-            "Review & decide"
+            "Read proposal"
         } else {
             "Read in Slack"
         };
@@ -2352,7 +2352,7 @@ mod tests {
         let rev_id = Uuid::new_v4();
         let msg_id = Uuid::new_v4();
 
-        // 1. Decision card: proposed + allowed -> Accept, Reject, Review & decide, Open in Hamster.
+        // 1. Decision card: proposed + allowed -> Accept, Reject, Read proposal, Open in Hamster.
         let decision = json!({
             "kind": "decision",
             "title": "Chief answers records questions from one ranked search",
@@ -2392,10 +2392,10 @@ mod tests {
             els[2]["action_id"],
             super::super::slack::OPEN_DECISION_ACTION_ID
         );
-        assert_eq!(els[2]["text"]["text"], "Review & decide");
+        assert_eq!(els[2]["text"]["text"], "Read proposal");
         assert_eq!(els[3]["action_id"], "open_link");
 
-        // Unpermitted decider -> no Accept/Reject, keeps Review & decide + Open in Hamster.
+        // Unpermitted decider -> no Accept/Reject, keeps Read proposal + Open in Hamster.
         let mut unpermitted = decision.clone();
         unpermitted["actions"][0]["allowed"] = json!(false);
         let blocks_ro =
