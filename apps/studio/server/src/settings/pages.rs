@@ -96,6 +96,14 @@ enum Send {
         /// person saw, added to it.
         request: Option<&'static str>,
     },
+    /// A form the agent sends whole: every field `form` marks required and none it doesn't
+    /// name, so a field left out can't fall to the route's default. `fixed` holds what the page
+    /// itself sends, such as its scope, laid over the agent's fields. The change reads the page
+    /// again and acts only while the page still offers it.
+    Fields {
+        form: &'static str,
+        fixed: Option<&'static str>,
+    },
 }
 
 /// Disconnect shows beside each GitHub account the organization connected.
@@ -188,6 +196,82 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
         offered: inference_revoke_offered,
     },
 ];
+
+/// The instance Models tab's choices, which only an installation administrator can change.
+const INSTANCE_MODEL_WRITES: &[Write] = &[
+    Write {
+        name: "default",
+        router: crate::provider_models::router,
+        method: Method::POST,
+        path: "/api/v1/models/settings",
+        send: Send::Fields {
+            form: r#"{"role":"required: system or discovery for that job's default model, or decisions for the Decisions choice","connectionId":"required: an id from connections (for decisions, from decisions.connections or decisions.platformConnectionId), or null with modelId null to clear the choice","modelId":"required: an exact model id that connection offers, or null with connectionId null"}"#,
+            fixed: Some(r#"{"scope":"instance"}"#),
+        },
+        offered: manages_instance_models,
+    },
+    Write {
+        name: "reasoning",
+        router: crate::provider_models::router,
+        method: Method::POST,
+        path: "/api/v1/models/reasoning",
+        send: Send::Fields {
+            form: r#"{"effort":"required: a level from reasoningOptions.instance.supported, or null for the model's own default"}"#,
+            fixed: Some(r#"{"scope":"instance","role":"discovery"}"#),
+        },
+        offered: instance_reasoning_adjustable,
+    },
+];
+
+/// The personal Models tab's choices, which are the person's own.
+const PERSONAL_MODEL_WRITES: &[Write] = &[
+    Write {
+        name: "default",
+        router: crate::provider_models::router,
+        method: Method::POST,
+        path: "/api/v1/models/settings",
+        send: Send::Fields {
+            form: r#"{"role":"required: system or discovery","connectionId":"required: an id from connections, or null with modelId null to inherit the instance's choice","modelId":"required: an exact model id that connection offers, or null with connectionId null"}"#,
+            fixed: Some(r#"{"scope":"personal"}"#),
+        },
+        offered: |_| true,
+    },
+    Write {
+        name: "reasoning",
+        router: crate::provider_models::router,
+        method: Method::POST,
+        path: "/api/v1/models/reasoning",
+        send: Send::Fields {
+            form: r#"{"effort":"required: a level from reasoningOptions.personal.supported, or null for the model's own default"}"#,
+            fixed: Some(r#"{"scope":"personal","role":"discovery"}"#),
+        },
+        offered: personal_reasoning_adjustable,
+    },
+    Write {
+        name: "coding-agent",
+        router: crate::provider_models::router,
+        method: Method::POST,
+        path: "/api/v1/models/coding-agent",
+        send: Send::Fields {
+            form: r#"{"codingAgent":"required: claude, codex or cursor, or null for Automatic"}"#,
+            fixed: None,
+        },
+        offered: |_| true,
+    },
+];
+
+fn manages_instance_models(read: &Value) -> bool {
+    read["canManageInstance"] == true
+}
+
+/// Reasoning shows once the Discovery model offers levels.
+fn instance_reasoning_adjustable(read: &Value) -> bool {
+    manages_instance_models(read) && read["reasoningOptions"]["instance"]["adjustable"] == true
+}
+
+fn personal_reasoning_adjustable(read: &Value) -> bool {
+    read["reasoningOptions"]["personal"]["adjustable"] == true
+}
 
 /// Use provider shows beside each active connection the person manages that isn't in use.
 fn inference_selectable(read: &Value) -> Vec<Value> {
@@ -1190,7 +1274,7 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/models/settings",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: INSTANCE_MODEL_WRITES,
         withhold: &["/administrators"],
         hidden: Some(instance_inference_models),
         reach: Reach::Grant,
@@ -1242,7 +1326,7 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/models/settings",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: PERSONAL_MODEL_WRITES,
         withhold: &["/administrators"],
         hidden: Some(personal_inference_models),
         reach: Reach::Grant,
@@ -1593,7 +1677,9 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             .filter_map(|write| match write.send {
                 Send::Form(form) => Some((key(write), serde_json::from_str(form).ok()?)),
                 Send::Shown { shown, .. } => Some((key(write), shown(&value))),
-                Send::Choice { form, .. } => Some((key(write), serde_json::from_str(form).ok()?)),
+                Send::Choice { form, .. } | Send::Fields { form, .. } => {
+                    Some((key(write), serde_json::from_str(form).ok()?))
+                }
                 Send::Fixed(_) => None,
             })
             .collect();
@@ -1639,12 +1725,13 @@ async fn change(
         (Send::Fixed(_), Some(_)) => {
             return Err(AppError::Invalid("This change takes no value.".into()));
         }
-        (Send::Form(_) | Send::Shown { .. } | Send::Choice { .. }, Some(form))
-            if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) =>
-        {
+        (
+            Send::Form(_) | Send::Shown { .. } | Send::Choice { .. } | Send::Fields { .. },
+            Some(form),
+        ) if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) => {
             Some(form.to_owned())
         }
-        (Send::Form(_), _) => {
+        (Send::Form(_) | Send::Fields { .. }, _) => {
             return Err(AppError::Invalid(
                 "Send the page's form as a JSON object, shaped as the read's forms show.".into(),
             ));
@@ -1689,20 +1776,17 @@ async fn change(
             let (chosen, rest) = chosen_id(form, name, body.as_deref().unwrap_or_default())?;
             still_chosen(state, caller, page, write, ids, &chosen).await?;
             path = path.replace(&format!("{{{name}}}"), &path_segment(&chosen)?);
-            match request {
-                Some(request) => {
-                    let Ok(Value::Object(fixed)) = serde_json::from_str::<Value>(request) else {
-                        return Err(AppError::Internal(anyhow::anyhow!(
-                            "{} sends no object",
-                            write.name
-                        )));
-                    };
-                    let mut request = rest;
-                    request.extend(fixed);
-                    Some(Value::Object(request).to_string())
-                }
-                None => None,
-            }
+            request
+                .map(|request| with_fixed(write, rest, request))
+                .transpose()?
+        }
+        Send::Fields { form, fixed } => {
+            let fields = whole_form(form, body.as_deref().unwrap_or_default())?;
+            offered_now(state, caller, page, write).await?;
+            Some(match fixed {
+                Some(fixed) => with_fixed(write, fields, fixed)?,
+                None => Value::Object(fields).to_string(),
+            })
         }
         _ => body,
     };
@@ -1778,6 +1862,47 @@ fn names_a_field(form: &str, body: &str) -> bool {
         return false;
     };
     body.keys().any(|field| form.contains_key(field))
+}
+
+/// `fields` with what the page itself sends laid over them, so the page's own keys win.
+fn with_fixed(
+    write: &Write,
+    mut fields: serde_json::Map<String, Value>,
+    fixed: &str,
+) -> AppResult<String> {
+    let Ok(Value::Object(fixed)) = serde_json::from_str::<Value>(fixed) else {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "{} sends no object",
+            write.name
+        )));
+    };
+    fields.extend(fixed);
+    Ok(Value::Object(fields).to_string())
+}
+
+/// The body when it holds every field `form` marks required and only fields `form` names.
+fn whole_form(form: &str, body: &str) -> AppResult<serde_json::Map<String, Value>> {
+    let form = match serde_json::from_str::<Value>(form) {
+        Ok(Value::Object(form)) => form,
+        _ => serde_json::Map::new(),
+    };
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::Object(body))
+            if body.keys().all(|key| form.contains_key(key))
+                && form.iter().all(|(key, about)| {
+                    !about
+                        .as_str()
+                        .is_some_and(|about| about.starts_with("required"))
+                        || body.contains_key(key)
+                }) =>
+        {
+            Ok(body)
+        }
+        _ => Err(AppError::Invalid(
+            "Send every field the read's forms mark required, and only the fields they show."
+                .into(),
+        )),
+    }
 }
 
 /// The id in a choice's form, and the form's other fields the body sent.
@@ -2202,8 +2327,18 @@ mod tests {
                     write.name
                 );
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
-                if let Send::Form(form) | Send::Choice { form, .. } = write.send {
+                if let Send::Form(form) | Send::Choice { form, .. } | Send::Fields { form, .. } =
+                    write.send
+                {
                     assert!(serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()));
+                }
+                if let Send::Fields {
+                    fixed: Some(fixed), ..
+                } = write.send
+                {
+                    assert!(
+                        serde_json::from_str::<Value>(fixed).is_ok_and(|fixed| fixed.is_object())
+                    );
                 }
             }
             assert!(page.read.starts_with("/api/v1/"));
