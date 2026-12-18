@@ -57,13 +57,38 @@ struct Also {
     fields: &'static [&'static str],
 }
 
-/// A change the page makes with one fixed request to its own write route.
+/// A change the page makes through its own write route, as the page's control sends it.
 struct Write {
     name: &'static str,
+    router: fn() -> Router<AppState>,
+    method: Method,
     path: &'static str,
-    body: Option<&'static str>,
-    /// Whether the page, as its read shows it, shows this change's button to the person now.
+    send: Send,
+    /// Whether the page, as its read shows it, shows this change's control to the person now.
     offered: fn(&Value) -> bool,
+}
+
+enum Send {
+    /// A button: one fixed request, and the agent sends no value.
+    Fixed(Option<&'static str>),
+    /// A form: the agent sends the JSON object the page's form sends, shaped as this shows.
+    /// The route checks it exactly as it checks the page's own save.
+    Form(&'static str),
+}
+
+/// The thread list section shows once the organization's Slack app is installed.
+fn thread_list_shown(read: &Value) -> bool {
+    read["threadList"].is_object()
+}
+
+/// The alignment channel section shows once the organization's Slack app is installed.
+fn alignment_channel_shown(read: &Value) -> bool {
+    read["alignmentChannel"].is_object()
+}
+
+/// The external sharing switch is enabled for someone who may manage it.
+fn external_sharing_managed(read: &Value) -> bool {
+    read["externalSharing"]["canManage"] == true
 }
 
 /// Rebuild caches: the person may approve, the service answers, and a cache failed.
@@ -520,7 +545,36 @@ pub(super) const PAGES: &[Page] = &[
                 fields: &["enabled", "canManage"],
             },
         ],
-        writes: &[],
+        writes: &[
+            Write {
+                name: "thread-list",
+                router: crate::chat::thread_list::router,
+                method: Method::PUT,
+                path: "/api/v1/admin/organizations/{org}/chat/slack/thread-list",
+                send: Send::Form(
+                    r#"{"channel":"an id from threadList.options, or null to turn the list off","projectChannels":"optional, and when sent the whole list replaces every project's channel: [{\"projectId\":\"…\",\"mode\":\"default|channel|off\",\"channel\":\"an id, for channel\"}]"}"#,
+                ),
+                offered: thread_list_shown,
+            },
+            Write {
+                name: "alignment-channel",
+                router: crate::chat::alignment::router,
+                method: Method::PUT,
+                path: "/api/v1/admin/organizations/{org}/chat/slack/alignment-channel",
+                send: Send::Form(
+                    r#"{"channel":"an id from alignmentChannel.options, or null to turn it off","projectChannels":"optional, and when sent the whole list replaces every project's channel: [{\"projectId\":\"…\",\"mode\":\"default|channel|off\",\"channel\":\"an id, for channel\"}]"}"#,
+                ),
+                offered: alignment_channel_shown,
+            },
+            Write {
+                name: "external-sharing",
+                router: crate::media::router,
+                method: Method::PUT,
+                path: "/api/v1/admin/organizations/{org}/media/external-sharing",
+                send: Send::Form(r#"{"enabled":"true or false"}"#),
+                offered: external_sharing_managed,
+            },
+        ],
         withhold: &[],
         hidden: None,
         reach: Reach::WholeOrganization,
@@ -590,8 +644,10 @@ pub(super) const PAGES: &[Page] = &[
         also: &[],
         writes: &[Write {
             name: "retry",
+            router: crate::dependency_preparations::router,
+            method: Method::POST,
             path: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations/retry",
-            body: None,
+            send: Send::Fixed(None),
             offered: dependencies_retry,
         }],
         withhold: &["/preparations/*/status/logTail"],
@@ -1077,8 +1133,10 @@ pub(super) const PAGES: &[Page] = &[
         also: &[],
         writes: &[Write {
             name: "check",
+            router: crate::system_updates::router,
+            method: Method::POST,
             path: "/api/v1/system/updates",
-            body: Some(r#"{"action":"check"}"#),
+            send: Send::Fixed(Some(r#"{"action":"check"}"#)),
             offered: updates_check,
         }],
         withhold: &["/status/error"],
@@ -1187,14 +1245,24 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
         narrow(&mut value, grant.org_id, &covered);
     }
     withhold_secrets(&mut value);
-    let changes: Vec<_> = page
+    let offered: Vec<_> = page
         .writes
         .iter()
         .filter(|write| (write.offered)(&value))
-        .map(|write| format!("{}/{}", page.key, write.name))
         .collect();
-    if !changes.is_empty() {
-        entry["changes"] = json!(changes);
+    if !offered.is_empty() {
+        let key = |write: &Write| format!("{}/{}", page.key, write.name);
+        entry["changes"] = json!(offered.iter().map(|write| key(write)).collect::<Vec<_>>());
+        let forms: serde_json::Map<_, _> = offered
+            .iter()
+            .filter_map(|write| match write.send {
+                Send::Form(form) => Some((key(write), serde_json::from_str(form).ok()?)),
+                Send::Fixed(_) => None,
+            })
+            .collect();
+        if !forms.is_empty() {
+            entry["forms"] = Value::Object(forms);
+        }
     }
     entry["value"] = value;
     Ok(entry)
@@ -1221,9 +1289,22 @@ async fn change(
     write: &Write,
     value: Option<&str>,
 ) -> AppResult<Value> {
-    if value.is_some() {
-        return Err(AppError::Invalid("This change takes no value.".into()));
-    }
+    let body = match (&write.send, value) {
+        (Send::Fixed(body), None) => body.map(str::to_owned),
+        (Send::Fixed(_), Some(_)) => {
+            return Err(AppError::Invalid("This change takes no value.".into()));
+        }
+        (Send::Form(_), Some(form))
+            if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) =>
+        {
+            Some(form.to_owned())
+        }
+        (Send::Form(_), _) => {
+            return Err(AppError::Invalid(
+                "Send the page's form as a JSON object, shaped as the read's forms show.".into(),
+            ));
+        }
+    };
     let grant = grant(caller)?;
     if !reaches(state, grant, page).await? {
         return Err(AppError::Forbidden);
@@ -1231,10 +1312,10 @@ async fn change(
     let (status, mut answer) = call(
         state,
         caller,
-        page.router,
-        Method::POST,
+        write.router,
+        write.method.clone(),
         write.path,
-        write.body,
+        body.as_deref(),
     )
     .await?;
     if !status.is_success() {
@@ -1389,6 +1470,13 @@ fn refusal(status: StatusCode, body: &Value) -> AppError {
             AppError::ReauthenticationRequired
         }
         StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => AppError::Forbidden,
+        // A body the route can't parse is refused before its handler runs, with no sentence.
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY if message.is_empty() => {
+            AppError::Invalid(
+                "The form doesn't match this change. Read the page again and follow its forms."
+                    .into(),
+            )
+        }
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => AppError::Invalid(message),
         StatusCode::CONFLICT => AppError::Conflict(message),
         StatusCode::TOO_MANY_REQUESTS => AppError::TooMany(message),
@@ -1523,6 +1611,9 @@ mod tests {
             );
             for write in page.writes {
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
+                if let Send::Form(form) = write.send {
+                    assert!(serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()));
+                }
             }
             assert!(page.read.starts_with("/api/v1/"));
         }
