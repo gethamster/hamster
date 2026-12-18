@@ -7363,6 +7363,19 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
         assert_eq!(group_shared["changed"], true, "a group the person belongs to is ordinary work: {group_shared}");
         let explicit = |subject: uuid::Uuid| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_id=$3 AND role_id=$4").bind(org).bind(project).bind(subject).bind(role).fetch_one(&pool).await?) } };
         assert_eq!(explicit(other.actor_id).await? + explicit(group).await?, 2);
+        // An access request's grant goes through the setting at the message project's path, and
+        // the setting answers with the saved grant. The older grants path saves the same grant.
+        let requester = viewer(&state, &owner, "Access requester").await?;
+        let requested = || { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_id=$3 AND role_id=$4").bind(org).bind(project).bind(requester.actor_id).bind(role).fetch_all(&pool).await?) } };
+        let form = json!({"subjectType": "user", "subjectId": requester.actor_id, "roleId": role, "effect": "allow", "delegable": false, "expiresAt": null});
+        let shared = connection.call("update", &format!("projects/{project}/settings/project/access/share"), Some(&form.to_string())).await?;
+        assert_eq!(shared["changed"], true, "{shared}");
+        let [saved] = requested().await?[..] else { panic!("one grant: {shared}") };
+        assert!(shared["answer"]["access"]["grants"].as_array().unwrap().iter().any(|grant| grant["id"] == json!(saved)), "{shared}");
+        assert_eq!(change("settings/project/access/revoke", json!({"grant": saved})).await?["changed"], true);
+        let older = connection.call("create", &format!("projects/{project}/grants?role={role}&member={}&resource={project}", requester.actor_id), None).await?;
+        let [again] = requested().await?[..] else { panic!("one grant: {older}") };
+        assert_eq!(older["grantId"], json!(again), "{older}");
 
         // Making the project private is refused while the person reaches it only through what
         // its parents give.

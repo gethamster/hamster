@@ -806,7 +806,7 @@ async fn add_participant(
         .await?;
     if readers.is_empty() {
         return Err(AppError::Invalid(
-            "That teammate cannot read this thread, so they were not added and no access was given. An admin of this instance gives them access to the project in Settings > Access (or create grants?role=<roleId>&member=<memberId>&resource=<projectId>); then add them again.".into(),
+            "That teammate cannot read this thread, so they were not added and no access was given. An admin of this instance gives them access to the project in Settings > Access (or update settings/project/access/share); then add them again.".into(),
         ));
     }
     let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
