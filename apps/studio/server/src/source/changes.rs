@@ -24,7 +24,7 @@ pub(crate) mod external;
 mod github;
 mod verdict_list;
 #[allow(dead_code)] // Wired to the review worker in the next implementation step.
-mod verdict_refresh;
+pub(crate) mod verdict_refresh;
 mod verdict_sources;
 pub(crate) mod verdict_usage;
 pub(crate) use github::thread_merge as github_thread_merge;

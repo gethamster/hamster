@@ -4,7 +4,7 @@
 //! received during it collapse into one desired head, which is reconsidered when it ends.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Target {
+pub(crate) struct Target {
     pub head: String,
     pub freeze: String,
 }
@@ -155,9 +155,10 @@ pub(super) async fn queue_current(
 
 /// Claim a queued check only while its target is still the open review head.
 /// The caller commits before dispatching; a second caller cannot claim the same job.
-pub(super) async fn claim(
+pub(crate) async fn claim(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
+    binding: uuid::Uuid,
 ) -> Result<Option<(Target, uuid::Uuid)>, sqlx::Error> {
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT j.desired_head,j.freeze_id FROM verdict_refresh_jobs j \
@@ -188,8 +189,8 @@ pub(super) async fn claim(
         return Ok(None);
     };
     let attempt = uuid::Uuid::new_v4();
-    sqlx::query("UPDATE verdict_refresh_jobs SET running_head=$2,running_freeze_id=$3,running_attempt=$4,updated_at=now() WHERE submission_id=$1")
-        .bind(submission).bind(&head).bind(&freeze).bind(attempt).execute(&mut **tx).await?;
+    sqlx::query("UPDATE verdict_refresh_jobs SET running_head=$2,running_freeze_id=$3,running_attempt=$4,running_binding=$5,updated_at=now() WHERE submission_id=$1")
+        .bind(submission).bind(&head).bind(&freeze).bind(attempt).bind(binding).execute(&mut **tx).await?;
     Ok(Some((Target { head, freeze }, attempt)))
 }
 
@@ -224,7 +225,7 @@ pub(super) async fn finish_claim(
             .execute(&mut **tx)
             .await?;
     } else {
-        sqlx::query("UPDATE verdict_refresh_jobs SET running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,updated_at=now() WHERE submission_id=$1")
+        sqlx::query("UPDATE verdict_refresh_jobs SET running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,updated_at=now() WHERE submission_id=$1")
             .bind(submission).execute(&mut **tx).await?;
     }
     Ok(true)
@@ -242,7 +243,7 @@ pub(super) async fn fail_claim(
     let reason: String = reason.chars().take(500).collect();
     let affected = sqlx::query(
         "UPDATE verdict_refresh_jobs SET failure=CASE WHEN desired_head=$2 AND freeze_id=$3 \
-         THEN $5 ELSE NULL END,running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,updated_at=now() \
+         THEN $5 ELSE NULL END,running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,updated_at=now() \
          WHERE submission_id=$1 AND running_head=$2 AND running_freeze_id=$3 AND running_attempt=$4",
     )
     .bind(submission)

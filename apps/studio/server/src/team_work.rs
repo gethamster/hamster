@@ -2133,6 +2133,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.preview"
                 | "team.coding"
                 | "team.validation"
+                | "team.verdict_refresh.claim"
                 | "team.code_checkpoint"
                 | "team.code_checkpoint.read"
                 | "team.source.list"
@@ -2181,6 +2182,50 @@ pub(crate) async fn native(
     let binding = minion_binding(state, &args, thread).await?;
     if operation == "team.get" {
         return status(state, context.actor_id, context.organization_id, thread).await;
+    }
+    if operation == "team.verdict_refresh.claim" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        // Only the current sandbox generation and the member's live execute right can
+        // claim a pending review belonging to this thread.
+        let current_status =
+            status(state, context.actor_id, context.organization_id, thread).await?;
+        let mut tx = state.pool.begin().await?;
+        state
+            .authz
+            .check_in_tx(
+                &mut tx,
+                context.actor_id,
+                context.organization_id,
+                thread,
+                "execute",
+            )
+            .await?;
+        let active: Option<Uuid> = sqlx::query_scalar("SELECT b.id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase='active' FOR SHARE OF b,e")
+            .bind(binding.id).fetch_optional(&mut *tx).await?;
+        if active.is_none() {
+            return Err(AppError::Forbidden);
+        }
+        let candidates: Vec<Uuid> = sqlx::query_scalar("SELECT j.submission_id FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=$1 AND j.running_head IS NULL AND j.failure IS NULL ORDER BY j.updated_at,j.submission_id LIMIT 16")
+            .bind(thread).fetch_all(&mut *tx).await?;
+        let mut claimed = None;
+        for submission in candidates {
+            if let Some((target, attempt)) =
+                crate::source::changes::verdict_refresh::claim(&mut tx, submission, binding.id)
+                    .await?
+            {
+                claimed = Some(
+                    json!({"submissionId":submission,"head":target.head,"freeze":target.freeze,"attemptId":attempt}),
+                );
+                break;
+            }
+        }
+        tx.commit().await?;
+        return Ok(match claimed {
+            Some(job) => {
+                json!({"job":job,"status":{"scopeBinding":current_status["scopeBinding"],"validationRuns":current_status["validationRuns"],"verdictMode":current_status["verdictMode"],"codingModel":current_status["codingModel"],"codingAgent":current_status["codingAgent"]}})
+            }
+            None => json!({"job":null}),
+        });
     }
     if operation == "team.source.authorize_remote" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
@@ -5622,11 +5667,11 @@ mod continuation_link_tests;
 #[cfg(test)]
 mod delegation_tests;
 #[cfg(test)]
+mod delivery_routing_tests;
+#[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
 mod help_dispatch_tests;
-#[cfg(test)]
-mod delivery_routing_tests;
 pub(crate) mod knowledge_bundle;
 pub mod knowledge_fetches;
 #[cfg(test)]
