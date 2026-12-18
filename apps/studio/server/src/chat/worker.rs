@@ -3886,6 +3886,7 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
         Some(next) => next,
         None => "Replying again will not help until that is fixed.",
     };
+    let reason = settings_link(reason, &failure["settings"]);
     let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
     if !next.is_empty() {
         text.push(' ');
@@ -3895,6 +3896,24 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
         text.push_str(&format!(" Error `{id}`."));
     }
     text
+}
+
+/// `reason` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
+/// carries one (`settings`, a rate limit's way to choose another model). A label the reason
+/// does not hold, or a URL that is not a plain web address, leaves the reason as it is.
+fn settings_link(reason: &str, settings: &Value) -> String {
+    let (Some(label), Some(url)) = (settings["label"].as_str(), settings["url"].as_str()) else {
+        return reason.to_owned();
+    };
+    let plain = |text: &str| !text.contains(['<', '>', '|', '\n']);
+    if !reason.contains(label)
+        || !plain(label)
+        || !plain(url)
+        || !(url.starts_with("https://") || url.starts_with("http://"))
+    {
+        return reason.to_owned();
+    }
+    reason.replacen(label, &format!("<{url}|{label}>"), 1)
 }
 
 /// The ask's original linked account, while its explicit delegation remains live. Never
@@ -6623,6 +6642,31 @@ pub(in crate::chat) mod tests {
             "Hamster could not finish this ask. Chief stopped before it could confirm the result of an operation. Ask the people who run this Hamster installation to check the interrupted operation before continuing. Error `interrupted-operation`."
         );
         assert!(!text.contains("Reply in this thread"));
+    }
+
+    /// A rate-limited ask's Slack reply names the model and draws its Settings step as a
+    /// Slack link to the model choice; a full team share has no link.
+    #[test]
+    fn a_rate_limited_ask_links_to_the_model_choice_in_slack() {
+        let error = serde_json::json!({"failure":{
+            "code":"model_provider_rate_limited",
+            "reason":"The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or choose another model in Settings.",
+            "next":"","retryable":true,"errorId":"e1",
+            "settings":{"label":"choose another model in Settings",
+                "url":"https://studio.example/#settings/personal-inference?tab=models"}}});
+        let text = super::failed_ask(&error, false);
+        println!("Slack rate limit reply: {text}");
+        assert_eq!(
+            text,
+            "Hamster could not finish this ask. The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or <https://studio.example/#settings/personal-inference?tab=models|choose another model in Settings>. Reply in this thread to continue it. Error `e1`."
+        );
+        let mut odd = error.clone();
+        odd["failure"]["settings"]["url"] = serde_json::json!("javascript:x");
+        assert!(!super::failed_ask(&odd, false).contains("<"));
+        let team = serde_json::json!({"failure":{"code":"team_model_calls_full",
+            "reason":"The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
+            "next":"","retryable":true}});
+        assert!(!super::failed_ask(&team, false).contains("<"));
     }
 
     #[test]

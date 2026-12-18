@@ -19,8 +19,12 @@ pub fn router() -> Router<AppState> {
             axum::routing::post(save_coding_agent_route),
         )
         .route("/api/v1/models/catalog", get(models))
+        .route(
+            "/api/v1/models/rate-limit-hint",
+            get(super::rate_limit_hint::hint),
+        )
 }
-fn response(value: Value) -> Response {
+pub(super) fn response(value: Value) -> Response {
     let mut result = Json(value).into_response();
     result.headers_mut().insert(
         header::CACHE_CONTROL,
