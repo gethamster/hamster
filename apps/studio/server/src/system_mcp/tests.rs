@@ -5652,6 +5652,8 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
             .args(["--exact", "system_mcp::tests::postgres_inference_settings_show_each_scope_of_the_inference_pages", "--ignored", "--nocapture"])
             .env(CHILD, "1").env("RUST_MIN_STACK", "33554432")
             .env("STUDIO_SANDBOX_ACCESS_TENANT", "inference-fixture")
+            .env("STUDIO_SECRETS_KEYS", "fixture:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+            .env_remove("STUDIO_SECRETS_KEYS_FILE")
             .status()?;
         anyhow::ensure!(status.success(), "Inference settings fixture failed: {status}");
         return Ok(());
@@ -5659,24 +5661,65 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
     studio_db::test_util::isolated("mcp_inference_settings", |pool| async move {
         use crate::settings::tests::{browser_get, smoke_browser_session};
         use events::tests::{member, state_for};
+        const KEY: &str = "sk-fixture-inference-provider-key";
         let mut state = state_for(pool.clone()).await?;
         std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("inference-browser-fixture".into());
+        crate::variables::sealed::register(&pool);
+        crate::provider_models::catalog::set_for_test(json!([])).await;
         let owner = member(&state, "Inference owner").await?;
         let elsewhere = member(&state, "Other organization owner").await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true) ON CONFLICT DO NOTHING")
             .bind(elsewhere.org_id).bind(owner.actor_id).execute(&pool).await?;
-        for (scope, label, org) in [
-            ("instance", "Instance Codex", None),
-            ("personal", "Personal Codex", None),
-            ("organization", "Own organization Codex", Some(owner.org_id)),
-            ("organization", "Other organization Codex", Some(elsewhere.org_id)),
+        let other_person = viewer(&state, &owner, "Inference viewer").await?;
+        let mut ids = std::collections::BTreeMap::new();
+        for (scope, label, person, org) in [
+            ("instance", "Instance Codex", None, None),
+            ("personal", "Personal Codex", Some(owner.actor_id), None),
+            ("personal", "Viewer personal Codex", Some(other_person.actor_id), None),
+            ("organization", "Own organization Codex", None, Some(owner.org_id)),
+            ("organization", "Other organization Codex", None, Some(elsewhere.org_id)),
         ] {
             let id = uuid::Uuid::new_v4();
             let name = id.simple().to_string();
-            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,org_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'inference-fixture','codex','oauth','codex',$2,$3,$4,$5,$6,$7,$8,'active',true)")
-                .bind(id).bind(scope).bind((scope == "personal").then_some(owner.actor_id)).bind(org).bind(owner.actor_id).bind(label)
-                .bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+            let reference = crate::variables::sealed::store(id, uuid::Uuid::new_v4(), KEY).await?;
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,org_id,created_by,label,provider_name,profile_name,state,selected,secret_reference) VALUES($1,'inference-fixture','codex','oauth','codex',$2,$3,$4,$5,$6,$7,$8,'active',true,$9)")
+                .bind(id).bind(scope).bind(person).bind(org).bind(owner.actor_id).bind(label)
+                .bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).bind(&reference).execute(&pool).await?;
+            ids.insert(label, (id, reference));
         }
+        for (scope, person, role, connection, model) in [
+            ("instance", None, "decisions", "Instance Codex", "instance-decisions-model"),
+            ("personal", Some(owner.actor_id), "system", "Personal Codex", "personal-review-model"),
+            ("personal", Some(other_person.actor_id), "system", "Viewer personal Codex", "viewer-review-model"),
+        ] {
+            sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES('inference-fixture',$1,$2,$3,$4,$5,$6)")
+                .bind(scope).bind(person).bind(role).bind(ids[connection].0).bind(model).bind(owner.actor_id).execute(&pool).await?;
+        }
+        for (scope, person, effort) in [("instance", None, "high"), ("personal", Some(owner.actor_id), "low")] {
+            sqlx::query("INSERT INTO provider_model_reasoning(tenant_id,scope,owner_user_id,role,effort,updated_by) VALUES('inference-fixture',$1,$2,'discovery',$3,$4)")
+                .bind(scope).bind(person).bind(effort).bind(owner.actor_id).execute(&pool).await?;
+        }
+        sqlx::query("INSERT INTO member_coding_subscriptions(user_id,codex_saved_at) VALUES($1,now())")
+            .bind(owner.actor_id).execute(&pool).await?;
+        const IMPORTED: &str = "SELECT count(*) FROM provider_connections WHERE legacy_kind IS NOT NULL";
+
+        let connection = WebSearchAgent::new(&state, &owner);
+        let viewer_agent = WebSearchAgent::new(&state, &other_person);
+        for scope in ["instance", "personal"] {
+            for (query, key) in [("model%20providers", "inference/connections"), ("default%20model", "inference/models")] {
+                for agent in [&connection, &viewer_agent] {
+                    let found = agent.call("search", &format!("settings/{scope}?q={query}"), None).await?;
+                    assert_eq!(found["items"][0]["key"], key, "{scope} {query}: {found}");
+                    let tab = if key.ends_with("models") { "models" } else { "connections" };
+                    assert!(found["items"][0]["url"].as_str().unwrap().ends_with(&format!("-inference?tab={tab}")), "{found}");
+                }
+            }
+        }
+        assert_eq!(sqlx::query_scalar::<_, i64>(IMPORTED).fetch_one(&pool).await?, 0, "search ran the providers read");
+        let first = connection.call("read", "settings/personal/inference/connections", None).await?;
+        assert_eq!(first["state"], "readable", "{first}");
+        assert_eq!(sqlx::query_scalar::<_, i64>(IMPORTED).fetch_one(&pool).await?, 1, "an explicit read runs the page's import");
+
         let cookie = smoke_browser_session(&state, owner.actor_id).await?;
         let app = crate::router(state.clone());
         let mut page = std::collections::BTreeMap::new();
@@ -5689,33 +5732,49 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
             page["/api/v1/providers"]["connections"].as_array().unwrap().iter().filter(|connection| connection["scope"] == scope).cloned().collect()
         };
         assert_eq!(listed("organization").len(), 2, "{}", page["/api/v1/providers"]);
-        let connection = WebSearchAgent::new(&state, &owner);
-        let viewer = WebSearchAgent::new(&state, &viewer(&state, &owner, "Inference viewer").await?);
+        let settings = &page["/api/v1/models/settings"];
+        assert!(settings["administrators"].to_string().contains("Other organization owner"), "{settings}");
+        assert!(settings.get("codingAgent").is_some() && settings.get("decisions").is_some(), "{settings}");
         for scope in ["instance", "personal"] {
-            for (query, key) in [("model%20providers", "inference/connections"), ("default%20model", "inference/models")] {
-                for agent in [&connection, &viewer] {
-                    let found = agent.call("search", &format!("settings/{scope}?q={query}"), None).await?;
-                    assert_eq!(found["items"][0]["key"], key, "{scope} {query}: {found}");
-                    assert!(found["items"][0].get("value").is_none(), "{found}");
-                }
-            }
             let url = if scope == "instance" { crate::system_mcp::links::SettingsPage::InstanceInference } else { crate::system_mcp::links::SettingsPage::PersonalInference };
             let connections = connection.call("read", &format!("settings/{scope}/inference/connections"), None).await?;
             assert_eq!(connections["state"], "readable", "{connections}");
-            assert_eq!(connections["url"], url.url(state.config.origin()));
+            assert_eq!(connections["url"], format!("{}?tab=connections", url.url(state.config.origin())));
             assert!(connections.get("changes").is_none(), "{connections}");
             assert_eq!(connections["value"]["connections"], json!(listed(scope)), "{connections}");
-            assert_eq!(connections["value"]["connections"].as_array().map(Vec::len), Some(1));
             assert_eq!(connections["value"]["canManageInstance"], page["/api/v1/providers"]["canManageInstance"]);
             assert_eq!(connections["value"]["library"]["providers"], page["/api/v1/provider-library"]["providers"]);
-            assert!(!connections.to_string().contains("organization Codex"), "{connections}");
             let models = connection.call("read", &format!("settings/{scope}/inference/models"), None).await?;
             assert_eq!(models["state"], "readable", "{models}");
-            let mut shown = page["/api/v1/models/settings"].clone();
-            shown.as_object_mut().unwrap().remove("administrators");
-            assert_eq!(models["value"], shown, "{models}");
+            assert_eq!(models["url"], format!("{}?tab=models", url.url(state.config.origin())));
+            let value = &models["value"];
+            assert!(value.get("administrators").is_none(), "{models}");
+            if scope == "instance" {
+                for list in ["connections", "defaults", "reasoning"] {
+                    let items = value[list].as_array().unwrap();
+                    assert!(items.iter().all(|item| item["scope"] == "instance"), "{list}: {models}");
+                }
+                assert_eq!(value["defaults"].as_array().map(Vec::len), Some(1), "{models}");
+                assert_eq!(value["defaults"][0]["modelId"], "instance-decisions-model");
+                assert_eq!(value["reasoning"], json!([{"scope": "instance", "role": "discovery", "effort": "high"}]));
+                assert!(value.get("codingAgent").is_none() && value["reasoningOptions"].get("personal").is_none(), "{models}");
+                assert_eq!(value["decisions"], settings["decisions"]);
+            } else {
+                let defaults: Vec<Value> = settings["defaults"].as_array().unwrap().iter().filter(|default| default["role"] != "decisions").cloned().collect();
+                assert_eq!(value["defaults"], json!(defaults));
+                assert_eq!(value["reasoning"], json!([{"scope": "personal", "role": "discovery", "effort": "low"}]));
+                assert_eq!(value["codingAgent"], settings["codingAgent"]);
+                assert!(value.get("decisions").is_none() && value["reasoningOptions"].get("instance").is_none(), "{models}");
+                assert!(!models.to_string().contains("instance-decisions-model"), "{models}");
+                assert!(models.to_string().contains("personal-review-model"), "{models}");
+            }
+            for answer in [&connections, &models] {
+                let text = answer.to_string();
+                assert!(!text.contains("organization Codex") && !text.contains("Other organization owner"), "{text}");
+                assert!(!text.contains("Viewer personal Codex") && !text.contains("viewer-review-model"), "{text}");
+                assert!(!text.contains(KEY) && ids.values().all(|(_, reference)| !text.contains(reference.as_str())), "{text}");
+            }
         }
-        assert!(page["/api/v1/models/settings"].get("administrators").is_some(), "{}", page["/api/v1/models/settings"]);
         Ok(())
     }).await
 }
