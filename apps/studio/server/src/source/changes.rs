@@ -767,7 +767,13 @@ async fn detail_serialized(
         .checks
         .iter()
         .any(|check| check["reportOnly"] == true);
-    let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &change)?;
+    let verdict =
+        verdict_sources::project_status(state, actor, org, project, &change, "release").await;
+    let mut body = serde_json::to_value(&change).map_err(|error| anyhow::anyhow!(error))?;
+    if let Some(verdict) = verdict {
+        body["verdict"] = verdict;
+    }
+    let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &body)?;
     // Citations have independent document permissions. Reauthorize them on every read.
     if !has_verdict && watermark.cacheable && cache::project_epoch(project) == epoch {
         cache::put_detail(
@@ -960,12 +966,18 @@ pub(crate) fn verdict_check(
                 .map(|c| {
                     json!({
                         "name":c["name"], "displayName":c["explanation"],
-                        "state":c["state"], "obligationState":c["obligationState"]
+                        "state":c["state"], "obligationState":c["obligationState"],
+                        "mandatory":c["mandatory"], "decision":c["decision"],
+                        "contractHash":c["contractHash"], "verdictId":c["verdictId"],
+                        "requirementId": c["contractHash"].as_str().zip(prior["verdictRevision"].as_str()).zip(c["name"].as_str()).map(|((contract,revision),id)| studio_core::verdict::requirement_id(contract,revision,id)).map(Value::String).unwrap_or_else(|| c["requirementId"].clone()),
+                        "explanation":c["explanation"], "reportOnly":true,
+                        "verdictRevision":prior["verdictRevision"], "verdictFreeze":prior["verdictFreeze"]
                     })
                 })
                 .collect();
             check["previousObligations"] = Value::Array(labels);
         }
+        check["previousDecision"] = prior["state"].clone();
         check["verdictStatus"] = json!("stale_head");
         check["previousHead"] = json!(commit);
     }
@@ -1110,6 +1122,14 @@ fn append_verdict(
                 }
             }
             obligation["resultKind"] = check["name"].clone();
+            if let (Some(contract), Some(revision), Some(id)) = (
+                obligation["contractHash"].as_str(),
+                obligation["verdictRevision"].as_str(),
+                obligation["name"].as_str(),
+            ) {
+                obligation["requirementId"] =
+                    json!(studio_core::verdict::requirement_id(contract, revision, id));
+            }
             obligation["displayName"] = obligation["explanation"].clone();
             obligation["model"] = check["model"].clone();
             obligation["harness"] = check["harness"].clone();

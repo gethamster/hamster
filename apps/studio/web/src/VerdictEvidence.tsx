@@ -75,7 +75,7 @@ function Obligation({ check, project, focus, suffix, ask }: {
   const title = source && `${from}: ${source.title || source.id}`;
   return <Collapsible defaultOpen={focus} className="min-w-0 border-t">
     <CollapsibleTrigger className="flex min-h-11 w-full cursor-pointer items-center gap-2 py-2 text-left sm:min-h-9">
-      <span className={`inline-flex items-center gap-1.5 text-xs ${color(label)}`}><ResultIcon label={label} />{label}</span>
+      <span className={`inline-flex items-center gap-1.5 text-xs ${color(label)}`}><ResultIcon label={label} />{label}{check.mandatory === false ? ' · Optional' : ''}</span>
       <span className="min-w-0 flex-1 text-sm wrap-anywhere">{check.displayName || check.name}</span>
       {['Fixing', 'Running'].includes(label) && <HamsterLogo size={11} className="shrink-0 text-muted-foreground motion-safe:animate-spin" />}
     </CollapsibleTrigger>
@@ -100,13 +100,13 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
   const query = new URLSearchParams(deepLink ? window.location.search : '');
   const focus = query.get('obligation');
   const { first, label, obligations, enforce, fixes, history } = verdictDisplay(change, stale);
-  const selected = obligations.find(c => c.name === focus);
+  const selected = obligations.find(c => c.requirementId === focus);
   const [all, setAll] = useState(!!selected);
   const [showLock, setShowLock] = useState(false);
   const locked = obligations.filter(c => c.contractHash || c.verdictFreeze);
   const chief = locked.length > 0 && locked.every(c => c.verdictFreeze && c.verdictSource === 'chief_request');
   const editable = !stale && canRequest(change);
-  const retry = editable && ['Error', 'Unavailable', 'Out of date', 'Not run', 'Insufficient evidence', 'Needs evidence'].includes(label);
+  const retry = canRequest(change) && !!change.verdict?.actions?.includes('try_again');
   const revise = editable && !!locked.length && !retry && label !== 'Running';
   const [request, setRequest] = useState<{ kind: VerdictRequestKind; obligation?: string } | null>(() => {
     const action = query.get('action');
@@ -150,15 +150,16 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
         <span className={label === 'Failed' && !fixes ? 'text-warning' : color(label)}>{label}</span>
       </div>
     </div>
-    {request && editable && <VerdictRequest project={project} change={change} {...request} close={() => setRequest(null)} />}
+    {request && (request.kind === 'refresh' ? retry : editable) && <VerdictRequest project={project} change={change} {...request} close={() => setRequest(null)} />}
     {description && <p className="text-xs text-muted-foreground">{description}</p>}
-    {!!obligations.length && !stale && <>
+    {history && first.previousDecision && <p className="text-xs text-muted-foreground">Previous result: {first.previousDecision}.</p>}
+    {!!obligations.length && <>
       <div className={history ? 'opacity-60' : undefined}><Dots checks={obligations} /></div>
       <div className="min-w-0">
         {visible.map((c, i) => history ? <div key={i} className="flex min-h-9 items-center gap-2 border-t py-2 opacity-60">
           <span className={`inline-flex items-center gap-1.5 text-xs ${color(result(c))}`}><ResultIcon label={result(c)} />{result(c)}</span>
           <span className="min-w-0 flex-1 text-sm wrap-anywhere">{c.displayName || c.name}</span>
-        </div> : <Obligation key={`${c.contractHash}:${c.verdictId}:${c.name}`} check={c} project={project}
+        </div> : <Obligation key={c.requirementId ?? `${c.contractHash}:${c.verdictId}:${c.name}`} check={c} project={project}
           focus={c === selected} suffix={visible.slice(0, i).some(prev => prev.verdictId === c.verdictId && !!prev.verdictFreeze === !!c.verdictFreeze) ? '-' + i : ''}
           ask={editable && !request && !retry ? () => setRequest({ kind: 'request_evidence', obligation: c.name }) : undefined} />)}
         {(all || visible.length < obligations.length) && <button type="button" className="min-h-11 w-full cursor-pointer border-t text-left text-xs text-muted-foreground hover:text-foreground sm:min-h-9" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${obligations.length}`}</button>}

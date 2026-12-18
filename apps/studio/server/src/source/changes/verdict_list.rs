@@ -34,6 +34,7 @@ pub(super) async fn attach(state: &AppState, changes: &mut [Change], mode: &str)
               'workingDirectory',v.environment->'workingDirectory',
               'verdictMode',v.environment->'verdictMode','verdictTrusted',v.environment->'verdictTrusted',
               'verdictScope',v.environment->'verdictScope','verdictFreeze',v.environment->'verdictFreeze',
+              'verdictRevision',v.environment->'verdictRevision','verdictSource',v.environment->'verdictSource',
               'verdictStatus',v.environment->'verdictStatus',
               'verdictPayload',v.environment->'verdictPayload'
             )) ORDER BY v.recorded_at DESC,v.operation_id DESC)
@@ -128,10 +129,16 @@ fn list_checks(name: &str, check: &Value, mode: &str) -> Vec<Value> {
     studio_core::verdict::checks(reports).into_iter().map(|row| {
         let insufficient = row["state"] == "pending" && row["evidence"].as_array().is_some_and(|items|
             items.iter().any(|e| e["observation"]["reason_code"] == "evidence_unavailable"));
-        json!({"name":row["name"], "displayName":row["explanation"], "explanation":row["explanation"],
+        let requirement = match (row["contractHash"].as_str(), check["verdictRevision"].as_str(), row["name"].as_str()) {
+            (Some(contract), Some(revision), Some(id)) => json!(studio_core::verdict::requirement_id(contract, revision, id)),
+            _ => row["requirementId"].clone(),
+        };
+        json!({"name":row["name"], "requirementId":requirement, "displayName":row["explanation"], "explanation":row["explanation"],
             "resultKind":name, "state":row["state"], "reportOnly":true, "verdictMode":mode,
             "obligationState":row["obligationState"], "verdictId":row["verdictId"],
-            "contractHash":row["contractHash"], "verdictStatus":if insufficient { json!("insufficient_evidence") } else { Value::Null }})
+            "contractHash":row["contractHash"], "mandatory":row["mandatory"], "decision":row["decision"],
+            "verdictRevision":check["verdictRevision"], "verdictSource":check["verdictSource"], "verdictScope":check["verdictScope"], "verdictFreeze":check["verdictFreeze"],
+            "verdictStatus":if insufficient { json!("insufficient_evidence") } else { Value::Null }})
     }).collect()
 }
 
@@ -139,7 +146,7 @@ fn list_check(name: &str, check: &Value, mode: &str) -> Value {
     json!({"name":name, "reportOnly":true, "state":check["state"],
         "verdictMode":mode, "verdictStatus":check["verdictStatus"],
         "refreshFailure":check["refreshFailure"], "coverageReason":check["coverageReason"],
-        "previousHead":check["previousHead"], "previousObligations":check["previousObligations"]})
+        "previousHead":check["previousHead"], "previousObligations":check["previousObligations"], "previousDecision":check["previousDecision"]})
 }
 
 #[cfg(test)]
@@ -156,6 +163,7 @@ mod tests {
             "refreshFailure",
             "previousHead",
             "previousObligations",
+            "previousDecision",
             "coverageReason",
         ] {
             assert_eq!(list[key], detail[key], "{key}");
@@ -174,19 +182,73 @@ mod tests {
         assert_eq!(status(&listed)["counts"], status(&full)["counts"]);
     }
     #[test]
+    fn verdict_coverage_optional_failure_matches_detail_and_control() {
+        for optional in [true, false] {
+            let decision = if optional { "accept" } else { "reject" };
+            let reports = json!([{"contract":{"digest":"task","version":1,"obligations":[
+                {"id":"pass","claim":"Pass","mandatory":true},
+                {"id":"fail","claim":"Fail","mandatory":!optional}]},
+                "verdict":{"id":"v","decision":decision,"obligations":[
+                    {"obligation_id":"pass","state":"supported"},
+                    {"obligation_id":"fail","state":"contradicted"}]}}]);
+            let check = json!({"verdictPayload":{"reports":reports},"verdictRevision":"rev"});
+            let listed = list_checks("Task verdict", &check, "enforce");
+            let mut detail = studio_core::verdict::checks(reports.as_array().unwrap());
+            for row in &mut detail {
+                row["verdictMode"] = json!("enforce");
+                row["requirementId"] = json!(studio_core::verdict::requirement_id(
+                    "task",
+                    "rev",
+                    row["name"].as_str().unwrap()
+                ));
+            }
+            let status =
+                |rows| studio_core::verdict::status(&json!({"checks":rows}), "thread").unwrap();
+            let list_status = status(&listed);
+            let detail_status = status(&detail);
+            assert_eq!(list_status["verdict"], detail_status["verdict"]);
+            assert_eq!(list_status["merge"], detail_status["merge"]);
+            assert_eq!(list_status["merge"]["allowed"], optional);
+            assert_eq!(listed[1]["mandatory"], !optional);
+            assert_eq!(listed[1]["decision"], decision);
+            assert_eq!(listed[1]["requirementId"], detail[1]["requirementId"]);
+        }
+    }
+    #[test]
     fn verdict_coverage_task_and_project_rows_stay_distinct() {
         let check = json!({"state":"pending"});
         let task = list_check("Task verdict", &check, "report");
         let project = list_check("Project verdict", &check, "report");
         assert_ne!(task["name"], project["name"]);
-        let status = studio_core::verdict::status(&json!({"checks":[
-            {"name":"same","resultKind":"Task verdict","state":"passed","reportOnly":true,"explanation":"Task"},
-            {"name":"same","resultKind":"Project verdict","state":"passed","reportOnly":true,"explanation":"Project"}
-        ]}), "thread").unwrap();
+        let row = |contract: &str, kind: &str| {
+            json!({"name":"same", "contractHash":contract,
+            "verdictRevision":"rev", "resultKind":kind, "state":"passed", "reportOnly":true,
+            "explanation":kind, "decision":"accept"})
+        };
+        let task = row("task-contract", "Task verdict");
+        let project = row("project-contract", "Project verdict");
+        let project_status = |rows: Vec<Value>| {
+            studio_core::verdict::status(&json!({"checks":rows}), "thread").unwrap()
+        };
+        let before = project_status(vec![task.clone(), project.clone()]);
+        let after = project_status(vec![project, task]);
+        for kind in ["Task verdict", "Project verdict"] {
+            let id = |status: &Value| {
+                status["obligations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["resultKind"] == kind)
+                    .unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            assert_eq!(id(&before), id(&after));
+        }
         assert_ne!(
-            status["obligations"][0]["id"],
-            status["obligations"][1]["id"]
+            before["obligations"][0]["id"],
+            before["obligations"][1]["id"]
         );
-        assert_eq!(status["obligations"][0]["obligationId"], "same");
     }
 }
