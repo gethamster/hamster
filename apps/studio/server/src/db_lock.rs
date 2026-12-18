@@ -44,6 +44,17 @@ impl Exclusive {
         Ok(Some(Self(connection)))
     }
 
+    /// The lock, waiting while another Studio holds it. Dropping the future while it waits
+    /// closes its connection, so a cancelled wait leaves nothing behind.
+    pub async fn take(pool: &PgPool, key: &str) -> AppResult<Self> {
+        let mut connection = dedicated(pool, "studio-lock").await?;
+        sqlx::query("SELECT pg_advisory_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(&mut connection)
+            .await?;
+        Ok(Self(connection))
+    }
+
     /// End the lock. Closing the session releases every lock it holds.
     pub async fn release(self) -> AppResult<()> {
         Ok(self.0.close().await?)
