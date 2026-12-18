@@ -18,6 +18,7 @@ const SCAN: i64 = 500;
 const SPACING: Duration = Duration::from_millis(1_100);
 
 /// Threads the channel syncs that are not closed or released, have no card in the channel yet
+/// (a card left there when the list moved away and back counts)
 /// and that `reader` (the admin who chose the channel; the feed acts as them) can read. Most
 /// recently updated first, at most [`SCAN`].
 pub(crate) async fn candidates(
@@ -40,7 +41,7 @@ pub(crate) async fn candidates(
              AND NOT EXISTS( \
                SELECT 1 FROM slack_thread_list_rows w \
                JOIN chat_installs wi ON wi.id=w.install_id \
-               WHERE w.resource_id=r.id AND w.channel_id=$2 AND wi.org_id=i.org_id \
+               WHERE w.resource_id=r.id AND (w.channel_id=$2 OR w.retired_channel=$2) AND wi.org_id=i.org_id \
                  AND wi.provider=i.provider AND wi.workspace_id IS NOT DISTINCT FROM i.workspace_id)), \
          permitted AS MATERIALIZED ( \
            SELECT p.id FROM (SELECT org_id, array_agg(id) ids FROM candidates GROUP BY org_id) o \
@@ -75,7 +76,7 @@ pub(crate) fn spawn(state: &AppState, install: Install, channel: String, reader:
     let state = state.clone();
     tokio::spawn(async move {
         let threads = match candidates(&state.pool, install.id, &channel, reader).await {
-            Ok(threads) => threads,
+            Ok(threads) => open(&state.pool, threads).await,
             Err(error) => {
                 tracing::warn!(%error, install = %install.id, channel, "thread list backfill could not list threads");
                 Vec::new()
@@ -83,22 +84,69 @@ pub(crate) fn spawn(state: &AppState, install: Install, channel: String, reader:
         };
         let text = intro(&public_origin(&state), threads.len() > LIMIT);
         super::post_channel_intro(&state.pool, &install, super::LIST_INTRO, &channel, &text).await;
-        let tried = run(&state, &install, &channel, &threads).await;
+        let tried = run(
+            &state,
+            &install,
+            &channel,
+            &threads[..threads.len().min(LIMIT)],
+        )
+        .await;
         tracing::info!(install = %install.id, channel, tried, "thread list backfill finished");
     });
 }
 
-/// Posts a card for each open thread in `threads`, at most [`LIMIT`]. Returns how many it
-/// tried. A failed card is logged and skipped; the thread's next activity tries again.
+/// The open threads among `threads`, in order, at most one more than [`LIMIT`] so the intro
+/// knows whether more are open than get a card. Done threads are not open.
+async fn open(pool: &PgPool, threads: Vec<Uuid>) -> Vec<Uuid> {
+    let mut open = Vec::new();
+    for thread in threads {
+        if open.len() > LIMIT {
+            break;
+        }
+        match super::load_thread_snapshot(pool, thread).await {
+            Ok(Some(snapshot)) if !snapshot.meta.done && !snapshot.meta.closed => open.push(thread),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, %thread, "thread list backfill could not read a thread");
+            }
+        }
+    }
+    open
+}
+
+/// Whether the install's list still sends `project` to `channel`. False once an admin chose
+/// another channel, turned the project or the list Off, or the install was replaced.
+pub(crate) async fn still_routed(
+    pool: &PgPool,
+    install: Uuid,
+    project: Uuid,
+    channel: &str,
+) -> AppResult<bool> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_installs WHERE id=$1 AND revoked_at IS NULL)",
+    )
+    .bind(install)
+    .fetch_one(pool)
+    .await?;
+    if !active {
+        return Ok(false);
+    }
+    let default = super::channel(pool, install).await?;
+    let routed =
+        super::resolve_channel_for_project(pool, install, default.as_deref(), Some(project))
+            .await?;
+    Ok(routed.as_deref() == Some(channel))
+}
+
+/// Posts a card for each thread in `threads`. Returns how many it tried. A failed card is
+/// logged and skipped; the thread's next activity tries again. The run stops when the channel
+/// no longer syncs the thread's project, so a channel change mid-run posts nothing more here.
 async fn run(state: &AppState, install: &Install, channel: &str, threads: &[Uuid]) -> usize {
     let origin = public_origin(state);
     // One Slack channel check for the whole run, not one per card.
     let mut cache = super::SweepCache::default();
     let mut tried = 0;
     for &thread in threads {
-        if tried == LIMIT {
-            break;
-        }
         let snapshot = match super::load_thread_snapshot(&state.pool, thread).await {
             Ok(Some(snapshot)) if !snapshot.meta.done && !snapshot.meta.closed => snapshot,
             Ok(_) => continue,
@@ -109,6 +157,14 @@ async fn run(state: &AppState, install: &Install, channel: &str, threads: &[Uuid
         };
         if tried > 0 {
             tokio::time::sleep(SPACING).await;
+        }
+        match still_routed(&state.pool, install.id, snapshot.project_id, channel).await {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(error) => {
+                tracing::warn!(%error, install = %install.id, "thread list backfill could not read the channel");
+                break;
+            }
         }
         tried += 1;
         let url = super::thread_url_for_origin(&origin, thread);
@@ -136,13 +192,17 @@ async fn run(state: &AppState, install: &Install, channel: &str, threads: &[Uuid
         .await
         {
             tracing::warn!(%error, %thread, install = %install.id, "thread list backfill skipped a card");
+            // A channel that stops mid-run (archived, app removed) fails here.
             if super::is_permanent_list_error(&error) {
                 break;
             }
         }
-        // A stopped channel (archived, public, app removed) takes no more cards; its admins
-        // were told on the first card.
-        if matches!(cache.channel_stopped(install, channel).await, Ok(Some(_))) {
+        // The channel was already stopped when the run began (the first card checked it and
+        // told its admins): the rest would post nothing, so do not wait through them.
+        if matches!(
+            cache.channel_stops.get(&(install.id, channel.to_owned())),
+            Some(Some(_))
+        ) {
             break;
         }
     }
@@ -278,6 +338,36 @@ mod tests {
                 .execute(&pool)
                 .await?;
             assert_eq!(candidates(&pool, install, "C9", owner).await?, open[2..].to_vec());
+
+            // A card the list left in C9 when it moved to C1 still counts: moving back to C9
+            // posts no second card there.
+            sqlx::query("UPDATE slack_thread_list_rows SET retired_channel='C9', retired_parent_ts='1.2' WHERE resource_id=$1")
+                .bind(open[2])
+                .execute(&pool)
+                .await?;
+            assert_eq!(candidates(&pool, install, "C9", owner).await?, open[3..].to_vec());
+
+            // A run keeps posting only while the channel still syncs the project.
+            assert!(still_routed(&pool, install, synced, "C9").await?);
+            assert!(!still_routed(&pool, install, off, "C9").await?);
+            assert!(still_routed(&pool, install, elsewhere, "C7").await?);
+            assert!(!still_routed(&pool, install, elsewhere, "C9").await?);
+            sqlx::query("UPDATE chat_installs SET thread_list_channel='C5' WHERE id=$1")
+                .bind(install)
+                .execute(&pool)
+                .await?;
+            assert!(!still_routed(&pool, install, synced, "C9").await?);
+            assert!(still_routed(&pool, install, synced, "C5").await?);
+            sqlx::query("UPDATE chat_installs SET revoked_at=now() WHERE id=$1")
+                .bind(install)
+                .execute(&pool)
+                .await?;
+            assert!(!still_routed(&pool, install, synced, "C5").await?);
+            assert!(!still_routed(&pool, install, elsewhere, "C7").await?);
+            sqlx::query("UPDATE chat_installs SET revoked_at=NULL, thread_list_channel='C9' WHERE id=$1")
+                .bind(install)
+                .execute(&pool)
+                .await?;
 
             // A person who cannot read the threads lists none.
             let stranger = Uuid::new_v4();
