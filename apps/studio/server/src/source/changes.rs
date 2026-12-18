@@ -767,7 +767,13 @@ async fn detail_serialized(
         .checks
         .iter()
         .any(|check| check["reportOnly"] == true);
-    let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &change)?;
+    let verdict =
+        verdict_sources::project_status(state, actor, org, project, &change, "release").await;
+    let mut body = serde_json::to_value(&change).map_err(|error| anyhow::anyhow!(error))?;
+    if let Some(verdict) = verdict {
+        body["verdict"] = verdict;
+    }
+    let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &body)?;
     // Citations have independent document permissions. Reauthorize them on every read.
     if !has_verdict && watermark.cacheable && cache::project_epoch(project) == epoch {
         cache::put_detail(
@@ -845,26 +851,51 @@ pub(crate) fn verdict_check(
     // Newest first. An old result is useful for explaining staleness but must
     // never supply the obligations or evidence of the current change.
     let mut older = None;
+    let mut rejected = serde_json::Map::new();
+    let mut sources = serde_json::Map::new();
     for run in runs {
         let env = &run["environment"];
+        let source = if env["verdictTrusted"] == true {
+            "trusted_receipt"
+        } else {
+            "other"
+        };
+        let count = sources.get(source).and_then(Value::as_u64).unwrap_or(0);
+        sources.insert(source.to_owned(), json!(count + 1));
         let directory = env["workingDirectory"].as_str().unwrap_or("");
         let revision = &run["revisions"][directory];
-        if checkout.is_empty()
-            || directory.rsplit('/').next() != Some(checkout)
-            || revision["dirty"] != false
-            || !run["command"].as_array().is_some_and(|args| {
-                ((args.len() == 3 && args[2] == "--all")
-                    || (args.len() == 4
-                        && args[2] == "--contract"
-                        && args[0] == "/sandbox/.system-agent/bin/oss-verdict"))
-                    && args[1] == "run"
-                    && args[0].as_str().and_then(|s| s.rsplit('/').next()) == Some("oss-verdict")
-            })
-        {
+        let reason = if checkout.is_empty() || directory.is_empty() {
+            Some("missing_checkout")
+        } else if directory.rsplit('/').next() != Some(checkout) {
+            Some("different_checkout")
+        } else if revision["dirty"].is_null() || revision["commit"].as_str().is_none() {
+            Some("missing_revision")
+        } else if revision["dirty"] != false {
+            Some("unclean_tree")
+        } else if !run["command"].as_array().is_some_and(|args| {
+            ((args.len() == 3 && args[2] == "--all")
+                || (args.len() == 4
+                    && args[2] == "--contract"
+                    && args[0] == "/sandbox/.system-agent/bin/oss-verdict"))
+                && args[1] == "run"
+                && args[0].as_str().and_then(|s| s.rsplit('/').next()) == Some("oss-verdict")
+        }) {
+            Some("different_command")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            let count = rejected.get(reason).and_then(Value::as_u64).unwrap_or(0);
+            rejected.insert(reason.to_owned(), json!(count + 1));
             continue;
         }
         if revision["commit"] != head {
             older = older.or_else(|| revision["commit"].as_str());
+            let count = rejected
+                .get("older_revision")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            rejected.insert("older_revision".into(), json!(count + 1));
             continue;
         }
         let payload = &env["verdictPayload"];
@@ -923,6 +954,7 @@ pub(crate) fn verdict_check(
         check["checkedAt"] = run["finishedAt"].clone();
         return check;
     }
+    check["coverageReason"] = json!({"runsSeen": runs.len(), "runsRejected": runs.len(), "reasons": rejected, "sources": sources});
     if let Some(commit) = older {
         // Re-check just that revision before using its *labels* for a dimmed history.
         // Never carry its verdict, outputs or links forward onto this revision.
@@ -934,12 +966,18 @@ pub(crate) fn verdict_check(
                 .map(|c| {
                     json!({
                         "name":c["name"], "displayName":c["explanation"],
-                        "state":c["state"], "obligationState":c["obligationState"]
+                        "state":c["state"], "obligationState":c["obligationState"],
+                        "mandatory":c["mandatory"], "decision":c["decision"],
+                        "contractHash":c["contractHash"], "verdictId":c["verdictId"],
+                        "requirementId": c["contractHash"].as_str().zip(prior["verdictRevision"].as_str()).zip(c["name"].as_str()).map(|((contract,revision),id)| studio_core::verdict::requirement_id(contract,revision,id)).map(Value::String).unwrap_or_else(|| c["requirementId"].clone()),
+                        "explanation":c["explanation"], "reportOnly":true,
+                        "verdictRevision":prior["verdictRevision"], "verdictFreeze":prior["verdictFreeze"]
                     })
                 })
                 .collect();
             check["previousObligations"] = Value::Array(labels);
         }
+        check["previousDecision"] = prior["state"].clone();
         check["verdictStatus"] = json!("stale_head");
         check["previousHead"] = json!(commit);
     }
@@ -984,7 +1022,7 @@ async fn attach_verdict(
     let checkout = binding
         .as_ref()
         .and_then(|(repositories, paths)| checkout(change, repositories, paths));
-    let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'missingToolchain',missing_toolchain,'revisions',revisions,'environment',environment,'outputTail',output_tail,'finishedAt',finished_at) FROM team_validation_runs WHERE thread_id=$1 AND command->>1='run' AND command->>2 IN ('--all','--contract') ORDER BY recorded_at DESC,operation_id DESC")
+    let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'missingToolchain',missing_toolchain,'revisions',revisions,'environment',environment,'outputTail',output_tail,'finishedAt',finished_at) FROM team_validation_runs WHERE thread_id=$1 AND command->>1='run' AND (command->>0='oss-verdict' OR command->>0 LIKE '%/oss-verdict') ORDER BY recorded_at DESC,operation_id DESC")
         .bind(thread).fetch_all(&state.pool).await?;
     let bound: Option<Value> =
         sqlx::query_scalar("SELECT scope_binding FROM team_work WHERE thread_id=$1")
@@ -993,7 +1031,9 @@ async fn attach_verdict(
             .await?
             .flatten();
     let bound = bound.unwrap_or(Value::Null);
-    let scope = bound["scope"]["contentSha256"].as_str();
+    let scope = bound["scope"]["contentSha256"]
+        .as_str()
+        .filter(|pin| !pin.is_empty());
     let first = change.checks.len();
     let (tasks, suites): (Vec<_>, Vec<_>) = runs
         .into_iter()
@@ -1001,30 +1041,42 @@ async fn attach_verdict(
     let checkout = checkout.unwrap_or("");
     // Keep repository failures visible alongside the task's obligations.
     let mut task = verdict_check(&tasks, checkout, &change.head_sha, scope);
+    task["name"] = json!("Task verdict");
     if let Ok(ChangeId::Submission(submission)) = ChangeId::parse(&change.id) {
-        let job: Option<(Option<String>,)> = sqlx::query_as("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1 AND desired_head=$2 AND freeze_id=$3")
-            .bind(submission).bind(&change.head_sha).bind(format!("scope-freeze:{}", scope.unwrap_or_default()))
+        let job: Option<(Option<String>,)> = sqlx::query_as("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1 AND desired_head=$2 AND ($3::text IS NULL OR freeze_id=$3)")
+            .bind(submission).bind(&change.head_sha).bind(scope.map(|pin| format!("scope-freeze:{pin}")))
             .fetch_optional(&state.pool).await?;
         if let Some((failure,)) = job {
             verdict_refresh::apply_job(&mut task, failure.as_deref());
         }
     }
-    let suite = verdict_check(&suites, checkout, &change.head_sha, scope);
+    let mut suite = verdict_check(&suites, checkout, &change.head_sha, scope);
+    if task.get("verdictStatus").is_none() && suite.get("verdictStatus").is_none() {
+        let all: Vec<_> = tasks.iter().chain(&suites).cloned().collect();
+        suite = verdict_check(&all, checkout, &change.head_sha, scope);
+    }
+    suite["name"] = json!("Project verdict");
     let has_task = task.get("verdictStatus").is_some();
-    if !has_task && bound["verdictContract"]["obligations"].is_array() && !checkout.is_empty() {
+    if !has_task
+        && bound["verdictContract"]["obligations"].is_array()
+        && !checkout.is_empty()
+        && let Some(pin) = scope.filter(|pin| !pin.is_empty())
+    {
         let freeze: Option<Value> = sqlx::query_scalar(
             "SELECT environment FROM team_validation_runs
               WHERE thread_id=$1 AND operation_id=$2 AND command->>1='freeze'
                 AND exit_code=0 AND environment->'verdictTrusted'='true'::jsonb",
         )
         .bind(thread)
-        .bind(format!("scope-freeze:{}", scope.unwrap_or_default()))
+        .bind(format!("scope-freeze:{pin}"))
         .fetch_optional(&state.pool)
         .await?;
         if let Some(receipt) = freeze {
-            change
-                .checks
-                .extend(verdict_sources::pending(&bound, &receipt, checkout, mode));
+            let mut pending = verdict_sources::pending(&bound, &receipt, checkout, mode);
+            for row in &mut pending {
+                row["coverageReason"] = task["coverageReason"].clone();
+            }
+            change.checks.extend(pending);
         }
     }
     if has_task {
@@ -1068,6 +1120,15 @@ fn append_verdict(
                 if let Some(value) = check.get(key) {
                     obligation[key] = value.clone();
                 }
+            }
+            obligation["resultKind"] = check["name"].clone();
+            if let (Some(contract), Some(revision), Some(id)) = (
+                obligation["contractHash"].as_str(),
+                obligation["verdictRevision"].as_str(),
+                obligation["name"].as_str(),
+            ) {
+                obligation["requirementId"] =
+                    json!(studio_core::verdict::requirement_id(contract, revision, id));
             }
             obligation["displayName"] = obligation["explanation"].clone();
             obligation["model"] = check["model"].clone();
@@ -2886,5 +2947,46 @@ mod verdict_tests {
         assert_eq!(parse_verdict_mode(Some("invalid")), "off");
         assert_eq!(parse_verdict_mode(Some("report")), "report");
         assert_eq!(parse_verdict_mode(Some("enforce")), "enforce");
+    }
+}
+
+#[cfg(test)]
+mod verdict_coverage_tests {
+    use super::*;
+    fn run() -> Value {
+        json!({"command":["oss-verdict","run","--all"],"exitCode":0,
+            "environment":{"workingDirectory":"/repo","verdictPayload":{"verdicts":[{}],"reports":[{"contract":{"obligations":[{"id":"one","claim":"One test"}]},"verdict":{"obligations":[{"obligation_id":"one","state":"supported"}]}}]}},
+            "revisions":{"/repo":{"commit":"old","dirty":false}}})
+    }
+    #[test]
+    fn verdict_coverage_no_run_reports_no_stored_run() {
+        let check = verdict_check(&[], "repo", "head", None);
+        assert_eq!(check["coverageReason"]["runsSeen"], 0);
+        let status = studio_core::verdict::status(&json!({"checks":[check]}), "thread").unwrap();
+        assert_eq!(status["verdict"], "not_run");
+        assert!(
+            status["summary"]
+                .as_str()
+                .unwrap()
+                .contains("No run is recorded")
+        );
+    }
+    #[test]
+    fn verdict_coverage_recorded_but_unmatched_names_the_mismatch() {
+        let mut dirty = run();
+        dirty["revisions"]["/repo"]["dirty"] = json!(true);
+        let mut command = run();
+        command["command"][2] = json!("--other");
+        let check = verdict_check(&[dirty, command], "repo", "head", None);
+        assert_eq!(check["coverageReason"]["runsRejected"], 2);
+        assert_eq!(check["coverageReason"]["reasons"]["unclean_tree"], 1);
+        assert_eq!(check["coverageReason"]["reasons"]["different_command"], 1);
+    }
+    #[test]
+    fn verdict_coverage_older_head_keeps_previous_context() {
+        let check = verdict_check(&[run()], "repo", "new", None);
+        assert_eq!(check["previousHead"], "old");
+        assert_eq!(check["coverageReason"]["reasons"]["older_revision"], 1);
+        assert_eq!(check["previousObligations"][0]["displayName"], "One test");
     }
 }

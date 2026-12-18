@@ -6,7 +6,7 @@ import { noToast, toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
-const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', args: process.env.AGENT_BROWSER_ARGS?.split(',').filter(Boolean), headless: true });
 const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
 page.setDefaultTimeout(10000);
 const errors = [];
@@ -15,7 +15,7 @@ const reply = (route, value, status = 200) => route.fulfill({ status, contentTyp
 const painted = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 const submitted = [], approvals = [], imports = [], rejections = [], refreshes = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
-const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[{name:'Verdict',state:'failed',reportOnly:true,output:'unique failing log tail',verdictId:7,evidenceLinks:['/api/raw#/checks/0/evidence/0'],evidence:[{id:12,observation:{result:'failed',output_tail:'unique failing log tail'}}]},{name:'Latency',state:'passed',reportOnly:true,verdictId:8,verdictSource:'chief_request',verdictRevision:'4d1c950c-05aa-441a-a2e7-401ef43b2579',verdictFreeze:'scope-freeze:'+'e'.repeat(64),verdictScope:'e'.repeat(64),contractHash:'sha256:'+'f'.repeat(64),evidence:[{id:13,observation:{result:'pass',measurement:{baseline_ms:100,candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}},{id:15,observation:{result:'pass',measurement:{candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}}]},{name:'Controls',state:'pending',reportOnly:true,verdictId:9,evidence:[{id:14,observation:{result:'skip',reason_code:'evidence_unavailable',note:'The check could not obtain required evidence.'}}]}],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
+const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[{name:'Verdict',state:'failed',reportOnly:true,output:'unique failing log tail',verdictId:7,evidenceLinks:['/api/raw#/checks/0/evidence/0'],evidence:[{id:12,observation:{result:'failed',output_tail:'unique failing log tail'}}]},{name:'Latency',requirementId:'requirement-latency',state:'passed',reportOnly:true,verdictId:8,verdictSource:'chief_request',verdictRevision:'4d1c950c-05aa-441a-a2e7-401ef43b2579',verdictFreeze:'scope-freeze:'+'e'.repeat(64),verdictScope:'e'.repeat(64),contractHash:'sha256:'+'f'.repeat(64),evidence:[{id:13,observation:{result:'pass',measurement:{baseline_ms:100,candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}},{id:15,observation:{result:'pass',measurement:{candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}}]},{name:'Controls',state:'pending',reportOnly:true,verdictId:9,evidence:[{id:14,observation:{result:'skip',reason_code:'evidence_unavailable',note:'The check could not obtain required evidence.'}}]}],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
 let change = {...available, id:'submission:stale', state:'pending', headSha:'c'.repeat(40), canReview:false,
   latestChangeId:available.id, blockers:['Source changed since this review was submitted. Review the new revision.']};
 const heldPatch = '@@ -1 +1 @@\n-Native default pronoun\n+Native default pronoun: they';
@@ -200,7 +200,7 @@ try {
     return reply(route, {});
   });
   const approvalCount = approvals.length;
-  change = {...available, id:'submission:unknown', state:'pending', canReview:false, checks:available.checks.slice(1)};
+  change = {...available, id:'submission:unknown', state:'pending', canReview:false, verdict:{actions:['try_again']}, checks:available.checks.slice(1)};
   await page.goto(`${base}tests/managed-releases.html?evidence#releases?project=project-1&change=submission%3Aunknown`);
   await panel.getByText('Verdict: Insufficient evidence',{exact:true}).waitFor();
   await panel.getByRole('button',{name:'View evidence'}).click();
@@ -212,11 +212,50 @@ try {
   assert.equal(requests.length,0);
   assert.deepEqual(refreshes, [{headSha:available.headSha}]);
   assert.equal(approvals.length,approvalCount);
+  // The panel reads the projected judgment while retaining an optional failed row.
+  const judged = {...available.checks[1], name:'cache', displayName:'Cache check', state:'failed', mandatory:false, decision:'accept'};
+  change = {...change, checks:[{...available.checks[1], mandatory:true, decision:'accept'}, judged], verdict:{verdict:'passed', actions:[]}};
+  await page.goto(`${base}tests/managed-releases.html?evidence&case=optional#releases?project=project-1&change=submission%3Aunknown`);
+  await panel.getByText('Verdict: Passed',{exact:true}).waitFor();
+  await panel.getByRole('button',{name:'View evidence'}).click();
+  await panel.getByRole('button',{name:/Failed · Optional.*Cache check/}).waitFor();
+  change = {...change, checks:[{...judged, mandatory:true, decision:'accept'}], verdict:{verdict:'error', summary:'The accepted Verdict conflicts with a failed requirement.', merge:{allowed:false}, actions:[]}};
+  await page.goto(`${base}tests/managed-releases.html?evidence&case=inconsistent#releases?project=project-1&change=submission%3Aunknown`);
+  await panel.getByText('Verdict: Error',{exact:true}).waitFor();
+  await panel.getByRole('button',{name:'View evidence'}).click();
+  await panel.getByText('The accepted Verdict conflicts with a failed requirement.',{exact:true}).waitFor();
+  assert.equal(await panel.getByRole('button',{name:'Try again'}).count(),0);
+  assert.doesNotMatch(await panel.innerText(),/run verdict again/i);
+  change = {...change, checks:[{...judged, mandatory:true, decision:'reject'}], verdict:{verdict:'failed', actions:[]}};
+  await page.goto(`${base}tests/managed-releases.html?evidence&case=mandatory#releases?project=project-1&change=submission%3Aunknown`);
+  await panel.getByText('Verdict: Failed',{exact:true}).waitFor();
+  // Duplicate display names resolve through the scoped requirement id.
+  const duplicate = id => ({...pinnedForDuplicate, name:'documented', displayName:'Documented', requirementId:`requirement-${id}`, explanation:`Claim ${id}`});
+  const pinnedForDuplicate = {...available.checks[1], evidence:[]};
+  change = {...change, checks:[duplicate('one'), duplicate('two')], verdict:{verdict:'passed',actions:[]}};
+  await page.goto(`${base}tests/managed-releases.html?tab=evidence&obligation=requirement-two&case=identity#releases?project=project-1&change=submission%3Aunknown`);
+  await panel.getByText('Claim two',{exact:false}).waitFor();
+  assert.equal(await panel.getByText('Claim one',{exact:false}).count(),0);
+  for (const [id, reverse] of [['two', false], ['one', false], ['two', true]]) {
+    change = {...change, checks: reverse ? [duplicate('two'), duplicate('one')] : [duplicate('one'), duplicate('two')]};
+    const before = requests.length;
+    await page.goto(`${base}tests/managed-releases.html?tab=evidence&obligation=requirement-${id}&action=request_evidence&case=${id}-${reverse}#releases?project=project-1&change=submission%3Aunknown`);
+    await panel.getByText(`Claim ${id}`,{exact:false}).waitFor();
+    assert.equal(requests.length, before, 'opening a request never sends it');
+    await panel.getByRole('button',{name:'Get fresh evidence'}).click();
+    await panel.getByText('Fresh evidence requested on the thread.').waitFor();
+    assert.equal(requests.length, before + 1);
+    assert.ok(requests[before].payload.text.includes('obligation "documented"'));
+    assert.ok(requests[before].payload.text.includes(`requirementId: "requirement-${id}"`));
+  }
+  assert.notEqual(requests[0].payload.text, requests[1].payload.text);
+  assert.equal(requests[0].payload.text, requests[2].payload.text);
+  requests.length = 0;
   // Links from chat focus the cited obligation. They may prepare a request, never send it.
   const evidenceLink = query => `${base}tests/managed-releases.html?tab=evidence&${query}#releases?project=project-1&change=submission%3Aunknown`;
   const pinned = { ...available.checks[1], source:{ kind:'decision', id:'c9f32e13-c2fd-4113-986e-2c4bb3d8be73', title:'Response time budget', revision:available.checks[1].verdictRevision } };
-  change = {...change, checks:[pinned], canApprove:true};
-  await page.goto(evidenceLink('obligation=Latency&action=request_evidence'));
+  change = {...change, checks:[pinned], verdict:undefined, canApprove:true};
+  await page.goto(evidenceLink('obligation=requirement-latency&action=request_evidence'));
   await panel.getByRole('heading', {name:'Release evidence'}).waitFor();
   const citation = panel.getByRole('link',{name:'Comes from a decision: Response time budget'});
   assert.ok((await citation.getAttribute('href')).includes(pinned.source.id));
@@ -245,7 +284,7 @@ try {
   await panel.getByRole('heading',{name:'Release evidence'}).waitFor();
   assert.equal(await panel.getByRole('button',{name:'Approve and merge'}).isDisabled(),true);
   assert.equal(approvals.length,approvalCount);
-  change = {...change,checks:[{name:'Verdict',reportOnly:true,verdictStatus:'stale_head',previousHead:'b'.repeat(40),
+  change = {...change,verdict:{actions:['try_again']},checks:[{name:'Verdict',reportOnly:true,verdictStatus:'stale_head',previousHead:'b'.repeat(40),
     previousObligations:[{name:'Old test',state:'passed'}]}]};
   await page.goto(evidenceLink('action=refresh'));
   await panel.getByText('Result is for bbbbbbb. Latest is ddddddd.').waitFor();
