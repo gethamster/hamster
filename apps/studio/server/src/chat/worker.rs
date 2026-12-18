@@ -2172,8 +2172,8 @@ async fn route(
         Vec::new()
     };
     // An eligible DM checks the live conversation (including a busy web turn)
-    // while Slack shows the status. Share one request so both the fallback
-    // and early-exit cleanup know whether Slack accepted it.
+    // while Slack shows the status. The answer lane must be able to pick
+    // up the new root even if the status request is still in flight.
     use futures::FutureExt;
     let recent_dm = recent_dm.filter(|turn| turn.link_id == active.link);
     let status = async {
@@ -2189,18 +2189,17 @@ async fn route(
             .is_ok()
     }
     .shared();
-    let (shown_status, outcome) = tokio::join!(status.clone(), async {
+    let (shown_status, (outcome, late_status)) = tokio::join!(status.clone(), async {
         let mut turn_channel = super::audience::TurnChannel::new();
         if !message.direct && pinned_project.is_none() && renamed_project.is_none() {
             turn_channel
                 .is_external(install, &message.conversation)
                 .await;
         }
-        // Keep the original status ordering for channels and explicit replies.
-        if recent_dm.is_none() {
-            status.clone().await;
-        }
-        route_chief_turn(
+        // Never post a public "asking" fallback behind an answer that may
+        // already be arriving. Other routes keep their status-first order.
+        let skip_fallback = recent_dm.is_some() || status.clone().await;
+        let outcome = route_chief_turn(
             state,
             install,
             event_id,
@@ -2210,13 +2209,29 @@ async fn route(
             recent_dm,
             pinned_project,
             renamed_project,
-            status,
+            skip_fallback,
             turn_channel,
         )
-        .await
+        .await;
+        (outcome, status.peek().is_none())
     });
     match outcome {
         Ok(true) => {
+            // A delayed status can arrive after the answer cleared it.
+            if late_status && shown_status {
+                let finished: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND last_event_id=$4 AND state NOT IN ('working','posting'))",
+                )
+                .bind(install.id)
+                .bind(&message.conversation)
+                .bind(&message.thread)
+                .bind(event_id)
+                .fetch_one(&state.pool)
+                .await?;
+                if finished {
+                    clear_working_status(install, &message.conversation, &message.thread).await;
+                }
+            }
             finish_coalesced_events(&state.pool, install.id, &absorbed_events).await?;
             Ok(EventOutcome::Done)
         }
@@ -2492,7 +2507,7 @@ pub(super) async fn route_chief_turn(
     recent_dm: Option<DmTurn>,
     pinned_project: Option<Uuid>,
     renamed_project: Option<Uuid>,
-    shown_status: impl Future<Output = bool>,
+    skip_fallback: bool,
     mut turn_channel: super::audience::TurnChannel,
 ) -> AppResult<bool> {
     let link = active.link;
@@ -2638,7 +2653,7 @@ pub(super) async fn route_chief_turn(
                 install,
                 &message.conversation,
                 &message.thread,
-                shown_status.await || stream.is_some(),
+                skip_fallback || stream.is_some(),
             )
             .await;
             let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,started_at,slack_stream_ts) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
@@ -2719,7 +2734,7 @@ pub(super) async fn route_chief_turn(
                 install,
                 &message.conversation,
                 &message.thread,
-                shown_status.await || stream.is_some(),
+                skip_fallback || stream.is_some(),
             )
             .await;
             sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=$7,slack_stream_ts=$8,slack_stream_attached=false,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
@@ -2741,7 +2756,7 @@ pub(super) async fn route_chief_turn(
                 earlier,
                 &key,
                 event_id,
-                shown_status.await,
+                skip_fallback,
             )
             .await
         }
@@ -10331,20 +10346,24 @@ pub(in crate::chat) mod tests {
                 assert!(super::next_event(&state).await?);
                 finish_open_asks(&state,&harness).await?;
                 enqueue("yes","1700.2",None,"yes").await?;
-                // The model must receive the follow-up while Slack is still
-                // accepting the status. No second status request is needed.
+                // Both delivery and the durable answer row must precede
+                // acknowledgement of a slow Slack status request.
                 let (routed, delivered) = tokio::join!(super::next_event(&state), async {
                     let delivered = tokio::time::timeout(std::time::Duration::from_secs(2), async {
                         gate.0.notified().await;
-                        while sent() < 2 {
+                        while !sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE last_event_id='yes' AND state='working' AND next_check_at<=now())"
+                        ).fetch_one(&pool).await? {
                             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                         }
+                        assert_eq!(sent(), 2);
+                        Ok::<_, sqlx::Error>(())
                     }).await;
                     gate.1.notify_one();
                     delivered
                 });
                 assert!(routed?);
-                delivered?;
+                delivered??;
                 // Hold the lock taken by the participant FK across a claim on
                 // another connection. A second worker cannot take that lease.
                 let mut joining = pool.begin().await?;
@@ -10398,6 +10417,94 @@ pub(in crate::chat) mod tests {
                 assert_eq!(count,2);
                 Ok(())
             }).await
+        })
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_slack_dm_concurrent_roots_claim_one_turn() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let api = coalesce_slack_api(Default::default());
+            super::slack_fixture::with_linked_member("dm_claim", api, move |member| async move {
+                let super::slack_fixture::Member {
+                    state,
+                    pool,
+                    harness,
+                    project,
+                    install,
+                    grant,
+                    ..
+                } = member;
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                    .bind(install)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+                let offer = dm_event(
+                    "offer",
+                    "U_MEMBER",
+                    "D_TEST",
+                    "1700.1",
+                    None,
+                    "Offer a station",
+                );
+                sqlx::query(
+                    "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'offer',$2)",
+                )
+                .bind(install)
+                .bind(offer)
+                .execute(&pool)
+                .await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state, &harness).await?;
+                let id: Uuid = sqlx::query_scalar(
+                    "SELECT invocation_id FROM chat_asks WHERE state='answered'",
+                )
+                .fetch_one(&pool)
+                .await?;
+                let install = super::install(&state, install)
+                    .await?
+                    .expect("active install");
+                harness
+                    .scripted
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let start =
+                    async |key: &'static str, ts: &'static str, root: Option<&'static str>| {
+                        let event = dm_event(key, "U_MEMBER", "D_TEST", ts, root, "yes");
+                        let message = super::read_message(&install, &event).expect("DM");
+                        let args = json!({
+                            "continueInvocationId": id,
+                            "idempotencyKey": key,
+                            "message": "yes",
+                            "chat": {"thread": message.thread},
+                        });
+                        super::streaming::begin(
+                            &state,
+                            &install,
+                            &message,
+                            &grant,
+                            args,
+                            &mut crate::chat::audience::TurnChannel::new(),
+                        )
+                        .await
+                    };
+                let (new, old) = tokio::join!(
+                    start("chat:new", "1700.2", None),
+                    start("chat:old", "1700.3", Some("1700.1")),
+                );
+                assert!(matches!(
+                    (new, old),
+                    (Ok(_), Err(super::AppError::Conflict(_)))
+                        | (Err(super::AppError::Conflict(_)), Ok(_))
+                ));
+                assert_eq!(
+                    harness.messages.lock().unwrap().len(),
+                    2,
+                    "offer plus one follow-up"
+                );
+                Ok(())
+            })
+            .await
         })
     }
 
