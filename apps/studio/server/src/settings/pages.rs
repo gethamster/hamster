@@ -76,6 +76,9 @@ enum Send {
     /// save wins. The route runs in-process, outside the HTTP stack's per-address limit and
     /// with no browser session, so a route that needs either can't be a form.
     Form(&'static str),
+    /// A button whose request carries what the page shows beside it. The change reads the page
+    /// first and sends nothing unless the page offers the button now.
+    Shown(fn(&Value) -> Value),
 }
 
 /// The thread list section shows once the organization's Slack app is installed.
@@ -277,9 +280,29 @@ fn dependencies_unavailable(read: &mut Value) {
 
 /// Check for updates: the updater supports it and is neither busy nor waiting on recovery.
 fn updates_check(read: &Value) -> bool {
+    updates_ready(read, "check")
+}
+
+/// Download and install: the updater supports it, is ready, and shows a newer release.
+fn updates_install(read: &Value) -> bool {
+    let available = &read["status"]["available"];
+    updates_ready(read, "install") && available.is_object() && available["no_change"] != true
+}
+
+/// The install button's request names the release the page shows as available.
+fn updates_install_request(read: &Value) -> Value {
+    let available = &read["status"]["available"];
+    json!({
+        "action": "install",
+        "release_id": available["release_id"],
+        "catalog_sha256": available["catalog_sha256"],
+    })
+}
+
+fn updates_ready(read: &Value, action: &str) -> bool {
     let supported = read["supported_actions"]
         .as_array()
-        .is_none_or(|actions| actions.iter().any(|action| action == "check"));
+        .is_none_or(|actions| actions.iter().any(|supported| supported == action));
     let phase = read["status"]["phase"].as_str().unwrap_or_default();
     supported
         && read["pending"].is_null()
@@ -1133,14 +1156,24 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/system/updates",
         fields: &[],
         also: &[],
-        writes: &[Write {
-            name: "check",
-            router: crate::system_updates::router,
-            method: Method::POST,
-            path: "/api/v1/system/updates",
-            send: Send::Fixed(Some(r#"{"action":"check"}"#)),
-            offered: updates_check,
-        }],
+        writes: &[
+            Write {
+                name: "check",
+                router: crate::system_updates::router,
+                method: Method::POST,
+                path: "/api/v1/system/updates",
+                send: Send::Fixed(Some(r#"{"action":"check"}"#)),
+                offered: updates_check,
+            },
+            Write {
+                name: "install",
+                router: crate::system_updates::router,
+                method: Method::POST,
+                path: "/api/v1/system/updates",
+                send: Send::Shown(updates_install_request),
+                offered: updates_install,
+            },
+        ],
         withhold: &["/status/error"],
         hidden: None,
         reach: Reach::Grant,
@@ -1259,7 +1292,7 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             .iter()
             .filter_map(|write| match write.send {
                 Send::Form(form) => Some((key(write), serde_json::from_str(form).ok()?)),
-                Send::Fixed(_) => None,
+                Send::Fixed(_) | Send::Shown(_) => None,
             })
             .collect();
         if !forms.is_empty() {
@@ -1301,7 +1334,7 @@ async fn change(
 ) -> AppResult<Value> {
     let body = match (&write.send, value) {
         (Send::Fixed(body), None) => body.map(str::to_owned),
-        (Send::Fixed(_), Some(_)) => {
+        (Send::Fixed(_) | Send::Shown(_), Some(_)) => {
             return Err(AppError::Invalid("This change takes no value.".into()));
         }
         (Send::Form(_), Some(form))
@@ -1314,11 +1347,16 @@ async fn change(
                 "Send the page's form as a JSON object, shaped as the read's forms show.".into(),
             ));
         }
+        (Send::Shown(_), None) => None,
     };
     let grant = grant(caller)?;
     if !reaches(state, grant, page).await? {
         return Err(AppError::Forbidden);
     }
+    let body = match write.send {
+        Send::Shown(request) => Some(shown(state, caller, page, write, request).await?),
+        _ => body,
+    };
     let (status, mut answer) = call(
         state,
         caller,
@@ -1349,6 +1387,27 @@ async fn change(
     }
     withhold_secrets(&mut answer);
     Ok(json!({"key": key, "changed": true, "answer": answer}))
+}
+
+/// The request a shown button sends, built from the page as the person sees it now.
+async fn shown(
+    state: &AppState,
+    caller: Caller<'_>,
+    page: &Page,
+    write: &Write,
+    request: fn(&Value) -> Value,
+) -> AppResult<String> {
+    let (status, mut read) = call(state, caller, page.router, Method::GET, page.read, None).await?;
+    if !status.is_success() {
+        return Err(refusal(status, &read));
+    }
+    keep(&mut read, page.fields, page.key)?;
+    if !(write.offered)(&read) {
+        return Err(AppError::Conflict(
+            "The page doesn't offer this change now. Read the page again.".into(),
+        ));
+    }
+    Ok(request(&read).to_string())
 }
 
 /// Whether the person can open the page, without changing anything: the route's own answer
