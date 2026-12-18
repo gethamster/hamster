@@ -284,11 +284,13 @@ pub(crate) async fn fail_claim(
 }
 
 /// Show a blocker only for the exact current head and bound freeze.
-pub(super) fn apply_failure(check: &mut Value, failure: Option<&str>) {
-    if let Some(reason) = failure {
-        check["verdictStatus"] = json!("unavailable");
-        check["refreshFailure"] = json!(reason);
-        check["state"] = json!("pending");
-        check["verdictPayload"] = Value::Null;
-    }
+pub(super) fn apply_job(check: &mut Value, failure: Option<&str>) {
+    check["verdictStatus"] = json!(if failure.is_some() {
+        "unavailable"
+    } else {
+        "running"
+    });
+    check["refreshFailure"] = json!(failure);
+    check["state"] = json!("pending");
+    check["verdictPayload"] = Value::Null;
 }

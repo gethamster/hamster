@@ -876,7 +876,8 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>
             || (task
                 && (scope.is_none()
                     || env["verdictScope"].as_str() != scope
-                    || !env["verdictFreeze"].is_string()
+                    || env["verdictFreeze"].as_str()
+                        != scope.map(|pin| format!("scope-freeze:{pin}")).as_deref()
                     || env["verdictTrusted"] != true));
         if task && !untrusted {
             for key in [
@@ -996,10 +997,12 @@ async fn attach_verdict(
     // Keep repository failures visible alongside the task's obligations.
     let mut task = verdict_check(&tasks, checkout, &change.head_sha, scope);
     if let Ok(ChangeId::Submission(submission)) = ChangeId::parse(&change.id) {
-        let failure: Option<String> = sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1 AND desired_head=$2 AND freeze_id=$3 AND failure IS NOT NULL")
+        let job: Option<(Option<String>,)> = sqlx::query_as("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1 AND desired_head=$2 AND freeze_id=$3")
             .bind(submission).bind(&change.head_sha).bind(format!("scope-freeze:{}", scope.unwrap_or_default()))
             .fetch_optional(&state.pool).await?;
-        verdict_refresh::apply_failure(&mut task, failure.as_deref());
+        if let Some((failure,)) = job {
+            verdict_refresh::apply_job(&mut task, failure.as_deref());
+        }
     }
     let suite = verdict_check(&suites, checkout, &change.head_sha, scope);
     let has_task = task.get("verdictStatus").is_some();
@@ -2836,6 +2839,39 @@ mod verdict_tests {
         assert_eq!(stale["previousObligations"][0]["displayName"], "One test");
         assert!(!stale.to_string().contains("sensitive"));
         assert!(read("other")["previousObligations"].is_null());
+    }
+
+    #[test]
+    fn verdict_refresh_modes_head_contract() {
+        let mut run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--contract","/sandbox/knowledge/scope.md"],
+            "exitCode":0,"environment":{"workingDirectory":"/sandbox/repos/repo","verdictPayload":{"verdicts":[{"decision":"accept"}]},
+              "verdictMode":"enforce","verdictTrusted":true,"verdictScope":"pin","verdictFreeze":"scope-freeze:pin"},
+            "revisions":{"/sandbox/repos/repo":{"commit":"head","dirty":false}}});
+        let read = |r: &Value, head: &str, pin: &str| {
+            verdict_check(std::slice::from_ref(r), "repo", head, Some(pin))
+        };
+        assert_eq!(parse_verdict_mode(None), "off");
+        let mut check = read(&run, "head", "pin");
+        assert_eq!(check["state"], "passed");
+        check["verdictMode"] = json!("enforce");
+        let projected = |check: &Value| {
+            studio_core::verdict::status(
+                &json!({"threadId":"t","state":"pending","headSha":"head","checks":[check]}),
+                "release",
+            )
+            .unwrap()
+        };
+        assert_eq!(projected(&check)["merge"]["allowed"], true);
+        let mut stale = read(&run, "new-head", "pin");
+        stale["verdictMode"] = json!("enforce");
+        assert_eq!(projected(&stale)["merge"]["allowed"], false);
+        stale["verdictMode"] = json!("report");
+        assert_eq!(projected(&stale)["merge"]["allowed"], true);
+        run["environment"]["verdictFreeze"] = json!("scope-freeze:other");
+        assert_eq!(read(&run, "head", "pin")["verdictStatus"], "stale_contract");
+        run["environment"]["verdictFreeze"] = json!("scope-freeze:pin");
+        run["revisions"]["/sandbox/repos/repo"]["dirty"] = json!(true);
+        assert_ne!(read(&run, "head", "pin")["state"], "passed");
     }
 
     #[test]
