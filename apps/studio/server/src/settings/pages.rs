@@ -118,6 +118,39 @@ fn our_git_selectable(read: &Value) -> bool {
             .is_some_and(|repositories| !repositories.is_empty())
 }
 
+/// The hand-off's Turn on (or Run as you) shows to a manager unless it already runs as them or
+/// Signals can't be read.
+fn handoff_turn_on(read: &Value) -> bool {
+    let handoff = &read["handoff"];
+    let yours = handoff["canStartWork"] == true;
+    handoff["canManage"] == true
+        && (handoff["on"] == false
+            || (handoff["operator"] == false
+                && !(handoff["active"] == true && yours)
+                && handoff["stopped"] != "signals"))
+}
+
+/// The hand-off's Turn off shows to a manager while a member's hand-off is on.
+fn handoff_turn_off(read: &Value) -> bool {
+    let handoff = &read["handoff"];
+    handoff["canManage"] == true && handoff["on"] == true && handoff["operator"] == false
+}
+
+/// Start work shows only to the member who turned the hand-off on.
+fn handoff_start_work(read: &Value) -> bool {
+    read["handoff"]["canStartWork"] == true
+}
+
+/// GitHub intake's switch and routing show to a manager beside each repository that isn't paused.
+fn github_intake(read: &Value) -> bool {
+    read["canManage"] == true
+        && read["repositories"].as_array().is_some_and(|repositories| {
+            repositories
+                .iter()
+                .any(|repository| repository["paused"] == false)
+        })
+}
+
 /// The thread list section shows once the organization's Slack app is installed.
 fn thread_list_shown(read: &Value) -> bool {
     read["threadList"].is_object()
@@ -883,7 +916,44 @@ pub(super) const PAGES: &[Page] = &[
                 fields: &[],
             },
         ],
-        writes: &[],
+        // A credential is revoked through `update signals/credentials/<credentialId>/revocation`,
+        // which takes a key, and one is created only in Studio, where its token is shown once.
+        writes: &[
+            Write {
+                name: "handoff-on",
+                router: crate::signal_discovery::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                send: Send::Fixed(None),
+                offered: handoff_turn_on,
+            },
+            Write {
+                name: "handoff-off",
+                router: crate::signal_discovery::router,
+                method: Method::DELETE,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                send: Send::Fixed(None),
+                offered: handoff_turn_off,
+            },
+            Write {
+                name: "start-work",
+                router: crate::signal_discovery::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff/start-work",
+                send: Send::Form(r#"{"on":"required: true or false"}"#),
+                offered: handoff_start_work,
+            },
+            Write {
+                name: "github",
+                router: crate::signal_discovery::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/github",
+                send: Send::Form(
+                    r#"{"repositoryId":"required: a repositoryId from repositories that isn't paused","enabled":"required: true or false","routes":"required: that repository's whole routes object as the read shows it, with the changes the person chose"}"#,
+                ),
+                offered: github_intake,
+            },
+        ],
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -1949,6 +2019,12 @@ mod tests {
                 page.key
             );
             for write in page.writes {
+                assert!(
+                    !write.name.contains('/'),
+                    "{}/{} can't be found by its key",
+                    page.key,
+                    write.name
+                );
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
                 if let Send::Form(form) | Send::Choice { form, .. } = write.send {
                     assert!(serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()));
