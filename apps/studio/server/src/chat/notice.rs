@@ -271,7 +271,7 @@ pub(crate) fn card_with_sync(
         // Who stopped it, and why when they said: "Stopped by Max, taking over locally."
         "stopped" if words(&data["stoppedBy"]).is_some() => {
             let reason = words(&data["stoppedReason"])
-                .map(|reason| format!(", {}", provider.escape(&cut(reason.trim_end_matches('.'), 120))))
+                .map(|reason| format!(", {}", provider.escape(&cut(&lowered(reason), 120))))
                 .unwrap_or_default();
             format!(
                 "{dot} *{stage_name}* — Stopped by {}{reason}.",
@@ -319,6 +319,19 @@ pub(crate) fn card_with_sync(
         title: None,
         subtitle: None,
         children,
+    }
+}
+
+/// A reason that follows a comma: "Taking over locally." reads "taking over locally". An
+/// acronym ("CI is red") keeps its capital; a name that starts the reason does not.
+fn lowered(reason: &str) -> String {
+    let reason = reason.trim().trim_end_matches('.');
+    let mut chars = reason.chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => {
+            first.to_lowercase().chain(reason.chars().skip(1)).collect()
+        }
+        _ => reason.to_owned(),
     }
 }
 

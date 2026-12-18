@@ -35,13 +35,27 @@ pub(super) fn evidence(detail: &Value) -> &'static str {
 }
 
 /// The size line, so the reviewer can weigh the risk before opening it.
+/// A member's change detail lists its files with their line counts; a status summary has
+/// the totals instead.
 pub(super) fn size(detail: &Value) -> String {
-    let files = detail["fileCount"].as_u64().unwrap_or(0);
+    let listed = detail["files"].as_array();
+    let total = |key: &str| {
+        detail[key].as_u64().unwrap_or_else(|| {
+            listed
+                .into_iter()
+                .flatten()
+                .filter_map(|file| file[key].as_u64())
+                .sum()
+        })
+    };
+    let files = detail["fileCount"]
+        .as_u64()
+        .unwrap_or_else(|| listed.map_or(0, |files| files.len() as u64));
     let noun = if files == 1 { "file" } else { "files" };
     format!(
         "{files} {noun}, +{} −{}.",
-        detail["additions"].as_u64().unwrap_or(0),
-        detail["deletions"].as_u64().unwrap_or(0)
+        total("additions"),
+        total("deletions")
     )
 }
 

@@ -1264,7 +1264,7 @@ fn notice_card_with_sync_appends_footer_links_and_preserves_index_1_button_lifti
 
 #[test]
 fn a_stopped_card_names_who_stopped_it_and_why() {
-    let data = json!({"title":"Add CSV export","stoppedBy":"UMAX","stoppedReason":"taking over locally."});
+    let data = json!({"title":"Add CSV export","stoppedBy":"UMAX","stoppedReason":"Taking over locally."});
     let card = card_with_sync(Provider::Slack, "stopped", &data, &CardState::default(), None, false, None);
     let Some(CardChild::Text { content, .. }) = card.children.first() else { panic!("status text") };
     assert!(content.ends_with("⚪ *Stopped* — Stopped by <@UMAX>, taking over locally."), "{content}");
@@ -1282,5 +1282,8 @@ fn a_review_stays_asked_until_the_review_ends() {
         assert!(review_ask::ends_review(change), "{change}");
     }
     assert_eq!(review_ask::size(&json!({"fileCount":1,"additions":4,"deletions":0})), "1 file, +4 −0.");
+    // A member's change detail lists the files instead of totals.
+    let detail = json!({"files":[{"path":"a.rs","additions":3,"deletions":1},{"path":"b.rs","additions":2,"deletions":0}]});
+    assert_eq!(review_ask::size(&detail), "2 files, +5 −1.");
     assert_eq!(review_ask::evidence(&json!({"evidenceCheck":{"state":"missing"}})), "Evidence missing.");
 }
