@@ -87,7 +87,32 @@ mod tests {
             }
         );
         assert!(claim(&mut tx, submission, binding).await?.is_none());
+        for head in ["middle", "latest", "latest"] {
+            sqlx::query("UPDATE source_submissions SET head_sha=$2 WHERE id=$1")
+                .bind(submission)
+                .bind(head)
+                .execute(&mut *tx)
+                .await?;
+            assert!(queue_current(&mut tx, submission, true).await?);
+        }
         assert!(finish_claim(&mut tx, submission, &target, attempt).await?);
+        let (newest, newest_attempt) = claim(&mut tx, submission, binding)
+            .await?
+            .expect("newest claim");
+        assert_eq!(newest.head, "latest");
+        assert_eq!(newest.freeze, target.freeze);
+        assert!(!finish_claim(&mut tx, submission, &target, attempt).await?);
+        assert!(finish_claim(&mut tx, submission, &newest, newest_attempt).await?);
+        sqlx::query("UPDATE source_submissions SET state='merged' WHERE id=$1")
+            .bind(submission)
+            .execute(&mut *tx)
+            .await?;
+        assert!(!queue_current(&mut tx, submission, false).await?);
+        assert!(claim(&mut tx, submission, binding).await?.is_none());
+        sqlx::query("UPDATE source_submissions SET state='pending' WHERE id=$1")
+            .bind(submission)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE project_variables SET value='off'")
             .execute(&mut *tx)
             .await?;
@@ -209,13 +234,15 @@ mod tests {
     #[tokio::test]
     async fn verdict_refresh_slow_two_advances() -> anyhow::Result<()> {
         let server = crate::verdict_test_postgres::Server::start()?;
-        queue_exercise(&server.url).await
+        queue_exercise(&server.url).await?;
+        claim_exercise(&server.url).await
     }
 
     #[tokio::test]
     async fn verdict_refresh_review_ended() -> anyhow::Result<()> {
         let server = crate::verdict_test_postgres::Server::start()?;
-        queue_exercise(&server.url).await
+        queue_exercise(&server.url).await?;
+        claim_exercise(&server.url).await
     }
 
     #[tokio::test]
