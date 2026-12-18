@@ -74,7 +74,8 @@
 //! `GET /api/v1/media/{id}` and `GET /api/v1/media/{id}/preview` serve a signed-in Studio
 //! session under the read rule above, and 404 to anyone else. A video's preview is its
 //! poster's preview. Responses carry the stored type, `nosniff`, `Content-Disposition:
-//! inline` and `Content-Security-Policy: sandbox`; Studio's API boundary makes them
+//! inline` and, except for a video, `Content-Security-Policy: sandbox` (Chrome does not play a
+//! video opened in its own tab under it); Studio's API boundary makes them
 //! `no-store`. Single byte ranges are served, so video can seek.
 //!
 //! `POST /api/v1/media` creates an item for Studio's composer under the signed-in session and
