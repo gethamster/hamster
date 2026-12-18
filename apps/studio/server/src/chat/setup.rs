@@ -270,6 +270,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
             "appVersion": app_version,
             "manifestVersion": manifest_version,
             "updateNotes": update_notes,
+            "appId": app_id,
             "workspaceId": r.get::<Option<String>, _>("workspace_id"),
             "workspaceName": r.get::<Option<String>, _>("workspace_name"),
             "linkedPeople": r.get::<i64, _>("linked"),
@@ -544,6 +545,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         "slack_thread_list_events",
         "slack_thread_list_project_channels",
         "slack_alignment_project_channels",
+        "slack_alignment_cards",
     ] {
         sqlx::query(&format!(
             "UPDATE {table} SET install_id=$1 WHERE install_id IN (SELECT id FROM chat_installs WHERE id=ANY($2) AND workspace_id=$3)"
