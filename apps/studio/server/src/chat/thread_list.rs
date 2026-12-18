@@ -26,6 +26,13 @@ use uuid::Uuid;
 pub(crate) struct SweepCache {
     channel_stops: HashMap<(Uuid, String), Option<ChannelStop>>,
     channel_members: HashMap<(Uuid, String), Option<Vec<String>>>,
+    /// How long a card write waits for another Studio's card lock. `None` (the MCP Events
+    /// sweep) does not wait: the sweep is one sequential pass for every org, so a held lock
+    /// fails that thread's event now and the next pass tries it again.
+    card_lock_wait: Option<std::time::Duration>,
+    /// `(install, thread)` card locks another Studio held during this pass. That thread's
+    /// later events in the pass fail at once, so they are not posted ahead of the first one.
+    card_locks_busy: HashSet<(Uuid, Uuid)>,
 }
 
 impl SweepCache {
@@ -535,16 +542,32 @@ fn release_message_lock(key: &MessageLockKey, lock: std::sync::Arc<tokio::sync::
 /// retries, and must not keep one of the pool's few connections or an open transaction that
 /// long. Dropping the guard (normal exit, `?` error, panic, cancellation) closes the connection
 /// and so ends the lock; a Studio that dies while it holds one loses its session the same way.
+///
+/// With `wait`, it waits that long and then fails; without, it returns `None` at once when
+/// another Studio holds the lock.
 async fn lock_parent_write(
     state: &AppState,
     install: Uuid,
     thread: Uuid,
-) -> AppResult<crate::db_lock::Exclusive> {
-    crate::db_lock::Exclusive::take(
-        &state.pool,
-        &format!("studio.thread-list-parent:{install}:{thread}"),
+    wait: Option<std::time::Duration>,
+) -> AppResult<Option<crate::db_lock::Exclusive>> {
+    let key = format!("studio.thread-list-parent:{install}:{thread}");
+    match wait {
+        Some(wait) => crate::db_lock::Exclusive::take(&state.pool, &key, wait)
+            .await
+            .map(Some),
+        None => crate::db_lock::Exclusive::try_take(&state.pool, &key).await,
+    }
+}
+
+/// How long a sync link or a backfill card waits for another Studio's card lock. One Slack
+/// call with 429 retries can take longer; the wait then fails and the caller tries later.
+const CARD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn card_lock_busy() -> AppError {
+    AppError::Unavailable(
+        "Another Studio is writing this thread's Slack card. The next pass tries again.".into(),
     )
-    .await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -617,8 +640,21 @@ pub(crate) async fn ensure_sync_link(
         return Ok(None);
     }
     let studio_url = thread_url_for_origin(&super::public_origin(state), thread_id);
-    let _guard = lock_parent_write(state, install.id, thread_id).await?;
-    let existing = row(&state.pool, install.id, thread_id).await?;
+    // A card already in the channel needs no lock: only a post is guarded.
+    let unlocked = row(&state.pool, install.id, thread_id).await?;
+    let guard = if unlocked
+        .as_ref()
+        .is_some_and(|stored| stored.channel_id == list_channel)
+    {
+        None
+    } else {
+        lock_parent_write(state, install.id, thread_id, Some(CARD_LOCK_WAIT)).await?
+    };
+    let existing = if guard.is_some() {
+        row(&state.pool, install.id, thread_id).await?
+    } else {
+        unlocked
+    };
     if let Some(parent) = existing
         .as_ref()
         .filter(|stored| stored.channel_id == list_channel)
@@ -3251,8 +3287,43 @@ async fn show_in_list_with_cache(
     // not when this parent is posted. A public channel already stopped above.
     let hash = card.render_hash();
     let (existing, origin_channel, origin_thread, mut parent_ts) = {
-        let _guard = lock_parent_write(state, install.id, thread_id).await?;
-        let existing = row(&state.pool, install.id, thread_id).await?;
+        let key = (install.id, thread_id);
+        if cache.card_locks_busy.contains(&key) {
+            return Err(card_lock_busy());
+        }
+        // Most events (comments, media, an unchanged card) write no card: read the row first
+        // and take the lock only to post or edit it, then read the row again under the lock.
+        // Without the lock the row read here decides `Same` below, so nothing is written.
+        let unlocked = row(&state.pool, install.id, thread_id).await?;
+        let writes = opens_parent(phase, unlocked.is_some())
+            && !matches!(
+                parent_write(
+                    unlocked.as_ref().map(|stored| stored.channel_id.as_str()),
+                    unlocked.as_ref().map(|stored| stored.parent_ts.as_str()),
+                    unlocked
+                        .as_ref()
+                        .map(|stored| stored.parent_body_hash.as_str()),
+                    list_channel,
+                    &hash,
+                ),
+                ParentWrite::Same(_)
+            );
+        let _guard = if writes {
+            let Some(guard) =
+                lock_parent_write(state, install.id, thread_id, cache.card_lock_wait).await?
+            else {
+                cache.card_locks_busy.insert(key);
+                return Err(card_lock_busy());
+            };
+            Some(guard)
+        } else {
+            None
+        };
+        let existing = if writes {
+            row(&state.pool, install.id, thread_id).await?
+        } else {
+            unlocked
+        };
         if !opens_parent(phase, existing.is_some()) {
             return Ok(());
         }
@@ -17043,7 +17114,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     .await?
                     .expect("install");
 
-                // 1. Concurrent `ensure_sync_link` + `project_with_cache` posts exactly 1 parent card.
+                // 1. Concurrent `ensure_sync_link` + `project_with_cache` (then its retry, as the
+                //    next sweep pass) posts exactly 1 parent card.
                 let updated_body = json!({
                     "name": "thread.updated",
                     "data": {
@@ -17060,7 +17132,12 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     project_with_cache(&state, &updated_body, &mut cache),
                 );
                 let sync = sync_res?.expect("sync thread link");
-                proj_res?;
+                // The sweep does not wait for a card lock: when the sync link held it, the
+                // event fails and the next pass delivers it, still without a second card.
+                if let Err(error) = proj_res {
+                    assert!(error.to_string().contains("Another Studio is writing"), "{error}");
+                    project_with_cache(&state, &updated_body, &mut SweepCache::default()).await?;
+                }
                 assert_eq!(sync.channel_id, "CSYNC");
                 assert_eq!(
                     sync.permalink,
@@ -17240,7 +17317,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 .execute(&pool)
                 .await?;
                 let mut threads = Vec::new();
-                for title in ["Raced card", "Failed then posted"] {
+                for title in ["Raced card", "Failed then posted", "Busy card", "Other card"] {
                     let thread = Uuid::new_v4();
                     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
                         .bind(thread)
@@ -17283,6 +17360,43 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 .expect("a failed post must not leave its lock held")?;
                 assert!(later.is_some());
                 assert_eq!(posts.load(Ordering::SeqCst), 2);
+                // 3. The sweep does not wait on a card lock another Studio holds: that thread's
+                //    events fail at once (the next pass retries them) and other threads post.
+                let event = |thread: Uuid, title: &str| {
+                    json!({"name": "thread.updated", "data": {
+                        "threadId": thread.to_string(), "title": title,
+                        "phase": "delivery", "change": "started"}})
+                    .to_string()
+                };
+                let lock_key = |thread: Uuid| format!("studio.thread-list-parent:{install_id}:{thread}");
+                let held = crate::db_lock::Exclusive::try_take(&pool, &lock_key(threads[2]))
+                    .await?
+                    .expect("no one holds the busy card's lock");
+                let mut sweep = SweepCache::default();
+                let started = std::time::Instant::now();
+                assert!(project_with_cache(&copy_a, &event(threads[2], "Busy card"), &mut sweep).await.is_err());
+                assert!(project_with_cache(&copy_a, &event(threads[2], "Busy card"), &mut sweep).await.is_err());
+                project_with_cache(&copy_a, &event(threads[3], "Other card"), &mut sweep).await?;
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(5),
+                    "a held card lock must not stall the sweep: {:?}",
+                    started.elapsed()
+                );
+                assert_eq!(posts.load(Ordering::SeqCst), 3, "only the other thread posted");
+                held.release().await?;
+
+                // 4. An event that changes no card takes no lock: it succeeds while another
+                //    Studio holds the thread's lock (the sweep would fail it at once otherwise).
+                project_with_cache(&copy_a, &event(threads[3], "Other card"), &mut SweepCache::default()).await?;
+                let held = crate::db_lock::Exclusive::try_take(&pool, &lock_key(threads[3]))
+                    .await?
+                    .expect("no one holds the other card's lock");
+                project_with_cache(&copy_b, &event(threads[3], "Other card"), &mut SweepCache::default())
+                    .await
+                    .expect("an unchanged card must not wait for or take the card lock");
+                assert_eq!(posts.load(Ordering::SeqCst), 3);
+                held.release().await?;
+
                 // No card lock outlives its write. A dropped lock's session ends a moment later.
                 let keys: Vec<String> = threads
                     .iter()

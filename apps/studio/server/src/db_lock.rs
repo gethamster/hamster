@@ -29,10 +29,6 @@ pub async fn dedicated(pool: &PgPool, name: &str) -> AppResult<PgConnection> {
 /// Studio that still takes the transaction lock excludes this one while a release replaces it.
 pub struct Exclusive(PgConnection);
 
-/// The longest [`Exclusive::take`] waits. Above a holder's worst case: one Slack call with
-/// its 429 retries takes up to about two minutes.
-pub const TAKE_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
-
 impl Exclusive {
     /// The lock, or `None` when another Studio holds it: that one runs the job this pass.
     pub async fn try_take(pool: &PgPool, key: &str) -> AppResult<Option<Self>> {
@@ -48,15 +44,18 @@ impl Exclusive {
         Ok(Some(Self(connection)))
     }
 
-    /// The lock, waiting while another Studio holds it, for at most [`TAKE_WAIT`]; then an
-    /// error, so a holder whose host vanished without closing its socket (its session lives
-    /// until TCP keepalive ends it) cannot stall the caller for hours. Dropping the future
-    /// while it waits closes the connection; its backend leaves once it gets the lock.
-    pub async fn take(pool: &PgPool, key: &str) -> AppResult<Self> {
+    /// The lock, waiting while another Studio holds it, for at most `wait`; then an error, so
+    /// a holder whose host vanished without closing its socket (its session lives until TCP
+    /// keepalive ends it) cannot stall the caller for hours. Dropping the future while it
+    /// waits closes the connection; its backend leaves once it gets the lock.
+    pub async fn take(pool: &PgPool, key: &str, wait: std::time::Duration) -> AppResult<Self> {
         let mut connection = dedicated(pool, "studio-lock").await?;
-        sqlx::query(&format!("SET lock_timeout = '{}s'", TAKE_WAIT.as_secs()))
-            .execute(&mut connection)
-            .await?;
+        sqlx::query(&format!(
+            "SET lock_timeout = '{}ms'",
+            wait.as_millis().max(1)
+        ))
+        .execute(&mut connection)
+        .await?;
         sqlx::query("SELECT pg_advisory_lock(hashtextextended($1,0))")
             .bind(key)
             .execute(&mut connection)

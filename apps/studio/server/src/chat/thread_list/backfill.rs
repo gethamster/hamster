@@ -144,7 +144,11 @@ pub(crate) async fn still_routed(
 async fn run(state: &AppState, install: &Install, channel: &str, threads: &[Uuid]) -> usize {
     let origin = public_origin(state);
     // One Slack channel check for the whole run, not one per card.
-    let mut cache = super::SweepCache::default();
+    let mut cache = super::SweepCache {
+        // A run may wait a little for another Studio writing the same card, unlike the sweep.
+        card_lock_wait: Some(super::CARD_LOCK_WAIT),
+        ..Default::default()
+    };
     let mut tried = 0;
     for &thread in threads {
         let snapshot = match super::load_thread_snapshot(&state.pool, thread).await {
