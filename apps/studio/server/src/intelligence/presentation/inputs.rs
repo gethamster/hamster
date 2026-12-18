@@ -1260,6 +1260,17 @@ pub(crate) async fn stored_channel_requests(
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
 }
 
+/// For a participant's read, the state its starter's question records are checked in: the
+/// starter's own permissions, outside the participant's connection, which is scoped to the
+/// participant and may cover fewer projects than the conversation read. `None` otherwise.
+fn as_starter(state: &AppState, conversation: &conversations::Conversation) -> Option<AppState> {
+    conversation.reader.then(|| {
+        let mut starter = state.clone();
+        starter.authz = std::sync::Arc::new(state.authz.across_projects());
+        starter
+    })
+}
+
 pub(crate) async fn channel_requests(
     state: &AppState,
     actor: Uuid,
@@ -1268,15 +1279,17 @@ pub(crate) async fn channel_requests(
     let conversation = conversations::load(state, actor, id, "read").await?;
     // Chief's questions are recorded under the conversation's own audience: a participant's
     // read (`readers`, checked by the load above) records them as its starter would.
+    let starter = as_starter(state, &conversation);
+    let recorder = starter.as_ref().unwrap_or(state);
     let mut context = browser_context(
-        state,
+        recorder,
         conversation.session_actor(actor),
         conversation.org,
         conversation.thread.or(Some(id)),
     )
     .await?;
     context.conversation_id = Some(id);
-    capture_native_inputs(state, &context, &conversation).await?;
+    capture_native_inputs(recorder, &context, &conversation).await?;
     Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
 }
@@ -1295,15 +1308,17 @@ pub(crate) async fn channel_requests_from_history(
     };
     // Chief's questions are recorded under the conversation's own audience: a participant's
     // read (`readers`, checked by the load above) records them as its starter would.
+    let starter = as_starter(state, &conversation);
+    let recorder = starter.as_ref().unwrap_or(state);
     let mut context = browser_context(
-        state,
+        recorder,
         conversation.session_actor(actor),
         conversation.org,
         conversation.thread.or(Some(id)),
     )
     .await?;
     context.conversation_id = Some(id);
-    capture_native_inputs_from_history(state, &context, &conversation, history, false).await?;
+    capture_native_inputs_from_history(recorder, &context, &conversation, history, false).await?;
     Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(session).fetch_all(&state.pool).await?)
 }
