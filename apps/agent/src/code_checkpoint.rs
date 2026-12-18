@@ -147,11 +147,47 @@ struct Entry {
     length: usize,
 }
 
+/// A frozen scope store (`/sandbox/.coding/scope-<pin>.db`): the sandbox's
+/// trusted pre-coding freeze, kept so a replacement sandbox can still verify
+/// the receipt Studio holds. Its bytes follow the bundles in the archive.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Store {
+    name: String,
+    sha256: String,
+    offset: usize,
+    length: usize,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     version: u32,
     repositories: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stores: Vec<Store>,
+}
+
+fn valid_store(name: &str) -> bool {
+    name.strip_prefix("scope-")
+        .and_then(|n| n.strip_suffix(".db"))
+        .is_some_and(|pin| pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The frozen scope stores under `root`, in a stable order.
+fn frozen_stores(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found: Vec<(String, Vec<u8>)> = std::fs::read_dir(root.join(".coding"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let bytes = std::fs::read(entry.path()).ok()?;
+            (valid_store(&name) && entry.path().is_file()).then_some((name, bytes))
+        })
+        .collect();
+    found.sort();
+    found
 }
 
 /// A captured checkpoint ready for upload.
@@ -360,11 +396,26 @@ pub fn capture(root: &Path) -> anyhow::Result<Option<Archive>> {
             length: bundle.len(),
         });
     }
+    let mut stores = Vec::new();
+    for (name, bytes) in frozen_stores(root) {
+        stores.push(Store {
+            name,
+            sha256: sha256(&bytes),
+            offset: bundles.len(),
+            length: bytes.len(),
+        });
+        bundles.extend_from_slice(&bytes);
+    }
     let repositories: Vec<RepositoryState> = entries.iter().map(|e| e.state.clone()).collect();
-    let state_digest = sha256(&serde_json::to_vec(&repositories)?);
+    let mut state_digest = sha256(&serde_json::to_vec(&repositories)?);
+    if !stores.is_empty() {
+        state_digest =
+            sha256(format!("{state_digest}{}", serde_json::to_string(&stores)?).as_bytes());
+    }
     let manifest = serde_json::to_vec(&Manifest {
         version: 1,
         repositories: entries,
+        stores,
     })?;
     let mut bytes = Vec::with_capacity(12 + manifest.len() + bundles.len());
     bytes.extend_from_slice(MAGIC);
@@ -409,6 +460,20 @@ fn parse(bytes: &[u8]) -> anyhow::Result<(Manifest, &[u8])> {
             "Checkpoint bundle out of range"
         );
     }
+    ensure!(
+        manifest.stores.len() <= MAX_REPOSITORIES,
+        "Too many stores in checkpoint"
+    );
+    for store in &manifest.stores {
+        ensure!(valid_store(&store.name), "Unsafe checkpoint store name");
+        ensure!(
+            store
+                .offset
+                .checked_add(store.length)
+                .is_some_and(|end| end <= bundles.len()),
+            "Checkpoint store out of range"
+        );
+    }
     Ok((manifest, bundles))
 }
 
@@ -430,6 +495,11 @@ pub(crate) fn restrict(bytes: &[u8], directories: &[String]) -> anyhow::Result<O
         let offset = allowed.len();
         allowed.extend_from_slice(&bundles[entry.offset..entry.offset + entry.length]);
         entry.offset = offset;
+    }
+    for store in &mut manifest.stores {
+        let offset = allowed.len();
+        allowed.extend_from_slice(&bundles[store.offset..store.offset + store.length]);
+        store.offset = offset;
     }
     let manifest = serde_json::to_vec(&manifest)?;
     let mut result = Vec::with_capacity(12 + manifest.len() + allowed.len());
@@ -724,9 +794,36 @@ pub fn restore(placed: &Path, root: &Path) -> Value {
         .map(|entry| restore_one(root, &receipt.id, entry, bundles))
         .collect();
     let failed = repositories.iter().any(|r| r.status == "failed");
+    let stores: Vec<&str> = manifest
+        .stores
+        .iter()
+        .filter(|store| restore_store(root, store, bundles))
+        .map(|store| store.name.as_str())
+        .collect();
     json!({"status": if failed {"partial"} else {"restored"},
         "checkpointId": receipt.id, "savedAt": receipt.saved_at,
-        "generation": receipt.generation, "repositories": repositories})
+        "generation": receipt.generation, "repositories": repositories,
+        "scopeStores": stores})
+}
+
+/// Put a frozen scope store back when this sandbox has none. A store is never
+/// overwritten and must match the digest cut with it; whether it matches the
+/// freeze receipt is still checked when the freeze is next used.
+fn restore_store(root: &Path, store: &Store, bundles: &[u8]) -> bool {
+    let bytes = &bundles[store.offset..store.offset + store.length];
+    let target = root.join(".coding").join(&store.name);
+    if sha256(bytes) != store.sha256 || target.exists() {
+        return false;
+    }
+    let write = || -> anyhow::Result<()> {
+        let dir = target.parent().context("Store directory")?;
+        std::fs::create_dir_all(dir)?;
+        let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+        std::io::Write::write_all(&mut staged, bytes)?;
+        staged.persist_noclobber(&target).map_err(|e| e.error)?;
+        Ok(())
+    };
+    write().is_ok()
 }
 
 /// `system-agent code-restore <placed-dir>`: entry-time restore into /sandbox.

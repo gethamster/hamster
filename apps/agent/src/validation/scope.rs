@@ -99,8 +99,9 @@ pub(super) fn snapshot(
     environment: &Value,
 ) -> anyhow::Result<Vec<u8>> {
     let scope = pin(status)?;
-    let bytes = std::fs::read(root.join(format!("scope-{scope}.db")))
-        .context("The pre-coding freeze is missing")?;
+    let bytes = std::fs::read(root.join(format!("scope-{scope}.db"))).context(
+        "The pre-coding freeze is missing from this sandbox and was not carried over. Freeze the accepted scope again, or reject the change and start a new thread",
+    )?;
     ensure!(
         environment["verdictStoreSha256"] == format!("{:x}", Sha256::digest(&bytes)),
         "The pre-coding freeze has changed"
@@ -345,6 +346,77 @@ async fn checkpoint(database: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PIN: &str = "dcd1d82cc95bb6108c2a3db4f64b79575511e4cdbbdc292e3f72d3e507de4b45";
+
+    fn sandbox_with_store(root: &Path, store: &[u8]) {
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["add", "-A"]] {
+            crate::code_checkpoint::git(&app, &args).unwrap();
+        }
+        std::fs::write(app.join("a.txt"), "a").unwrap();
+        crate::code_checkpoint::git(&app, &["add", "-A"]).unwrap();
+        crate::code_checkpoint::git(
+            &app,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "a",
+            ],
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join(".coding")).unwrap();
+        std::fs::write(root.join(format!(".coding/scope-{PIN}.db")), store).unwrap();
+    }
+
+    fn placed(archive: &crate::code_checkpoint::Archive, dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("part-0000"), &archive.bytes).unwrap();
+        std::fs::write(
+            dir.join("checkpoint.json"),
+            json!({"id":"c1","digest":archive.digest,"parts":1}).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn scope_store_survives_the_checkpoint_to_a_new_generation() {
+        let temp = tempfile::tempdir().unwrap();
+        let (first, second) = (temp.path().join("one"), temp.path().join("two"));
+        sandbox_with_store(&first, b"frozen verdict store");
+        let archive = crate::code_checkpoint::capture(&first).unwrap().unwrap();
+        placed(&archive, &temp.path().join("placed"));
+        std::fs::create_dir_all(&second).unwrap();
+        let report = crate::code_checkpoint::restore(&temp.path().join("placed"), &second);
+        assert_eq!(report["scopeStores"][0], format!("scope-{PIN}.db"));
+        let status = json!({"scopeBinding":{"scope":{"contentSha256":PIN}}});
+        let environment =
+            json!({"verdictStoreSha256": format!("{:x}", Sha256::digest(b"frozen verdict store"))});
+        let bytes = snapshot(&second.join(".coding"), &status, &environment).unwrap();
+        assert_eq!(bytes, b"frozen verdict store");
+        // A second restore never replaces what the new generation already has.
+        std::fs::write(second.join(format!(".coding/scope-{PIN}.db")), "changed").unwrap();
+        crate::code_checkpoint::restore(&temp.path().join("placed"), &second);
+        assert!(snapshot(&second.join(".coding"), &status, &environment).is_err());
+    }
+
+    #[test]
+    fn scope_store_changed_or_missing_is_still_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let status = json!({"scopeBinding":{"scope":{"contentSha256":PIN}}});
+        let environment =
+            json!({"verdictStoreSha256": format!("{:x}", Sha256::digest(b"frozen verdict store"))});
+        let missing = snapshot(temp.path(), &status, &environment).unwrap_err();
+        assert!(format!("{missing:#}").contains("Freeze the accepted scope again"));
+        std::fs::write(temp.path().join(format!("scope-{PIN}.db")), "other").unwrap();
+        let changed = snapshot(temp.path(), &status, &environment).unwrap_err();
+        assert!(format!("{changed:#}").contains("has changed"));
+    }
 
     #[tokio::test]
     async fn checkpoint_preserves_committed_wal_pages_in_the_snapshot() -> anyhow::Result<()> {
