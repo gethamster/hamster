@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::BTreeMap;
 
+mod compact;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Query {
@@ -12,6 +14,10 @@ struct Query {
     offset: usize,
     limit: Option<usize>,
     snapshot: Option<String>,
+    /// `summary` (one line per item) or `full`; omitted, a sandbox agent reads the summary.
+    detail: Option<String>,
+    /// Words every returned item contains in its title, path, prompt or body.
+    q: Option<String>,
 }
 
 fn call(tool: &str, path: String) -> Value {
@@ -80,6 +86,10 @@ pub(super) async fn overview(
         AppError::Invalid("Provide an optional group, limit, offset and snapshot.".into())
     })?;
     let names = ["mine", "waitingOnOthers", "recent"];
+    let detail =
+        compact::Detail::resolve(query.detail.as_deref(), matches!(viewer, Viewer::Native(_)))
+            .ok_or_else(|| AppError::Invalid("Use detail summary or full.".into()))?;
+    let words = compact::words(query.q.as_deref());
     if query.group.as_deref().is_some_and(|g| !names.contains(&g))
         || (query.offset > 0 && (query.group.is_none() || query.snapshot.is_none()))
     {
@@ -244,6 +254,14 @@ pub(super) async fn overview(
     let members: Vec<(Uuid, String)> = sqlx::query_as("SELECT u.id,u.name FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 AND m.active")
         .bind(org).fetch_all(&state.pool).await?;
     for (name, items) in &mut groups {
+        let body = |item: &Value| -> Option<&str> {
+            let id = item["id"].as_str()?.parse::<Uuid>().ok()?;
+            Some(knowledge_graph.as_deref()?.nodes.get(&id)?.content.as_str())
+        };
+        items.retain(|item| {
+            (detail == compact::Detail::Full || *name != "recent" || compact::recent_choice(item))
+                && (words.is_empty() || compact::matches(item, body(item), &words))
+        });
         for item in items.iter_mut() {
             item["waitingOn"] = json!(
                 item["waitingOn"]
@@ -318,14 +336,33 @@ pub(super) async fn overview(
         paged
             .iter()
             .flat_map(|(_, _, _, items)| items.iter())
-            .filter(|item| item["kind"] != "question"),
+            .filter(|item| detail == compact::Detail::Full && item["kind"] != "question"),
     )
     .await?;
     let mut result = json!({"knowledgeRevision":revision,"snapshot":snapshot,"observedAt":chrono::Utc::now(),"limit":limit,"complete":unavailable.is_empty(),"unavailable":unavailable,
         "guidance":"Group totals count readable recorded items. When a group is incomplete, an empty list means no readable items were found, not that nobody is waiting. Unavailable questions may be awaiting you or other people; preserve that uncertainty in the answer."});
+    if detail == compact::Detail::Summary {
+        result["detail"] = json!("summary");
+        result["guidance"] = json!(compact::GUIDANCE);
+    }
+    // The next page reads the same selection, so it carries the same detail and filter.
+    let also: String = [
+        ("detail", query.detail.as_deref()),
+        ("q", query.q.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some(format!("&{name}={}", compact::encode(value?))))
+    .collect();
     for (name, total, offset, mut page_items) in paged {
         for item in &mut page_items {
-            if item["kind"] != "question" {
+            if detail == compact::Detail::Summary {
+                let choice = item["id"]
+                    .as_str()
+                    .and_then(|id| id.parse::<Uuid>().ok())
+                    .zip(knowledge_graph.as_deref())
+                    .map(|(id, graph)| graph.snippet(id, ""));
+                *item = compact::row(item, choice);
+            } else if item["kind"] != "question" {
                 crate::knowledge_files::decision_items::hydrate_content(
                     item,
                     knowledge_graph.as_deref(),
@@ -335,7 +372,7 @@ pub(super) async fn overview(
         }
         let next = offset.saturating_add(limit);
         result[name] = json!({"items":page_items,"total":total,"offset":offset,"complete":name == "recent" || unavailable.is_empty(),
-            "nextRead":if next < total { call("read",format!("decisions?group={name}&offset={next}&limit={limit}&snapshot={snapshot}")) } else { Value::Null }});
+            "nextRead":if next < total { call("read",format!("decisions?group={name}&offset={next}&limit={limit}&snapshot={snapshot}{also}")) } else { Value::Null }});
     }
     viewer.authorize(state).await?;
     Ok(result)
