@@ -1,7 +1,7 @@
 {
   "failures": {
     "workflow_execution_failed": {
-      "reason": "Chief's conversation stopped unexpectedly.",
+      "reason": "Hamster's conversation stopped unexpectedly.",
       "next": "Send a message to continue from the saved conversation."
     },
     "model_call_not_started": {
@@ -29,7 +29,7 @@
       "next": "The work before it stands. Send a message to continue."
     },
     "model_reply_unusable": {
-      "reason": "The model replied, but Chief could not use the reply.",
+      "reason": "The model replied, but Hamster could not use the reply.",
       "next": "The work before it stands. Send a message to continue."
     },
     "model_reply_filtered": {
@@ -53,21 +53,21 @@
       "next": "Send a message to try again. If it fails again, ask the people who run this Hamster installation."
     },
     "tool_execution_failed": {
-      "reason": "A tool that Chief ran failed and stopped the turn.",
+      "reason": "A tool that Hamster ran failed and stopped the turn.",
       "next": "Send a message to continue."
     },
     "subagent_execution_failed": {
-      "reason": "A helper agent that Chief started failed.",
+      "reason": "A helper agent that Hamster started failed.",
       "next": "Send a message to continue."
     },
     "session_effect_outcome_unknown": {
-      "reason": "Chief stopped before it could confirm the result of an operation.",
+      "reason": "Hamster stopped before it could confirm the result of an operation.",
       "next": "Ask the people who run this Hamster installation to check the interrupted operation before continuing."
     }
   },
   "unknown": {
     "code": "turn_failed",
-    "reason": "Chief stopped before it finished.",
+    "reason": "Hamster stopped before it finished.",
     "next": "Send a message to continue."
   }
 }

@@ -4431,7 +4431,11 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 ask.state,
                 "failed",
                 if streamed {
-                    "**Answer cancelled**\nSaved work and any threads Chief started are still available."
+                    concat!(
+                        "**Answer cancelled**\nSaved work and any threads ",
+                        studio_core::product_name!(),
+                        " started are still available."
+                    )
                 } else {
                     concat!(
                         "This ask was cancelled. What ",
@@ -4856,10 +4860,25 @@ async fn media_section(
             };
             with_reach.push((item, reach));
         }
+        let share_enabled = crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)
+            .await
+            .unwrap_or(false);
         match super::media::created_section(state, grant, &with_reach).await {
             Ok(Some(section)) => {
                 out.text.push_str(&section.text);
                 out.images.extend(section.images);
+                // Where some people cannot open them, say who can share them.
+                if let Some((shared, _)) = with_reach
+                    .iter()
+                    .find(|(_, reach)| share_enabled && *reach == Reach::Shared)
+                {
+                    match super::media::share_link_hint(state, shared.id).await {
+                        Ok(hint) => out.text.push_str(&hint),
+                        Err(error) => {
+                            tracing::warn!(%error, install = %install.id, "chat answer posted without the share link hint");
+                        }
+                    }
+                }
             }
             Ok(None) => {}
             Err(error) => {
@@ -4896,11 +4915,7 @@ async fn media_section(
             }
         };
         if !eligible_ids.is_empty() {
-            let share_enabled =
-                crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)
-                    .await
-                    .unwrap_or(false);
-            for (item, _) in &with_reach {
+            for (item, reach) in &with_reach {
                 if eligible_ids.contains(&item.id)
                     && out.share_prototypes.len() < super::media::MAX_CREATED_MEDIA
                 {
@@ -4909,6 +4924,7 @@ async fn media_section(
                         media_id: item.id,
                         caption: item.caption.clone(),
                         share_enabled,
+                        outside_readers: *reach == Reach::Shared,
                     });
                 }
             }
@@ -6385,7 +6401,7 @@ impl Ask {
                 let (title, status) = if to == "answered" {
                     ("Answer ready", "complete")
                 } else {
-                    ("Chief stopped", "error")
+                    (concat!(studio_core::product_name!(), " stopped"), "error")
                 };
                 streaming::stop(install, &self.conversation, &self.thread, ts, title, status).await;
             }
@@ -6563,6 +6579,9 @@ impl Ask {
                 == 1;
             if updated {
                 clear_working_status_for_transition(install, &self.conversation, &thread, to).await;
+                if let Some(media) = media {
+                    share_nudges(state, install, &self.conversation, media).await;
+                }
             }
             if updated && matches!(to, "answered" | "failed" | "waiting") {
                 release_deferred_busy(&state.pool, self.install, &self.conversation, &thread).await;
@@ -6570,6 +6589,67 @@ impl Ask {
             return Ok(Some(thread));
         }
         Ok(None)
+    }
+}
+
+/// The prototypes whose creator gets a share link nudge: sharing is on and someone in the
+/// conversation cannot open them (an unlinked person, or a member who cannot read them). None in
+/// a private conversation.
+fn nudge_targets(
+    media: &super::media::Section,
+    private: bool,
+) -> Vec<&super::media::SharePrototypeButton> {
+    if private {
+        return Vec::new();
+    }
+    media
+        .share_prototypes
+        .iter()
+        .filter(|proto| proto.share_enabled && proto.outside_readers)
+        .collect()
+}
+
+/// After a reply with prototypes posts where some people cannot open them, sends each prototype's
+/// creator (the only member who may share it) one direct message with its `Share externally` button. The ask leaves
+/// `posting` once, so this runs once. It never holds up or fails the reply.
+async fn share_nudges(
+    state: &AppState,
+    install: &Install,
+    conversation: &str,
+    media: &super::media::Section,
+) {
+    if install.provider != super::Provider::Slack {
+        return;
+    }
+    let nudged = nudge_targets(media, install.provider.private_conversation(conversation));
+    if nudged.is_empty() {
+        return;
+    }
+    for proto in nudged {
+        let creator = match super::media::prototype_creator(&state.pool, install.id, proto.media_id).await {
+            Ok(Some(creator)) => creator,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(%error, install = %install.id, media = %proto.media_id, "share link nudge skipped: creator unknown");
+                continue;
+            }
+        };
+        let text = super::media::share_nudge_text(&proto.caption);
+        let blocks = vec![
+            serde_json::json!({"type":"section","text":{"type":"mrkdwn","text":text}}),
+            serde_json::json!({"type":"actions","elements":[super::slack::views::share::share_button(
+                0,
+                1,
+                proto.project_id,
+                proto.media_id,
+                &proto.caption,
+            )]}),
+        ];
+        if let Err(error) =
+            super::slack::api::post_blocks(&install.token, &creator, None, &text, blocks).await
+        {
+            tracing::warn!(%error, install = %install.id, media = %proto.media_id, "share link nudge not sent");
+        }
     }
 }
 
@@ -6831,6 +6911,29 @@ pub(in crate::chat) mod tests {
     use super::bridge_key;
 
     #[test]
+    fn only_a_prototype_someone_here_cannot_open_nudges_its_creator() {
+        use crate::chat::media::{Section, SharePrototypeButton};
+        let button = |outside_readers, share_enabled| SharePrototypeButton {
+            project_id: uuid::Uuid::nil(),
+            media_id: uuid::Uuid::new_v4(),
+            caption: "Pricing".into(),
+            share_enabled,
+            outside_readers,
+        };
+        let media = Section {
+            text: String::new(),
+            images: Vec::new(),
+            // An unlinked person is here; everyone reads; sharing is off.
+            share_prototypes: vec![button(true, true), button(false, true), button(true, false)],
+        };
+        let nudged = super::nudge_targets(&media, false);
+        assert_eq!(nudged.len(), 1);
+        assert_eq!(nudged[0].media_id, media.share_prototypes[0].media_id);
+        // A private conversation never nudges.
+        assert!(super::nudge_targets(&media, true).is_empty());
+    }
+
+    #[test]
     fn an_unconfirmed_chief_operation_does_not_invite_a_slack_retry() {
         let failure = studio_core::turn_failure::TurnFailure::from_event(&serde_json::json!({
             "type":"session.failed", "data":{
@@ -6843,7 +6946,7 @@ pub(in crate::chat) mod tests {
         println!("Slack unconfirmed effect replay: {text}");
         assert_eq!(
             text,
-            "Hamster could not finish this ask. Chief stopped before it could confirm the result of an operation. Ask the people who run this Hamster installation to check the interrupted operation before continuing. Error `interrupted-operation`."
+            "Hamster could not finish this ask. Hamster stopped before it could confirm the result of an operation. Ask the people who run this Hamster installation to check the interrupted operation before continuing. Error `interrupted-operation`."
         );
         assert!(!text.contains("Reply in this thread"));
     }
@@ -6887,7 +6990,7 @@ pub(in crate::chat) mod tests {
         println!("Slack restart failure replay: {text}");
         assert_eq!(
             text,
-            "Hamster could not finish this ask. Chief's conversation stopped unexpectedly. Reply in this thread to continue from the saved conversation. Error `9de8bf72-f777-4167-803b-000aaf8cf7ff`."
+            "Hamster could not finish this ask. Hamster's conversation stopped unexpectedly. Reply in this thread to continue from the saved conversation. Error `9de8bf72-f777-4167-803b-000aaf8cf7ff`."
         );
     }
 
