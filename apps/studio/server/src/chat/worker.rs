@@ -805,6 +805,37 @@ pub(super) async fn attach_slack_media_to_thread(
     Ok(true)
 }
 
+/// The reaction that says an answer was taken (Max, 18 Dec: "gives it personality").
+pub(super) const ANSWER_TAKEN: &str = "thumbsup";
+
+/// Puts `emoji` on the Slack message `event_id` delivered. False when there is no such
+/// message on record or Slack refused, so the caller says it in words instead.
+pub(super) async fn react_to_event(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    emoji: &str,
+) -> bool {
+    let at = match slack_message_at(state, install, event_id).await {
+        Ok(Some(at)) => at,
+        Ok(None) => return false,
+        Err(error) => {
+            tracing::warn!(%error, event_id, "Slack message for a reaction not read");
+            return false;
+        }
+    };
+    let (Some(channel), Some(ts)) = (at["channel"].as_str(), at["ts"].as_str()) else {
+        return false;
+    };
+    match super::slack::api::react(&install.token, channel, ts, emoji).await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, event_id, emoji, "Slack reaction not added; replying in words");
+            false
+        }
+    }
+}
+
 /// The Slack message `event_id` delivered, as `{install, channel, ts}`, while its event is
 /// still on record. Other providers and derived event keys have none.
 async fn slack_message_at(
@@ -1877,7 +1908,13 @@ async fn route(
         && let Some(sentence) =
             super::prompts::reply(state, install, &message, grant, event_id).await?
     {
-        if !sentence.is_empty() {
+        // A recorded answer is a reaction on the person's own reply; words only when Slack
+        // took no reaction.
+        let reacted = match super::prompts::reaction_for(&sentence) {
+            Some(emoji) => react_to_event(state, install, event_id, emoji).await,
+            None => false,
+        };
+        if !sentence.is_empty() && !reacted {
             say(install, &message, &sentence).await?;
         }
         return Ok(EventOutcome::Done);
@@ -2040,7 +2077,9 @@ async fn route(
                     .bind(question)
                     .execute(&state.pool)
                     .await?;
-                say(install, &message, "I passed your answer to the delivery.").await?;
+                if !react_to_event(state, install, event_id, ANSWER_TAKEN).await {
+                    say(install, &message, "I passed your answer to the delivery.").await?;
+                }
             }
             Err(error) => {
                 say(

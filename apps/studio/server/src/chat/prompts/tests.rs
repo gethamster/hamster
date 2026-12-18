@@ -9243,3 +9243,10 @@ async fn postgres_approval_inline_approve_reject_moved_head_and_forbidden() -> a
     }))
     .await
 }
+
+#[test]
+fn a_recorded_answer_is_a_thumbs_up_and_other_outcomes_stay_words() {
+    assert_eq!(reaction_for(RECORDED), Some("thumbsup"));
+    assert_eq!(reaction_for("Marked as seen."), None);
+    assert_eq!(reaction_for(""), None);
+}
