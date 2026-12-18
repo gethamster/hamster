@@ -17284,12 +17284,18 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 assert!(later.is_some());
                 assert_eq!(posts.load(Ordering::SeqCst), 2);
                 // No card lock outlives its write. A dropped lock's session ends a moment later.
+                let keys: Vec<String> = threads
+                    .iter()
+                    .map(|thread| format!("studio.thread-list-parent:{install_id}:{thread}"))
+                    .collect();
                 let mut held = 1_i64;
                 for _ in 0..40 {
                     held = sqlx::query_scalar(
-                        "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid \
-                         WHERE l.locktype='advisory' AND a.application_name='studio-lock' AND l.granted",
+                        "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted \
+                           AND ((classid::bigint<<32)|objid::bigint) \
+                               IN (SELECT hashtextextended(k,0) FROM unnest($1::text[]) k)",
                     )
+                    .bind(&keys)
                     .fetch_one(&pool)
                     .await?;
                     if held == 0 {
