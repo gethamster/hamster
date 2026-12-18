@@ -2463,4 +2463,44 @@ mod stored_order_tests {
             serde_json::to_vec(&stored).unwrap()
         );
     }
+
+    /// A queued message whose stored copy no longer matches its hash (one queued before
+    /// requests were built in stored key order) is marked not sent, so it never holds the
+    /// messages queued after it.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_an_unsendable_queued_message_does_not_hold_the_queue() -> anyhow::Result<()> {
+        use crate::system_mcp::events::tests::{member, state_for};
+
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        studio_db::test_util::isolated("unsendable_queued_message", |pool| async move {
+            let state = state_for(pool.clone()).await?;
+            let owner = member(&state, "Queued message owner").await?;
+            sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'stale','agent_message',$4,$5,'pending')")
+                .bind(owner.org_id)
+                .bind(owner.project_id)
+                .bind(owner.actor_id)
+                .bind("0".repeat(64))
+                .bind(json!({"text":"Max: hi","sourceKind":"external_agent","chat":{"place":"channel","speaker":"Max"},"browserAdmission":true,"queuedAt":"2026-12-18T00:00:00Z"}))
+                .execute(&pool)
+                .await?;
+            assert!(
+                super::admission::dispatch_one(&state).await?,
+                "the queue moves on at once"
+            );
+            let (now, result): (String, serde_json::Value) = sqlx::query_as(
+                "SELECT state,result FROM backend_operations WHERE operation_id='stale'",
+            )
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(now, "rejected");
+            assert_eq!(result["reason"], "not_sent");
+            assert!(
+                !super::admission::dispatch_one(&state).await?,
+                "nothing is left waiting"
+            );
+            Ok(())
+        })
+        .await
+    }
 }
