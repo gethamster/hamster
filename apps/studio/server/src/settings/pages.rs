@@ -107,10 +107,11 @@ enum Send {
     /// A form: the agent sends the JSON object the page's form sends, shaped as `form` shows.
     /// With `whole`, it sends every field `form` names and no other, so a field left out can't
     /// fall to the route's default; otherwise at least one of them, and the route keeps the
-    /// rest, as the page's own save does. `fixed` holds what the page itself sends, such as its
-    /// scope, laid over the agent's fields. The change reads the page again and acts only while
-    /// the page still offers it and `fits` finds the fields among what it shows. A field named
-    /// in the path's `{name}` goes there and not into the body. The route checks the fields as
+    /// rest, as the page's own save does, and the body goes to the route as sent. For a whole
+    /// form, `fixed` holds what the page itself sends laid over the agent's fields, and a field
+    /// named in the path's `{name}` goes there and not into the body. The connection alone fills
+    /// `{org}` and `{project}`. The change reads the page again and acts only while the page
+    /// still offers it and `fits` finds the fields among what it shows. The route checks the fields as
     /// it checks the page's own save, and as there, the last save wins. It runs in-process,
     /// outside the HTTP stack's per-address limit and with no browser session, so a route that
     /// needs either can't be a form.
@@ -3887,14 +3888,24 @@ mod tests {
                         write.name
                     );
                 }
-                if let Send::Form { form, fixed, .. } = write.send {
+                if let Send::Form {
+                    form, fixed, whole, ..
+                } = write.send
+                {
+                    assert!(
+                        whole || fixed.is_none(),
+                        "{}/{} sends its form as is, so nothing fixed is laid over it",
+                        page.key,
+                        write.name
+                    );
                     assert!(fixed.is_none_or(|fixed| {
                         serde_json::from_str::<Value>(fixed).is_ok_and(|fixed| fixed.is_object())
                     }));
                     let form: Value = serde_json::from_str(form).unwrap();
                     for name in path_names(write.path) {
                         assert!(
-                            matches!(name, "org" | "project") || form.get(name).is_some(),
+                            matches!(name, "org" | "project")
+                                || (whole && form.get(name).is_some()),
                             "{}/{} fills {{{name}}} from no field",
                             page.key,
                             write.name
