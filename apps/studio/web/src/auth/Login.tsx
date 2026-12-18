@@ -475,7 +475,15 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
   const promotePasskey = Boolean(canPromote && effectiveLastMethod === 'passkey' && passkeyEnabled && passwordEnabled);
   const workspaceOwnerDivider = Boolean(hybridHosted && config?.providers.length === 1 && hamster);
   const providerDividerLabel = workspaceOwnerDivider ? 'Workspace owner?' : 'or';
-  const lastUsedBadge = <span className="ml-0.5 rounded-full bg-primary-foreground/15 px-2 py-0.5 text-xs font-medium text-primary-foreground">Last used</span>;
+  // Mark the last-used method only when there is another method to choose instead.
+  const methodCount = [passwordEnabled, passkeyEnabled, (config?.providers.length ?? 0) > 0, authority].filter(Boolean).length;
+  const taggedMethod = canPromote && methodCount > 1 ? effectiveLastMethod : null;
+  // A tag on the button's top-right edge: absolute, so the button keeps its height and centred label.
+  // Its text stays inside the button, so it is part of the button's accessible name.
+  const lastUsedTag = (method: SignInMethod) => taggedMethod === method
+    ? <span className="pointer-events-none absolute -top-2 right-4 rounded-full border border-stroke-strong bg-surface-panel px-1.5 text-[0.6875rem] leading-4 font-semibold text-foreground">Last used</span>
+    : null;
+  const tagged = (method: SignInMethod) => taggedMethod === method ? 'relative' : undefined;
   const showForm = config?.configured && !accessDenied && !showSignedOut && (!normalLogin || passwordEnabled);
   const alternatives = normalLogin && config && !showSignedOut && (passkeyEnabled || config.providers.length > 0 || authority);
   const showHostedSsoHint = Boolean(passwordLoginFailed && error && hybridHosted && !accessDenied);
@@ -528,7 +536,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
           hintError={!!passwordError || policyFailed} />}
         {policyFailed && <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => void readPasswordPolicy()}>Try again</Button>}
         {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup code" type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
-        <Button type="submit" variant={normalLogin && (promoteSso || promotePasskey) ? 'outline' : 'default'} size="lg" className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
+        <Button type="submit" variant={normalLogin && (promoteSso || promotePasskey) ? 'outline' : 'default'} size="lg" className={`${submitButton} ${normalLogin ? tagged('password') ?? '' : ''}`} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}{normalLogin && lastUsedTag('password')}</Button>
       </>}
     </fieldset>
   </form> : null;
@@ -577,9 +585,9 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
       {!(autoRedirecting && busy) && (promoteSso ? <>
         <div className="grid gap-3">
           {config.providers.map((provider, index) => (
-            <Button key={`${provider.kind}:${provider.id}`} variant={index === 0 ? 'default' : 'outline'} size="lg" disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>
+            <Button key={`${provider.kind}:${provider.id}`} variant={index === 0 ? 'default' : 'outline'} size="lg" className={index === 0 ? tagged('sso') : undefined} disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>
               Continue with {provider.name}
-              {index === 0 && lastUsedBadge}
+              {index === 0 && lastUsedTag('sso')}
             </Button>
           ))}
           {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
@@ -587,12 +595,12 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or sign in with email<Separator aria-hidden="true" /></div>
         <div className="grid gap-3">
           {signInForm}
-          {passkeyEnabled && <Button variant="outline" size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
+          {passkeyEnabled && <Button variant="outline" size="lg" className={tagged('passkey')} disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey{lastUsedTag('passkey')}</Button>}
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
         </div>
       </> : promotePasskey ? <>
         <div className="grid gap-3">
-          <Button variant="default" size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey{lastUsedBadge}</Button>
+          <Button variant="default" size="lg" className={tagged('passkey')} disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey{lastUsedTag('passkey')}</Button>
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
         </div>
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or sign in with password<Separator aria-hidden="true" /></div>
@@ -602,19 +610,19 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
         {(config.providers.length > 0 || authority) && <>
           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />{providerDividerLabel}<Separator aria-hidden="true" /></div>
           <div className="grid gap-3">
-            {config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}</Button>)}
+            {config.providers.map((provider, index) => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" className={index === 0 ? tagged('sso') : undefined} disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}{index === 0 && lastUsedTag('sso')}</Button>)}
             {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
           </div>
         </>}
       </> : hybridHosted && !accessDenied ? <>
         <div className="grid gap-3">
           {signInForm}
-          {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
+          {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" className={tagged('passkey')} disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey{lastUsedTag('passkey')}</Button>}
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
         </div>
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />{providerDividerLabel}<Separator aria-hidden="true" /></div>
         <div className="grid gap-3">
-          {config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}</Button>)}
+          {config.providers.map((provider, index) => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" className={index === 0 ? tagged('sso') : undefined} disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}{index === 0 && lastUsedTag('sso')}</Button>)}
           {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
         </div>
       </> : <>
@@ -622,8 +630,8 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '', 
         {alternatives && !accessDenied && <>
           {showForm && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>}
           <div className="grid gap-3">
-            {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
-            {config.providers.map((provider, index) => <Button key={`${provider.kind}:${provider.id}`} variant={!showForm && !passkeyEnabled && index === 0 ? 'default' : 'outline'} size="lg" disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}</Button>)}
+            {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" className={tagged('passkey')} disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey{lastUsedTag('passkey')}</Button>}
+            {config.providers.map((provider, index) => <Button key={`${provider.kind}:${provider.id}`} variant={!showForm && !passkeyEnabled && index === 0 ? 'default' : 'outline'} size="lg" className={index === 0 ? tagged('sso') : undefined} disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}{index === 0 && lastUsedTag('sso')}</Button>)}
             {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
             {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
           </div>
