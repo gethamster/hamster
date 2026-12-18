@@ -141,7 +141,7 @@ async fn postgres_a_reply_under_a_card_decided_elsewhere_goes_to_chief_not_alrea
             .await?
             .expect("the decided card is context");
         assert!(context.contains("already settled"), "{context}");
-        assert!(context.contains("Decision for you"), "{context}");
+        assert!(context.contains("Decision · For you"), "{context}");
         Ok(())
     })
     .await
@@ -192,7 +192,7 @@ async fn postgres_words_under_an_open_proposal_that_are_not_a_decision_go_to_chi
                 .expect("the open card is context");
             assert!(context.contains("still open"), "{context}");
             assert!(context.contains("not a clear answer"), "{context}");
-            assert!(context.contains("Decision for you"), "{context}");
+            assert!(context.contains("Decision · For you"), "{context}");
         }
         let standing = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
         assert_eq!(standing["document"]["standing"], "proposed");

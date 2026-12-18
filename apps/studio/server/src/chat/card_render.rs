@@ -961,7 +961,7 @@ pub fn thread_card_blocks(card: &Value) -> Option<Vec<Value>> {
 
 /// Renders a compact native Slack Block Kit card for a single `CardKind::Change` hit on a Chief
 /// reply: title + status badge, branch/diff stats/evidence/short headSha, compact file list, and
-/// permission-gated `Approve & merge` / `Request changes` (pinned to exact `headSha`) + `Open in
+/// permission-gated `Approve and merge` / `Request changes` (pinned to exact `headSha`) + `Open in
 /// Hamster`.
 pub fn change_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Option<Vec<Value>> {
     let kind = card.get("kind")?.as_str().and_then(CardKind::parse)?;
@@ -1089,7 +1089,7 @@ pub fn change_card_blocks(card: &Value, default_project_id: Option<Uuid>) -> Opt
                 "type": "button",
                 "action_id": super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID,
                 "style": "primary",
-                "text": {"type": "plain_text", "text": "Approve & merge"},
+                "text": {"type": "plain_text", "text": "Approve and merge"},
                 "value": value,
             }));
             elements.push(json!({
@@ -2408,7 +2408,7 @@ mod tests {
         );
         assert_eq!(els_ro[1]["action_id"], "open_link");
 
-        // 2. Change card: with headSha + canApprove -> Approve & merge + Request changes + Open.
+        // 2. Change card: with headSha + canApprove -> Approve and merge + Request changes + Open.
         let change = json!({
             "kind": "change",
             "title": "Show merged GitHub PRs in web thread timeline",

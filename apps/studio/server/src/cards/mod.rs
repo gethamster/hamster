@@ -458,7 +458,7 @@ mod tests {
             .with_draw(DrawReason::Act)
             .with_actions(vec![Action {
                 id: "approve".into(),
-                label: "Approve".into(),
+                label: "Approve and merge".into(),
                 style: ActionStyle::Primary,
                 operation: "changes.approve".into(),
                 arguments: json!({"changeId": "c-1"}),
@@ -641,7 +641,7 @@ mod tests {
             },
             Action {
                 id: "merge".into(),
-                label: "Approve".into(),
+                label: "Approve and merge".into(),
                 style: ActionStyle::Primary,
                 operation: "changes.approve".into(),
                 arguments: json!({}),

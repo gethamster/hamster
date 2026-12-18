@@ -271,7 +271,7 @@ impl Review {
             };
             let mut actions = Vec::new();
             if self.approve {
-                actions.push(button(APPROVE, "Approve", Some(ButtonStyle::Primary)));
+                actions.push(button(APPROVE, "Approve and merge", Some(ButtonStyle::Primary)));
             }
             actions.push(button(REQUEST, "Request changes", None));
             body.push(CardChild::Actions { children: actions });

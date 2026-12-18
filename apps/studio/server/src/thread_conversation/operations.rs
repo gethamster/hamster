@@ -1393,6 +1393,7 @@ async fn ask_review(state: &AppState, grant: &Grant, input: AskReview) -> AppRes
                 "studioUrl": change["studioUrl"], "state": change["state"],
                 "threadTitle": change["threadTitle"], "fileCount": change["fileCount"],
                 "additions": change["additions"], "deletions": change["deletions"],
+                "repository": change["repository"], "baseBranch": change["baseBranch"],
                 "requestedById": raiser}),
             operation: format!("review:{}:{}", grant.actor_id, input.operation_id),
         },

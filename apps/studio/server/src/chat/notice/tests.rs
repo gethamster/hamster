@@ -901,7 +901,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         assert_eq!(update_blocks.len(), 5);
         assert_eq!(update_blocks[4]["type"], "context");
         assert_eq!(update_blocks[2]["type"], "image");
-        assert_eq!(update_blocks[3]["elements"][0]["text"]["text"], "Approve");
+        assert_eq!(update_blocks[3]["elements"][0]["text"]["text"], "Approve and merge");
         assert_eq!(update_blocks[3]["elements"][1]["text"]["text"], "Request changes");
         let update_json = serde_json::to_string(update_blocks)?;
         assert_eq!(update_json.matches("|Full change>").count(), 1);
