@@ -219,11 +219,13 @@ try {
   await panel.getByText('Verdict: Passed',{exact:true}).waitFor();
   await panel.getByRole('button',{name:'View evidence'}).click();
   await panel.getByRole('button',{name:/Failed · Optional.*Cache check/}).waitFor();
-  change = {...change, checks:[{...judged, mandatory:true, decision:'accept'}], verdict:{verdict:'error', summary:'The accepted Verdict conflicts with a failed requirement. Run Verdict again to resolve the result.', merge:{allowed:false}, actions:[]}};
+  change = {...change, checks:[{...judged, mandatory:true, decision:'accept'}], verdict:{verdict:'error', summary:'The accepted Verdict conflicts with a failed requirement.', merge:{allowed:false}, actions:[]}};
   await page.goto(`${base}tests/managed-releases.html?evidence&case=inconsistent#releases?project=project-1&change=submission%3Aunknown`);
   await panel.getByText('Verdict: Error',{exact:true}).waitFor();
   await panel.getByRole('button',{name:'View evidence'}).click();
-  await panel.getByText('The accepted Verdict conflicts with a failed requirement. Run Verdict again to resolve the result.').waitFor();
+  await panel.getByText('The accepted Verdict conflicts with a failed requirement.',{exact:true}).waitFor();
+  assert.equal(await panel.getByRole('button',{name:'Try again'}).count(),0);
+  assert.doesNotMatch(await panel.innerText(),/run verdict again/i);
   change = {...change, checks:[{...judged, mandatory:true, decision:'reject'}], verdict:{verdict:'failed', actions:[]}};
   await page.goto(`${base}tests/managed-releases.html?evidence&case=mandatory#releases?project=project-1&change=submission%3Aunknown`);
   await panel.getByText('Verdict: Failed',{exact:true}).waitFor();

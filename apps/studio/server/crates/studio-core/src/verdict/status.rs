@@ -279,7 +279,7 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
         && first["decision"] == "accept"
         && first["mandatory"] != false;
     let message = if inconsistent {
-        "The accepted Verdict conflicts with a failed requirement. Run Verdict again to resolve the result.".to_owned()
+        "The accepted Verdict conflicts with a failed requirement.".to_owned()
     } else {
         first["refreshFailure"]
             .as_str()
@@ -419,11 +419,9 @@ mod tests {
                 );
                 assert_eq!(result["merge"]["allowed"], mandatory == false);
                 if mandatory != false {
-                    assert!(
-                        result["summary"]
-                            .as_str()
-                            .unwrap()
-                            .contains("conflicts with a failed requirement")
+                    assert_eq!(
+                        result["summary"],
+                        "The accepted Verdict conflicts with a failed requirement."
                     );
                 }
             }

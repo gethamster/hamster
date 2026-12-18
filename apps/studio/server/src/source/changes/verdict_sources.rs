@@ -140,7 +140,10 @@ pub(super) async fn project_status(
              COALESCE(b.checkout_paths->>s.repository_id::text, CASE WHEN jsonb_array_length(b.repositories)=1 THEN regexp_replace(r.full_name, '^.*/', '') END) \
              AND length(f.environment->>'verdictStoreSha256')=64 WHERE s.id=$1 AND s.state='pending' AND w.state='completed' \
              AND jsonb_typeof(w.scope_binding->'verdictContract')='object')"
-        ).bind(id).fetch_one(&state.pool).await.unwrap_or(false);
+        ).bind(id).fetch_one(&state.pool).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "Studio could not check whether Verdict can run again");
+            false
+        });
         allowed && eligible
     } else {
         false
