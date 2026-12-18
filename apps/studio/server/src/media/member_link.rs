@@ -376,7 +376,7 @@ async fn fetch(
 ) -> Response {
     match serve(&state, &media, &rendition, &expires, &signature, &request).await {
         Ok(response) => response,
-        Err(AppError::NotFound) => not_found(),
+        Err(AppError::NotFound) => super::share_link::refused(&request),
         Err(error) => {
             tracing::warn!(%error, "A media link could not be served");
             let mut response = error.into_response();
@@ -386,11 +386,6 @@ async fn fetch(
             response
         }
     }
-}
-
-/// The one refusal a link fetch gives, whatever failed.
-fn not_found() -> Response {
-    (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response()
 }
 
 async fn serve(

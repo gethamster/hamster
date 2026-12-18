@@ -247,6 +247,22 @@ mod tests {
         json!({"type":"turn.failed","meta":{"id":"01JDXV7Q2R9K"},"data":data})
     }
 
+    /// People read these sentences in Slack and Studio: they name the product, never the
+    /// internal agent name.
+    #[test]
+    fn no_failure_sentence_names_the_internal_agent() {
+        let table: Value =
+            serde_json::from_str(include_str!("../../../../web/src/turn-failures.json")).unwrap();
+        let mut sentences = vec![&table["unknown"]];
+        sentences.extend(table["failures"].as_object().unwrap().values());
+        for sentence in sentences {
+            for part in ["reason", "next"] {
+                let text = sentence[part].as_str().unwrap();
+                assert!(!text.contains("Chief"), "{text}");
+            }
+        }
+    }
+
     #[test]
     fn a_stopped_workflow_offers_the_saved_conversation() {
         let event = json!({"type":"session.failed","data":{
@@ -256,7 +272,10 @@ mod tests {
         }});
         let failure = TurnFailure::from_event(&event).unwrap();
         println!("restart failure replay: {}", failure.sentence_with_id());
-        assert_eq!(failure.reason, "Chief's conversation stopped unexpectedly.");
+        assert_eq!(
+            failure.reason,
+            "Hamster's conversation stopped unexpectedly."
+        );
         assert_eq!(
             failure.next,
             "Send a message to continue from the saved conversation."
@@ -432,7 +451,7 @@ mod tests {
         assert_eq!(failure.code, "tool_execution_failed");
         assert_eq!(
             failure.reason,
-            "A tool that Chief ran failed and stopped the turn."
+            "A tool that Hamster ran failed and stopped the turn."
         );
         let unknown = TurnFailure::latest(&[json!({"type":"session.failed","data":{}})]).unwrap();
         assert_eq!(unknown.code, "turn_failed");

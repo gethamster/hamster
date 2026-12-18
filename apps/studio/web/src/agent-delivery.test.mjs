@@ -16,7 +16,7 @@ test("a stopped workflow offers the saved conversation without exposing the usag
     details: { errorId: "9de8bf72-f777-4167-803b-000aaf8cf7ff" } } };
   const shown = agentFailureReason(event);
   console.log(`restart failure replay: ${shown}`);
-  assert.equal(shown, "Chief's conversation stopped unexpectedly. Send a message to continue from the saved conversation. (Error 9de8bf72-f777-4167-803b-000aaf8cf7ff)");
+  assert.equal(shown, "Hamster's conversation stopped unexpectedly. Send a message to continue from the saved conversation. (Error 9de8bf72-f777-4167-803b-000aaf8cf7ff)");
   assert.equal(turnFailure(event).retryable, true);
 });
 

@@ -131,6 +131,9 @@ pub(crate) struct SharePrototypeButton {
     pub(crate) media_id: Uuid,
     pub(crate) caption: String,
     pub(crate) share_enabled: bool,
+    /// Posted where some people cannot open it (`Reach::Shared`): its creator is nudged once to
+    /// share it.
+    pub(crate) outside_readers: bool,
 }
 
 /// A post's media: the text to add below it, the images to show inline, and any Chief HTML
@@ -528,6 +531,41 @@ pub(super) fn render(origin: &str, shown: &[Shown]) -> String {
     text
 }
 
+/// The line under prototypes posted where some people cannot open them, naming who can share
+/// them (`creator`, escaped here). Shown only when the organization allows share links.
+pub(crate) fn ask_for_share_link(creator: Option<&str>) -> String {
+    let who = creator
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(escape)
+        .unwrap_or_else(|| "the person who asked for it".to_owned());
+    format!(
+        "\nNo {} account? Ask {who} for a share link.",
+        studio_core::PRODUCT_NAME
+    )
+}
+
+/// [`ask_for_share_link`] for the member behind `grant`, by their Hamster name.
+pub(crate) async fn share_link_hint(state: &AppState, grant: &Grant) -> AppResult<String> {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+        .bind(grant.actor_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    Ok(ask_for_share_link(name.as_deref()))
+}
+
+/// The direct message to the person whose prototype was posted where some people cannot open
+/// it: a share link fixes that. It goes once, after the reply posts, with the reply's own
+/// `Share externally` button; ignoring it changes nothing.
+pub(crate) fn share_nudge_text(caption: &str) -> String {
+    let caption = caption.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!(
+        "Some people where you asked can't open *{}* without a {} account. A share link lets them open it for 7 days.",
+        escape(&caption),
+        studio_core::PRODUCT_NAME
+    )
+}
+
 /// Escapes the characters Markdown reads as formatting or links.
 fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
@@ -638,7 +676,29 @@ pub(crate) fn strip_echoed_prototype_section(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Shown, escape, inline_link, render, threads_named};
+    use super::{
+        Item, Shown, ask_for_share_link, escape, inline_link, render, share_nudge_text,
+        threads_named,
+    };
+
+    #[test]
+    fn people_without_an_account_learn_who_can_share_a_prototype() {
+        assert_eq!(
+            ask_for_share_link(Some("Dana *Lee*")),
+            "\nNo Hamster account? Ask Dana \\*Lee\\* for a share link."
+        );
+        assert_eq!(
+            ask_for_share_link(Some("  ")),
+            "\nNo Hamster account? Ask the person who asked for it for a share link."
+        );
+        let nudge = share_nudge_text("Pricing\n[simulator](https://evil)");
+        assert!(
+            nudge.contains("*Pricing \\[simulator\\]\\(https://evil\\)*"),
+            "{nudge}"
+        );
+        assert!(nudge.contains("without a Hamster account"), "{nudge}");
+        assert!(!nudge.contains("Chief"), "{nudge}");
+    }
     use crate::media::MemberLinks;
     use serde_json::json;
     use uuid::Uuid;
