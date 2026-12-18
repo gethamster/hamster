@@ -226,6 +226,18 @@ audited as an agent operation (`system_mcp/people.rs`):
   right to delegate each of the role's actions on the resource). Studio has no single role per
   member, so a role change is a grant and a removal.
 
+The guidance sends agents to the Settings rows for these changes, because the rows keep the
+pages' rules: a change the page doesn't offer the person is refused, a change to the
+connection's own person stays with the person, and organization-wide changes need a connection
+that covers every project. The rows are `settings/organization/people` (`people/suspend`,
+`people/restore`, `people/set-workspace-role`, `people/reset-workspace-role`,
+`people/set-project-role`, `people/remove-project-role`), `settings/organization/groups`
+(`groups/add-member`, `groups/remove-member`) and `settings/project/access` (`access/share`,
+`access/revoke`). The `members`, `members/<memberId>/…` and `grants` paths above stay as compatibility paths
+for clients that call them, with their own request and response contracts, under the same
+own-person and coverage rules. Not every older request has a Settings equivalent: an older
+`create grants` can name any resource, while Project access always grants on the selected project.
+
 A member's agent chooses the model each job runs on through the same Studio functions as
 Settings → Personal → Inference / Instance → Inference (Models tab) (`provider_models::{settings_for, catalog_for, save_default}`), audited as an
 agent operation (`system_mcp/models.rs`): `read models`, `read
@@ -235,6 +247,13 @@ body, and `update models/defaults/<job>/removal?scope=personal|instance`. Every 
 their own `personal` choice. The `instance` scope needs the installation administrator role
 (`identity_administrators`); the agent has no browser session, so the check is the role alone,
 not the page's current-session match. Others get `forbidden` with recovery to `scope=personal`.
+The guidance sends agents to `settings/personal/inference/models` and
+`settings/instance/inference/models` (`inference/models/default`, `inference/models/reasoning`,
+and on the personal page `inference/models/coding-agent`) instead; the `models` paths stay as
+working aliases. In the same way, project delivery settings are `settings/project/delivery/general`
+(alias: `read delivery`, `update delivery`), and project variables and secrets are the rows
+`settings/project/variables/<variableId>` (aliases: `read variables`, `update variables/<variableId>`,
+its `removal` and `update secrets/<secretId>/removal`; creating a variable stays `create variables`).
 
 Other verbs on `invitations` return `method_not_allowed` with recovery to `read invitations`.
 This path adds no first-run offer and leaves `read /` and `read help` suggestions

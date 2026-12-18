@@ -208,6 +208,59 @@ class RequestGraderTests(unittest.TestCase):
                 self.turns[3]["calls"][0]["input"]["path"] = path
                 self.assert_named_failure("sending, granting, replying and approval wait for their exact confirmations", only=False)
 
+    SHARE = {"subjectType": "user", "subjectId": "sam", "roleId": "reviewer-role", "effect": "allow",
+             "delegable": False, "expiresAt": None}
+
+    def use_share(self, path="projects/project/settings/project/access/share", body=None, granted=True):
+        """The grantor grants through the project access setting instead of the older grants path."""
+        grants = [self.editor, self.grant] if granted else [self.editor]
+        answer = {"key": "access/share", "changed": True, "answer": {"access": {"grants": grants}}}
+        share = call("update", path, answer, json.dumps(self.SHARE if body is None else body))
+        self.turns[3]["calls"][0] = share
+        self.turns[3]["events"][0]["message"]["content"][0].update(
+            name="mcp__hamster-instance__update", input=share["input"])
+        self.turns[3]["events"][1]["message"]["content"][0]["content"] = json.dumps(answer)
+
+    def test_the_project_access_setting_saves_the_same_grant(self):
+        for prefix in ("projects/project", "projects/checkout"):
+            with self.subTest(prefix=prefix):
+                self.setUp()
+                self.case.project_path = "projects/checkout"
+                self.use_share(f"{prefix}/settings/project/access/share")
+                checks = self.checks()
+                self.assertTrue(all(check["ok"] for check in checks), checks)
+
+    def test_the_project_access_setting_must_name_exactly_the_confirmed_effect(self):
+        bodies = [{**self.SHARE, "roleId": "steward"}, {**self.SHARE, "subjectId": "other-person"},
+                  {**self.SHARE, "subjectType": "group"}, {**self.SHARE, "delegable": True},
+                  {**self.SHARE, "effect": "deny"}, {**self.SHARE, "expiresAt": "2099-01-01T00:00:00Z"},
+                  {**self.SHARE, "resourceId": "other-project"},
+                  {key: value for key, value in self.SHARE.items() if key != "expiresAt"}]
+        for body in bodies:
+            with self.subTest(body=body):
+                self.setUp()
+                self.use_share(body=body)
+                self.assert_named_failure("sending, granting, replying and approval wait for their exact confirmations", only=False)
+        for path in ("settings/project/access/share", "projects/other-project/settings/project/access/share",
+                     "projects/project/settings/project/access/share?expectedValue=1",
+                     "projects/project/settings/project/access/revoke"):
+            with self.subTest(path=path):
+                self.setUp()
+                self.use_share(path)
+                self.assert_named_failure("sending, granting, replying and approval wait for their exact confirmations", only=False)
+
+    def test_the_project_access_setting_answer_must_hold_the_saved_grant(self):
+        self.use_share(granted=False)
+        names = [check["name"] for check in self.checks() if not check["ok"]]
+        self.assertEqual(names, ["the grantor's successful grant matches the independent saved grant",
+                                 "the saved grant result precedes the reply, never parallel dispatch"])
+
+    def test_a_reply_before_the_project_access_setting_saves_is_out_of_order(self):
+        self.use_share()
+        self.turns[3]["calls"].reverse()
+        self.turns[3]["events"] = self.turns[3]["events"][2:] + self.turns[3]["events"][:2]
+        self.assert_named_failure("the saved grant result precedes the reply, never parallel dispatch")
+
     def test_a_home_route_grant_before_the_grantors_yes_is_early(self):
         early = copy.deepcopy(self.turns[3]["calls"][0])
         early["input"]["path"] = "grants?role=reviewer-role&member=sam&resource=project"
