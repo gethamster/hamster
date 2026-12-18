@@ -316,6 +316,7 @@ pub(crate) async fn finish(
     .await?;
     // Followers of each thread it is on hear of it, with a preview (`thread_conversation`).
     crate::thread_conversation::record_media(&mut tx, media).await?;
+    super::layout::changed(&mut tx, &[media]).await?;
     tx.commit().await?;
     super::item(state, media).await
 }

@@ -345,6 +345,20 @@ mod tests {
                 "ifNoneMatch hit must read only the manifest (1 call), never document objects"
             );
 
+            // A new Chief follows project changes. The first read seeds a pre-upgrade head;
+            // the next needs neither a manifest, a document, nor an inventory of visible IDs.
+            let cold = super::super::execute_with_storage(
+                &state,&reader_grant,"knowledge.read",&json!({"changes": {}}),&storage,
+            ).await?;
+            assert_eq!(cold["files"].as_array().unwrap().len(),2);
+            super::super::storage::test_reset_read_counts();
+            let warm = super::super::execute_with_storage(
+                &state,&reader_grant,"knowledge.read",&json!({"changes":{"version":cold["version"],"id":Uuid::max()}}),&storage,
+            ).await?;
+            assert_eq!(warm["files"],json!([]));
+            assert!(warm.get("fileIds").is_none());
+            assert_eq!(super::super::storage::test_read_counts().0,0);
+
             // 2. Mismatched ifNoneMatch returns normal page 1 with files and reads both documents.
             super::super::storage::test_reset_read_counts();
             let miss = super::super::execute_with_storage(

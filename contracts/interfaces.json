@@ -182,9 +182,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio native ops and model auth through L36, incl. project routing and knowledge triggers. L37 isolated Chief knowledge review, L38 knowledge.read page.ifNoneMatch, L39 team.comment milestone, L40 projects.search since/mergedAt, L41 team.delegate readOnly, verdictMode, scope freeze, judgment receipts, L42 team.source.list choose, L43 conversation.readers, L44 collaboration.decisions detail, q.",
+      "summary": "Native ops through L36. L37 Chief review, L38 knowledge.read page.ifNoneMatch, L39 team.comment milestone, L40 projects.search since/mergedAt, L41 delegation and judgment receipts, L42 team.source.list choose, L43 conversation.readers, L44 collaboration.decisions detail, q. L45 optional Chief knowledge deltas and media changes/lookup.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 44},
+      "serves": {"min": 30, "max": 45},
       "consumers": {
         "agent": {"speaks": 40}
       }
