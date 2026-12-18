@@ -4645,8 +4645,11 @@ async fn media_section(
                 out.text.push_str(&section.text);
                 out.images.extend(section.images);
                 // Where some people cannot open them, say who can share them.
-                if share_enabled && with_reach.iter().any(|(_, reach)| *reach == Reach::Shared) {
-                    match super::media::share_link_hint(state, grant).await {
+                if let Some((shared, _)) = with_reach
+                    .iter()
+                    .find(|(_, reach)| share_enabled && *reach == Reach::Shared)
+                {
+                    match super::media::share_link_hint(state, shared.id).await {
                         Ok(hint) => out.text.push_str(&hint),
                         Err(error) => {
                             tracing::warn!(%error, install = %install.id, "chat answer posted without the share link hint");

@@ -545,13 +545,20 @@ pub(crate) fn ask_for_share_link(creator: Option<&str>) -> String {
     )
 }
 
-/// [`ask_for_share_link`] for the member behind `grant`, by their Hamster name.
-pub(crate) async fn share_link_hint(state: &AppState, grant: &Grant) -> AppResult<String> {
-    let name: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
-        .bind(grant.actor_id)
-        .fetch_optional(&state.pool)
-        .await?;
+/// [`ask_for_share_link`] for the creator of prototype `media`, by their Hamster name: only the
+/// creator may share it ([`prototype_creator`]), who need not be the person who asked.
+pub(crate) async fn share_link_hint(state: &AppState, media: Uuid) -> AppResult<String> {
+    let name = creator_name(&state.pool, media).await?;
     Ok(ask_for_share_link(name.as_deref()))
+}
+
+async fn creator_name(pool: &sqlx::PgPool, media: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT u.name FROM media m JOIN users u ON u.id=m.uploader_id WHERE m.id=$1",
+    )
+    .bind(media)
+    .fetch_optional(pool)
+    .await
 }
 
 /// The direct message to the person whose prototype was posted where some people cannot open
@@ -971,8 +978,12 @@ mod tests {
             }
             sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,expires_at) VALUES($1,$2,$3,$4,'html','text/html',10,repeat('a',64),'Pricing',now()+interval '1 hour')")
                 .bind(media).bind(creator.org_id).bind(creator.project_id).bind(creator.actor_id).execute(&pool).await?;
-            // The asker is not the creator: the creator gets the nudge.
+            // The asker is not the creator: the creator gets the nudge, and the hint names them.
             assert_eq!(super::prototype_creator(&pool, install, media).await?.as_deref(), Some("UDANA"));
+            let named: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+                .bind(creator.actor_id).fetch_optional(&pool).await?;
+            assert_eq!(super::creator_name(&pool, media).await?, named);
+            assert_ne!(creator.actor_id, asker.actor_id);
             // A creator with no active Slack link here gets none.
             sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE external_user_id='UDANA'").execute(&pool).await?;
             assert_eq!(super::prototype_creator(&pool, install, media).await?, None);
