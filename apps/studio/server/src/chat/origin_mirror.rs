@@ -443,8 +443,8 @@ async fn post_full(
                 image.url = list::for_slack(&public, &image.url);
             }
             let mut other = list::slack_member_urls(&public, &other);
-            // Videos go as links here: uploading them is the sync channel's job.
-            other.push_str(&list::video_fallback_links(&public, &videos));
+            // Videos go as links to their thread page: they never upload into Slack.
+            other.push_str(&list::video_fallback_links(&public, thread, &videos));
             let all_media_already_mirrored = !event_media.is_empty()
                 && event_media.iter().all(|id| already_mirrored.contains(id));
             if let Some(body) = data["body"]
