@@ -18,6 +18,8 @@ test("plain-text views of a team question do not show its raw Markdown links", (
     ["mcp-apps/cards/Guidance.tsx", "title={question.question}"],
     ["chief/GlobalSearchDialog.tsx", "{conversation.question?.question}"],
     ["chief/GlobalSearchDialog.tsx", "? item.question.question :"],
+    // The thread Journey shows a waiting question as a milestone title.
+    ["thread-milestones.mjs", "title: cleanLine(question.question,"],
   ];
   for (const [file, raw] of views) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
