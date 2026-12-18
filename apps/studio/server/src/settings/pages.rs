@@ -3023,7 +3023,7 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
         call(state, caller, page.router, Method::GET, page.read, None).await?;
     if !status.is_success() {
         return match refusal(status, &value) {
-            AppError::ReauthenticationRequired => {
+            AppError::ReauthenticationRequired | AppError::Unauthorized => {
                 needs_person(&mut entry, SIGN_IN);
                 Ok(entry)
             }
@@ -3042,7 +3042,7 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
                 | AppError::Unavailable(_)
                 | AppError::NotConfigured(_) => more = Value::Null,
                 AppError::Unauthorized if also.service_sign_in => more = Value::Null,
-                AppError::ReauthenticationRequired => {
+                AppError::ReauthenticationRequired | AppError::Unauthorized => {
                     needs_person(&mut entry, SIGN_IN);
                     return Ok(entry);
                 }
@@ -3256,7 +3256,10 @@ async fn change(
     )
     .await?;
     if !status.is_success() {
-        return Err(refusal(status, &answered));
+        return Err(match refusal(status, &answered) {
+            AppError::Unauthorized => AppError::ReauthenticationRequired,
+            error => error,
+        });
     }
     // The change has happened: a failed audit must not turn it into a reported failure.
     if let Err(error) = studio_identity::agent_access::audit_operation_on(
@@ -3746,6 +3749,115 @@ fn secret(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A route that answers every request with 401, as an identity route does when the
+    /// person's recent sign-in is missing.
+    fn refusing_router() -> Router<AppState> {
+        Router::new().route(
+            "/api/v1/fixture/sign-in",
+            axum::routing::get(|| async { StatusCode::UNAUTHORIZED })
+                .post(|| async { StatusCode::UNAUTHORIZED }),
+        )
+    }
+
+    const SIGN_IN_WRITES: &[Write] = &[Write {
+        name: "save",
+        router: refusing_router,
+        method: Method::POST,
+        path: "/api/v1/fixture/sign-in",
+        send: Send::Fixed(None),
+        offered: always,
+        own: None,
+        whole_organization: false,
+        organization_action: None,
+        receipt: &[],
+    }];
+
+    /// A route's 401 means the person's recent sign-in: the read sends them to the page, the
+    /// read of another part does too, and a change asks for that sign-in.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+    async fn postgres_a_route_401_asks_for_the_persons_sign_in() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("settings_sign_in_401", |pool| async move {
+            use crate::system_mcp::events::tests::{member, state_for};
+            let state = state_for(pool.clone()).await?;
+            let grant = member(&state, "Sign-in fixture").await?;
+            let caller = Caller {
+                authority: Authority::Agent(&grant),
+                target: Target::Organization(grant.org_id),
+            };
+            let page = |router: fn() -> Router<AppState>,
+                        read: &'static str,
+                        also: &'static [Also]| Page {
+                key: "fixture",
+                scope: Scope::Organization,
+                label: "Fixture",
+                search_words: &[],
+                who: Who::Anyone,
+                router,
+                read,
+                fields: &[],
+                also,
+                writes: SIGN_IN_WRITES,
+                withhold: &[],
+                hidden: None,
+                reach: Reach::Grant,
+                link: Link::Page(SettingsPage::OrganizationPeople),
+            };
+            let own = read(
+                &state,
+                caller,
+                &page(refusing_router, "/api/v1/fixture/sign-in", &[]),
+            )
+            .await?;
+            assert_eq!(
+                (&own["state"], &own["reason"]),
+                (&json!("needs_person"), &json!(SIGN_IN)),
+                "{own}"
+            );
+            const PART: &[Also] = &[Also {
+                name: "part",
+                service_sign_in: false,
+                router: refusing_router,
+                read: "/api/v1/fixture/sign-in",
+                fields: &[],
+            }];
+            fn answering() -> Router<AppState> {
+                Router::new().route(
+                    "/api/v1/fixture/page",
+                    axum::routing::get(|| async { axum::Json(json!({})) }),
+                )
+            }
+            let part = read(
+                &state,
+                caller,
+                &page(answering, "/api/v1/fixture/page", PART),
+            )
+            .await?;
+            assert_eq!(
+                (&part["state"], &part["reason"]),
+                (&json!("needs_person"), &json!(SIGN_IN)),
+                "{part}"
+            );
+            let fixture = page(answering, "/api/v1/fixture/page", &[]);
+            let changed = change(
+                &state,
+                caller,
+                "fixture/save",
+                &fixture,
+                &SIGN_IN_WRITES[0],
+                None,
+            )
+            .await;
+            assert!(
+                matches!(changed, Err(AppError::ReauthenticationRequired)),
+                "{:?}",
+                changed.map(|_| ())
+            );
+            Ok(())
+        })
+        .await
+    }
 
     #[test]
     fn secret_strings_become_presence_and_counts_stay() {
