@@ -1,5 +1,7 @@
 //! The private Slack channel an install uses as its thread list.
 
+mod backfill;
+
 use super::setup;
 use crate::{
     AppState,
@@ -6379,14 +6381,7 @@ async fn set(
         if let Some(install) = &install {
             for channel_id in &channels_to_validate {
                 if !previous_channels.contains(channel_id) {
-                    post_channel_intro(
-                        &state.pool,
-                        install,
-                        LIST_INTRO,
-                        channel_id,
-                        "This channel stays in sync both ways. Each open thread gets a message. Reply under it to comment. Mention me to ask.",
-                    )
-                    .await;
+                    backfill::spawn(&state, install.clone(), channel_id.clone(), user.user_id);
                 }
             }
         }
