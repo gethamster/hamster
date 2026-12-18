@@ -578,6 +578,8 @@ async fn postgres_an_unlinked_member_gets_nothing_and_a_lapsed_link_is_told_once
         .bind(bob.id)
         .execute(&pool)
         .await?;
+        let revision=|| sqlx::query_scalar::<_,i64>("SELECT auth_revision FROM organizations WHERE id=$1").bind(bob.org_id).fetch_one(&pool);
+        let before=revision().await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 0);
@@ -589,6 +591,7 @@ async fn postgres_an_unlinked_member_gets_nothing_and_a_lapsed_link_is_told_once
             .fetch_one(&pool)
             .await?;
         assert!(revoked);
+        assert_eq!(revision().await?, before+1);
         // On Home only the link ends the same way, without a direct message.
         let cara = events::member(&state, "Cara").await?;
         link_only(&pool, install, "U2", &cara).await?;

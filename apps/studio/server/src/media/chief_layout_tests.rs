@@ -105,6 +105,8 @@ async fn read_feed(
     let mut request = json!({"action": "changes", "after": after});
     loop {
         let page = layout::execute_native(state, ctx, request.clone()).await?;
+        let policy = crate::project_file_cursor::policy(state, ctx.organization_id).await?;
+        assert_eq!(page["policyRevision"], policy);
         pages += 1;
         largest = largest.max(serde_json::to_vec(&page)?.len());
         items.extend(
@@ -149,10 +151,23 @@ async fn postgres_chief_media_follows_changes_in_small_pages() -> anyhow::Result
     studio_db::test_util::isolated("media_chief_feed", |pool| async move {
         let authz = crate::authz::Authorization::new(pool.clone()).await?;
         let mut state = state(&pool, authz);
+        let (org, owner, _, project) = project(&pool, &state).await?;
+        let pos = crate::project_file_cursor::seal(&state, project, "media", owner).await?;
         std::sync::Arc::get_mut(&mut state.config)
             .unwrap()
             .harness_service_secret = Some(Uuid::new_v4().to_string());
-        let (org, owner, _, project) = project(&pool, &state).await?;
+        assert_eq!(
+            crate::project_file_cursor::open(&state, project, "media", &pos).await?,
+            owner
+        );
+        assert!(
+            crate::project_file_cursor::open(&state, project, "knowledge", &pos)
+                .await
+                .is_err()
+        );
+        std::sync::Arc::get_mut(&mut state.config)
+            .unwrap()
+            .harness_service_secret = None;
         let shown = thread(&pool, org, project, owner).await;
         let bytes = png(1200, 600);
         let item = create(

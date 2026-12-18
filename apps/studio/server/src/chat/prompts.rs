@@ -1885,14 +1885,18 @@ async fn insert_or_update_approval(
 /// Home only, Home itself says to link again. The link's own id is the prompt's target, so each
 /// lapse is told once.
 pub(crate) async fn lapse(pool: &sqlx::PgPool) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
     let ended: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(&format!(
         "UPDATE chat_links l SET revoked_at=now() FROM chat_installs i, agent_connections c \
          WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND {REACHES} \
          AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL) \
          RETURNING l.id,l.install_id,l.external_user_id,{SLACK_OPTED_IN}"
     ))
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    let installs: Vec<_> = ended.iter().map(|row| row.1).collect();
+    super::link::audience_changed(&mut tx, &installs).await?;
+    tx.commit().await?;
     for (link, install, user, _) in ended.into_iter().filter(|(.., opted_in)| *opted_in) {
         sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id) VALUES($1,$2,$3,'relink',$4) ON CONFLICT DO NOTHING")
             .bind(Uuid::new_v4()).bind(install).bind(user).bind(link)

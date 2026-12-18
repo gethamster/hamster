@@ -101,7 +101,7 @@ pub enum Input {
 pub fn tool_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"type":"string","enum":["read","list","search","grep","glob","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"]},
-        "query":{"type":"string","description":"Use search for a literal phrase in paths and content (3 to 200 characters), grep for a line regex, or glob for a path pattern with *, ** or ?. Grep and glob check 20 documents per page. Pass next as after until next is null, including on empty pages."},
+        "query":{"type":"string","description":"Use search for a literal phrase in paths and content (3 to 200 characters), grep for a line regex, or glob for a path pattern with *, ** or ?. Grep and glob scan up to 2 MiB or about half a second per page and return up to 20 matches. Pass next as after until next is null, including on empty pages."},
         "prefix":{"type":"string","description":"Optional for list and search: only files whose path starts with this folder or prefix, for example decisions/."},
         "after":{"type":"string","description":"For list or search, pass the previous page’s next value to continue."},
         "limit":{"type":"integer","minimum":1,"maximum":200,"description":"Optional for list: at most this many files (default 100). Use after=next for another page."},
@@ -910,30 +910,50 @@ pub async fn execute(
             let pattern = regex::RegexBuilder::new(&pattern)
                 .size_limit(1 << 20)
                 .build()?;
-            let rows = candidates(
-                &mut published,
-                &client,
-                &copy,
-                None,
-                prefix.as_deref().unwrap_or(""),
-                after.as_deref().unwrap_or(""),
-                21,
-            )
-            .await?;
-            let next = (rows.len() > 20).then(|| rows[19].1.clone());
+            let started = std::time::Instant::now();
+            let mut scanned = 0usize;
             let mut matches = Vec::new();
-            for (id, path, _) in rows.into_iter().take(20) {
-                if glob {
-                    if pattern.is_match(&path) {
-                        matches.push(json!({"id":id,"path":path}));
+            let mut cursor = after.unwrap_or_default();
+            let next = 'scan: loop {
+                // One live visibility check per batch. Only use a path the caller
+                // could see as the continuation, even if access changes mid-scan.
+                let rows = candidates(
+                    &mut published,
+                    &client,
+                    &copy,
+                    None,
+                    prefix.as_deref().unwrap_or(""),
+                    &cursor,
+                    200,
+                )
+                .await?;
+                let count = rows.len();
+                for (id, path, bytes) in rows {
+                    let cost = path.len() + if glob { 0 } else { bytes as usize };
+                    if scanned > 0
+                        && (scanned + cost > 2 << 20
+                            || started.elapsed() >= std::time::Duration::from_millis(500)
+                            || matches.len() >= 20)
+                    {
+                        break 'scan Some(cursor);
                     }
-                } else if let Some(file) = working_file(&mut published, &copy, &id).await? {
-                    let lines:Vec<_>=file.content.lines().enumerate().filter(|(_,line)|pattern.is_match(line)).take(20).map(|(i,line)|json!({"line":i+1,"text":line.chars().take(200).collect::<String>()})).collect();
-                    if !lines.is_empty() {
-                        matches.push(json!({"id":id,"path":path,"lines":lines}));
+                    scanned += cost;
+                    cursor.clone_from(&path);
+                    if glob {
+                        if pattern.is_match(&path) {
+                            matches.push(json!({"id":id,"path":path}));
+                        }
+                    } else if let Some(file) = working_file(&mut published, &copy, &id).await? {
+                        let lines:Vec<_>=file.content.lines().enumerate().filter(|(_,line)|pattern.is_match(line)).take(20).map(|(i,line)|json!({"line":i+1,"text":line.chars().take(200).collect::<String>()})).collect();
+                        if !lines.is_empty() {
+                            matches.push(json!({"id":id,"path":path,"lines":lines}));
+                        }
                     }
                 }
-            }
+                if count < 200 {
+                    break None;
+                }
+            };
             Ok(json!({"matches":matches,"next":next,"sharedRevision":shared_revision}))
         }
         Input::Search {
