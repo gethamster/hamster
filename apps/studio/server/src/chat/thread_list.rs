@@ -14888,6 +14888,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 bin_uploads.lock().unwrap().clear();
                 fail_upload_server_err.store(false, Ordering::SeqCst);
                 stranger_in_channel.store(true, Ordering::SeqCst);
+                // A member_joined event drops the cached membership, as Slack ingress does.
+                super::super::slack::invalidate_channel_caches("C_SYNC");
                 let m5 = insert_png(
                     pool.clone(),
                     storage.clone(),
