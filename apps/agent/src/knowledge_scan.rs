@@ -1,7 +1,7 @@
 //! Lists Chief's draft tree on disk in checked pages, with no limit on the number of files.
 //!
 //! The rescan replaces the working copy with what it lists, and a checkpoint publishes the
-//! copy as changes against its base. A file the listing leaves out is published as removed.
+//! copy as changes against its base. Only an explicit deletion removes a published file.
 //! Until 27 November 2026 the listing stopped at 500 files (`find | head -n 500`), so a
 //! project with more documents would have lost every document after the 500th at its next
 //! checkpoint. The listing is now read in pages of [`PAGE`] paths. Each page ends with a

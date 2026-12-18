@@ -200,6 +200,37 @@ pub(crate) fn metadata(entry: &Entry, files: Option<&[ItemFile]>) -> serde_json:
     })
 }
 
+/// One item as Chief's media index keeps it (`media.read`, action `changes`): what it shows
+/// and where it is attached, without file paths. Its picture is fetched when it is viewed.
+pub(crate) fn feed_record(entry: &Entry) -> serde_json::Value {
+    let item = &entry.item;
+    let targets: Vec<_> = entry
+        .shown
+        .iter()
+        .take(4)
+        .map(|shown| {
+            json!({
+                "target": shown.attachment.target,
+                "title": shown.title.as_deref().map(|s| s.chars().take(160).collect::<String>()),
+                "attachedAt": shown.attachment.attached_at,
+                "side": shown.attachment.side,
+
+            })
+        })
+        .collect();
+    json!({
+        "id": item.id,
+        "kind": item.kind.as_str(),
+        "mediaType": item.media_type.as_str(),
+        "caption": item.caption,
+        "width": item.width,
+        "height": item.height,
+        "uploadedBy": entry.uploader_name.chars().take(100).collect::<String>(),
+        "uploadedAt": item.ready_at.unwrap_or(item.created_at),
+        "targets": targets,
+    })
+}
+
 /// Text as a quoted string that a reader cannot mistake for an instruction or for the
 /// table around it.
 fn quoted(text: &str) -> String {
@@ -223,6 +254,7 @@ fn target_file(target: &str) -> Option<String> {
         "thread" => "threads",
         "change" => "changes",
         "release" => "releases",
+        "conversation" => "conversations",
         _ => return None,
     };
     Some(format!("{folder}/{id}.md"))
