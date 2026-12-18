@@ -102,8 +102,8 @@ export const saveChatAlignmentChannel = (
   );
 
 /** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
-export const startChatApp = (org: string, provider: ChatProvider, providerToken: string, projectId?: string) =>
-  request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app`, { method: 'PUT', body: JSON.stringify({ providerToken, projectId }) });
+export const startChatApp = (org: string, provider: ChatProvider, providerToken: string) =>
+  request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app`, { method: 'PUT', body: JSON.stringify({ providerToken }) });
 /** Saves this Studio's manifest to the app Studio made. `authorizeUrl` is set when the update added permissions to allow. */
 export const updateChatApp = (org: string, provider: ChatProvider, providerToken: string) =>
   request<{ authorizeUrl: string | null }>(`${settingsPath(org, provider)}/app/update`, { method: 'PUT', body: JSON.stringify({ providerToken }) });
