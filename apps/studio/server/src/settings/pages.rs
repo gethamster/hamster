@@ -66,9 +66,9 @@ struct Write {
     send: Send,
     /// Whether the page, as its read shows it, shows this change's control to the person now.
     offered: fn(&Value) -> bool,
-    /// The person whose own access a choice or form changes, from the page as it reads now and
-    /// the fields sent. A change to the connection's own person's access stays with them.
-    subject: Option<fn(&Value, &serde_json::Map<String, Value>) -> Option<Value>>,
+    /// Why a choice or form would change the connection's own person's access, from the page as
+    /// it reads now, the fields sent and that person's id. Such a change stays with them.
+    own: Option<fn(&Value, &serde_json::Map<String, Value>, &Value) -> Option<&'static str>>,
     /// Whether the change can alter access on any project, so only a connection covering every
     /// project in the organization may make it, though the page itself reads more narrowly.
     whole_organization: bool,
@@ -189,7 +189,7 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
             request: Some(r#"{"action":"select"}"#),
         },
         offered: inference_select_offered,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
     Write {
@@ -204,7 +204,7 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
             request: Some(r#"{"action":"revoke"}"#),
         },
         offered: inference_revoke_offered,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
 ];
@@ -223,7 +223,7 @@ const BUILD_PROVIDER_WRITES: &[Write] = &[
             fits: active_infrastructure_fits,
         },
         offered: infrastructure_active,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
     Write {
@@ -238,7 +238,7 @@ const BUILD_PROVIDER_WRITES: &[Write] = &[
             request: Some("{}"),
         },
         offered: infrastructure_disconnect_offered,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
 ];
@@ -257,7 +257,7 @@ const NETWORK_WRITES: &[Write] = &[Write {
         request: Some("{}"),
     },
     offered: infrastructure_disconnect_offered,
-    subject: None,
+    own: None,
     whole_organization: false,
 }];
 
@@ -308,12 +308,12 @@ const UNIT_WRITES: &[Write] = &[Write {
         fits: unit_parent_fits,
     },
     offered: always,
-    subject: None,
+    own: None,
     whole_organization: false,
 }];
 
-/// Add group, as the Groups page shows it, and Remove beside each person in a group. Adding a
-/// person gives access and isn't here.
+/// Add group, as the Groups page shows it, and Add person and Remove beside each person in a
+/// group.
 const GROUP_WRITES: &[Write] = &[
     Write {
         name: "add",
@@ -326,9 +326,10 @@ const GROUP_WRITES: &[Write] = &[
             fits: new_group_name,
         },
         offered: always,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
+    GROUP_MEMBER_ADD,
     GROUP_MEMBER_REMOVE,
 ];
 
@@ -345,9 +346,40 @@ const ROLE_WRITES: &[Write] = &[Write {
         fits: any_fields,
     },
     offered: always,
-    subject: None,
+    own: None,
     whole_organization: false,
 }];
+
+const GROUP_MEMBER_ADD: Write = Write {
+    name: "add-member",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/groups/{group}/members",
+    send: Send::Fields {
+        form: r#"{"group":"an id from groups","userId":"the id of an active member, from the People page's members, who isn't in that group yet; they get the access the group gives"}"#,
+        fixed: Some(r#"{"remove":false}"#),
+        fits: not_in_group,
+    },
+    offered: has_group,
+    own: Some(|_, fields, own| same_person(fields.get("userId"), own).then_some(OWN_ACCESS)),
+    whole_organization: true,
+};
+
+fn has_group(read: &Value) -> bool {
+    !ids_in(read, "groups").is_empty()
+}
+
+fn not_in_group(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let (Some(group), Some(user)) = (fields.get("group"), fields.get("userId")) else {
+        return false;
+    };
+    let canonical = user
+        .as_str()
+        .is_some_and(|text| Uuid::parse_str(text).is_ok_and(|id| id.to_string() == text));
+    ids_in(read, "groups").contains(group)
+        && canonical
+        && !group_members(read, group).any(|member| member["id"] == *user)
+}
 
 const GROUP_MEMBER_REMOVE: Write = Write {
     name: "remove-member",
@@ -360,7 +392,7 @@ const GROUP_MEMBER_REMOVE: Write = Write {
         fits: in_group,
     },
     offered: group_has_members,
-    subject: Some(|_, fields| fields.get("userId").cloned()),
+    own: Some(|_, fields, own| same_person(fields.get("userId"), own).then_some(OWN_ACCESS)),
     whole_organization: true,
 };
 
@@ -386,8 +418,8 @@ fn in_group(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
     group_members(read, group).any(|member| member["id"] == *user)
 }
 
-/// Suspend beside each active member, and Remove beside each project role in a member's
-/// Change role panel. Restoring a member and giving or changing roles aren't here.
+/// Suspend or Restore beside each member, and in a member's Change role panel: Save workspace
+/// role, Set project role and Remove beside each project role.
 const PEOPLE_WRITES: &[Write] = &[
     Write {
         name: "suspend",
@@ -401,7 +433,67 @@ const PEOPLE_WRITES: &[Write] = &[
             request: Some(r#"{"active":false}"#),
         },
         offered: has_active_member,
-        subject: Some(|_, fields| fields.get("member").cloned()),
+        own: Some(|_, fields, own| same_person(fields.get("member"), own).then_some(OWN_ACCESS)),
+        whole_organization: false,
+    },
+    Write {
+        name: "restore",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/members/{member}",
+        send: Send::Choice {
+            form: r#"{"member":"the id of a suspended member in members the person confirmed restoring; their access comes back"}"#,
+            name: "member",
+            ids: suspended_members,
+            request: Some(r#"{"active":true}"#),
+        },
+        offered: has_suspended_member,
+        own: Some(|_, fields, own| same_person(fields.get("member"), own).then_some(OWN_ACCESS)),
+        whole_organization: false,
+    },
+    Write {
+        name: "set-workspace-role",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/grants",
+        send: Send::Fields {
+            form: r#"{"subjectId":"the id of an active member in members who isn't a guest","roleId":"an id from tiers other than their access.tier.roleId; where the account site sets their role (access.accountSite admin is tier 3, member is tier 2), only that tier or lower"}"#,
+            fixed: Some(r#"{"resourceId":"{org}","subjectType":"user"}"#),
+            fits: workspace_role_fits,
+        },
+        offered: has_role_holder,
+        own: Some(|_, fields, own| same_person(fields.get("subjectId"), own).then_some(OWN_ACCESS)),
+        whole_organization: false,
+    },
+    Write {
+        name: "reset-workspace-role",
+        router: crate::authz::router,
+        method: Method::DELETE,
+        path: "/api/v1/admin/organizations/{org}/grants/{grant}",
+        send: Send::Choice {
+            form: r#"{"grant":"the access.tier.grantId of a member whose access.tier.source is role and whose account site sets their role; they get the account site's role back, which can be higher"}"#,
+            name: "grant",
+            ids: workspace_roles_set_here,
+            request: None,
+        },
+        offered: has_workspace_role_set_here,
+        own: Some(|read, fields, own| {
+            same_person(workspace_role_holder(read, fields).as_ref(), own).then_some(OWN_ACCESS)
+        }),
+        whole_organization: false,
+    },
+    Write {
+        name: "set-project-role",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/grants",
+        send: Send::Fields {
+            form: r#"{"resourceId":"an id from projects","subjectId":"the id of an active member in members who isn't a guest","roleId":"an id from tiers, at most the tier the account site sets for them; it replaces their workspace role on that project"}"#,
+            fixed: Some(r#"{"subjectType":"user"}"#),
+            fits: project_role_fits,
+        },
+        offered: has_role_holder,
+        own: Some(|_, fields, own| same_person(fields.get("subjectId"), own).then_some(OWN_ACCESS)),
         whole_organization: false,
     },
     Write {
@@ -416,10 +508,130 @@ const PEOPLE_WRITES: &[Write] = &[
             request: None,
         },
         offered: has_project_role,
-        subject: Some(project_role_holder),
+        own: Some(|read, fields, own| {
+            same_person(project_role_holder(read, fields).as_ref(), own).then_some(OWN_ACCESS)
+        }),
         whole_organization: false,
     },
 ];
+
+/// Set project role's picker names each project and nothing else about it.
+fn project_names(read: &mut Value) {
+    for project in read["projects"].as_array_mut().into_iter().flatten() {
+        *project = json!({"id": project["id"], "name": project["name"]});
+    }
+}
+
+fn suspended_members(read: &Value) -> Vec<Value> {
+    read["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|member| member["active"] == false)
+        .map(|member| member["id"].clone())
+        .collect()
+}
+
+fn has_suspended_member(read: &Value) -> bool {
+    !suspended_members(read).is_empty()
+}
+
+/// Members whose Change role panel shows: active, not guests, while the page lists roles.
+fn role_holders(read: &Value) -> Vec<&Value> {
+    if read["tiers"].as_array().is_none_or(Vec::is_empty) {
+        return Vec::new();
+    }
+    read["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|member| {
+            member["active"] == true && member["kind"] != "guest" && member["access"].is_object()
+        })
+        .collect()
+}
+
+fn has_role_holder(read: &Value) -> bool {
+    !role_holders(read).is_empty()
+}
+
+fn role_holder<'a>(read: &'a Value, id: Option<&Value>) -> Option<&'a Value> {
+    let id = id?;
+    role_holders(read)
+        .into_iter()
+        .find(|member| member["id"] == *id)
+}
+
+/// The highest tier the account site lets this page give the member, if it sets one.
+fn account_site_tier(member: &Value) -> Option<i64> {
+    match member["access"]["accountSite"].as_str()? {
+        "admin" => Some(3),
+        "member" => Some(2),
+        _ => None,
+    }
+}
+
+/// The tier the page offers the member, by role id.
+fn offered_tier(read: &Value, member: &Value, role: Option<&Value>) -> Option<i64> {
+    let role = role?;
+    let tier = read["tiers"]
+        .as_array()?
+        .iter()
+        .find(|tier| tier["id"] == *role)?["tier"]
+        .as_i64()?;
+    account_site_tier(member)
+        .is_none_or(|ceiling| tier <= ceiling)
+        .then_some(tier)
+}
+
+/// Save workspace role, except where choosing the account site's own role removes the role set
+/// here instead.
+fn workspace_role_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let Some(member) = role_holder(read, fields.get("subjectId")) else {
+        return false;
+    };
+    let current = &member["access"]["tier"];
+    let Some(tier) = offered_tier(read, member, fields.get("roleId")) else {
+        return false;
+    };
+    fields.get("roleId") != Some(&current["roleId"])
+        && !(current["source"] == "role" && account_site_tier(member) == Some(tier))
+}
+
+fn project_role_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let Some(member) = role_holder(read, fields.get("subjectId")) else {
+        return false;
+    };
+    fields
+        .get("resourceId")
+        .is_some_and(|project| ids_in(read, "projects").contains(project))
+        && offered_tier(read, member, fields.get("roleId")).is_some()
+}
+
+fn workspace_role_set_here(member: &Value) -> Option<Value> {
+    let access = &member["access"];
+    (access["tier"]["source"] == "role" && account_site_tier(member).is_some())
+        .then(|| access["tier"]["grantId"].clone())
+}
+
+fn workspace_roles_set_here(read: &Value) -> Vec<Value> {
+    role_holders(read)
+        .into_iter()
+        .filter_map(workspace_role_set_here)
+        .collect()
+}
+
+fn has_workspace_role_set_here(read: &Value) -> bool {
+    !workspace_roles_set_here(read).is_empty()
+}
+
+fn workspace_role_holder(read: &Value, fields: &serde_json::Map<String, Value>) -> Option<Value> {
+    let grant = fields.get("grant")?;
+    role_holders(read)
+        .into_iter()
+        .find(|member| workspace_role_set_here(member).as_ref() == Some(grant))
+        .map(|member| member["id"].clone())
+}
 
 fn active_members(read: &Value) -> Vec<Value> {
     read["members"]
@@ -471,23 +683,185 @@ fn project_role_holder(read: &Value, fields: &serde_json::Map<String, Value>) ->
         .map(|member| member["id"].clone())
 }
 
-/// Revoke beside each grant made on the project itself that the person can revoke. Sharing
-/// and inheritance give access and aren't here.
-const ACCESS_WRITES: &[Write] = &[Write {
-    name: "revoke",
-    router: crate::authz::router,
-    method: Method::DELETE,
-    path: "/api/v1/admin/organizations/{org}/grants/{grant}",
-    send: Send::Choice {
-        form: r#"{"grant":"the id of a grant in access.grants with canRevoke true and depth 0 that the person confirmed revoking"}"#,
-        name: "grant",
-        ids: revocable_grants,
-        request: None,
+/// Add access, Change inheritance and Change parent, and Revoke beside each grant made on the
+/// project itself that the person can revoke.
+const ACCESS_WRITES: &[Write] = &[
+    Write {
+        name: "share",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/grants",
+        send: Send::Fields {
+            form: r#"{"subjectType":"user or group","subjectId":"for user, an id from members; for group, an id from groups","roleId":"an id from tiers or roles with canGrant true; a tier replaces the person's workspace role on this project","effect":"allow, or deny to override other allowed permissions here and below; a tier is always allow","delegable":"true to allow further sharing of these permissions; a tier is always false","expiresAt":"an ISO 8601 time in the future, or null"}"#,
+            fixed: Some(r#"{"resourceId":"{project}"}"#),
+            fits: share_fits,
+        },
+        offered: can_share,
+        own: Some(|_, fields, own| {
+            (fields.get("subjectType") == Some(&json!("user"))
+                && same_person(fields.get("subjectId"), own))
+            .then_some(OWN_ACCESS)
+        }),
+        whole_organization: false,
     },
-    offered: has_revocable_grant,
-    subject: Some(grant_person),
-    whole_organization: false,
-}];
+    Write {
+        name: "inheritance",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/resources/{project}/access",
+        send: Send::Fields {
+            form: r#"{"private":"true to stop inheriting allowed permissions from the parent (direct access and participants remain, parent denials still apply), false to inherit them again; the opposite of access.resource.private"}"#,
+            fixed: None,
+            fits: |read, fields| {
+                fields.get("private").and_then(Value::as_bool)
+                    == read["access"]["resource"]["private"]
+                        .as_bool()
+                        .map(|private| !private)
+            },
+        },
+        offered: |read| read["access"]["canChangeInheritance"] == true,
+        own: Some(private_without_own_access),
+        whole_organization: false,
+    },
+    Write {
+        name: "move",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/resources/{project}/parent",
+        send: Send::Fields {
+            form: r#"{"parentId":"an id from resources of kind organization or business_unit; inherited permissions and denials follow the new parent"}"#,
+            fixed: None,
+            fits: |read, fields| {
+                fields
+                    .get("parentId")
+                    .is_some_and(|parent| project_parents(read).contains(parent))
+            },
+        },
+        offered: |read| read["access"]["resource"].is_object() && !project_parents(read).is_empty(),
+        own: None,
+        whole_organization: false,
+    },
+    Write {
+        name: "revoke",
+        router: crate::authz::router,
+        method: Method::DELETE,
+        path: "/api/v1/admin/organizations/{org}/grants/{grant}",
+        send: Send::Choice {
+            form: r#"{"grant":"the id of a grant in access.grants with canRevoke true and depth 0 that the person confirmed revoking"}"#,
+            name: "grant",
+            ids: revocable_grants,
+            request: None,
+        },
+        offered: has_revocable_grant,
+        own: Some(|read, fields, own| {
+            same_person(grant_person(read, fields).as_ref(), own).then_some(OWN_ACCESS)
+        }),
+        whole_organization: false,
+    },
+];
+
+/// Add access shows while the page lists a role the person can give and someone to give it to.
+fn share_roles(read: &Value) -> Vec<&Value> {
+    let tiers = read["tiers"].as_array().into_iter().flatten();
+    let custom = read["roles"].as_array().into_iter().flatten();
+    tiers
+        .chain(custom)
+        .filter(|role| role["canGrant"] == true)
+        .collect()
+}
+
+fn share_people(read: &Value) -> Vec<Value> {
+    read["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|member| member["active"] == true && member["kind"] != "guest")
+        .map(|member| member["id"].clone())
+        .collect()
+}
+
+fn can_share(read: &Value) -> bool {
+    read["access"]["resource"].is_object()
+        && !share_roles(read).is_empty()
+        && (!share_people(read).is_empty() || has_group(read))
+}
+
+fn share_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let subject = fields.get("subjectId").unwrap_or(&Value::Null);
+    let subject_shown = match fields.get("subjectType").and_then(Value::as_str) {
+        Some("user") => share_people(read).contains(subject),
+        Some("group") => ids_in(read, "groups").contains(subject),
+        _ => false,
+    };
+    let Some(role) = share_roles(read)
+        .into_iter()
+        .find(|role| Some(&role["id"]) == fields.get("roleId"))
+    else {
+        return false;
+    };
+    let effect = fields.get("effect").and_then(Value::as_str);
+    let delegable = fields.get("delegable").and_then(Value::as_bool);
+    let terms = if role["tier"].is_number() {
+        effect == Some("allow") && delegable == Some(false)
+    } else {
+        matches!(effect, Some("allow" | "deny"))
+            && delegable.is_some()
+            && !project_grants(read).any(|grant| {
+                grant["depth"] == 0
+                    && grant["source"] == "explicit"
+                    && Some(&grant["subject_type"]) == fields.get("subjectType")
+                    && Some(&grant["subject_id"]) == fields.get("subjectId")
+                    && grant["role_id"] == role["id"]
+                    && grant["effect"].as_str() == effect
+            })
+    };
+    let expiry = fields
+        .get("expiresAt")
+        .is_some_and(|expiry| expiry.is_null() || expiry.is_string());
+    subject_shown && terms && expiry
+}
+
+/// Making the project private takes away what its parents give, so the person keeps their
+/// access only through a direct grant that lets them manage it.
+fn private_without_own_access(
+    read: &Value,
+    fields: &serde_json::Map<String, Value>,
+    own: &Value,
+) -> Option<&'static str> {
+    let keeps = project_grants(read).any(|grant| {
+        let live = grant["expires_at"]
+            .as_str()
+            .map_or(grant["expires_at"].is_null(), |at| {
+                chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|at| at > chrono::Utc::now())
+            });
+        live && grant["depth"] == 0
+            && grant["subject_type"] == "user"
+            && grant["subject_id"] == *own
+            && grant["effect"] == "allow"
+            && grant["actions"]
+                .as_array()
+                .is_some_and(|actions| actions.contains(&json!("manage_access")))
+    });
+    (fields.get("private") == Some(&json!(true)) && !keeps).then_some(
+        "Making this private would remove your own access to it. Make that change yourself in Studio.",
+    )
+}
+
+/// Change parent lists the organization and its business units.
+fn project_parents(read: &Value) -> Vec<Value> {
+    read["resources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|resource| {
+            matches!(
+                resource["kind"].as_str(),
+                Some("organization" | "business_unit")
+            ) && resource["id"] != read["access"]["resource"]["id"]
+        })
+        .map(|resource| resource["id"].clone())
+        .collect()
+}
 
 fn project_grants(read: &Value) -> impl Iterator<Item = &Value> {
     read["access"]["grants"].as_array().into_iter().flatten()
@@ -552,7 +926,7 @@ const ALERT_WRITES: &[Write] = &[
             fits: alert_fits,
         },
         offered: alerts_addable,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
     Write {
@@ -566,7 +940,7 @@ const ALERT_WRITES: &[Write] = &[
             fits: alert_edit_fits,
         },
         offered: alerts_editable,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
     Write {
@@ -581,7 +955,7 @@ const ALERT_WRITES: &[Write] = &[
             request: None,
         },
         offered: alerts_listed,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
 ];
@@ -652,7 +1026,7 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
             fits: any_fields,
         },
         offered: manages_instance_models,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
     Write {
@@ -666,7 +1040,7 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
             fits: any_fields,
         },
         offered: instance_reasoning_adjustable,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
 ];
@@ -684,7 +1058,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
             fits: any_fields,
         },
         offered: |_| true,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
     Write {
@@ -698,7 +1072,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
             fits: any_fields,
         },
         offered: personal_reasoning_adjustable,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
     Write {
@@ -712,7 +1086,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
             fits: any_fields,
         },
         offered: |_| true,
-        subject: None,
+        own: None,
         whole_organization: false,
     },
 ];
@@ -1100,7 +1474,7 @@ pub(super) const PAGES: &[Page] = &[
         who: Who::OrganizationAction("manage_org"),
         router: crate::authz::router,
         read: OVERVIEW,
-        fields: &["members", "memberCount", "tiers"],
+        fields: &["members", "memberCount", "tiers", "projects"],
         also: &[Also {
             name: "identity",
             router: crate::auth::identity_admin::router,
@@ -1115,7 +1489,7 @@ pub(super) const PAGES: &[Page] = &[
         }],
         writes: PEOPLE_WRITES,
         withhold: &["/identity/users/*/issuer", "/identity/users/*/subject"],
-        hidden: None,
+        hidden: Some(project_names),
         reach: Reach::WholeOrganization,
         link: Link::Page(SettingsPage::OrganizationPeople),
     },
@@ -1309,7 +1683,7 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"channel":"required: a channel id from threadList.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
                 ),
                 offered: thread_list_shown,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
             Write {
@@ -1321,7 +1695,7 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"channel":"required: a channel id from alignmentChannel.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
                 ),
                 offered: alignment_channel_shown,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
             Write {
@@ -1331,7 +1705,7 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/admin/organizations/{org}/media/external-sharing",
                 send: Send::Form(r#"{"enabled":"required: true or false"}"#),
                 offered: external_sharing_managed,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
         ],
@@ -1389,7 +1763,7 @@ pub(super) const PAGES: &[Page] = &[
                 request: None,
             },
             offered: github_accounts_shown,
-            subject: None,
+            own: None,
             whole_organization: false,
         }],
         withhold: &["/githubWaitingAuthorizations"],
@@ -1425,7 +1799,7 @@ pub(super) const PAGES: &[Page] = &[
             path: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations/retry",
             send: Send::Fixed(None),
             offered: dependencies_retry,
-            subject: None,
+            own: None,
             whole_organization: false,
         }],
         withhold: &["/preparations/*/status/logTail"],
@@ -1459,7 +1833,7 @@ pub(super) const PAGES: &[Page] = &[
                 r#"{"docker":"optional: automatic, always or off (dockerModes)","size":"optional: a value from sizes, when chooseSize","largestSize":"optional: a value from sizes, not smaller than size","previewLinks":"optional: true or false, when previewLinks.offered. Send at least one; the others keep their value"}"#,
             ),
             offered: delivery_shown,
-            subject: None,
+            own: None,
             whole_organization: false,
         }],
         withhold: &[],
@@ -1486,7 +1860,7 @@ pub(super) const PAGES: &[Page] = &[
                 r#"{"connectionIds":"required: the project's whole ordered list, highest priority first, ids from connections. One left out is removed; [] uses the installation default"}"#,
             ),
             offered: build_shown,
-            subject: None,
+            own: None,
             whole_organization: false,
         }],
         withhold: &[],
@@ -1527,7 +1901,7 @@ pub(super) const PAGES: &[Page] = &[
                 r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
             ),
             offered: our_git_selectable,
-            subject: None,
+            own: None,
             whole_organization: false,
         }],
         withhold: &[
@@ -1583,7 +1957,7 @@ pub(super) const PAGES: &[Page] = &[
                     shown: handoff_running_as,
                 },
                 offered: handoff_turn_on,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
             Write {
@@ -1593,7 +1967,7 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
                 send: Send::Fixed(None),
                 offered: handoff_turn_off,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
             Write {
@@ -1605,7 +1979,7 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"on":"required: true or false; true needs a repository selected in Source"}"#,
                 ),
                 offered: handoff_start_work,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
             Write {
@@ -1617,7 +1991,7 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"repositoryId":"required: a repositoryId from repositories; a paused one can only be switched off","enabled":"required: true or false","routes":"required: that repository's whole routes object as the read shows it, with the changes the person chose"}"#,
                 ),
                 offered: github_intake,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
         ],
@@ -1660,7 +2034,7 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"enabled":"required: true or false","comparisons":"required: the comparisons the read shows; this switch keeps the stored number"}"#,
                 ),
                 offered: knowledge_changeable,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
             Write {
@@ -1672,7 +2046,7 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"enabled":"required: the enabled the read shows","comparisons":"required: 1 to 12 per review"}"#,
                 ),
                 offered: knowledge_comparisons,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
             Write {
@@ -1685,7 +2059,7 @@ pub(super) const PAGES: &[Page] = &[
                     shown: knowledge_last_review,
                 },
                 offered: knowledge_run,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
         ],
@@ -2039,7 +2413,7 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/system/updates",
                 send: Send::Fixed(Some(r#"{"action":"check"}"#)),
                 offered: updates_check,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
             Write {
@@ -2052,7 +2426,7 @@ pub(super) const PAGES: &[Page] = &[
                     shown: updates_available,
                 },
                 offered: updates_install,
-                subject: None,
+                own: None,
                 whole_organization: false,
             },
         ],
@@ -2300,7 +2674,12 @@ async fn change(
                 }
             }
             Some(match fixed {
-                Some(fixed) => with_fixed(write, fields, fixed)?,
+                Some(fixed) => {
+                    let fixed = fixed
+                        .replace("{org}", &grant.org_id.to_string())
+                        .replace("{project}", &project(caller, grant).to_string());
+                    with_fixed(write, fields, &fixed)?
+                }
                 None => Value::Object(fields).to_string(),
             })
         }
@@ -2453,15 +2832,22 @@ fn not_own(
     fields: &serde_json::Map<String, Value>,
 ) -> AppResult<()> {
     let own = Value::String(grant.actor_id.to_string());
-    if write
-        .subject
-        .is_some_and(|subject| subject(read, fields).as_ref() == Some(&own))
+    match write
+        .own
+        .and_then(|own_access| own_access(read, fields, &own))
     {
-        return Err(AppError::Invalid(
-            "This would change your own access. Make that change yourself in Studio.".into(),
-        ));
+        Some(refusal) => Err(AppError::Invalid(refusal.into())),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+const OWN_ACCESS: &str = "This would change your own access. Make that change yourself in Studio.";
+
+/// Whether a sent id names the connection's own person, however the id is written.
+fn same_person(sent: Option<&Value>, own: &Value) -> bool {
+    let person = |id: &Value| id.as_str().and_then(|text| Uuid::parse_str(text).ok());
+    sent.and_then(person)
+        .is_some_and(|sent| Some(sent) == person(own))
 }
 
 /// The page as it reads now, while it still shows the button beside the chosen item.
@@ -2868,9 +3254,9 @@ mod tests {
                 );
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
                 assert!(
-                    write.subject.is_none()
+                    write.own.is_none()
                         || matches!(write.send, Send::Choice { .. } | Send::Fields { .. }),
-                    "{}/{} checks its subject only on a choice or form",
+                    "{}/{} checks its person only on a choice or form",
                     page.key,
                     write.name
                 );
