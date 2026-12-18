@@ -969,8 +969,8 @@ fn build_card_detail(
     revises: bool,
 ) -> Value {
     let mut context = match proposer_name.map(str::trim).filter(|n| !n.is_empty()) {
-        Some(name) => format!("Team decision · proposed by {name}"),
-        None => "Team decision".to_owned(),
+        Some(name) => format!("For the team · proposed by {name}"),
+        None => "For the team".to_owned(),
     };
     if let Some(project) = project_name.map(str::trim).filter(|n| !n.is_empty()) {
         context.push_str(&format!(" · {project}"));

@@ -1589,7 +1589,8 @@ fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
     // event (such as `review_requested`, which names no author) arrives.
     let existing_ctx = existing["card"]["context"].as_str().unwrap_or_default();
     let incoming_ctx = merged["card"]["context"].as_str().unwrap_or_default();
-    if existing_ctx.contains(incoming_ctx) {
+    // A card stored before the code change wording ("Change to approve · on …") takes the new.
+    if existing_ctx.contains(incoming_ctx) && !existing_ctx.starts_with("Change to approve") {
         merged["card"]["context"] = json!(existing_ctx);
     }
     if !merged["card"]["thread"].is_object() && existing["card"]["thread"].is_object() {

@@ -1349,8 +1349,11 @@ struct AskReview {
 /// its repository, its size, its evidence and where approving merges it.
 fn review_facts(change: &Value, studio_url: &str, raiser: Option<Uuid>) -> Value {
     let files = change["files"].as_array();
+    // Unknown line counts stay unknown, so the card never says "+0 −0" for them.
     let total = |key: &str| {
-        files.map(|files| files.iter().filter_map(|file| file[key].as_u64()).sum::<u64>())
+        files
+            .filter(|files| files.iter().any(|file| file[key].is_u64()))
+            .map(|files| files.iter().filter_map(|file| file[key].as_u64()).sum::<u64>())
     };
     let evidence = change["evidenceCheck"]
         .as_object()
