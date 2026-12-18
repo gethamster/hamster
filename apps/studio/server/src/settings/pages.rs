@@ -93,6 +93,16 @@ fn custom_role_actions(read: &mut Value) {
     }
 }
 
+/// Build's Network picker offers only connected networks, by name.
+fn build_network_choices(read: &mut Value) {
+    if let Some(networks) = read["networks"]["connections"].as_array_mut() {
+        networks.retain(|network| network["state"] == "active");
+        for network in networks {
+            *network = json!({"id": network["id"], "name": network["name"]});
+        }
+    }
+}
+
 /// While the service doesn't answer, the page lists no caches.
 fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
@@ -320,6 +330,52 @@ pub(super) const PAGES: &[Page] = &[
         link: Link::Page(SettingsPage::OrganizationActivity),
     },
     Page {
+        key: "agents",
+        scope: Scope::Organization,
+        label: "Agents",
+        search_words: &[
+            "agents",
+            "slack",
+            "slack app",
+            "chat",
+            "thread list",
+            "thread list channel",
+            "alignment channel",
+            "external sharing",
+            "prototype sharing",
+            "share links",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::chat::setup::router,
+        read: "/api/v1/admin/organizations/{org}/chat/slack",
+        fields: &["available", "requestUrl", "setup", "install", "pending"],
+        also: &[
+            Also {
+                name: "threadList",
+                router: crate::chat::thread_list::router,
+                read: "/api/v1/admin/organizations/{org}/chat/slack/thread-list",
+                fields: &[],
+            },
+            Also {
+                name: "alignmentChannel",
+                router: crate::chat::alignment::router,
+                read: "/api/v1/admin/organizations/{org}/chat/slack/alignment-channel",
+                fields: &[],
+            },
+            Also {
+                name: "externalSharing",
+                router: crate::media::router,
+                read: "/api/v1/admin/organizations/{org}/media/external-sharing",
+                fields: &["enabled", "canManage"],
+            },
+        ],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::WholeOrganization,
+        link: Link::Page(SettingsPage::OrganizationAgents),
+    },
+    Page {
         key: "usage",
         scope: Scope::Organization,
         label: "Usage",
@@ -391,6 +447,103 @@ pub(super) const PAGES: &[Page] = &[
         hidden: Some(dependencies_unavailable),
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Dependencies),
+    },
+    Page {
+        key: "build-providers",
+        scope: Scope::Instance,
+        label: "Build providers",
+        search_words: &[
+            "build",
+            "builds",
+            "build providers",
+            "build machines",
+            "dagger",
+            "build concurrency",
+            "build platforms",
+        ],
+        who: Who::InstallationAdministrator,
+        router: crate::providers::infrastructure::router,
+        read: "/api/v1/infrastructure/builds",
+        fields: &[],
+        also: &[Also {
+            name: "networks",
+            router: crate::providers::infrastructure::router,
+            read: "/api/v1/infrastructure/networks",
+            fields: &["connections"],
+        }],
+        writes: &[],
+        withhold: &[],
+        hidden: Some(build_network_choices),
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::InstanceBuildProviders),
+    },
+    Page {
+        key: "networks",
+        scope: Scope::Instance,
+        label: "Networks",
+        search_words: &[
+            "networks",
+            "network",
+            "private network",
+            "tailnet",
+            "network connections",
+        ],
+        who: Who::InstallationAdministrator,
+        router: crate::providers::infrastructure::router,
+        read: "/api/v1/infrastructure/networks",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::InstanceNetworks),
+    },
+    Page {
+        key: "secrets",
+        scope: Scope::Instance,
+        label: "Secret keys",
+        search_words: &[
+            "secrets",
+            "secret keys",
+            "encryption keys",
+            "encryption key",
+            "key rotation",
+            "app secrets",
+        ],
+        who: Who::InstallationAdministrator,
+        router: crate::variables::router,
+        read: "/api/v1/admin/secret-keys",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::InstanceSecrets),
+    },
+    Page {
+        key: "source",
+        scope: Scope::Instance,
+        label: "Instance source",
+        search_words: &[
+            "source",
+            "instance source",
+            "github app",
+            "github",
+            "connect github",
+            "callback url",
+        ],
+        who: Who::InstallationAdministrator,
+        router: crate::github::router,
+        read: "/api/v1/admin/github/app",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::InstanceSource),
     },
     Page {
         key: "updates",
