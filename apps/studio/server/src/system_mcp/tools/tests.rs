@@ -209,12 +209,27 @@ check = "check"
     let output = cli(&["run", "--contract", path, "--format", "json", "--no-reuse"])?;
     let verdict: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(verdict["decision"], "accept");
+    let cli_status: Value =
+        serde_json::from_slice(&cli(&["status", "--contract", path, "--format", "json"])?.stdout)?;
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../agent/src/validation/verdict_sqlite.py");
+    let output = Command::new("python3")
+        .arg(reader)
+        .arg(root.path().join("verdict.db"))
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "read fixture evidence: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reports: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(reports.as_array().map(Vec::len), Some(1));
     let directory = repo.display().to_string();
     let mut revisions = json!({});
     revisions[&directory] = json!({"commit":head,"dirty":false});
     let run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--contract",path],
         "exitCode":0,"environment":{"workingDirectory":directory,"verdictMode":"enforce","verdictTrusted":true,
-        "verdictScope":pin,"verdictFreeze":format!("scope-freeze:{pin}"),"verdictPayload":{"verdicts":[verdict],"reports":[]}},
+        "verdictScope":pin,"verdictFreeze":format!("scope-freeze:{pin}"),"verdictPayload":{"verdicts":[verdict],"reports":reports}},
         "revisions":revisions});
     let project = |current: &str, scope: &str| {
         let mut check = crate::source::changes::verdict_check(
@@ -224,7 +239,17 @@ check = "check"
             Some(scope),
         );
         check["verdictMode"] = json!("enforce");
-        let mut change = json!({"id":format!("submission:{D}"),"title":"Fixture","threadId":T,"state":"pending","headSha":current,"checks":[check]});
+        let checks = match check["verdictPayload"]["reports"].as_array() {
+            Some(reports) if !reports.is_empty() => studio_core::verdict::checks(reports)
+                .into_iter()
+                .map(|mut row| {
+                    row["verdictMode"] = json!("enforce");
+                    row
+                })
+                .collect::<Vec<_>>(),
+            _ => vec![check],
+        };
+        let mut change = json!({"id":format!("submission:{D}"),"title":"Fixture","threadId":T,"state":"pending","headSha":current,"checks":checks});
         change["verdict"] = studio_core::verdict::status(&change, "release").unwrap();
         change
     };
@@ -236,6 +261,18 @@ check = "check"
         let change = project(current, scope);
         assert_eq!(change["verdict"]["verdict"], expected);
         assert_eq!(change["verdict"]["merge"]["allowed"], allowed);
+        if allowed {
+            assert_eq!(change["verdict"]["verdict"], cli_status["verdict"]);
+            assert_eq!(change["verdict"]["counts"], cli_status["counts"]);
+            assert_eq!(
+                change["verdict"]["obligations"][0]["id"],
+                cli_status["obligations"][0]["id"]
+            );
+            assert_eq!(
+                change["verdict"]["obligations"][0]["status"],
+                cli_status["obligations"][0]["status"]
+            );
+        }
         let read = outcome(
             &call(Verb::Read, &format!("changes/submission:{D}"), None),
             Ok(change.clone()),
