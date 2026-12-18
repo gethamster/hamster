@@ -5,11 +5,12 @@
 use crate::{client::StudioClient, contracts::ExecutionContext, knowledge_files::File};
 use anyhow::{Context, ensure};
 use base64::Engine;
+use futures::TryStreamExt;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteJournalMode;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-use std::{path::PathBuf, time::Duration};
+use std::{ops::ControlFlow, path::PathBuf, time::Duration};
 use uuid::Uuid;
 
 pub(crate) struct Project {
@@ -63,7 +64,8 @@ impl Project {
                 .create_if_missing(true)
                 .journal_mode(SqliteJournalMode::Wal)
                 .pragma("secure_delete", "ON")
-                .busy_timeout(Duration::from_secs(5)),
+                // SQLite retries SQLITE_BUSY locally, including schema creation and cleanup.
+                .busy_timeout(Duration::from_secs(60)),
         )
         .await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS cursors(audience TEXT,kind TEXT, policy INTEGER, version INTEGER,used INTEGER,PRIMARY KEY(audience,kind));
@@ -119,6 +121,12 @@ impl Project {
         }
         sqlx::query("DELETE FROM retired").execute(&mut *tx).await?;
         tx.commit().await?;
+        let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_one(&mut self.db)
+            .await?;
+        if busy != 0 {
+            tracing::warn!("A reader delayed the project cache checkpoint");
+        }
         Ok(())
     }
 
@@ -127,6 +135,24 @@ impl Project {
         client: &StudioClient,
         kind: &str,
     ) -> anyhow::Result<Option<String>> {
+        // The second attempt starts from the winner's committed cursor. Never
+        // replay staged changes over a different generation.
+        for attempt in 0..2 {
+            if let ControlFlow::Break(revision) = self.refresh(client, kind).await? {
+                return Ok(revision);
+            }
+            if attempt == 0 {
+                tracing::debug!(kind, "Resuming project refresh from a concurrent update");
+            }
+        }
+        anyhow::bail!("Another conversation refreshed the project. Try again.")
+    }
+
+    async fn refresh(
+        &mut self,
+        client: &StudioClient,
+        kind: &str,
+    ) -> anyhow::Result<ControlFlow<Option<String>>> {
         // Stage only in this connection's temporary database while fetching pages.
         // A concurrent reader or refresher never waits for our Studio round trips.
         sqlx::query("DELETE FROM updates")
@@ -231,17 +257,26 @@ impl Project {
             }
             if page["next"].is_null() {
                 ensure!(partial.is_empty(), "Incomplete knowledge file. Try again.");
-                self.apply(kind, prev, version).await?;
+                let apply_started = std::time::Instant::now();
+                if !self.apply(kind, prev, version).await? {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                let apply_ms = apply_started.elapsed().as_millis() as u64;
+                #[cfg(test)]
+                if changed >= 20_000 {
+                    println!("20,000 rows applied in {apply_ms} ms");
+                }
                 self.cleanup().await?;
                 tracing::info!(
                     kind,
                     pages,
                     changed,
                     removed,
+                    apply_ms,
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "project files refreshed"
                 );
-                return Ok(revision);
+                return Ok(ControlFlow::Break(revision));
             }
             ensure!(
                 after.as_ref() != Some(&page["next"]),
@@ -256,7 +291,7 @@ impl Project {
         kind: &str,
         prev: Option<(i64, i64)>,
         version: i64,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         // Record new objects for collection before placing bytes. Even a crash
         // between rename and commit leaves an indexed candidate for the next sweep.
         if kind == "knowledge" && prev != Some((self.policy, version)) {
@@ -274,11 +309,7 @@ impl Project {
                 .fetch_optional(&mut *tx)
                 .await?;
         if now != prev {
-            ensure!(
-                now == Some((self.policy, version)),
-                "Another conversation refreshed the project. Try again."
-            );
-            return Ok(());
+            return Ok(now == Some((self.policy, version)));
         }
         ensure!(
             prev.is_none_or(|(policy, _)| policy <= self.policy),
@@ -287,7 +318,7 @@ impl Project {
         if prev == Some((self.policy, version)) {
             sqlx::query("UPDATE cursors SET used=unixepoch() WHERE audience=? AND kind=? AND used<unixepoch()-60").bind(&self.audience).bind(kind).execute(&mut *tx).await?;
             tx.commit().await?;
-            return Ok(());
+            return Ok(true);
         }
         if prev.is_some_and(|(policy, _)| policy != self.policy) {
             sqlx::query("DELETE FROM entries WHERE audience=? AND kind=?")
@@ -300,46 +331,35 @@ impl Project {
             sqlx::query("DELETE FROM entries WHERE audience=? AND kind=? AND id IN (SELECT key FROM updates WHERE id IS NULL)").bind(&self.audience).bind(kind).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM entries WHERE audience=? AND kind=? AND key IN (SELECT key FROM updates)").bind(&self.audience).bind(kind).execute(&mut *tx).await?;
         }
-        sqlx::query("DELETE FROM updates WHERE id IS NULL")
-            .execute(&mut *tx)
-            .await?;
-        // Drain the staged pages one row at a time so memory stays bounded.
-        while let Some((key, id, path, hash, text)) =
-            sqlx::query_as::<_, (String, String, String, String, String)>(
-                "SELECT key,id,path,hash,body FROM updates WHERE id IS NOT NULL LIMIT 1",
+        // Stream Markdown objects only. Let SQLite insert metadata and the FTS
+        // rows as sets, with no per-item executor round trips for media.
+        if kind == "knowledge" {
+            let mut files = sqlx::query_as::<_, (String, String)>(
+                "SELECT hash,body FROM updates WHERE id IS NOT NULL",
             )
-            .fetch_optional(&mut *tx)
-            .await?
-        {
-            if !hash.is_empty() {
+            .fetch(&mut *tx);
+            while let Some((hash, text)) = files.try_next().await? {
                 let dest = self.root.join("published").join(format!("{hash}.md"));
-                if !dest.exists() {
+                if !tokio::fs::try_exists(&dest).await? {
                     let temp = tempfile::NamedTempFile::new_in(self.root.join("published"))?;
                     tokio::fs::write(temp.path(), &text).await?;
                     temp.persist(dest)?;
                 }
             }
-            let row = sqlx::query("INSERT INTO entries VALUES(?,?,?,?,?,?,?)")
-                .bind(&self.audience)
-                .bind(kind)
-                .bind(id)
-                .bind(&key)
-                .bind(&path)
-                .bind(hash)
-                .bind(text.len() as i64)
-                .execute(&mut *tx)
-                .await?
-                .last_insert_rowid();
-            sqlx::query("INSERT INTO terms(rowid,text) VALUES(?,?)")
-                .bind(row)
-                .bind(format!("{path}\n{text}"))
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM updates WHERE key=?")
-                .bind(key)
-                .execute(&mut *tx)
-                .await?;
         }
+        sqlx::query("INSERT INTO entries
+            SELECT ?,?,id,key,path,hash,length(CAST(body AS BLOB)) FROM updates WHERE id IS NOT NULL")
+            .bind(&self.audience).bind(kind).execute(&mut *tx).await?;
+        // Drive the join from the delta even when the project contains years of files.
+        sqlx::query(
+            "INSERT INTO terms(rowid,text)
+            SELECT e.rowid,u.path || char(10) || u.body FROM updates u CROSS JOIN entries e
+            WHERE e.audience=? AND e.kind=? AND e.id=u.id",
+        )
+        .bind(&self.audience)
+        .bind(kind)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("INSERT OR REPLACE INTO cursors VALUES(?,?,?,?,unixepoch())")
             .bind(&self.audience)
             .bind(kind)
@@ -348,7 +368,7 @@ impl Project {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 
     pub fn media_cursor(row: &(String, String, i64)) -> anyhow::Result<String> {
@@ -428,7 +448,13 @@ impl Project {
         };
         let content =
             tokio::fs::read_to_string(self.root.join("published").join(format!("{hash}.md")))
-                .await?;
+                .await
+                .map_err(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        anyhow::anyhow!("The published file changed during the read. Try again.")
+                    }
+                    _ => e.into(),
+                })?;
         Ok(Some(File {
             id: id.parse()?,
             path,
@@ -492,6 +518,15 @@ mod tests {
             first.file("notes/a.md").await?.unwrap().content,
             "Blue Comet"
         );
+        let file = std::fs::read_dir(first.root.join("published"))?
+            .next()
+            .unwrap()?
+            .path();
+        let content = std::fs::read(&file)?;
+        std::fs::remove_file(&file)?;
+        let lost = first.file("notes/a.md").await.err().unwrap();
+        assert!(lost.to_string().contains("Try again"));
+        std::fs::write(file, content)?;
         drop(first);
         ctx.conversation_id = Some("second".into());
         let mut second = Project::at(dir.path().into(), &ctx).await?;
@@ -578,23 +613,81 @@ mod tests {
         });
         assert!(restricted.hits("media", None, "", "", 20).await?.is_empty());
 
+        // Commit a competing version after the request but before the response.
+        server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(100))
+                    .set_body_json(json!({"until":3,"items":[],"gone":[]})),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(|req: &Request| {
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                assert_eq!(body["arguments"]["after"]["revision"], 4);
+                ResponseTemplate::new(200).set_body_json(json!({"until":4,"items":[],"gone":[]}))
+            })
+            .mount(&server)
+            .await;
+        let mut competitor = Project::at(dir.path().into(), &ctx).await?;
+        let competing = async {
+            while server.received_requests().await.unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            assert!(competitor.apply("media", None, 4).await?);
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(restricted.sync(&client, "media"), competing)?;
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        sqlx::query("DELETE FROM cursors WHERE audience=?")
+            .bind(&restricted.audience)
+            .execute(&mut restricted.db)
+            .await?;
+
         // A large cold fill under a new audience and a warm repeat, including
         // HTTP decoding, FTS indexing and publication. All times tie on purpose.
         server.reset().await;
         Mock::given(method("POST")).respond_with(move |req:&Request|{
             let body:Value=serde_json::from_slice(&req.body).unwrap();
             let start=body["arguments"]["after"]["revision"].as_u64().unwrap_or_default();
-            let end=(start+50).min(1501);
-            let items:Vec<_>=(start..end).map(|n|json!({"id":Uuid::from_u128(n as u128+1),"uploadedAt":"2026-12-17","caption":format!("Harbor gate {n}")})).collect();
-            let next=(end<1501).then(||json!({"revision":end,"id":Uuid::nil()}));
-            ResponseTemplate::new(200).set_body_json(json!({"until":1501,"items":items,"gone":[],"next":next}))
+            let end=(start+50).min(20000);
+            let items:Vec<_>=(start..end).map(|n|json!({"id":Uuid::from_u128(n as u128+1),"uploadedAt":"2026-12-17","caption":format!("Harbor gate {n}"),"title":"Departure board","description":"Wellington Airport departures and arrivals ".repeat(10)})).collect();
+            let next=(end<20000).then(||json!({"revision":end,"id":Uuid::nil()}));
+            ResponseTemplate::new(200).set_body_json(json!({"until":20000,"items":items,"gone":[],"next":next}))
         }).mount(&server).await;
         for label in ["new audience", "same audience"] {
             let start = std::time::Instant::now();
             restricted.sync(&client, "media").await?;
-            println!("1501 media {label}: {:?}", start.elapsed());
+            println!("20000 media {label}: {:?}", start.elapsed());
         }
-        assert_eq!(server.received_requests().await.unwrap().len(), 32);
+        assert_eq!(server.received_requests().await.unwrap().len(), 401);
+        server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "policyRevision":ctx.policy_revision+1,"until":3,"items":[],"gone":[removal_key(id)]
+            })))
+            .mount(&server)
+            .await;
+        let changed = second.sync(&client, "media").await.unwrap_err();
+        assert!(changed.to_string().contains("Access changed"));
+        assert_eq!(second.cursor("media").await?, Some((1, 2)));
+
+        // A busy writer must wait for the local transaction rather than
+        // discarding the feed. No network request is made under the lock.
+        let mut blocked = Project::at(dir.path().into(), &ctx).await?;
+        let writer = second.db.begin_with("BEGIN IMMEDIATE").await?;
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            writer.commit().await.unwrap();
+        };
+        let (applied, ()) = tokio::join!(blocked.apply("knowledge", None, 1), release);
+        assert!(applied?);
+        // A competing writer committed a newer generation while our page was in flight.
+        assert!(!restricted.apply("media", None, 19999).await?);
+        assert_eq!(restricted.cursor("media").await?, Some((1, 20000)));
         let first = restricted.hits("media", None, "", "", 20).await?;
         let cursor = Project::media_cursor(&first[19])?;
         let next = restricted.hits("media", None, "", &cursor, 20).await?;

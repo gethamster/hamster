@@ -3317,6 +3317,16 @@ CREATE TABLE public.project_dependency_preparations (
 );
 
 --
+-- Name: project_file_paging; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_file_paging (
+    singleton boolean NOT NULL,
+    seal_key text NOT NULL,
+    CONSTRAINT project_file_paging_singleton_check CHECK (singleton)
+);
+
+--
 -- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6839,6 +6849,13 @@ ALTER TABLE ONLY public.project_build_connections
 
 ALTER TABLE ONLY public.project_dependency_preparations
     ADD CONSTRAINT project_dependency_preparations_pkey PRIMARY KEY (project_id, repository_id, platform, workspace, ecosystem);
+
+--
+-- Name: project_file_paging project_file_paging_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_file_paging
+    ADD CONSTRAINT project_file_paging_pkey PRIMARY KEY (singleton);
 
 --
 -- Name: project_repositories project_repositories_base_branch_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -

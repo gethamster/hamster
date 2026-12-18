@@ -402,11 +402,13 @@ async fn disconnect(
 
 /// Ends the links still on `installs` and the agent connections they made. Returns how many.
 async fn end_links(tx: &mut sqlx::PgConnection, installs: &[Uuid]) -> AppResult<u64> {
-    Ok(sqlx::query("WITH ended AS (UPDATE chat_links SET revoked_at=now() WHERE install_id=ANY($1) AND revoked_at IS NULL RETURNING connection_id) UPDATE agent_connections SET revoked_at=now() WHERE id IN (SELECT connection_id FROM ended) AND revoked_at IS NULL")
-        .bind(installs)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected())
+    let changed: Vec<Uuid> = sqlx::query_scalar(
+        "WITH ended AS (UPDATE chat_links SET revoked_at=now() WHERE install_id=ANY($1) AND revoked_at IS NULL RETURNING connection_id,install_id),
+         disconnected AS (UPDATE agent_connections SET revoked_at=now() WHERE id IN (SELECT connection_id FROM ended) AND revoked_at IS NULL)
+         SELECT install_id FROM ended")
+        .bind(installs).fetch_all(&mut *tx).await?;
+    super::link::audience_changed(tx, &changed).await?;
+    Ok(changed.len() as u64)
 }
 
 /// A replaced or removed install's secrets are deleted; a failure leaves an unused secret, logged.

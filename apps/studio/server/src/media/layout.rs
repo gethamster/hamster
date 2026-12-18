@@ -627,7 +627,7 @@ pub(crate) async fn changes(
         revision: -1,
         id: Uuid::nil().to_string(),
     });
-    let boundary = crate::project_file_cursor::open(state, project, "media", &after.id)?;
+    let boundary = crate::project_file_cursor::open(state, project, "media", &after.id).await?;
     let rows: Vec<(Uuid, i64)> = sqlx::query_as(
         "SELECT id,change_revision FROM media WHERE org_id=$1 AND project_id=$2 AND (change_revision,id)>($3,$4) AND change_revision<=$5 ORDER BY change_revision,id LIMIT $6",
     )
@@ -650,7 +650,7 @@ pub(crate) async fn changes(
     {
         Some(FeedCursor {
             revision: *revision,
-            id: crate::project_file_cursor::seal(state, project, "media", *id)?,
+            id: crate::project_file_cursor::seal(state, project, "media", *id).await?,
         })
     } else {
         None
@@ -714,7 +714,7 @@ pub(crate) async fn execute_native(
         }
         Request::Changes { after, until } => {
             let mut page = changes(state, &viewers, org, project, after, until).await?;
-            page["policyRevision"] = json!(context.policy_revision);
+            page["policyRevision"] = json!(crate::project_file_cursor::policy(state, org).await?);
             Ok(page)
         }
         Request::Lookup { ids } => {

@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const ROOT: &str = "/workspace/media";
-const MAX_PARTS: usize = 101;
+// Studio permits at most 50 MiB of video, in 512 KiB parts.
+const MAX_BYTES: usize = 50 << 20;
+const MAX_PARTS: usize = MAX_BYTES / (512 << 10);
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
@@ -43,13 +45,24 @@ async fn fetch(
         let data = part["data"]
             .as_str()
             .context("Studio sent a media part without data")?;
-        bytes.extend(base64::engine::general_purpose::STANDARD.decode(data)?);
+        let chunk = base64::engine::general_purpose::STANDARD.decode(data)?;
+        ensure!(
+            chunk.len() <= MAX_BYTES - bytes.len(),
+            "Choose a file of 50 MiB or less."
+        );
+        bytes.extend(chunk);
         match part["next"].as_u64() {
-            Some(next) => offset = next,
+            Some(next) => {
+                ensure!(
+                    next > offset && next == bytes.len() as u64,
+                    "The media download stopped advancing. Try again."
+                );
+                offset = next;
+            }
             None => return Ok(bytes),
         }
     }
-    anyhow::bail!("The media file is larger than a placement takes")
+    anyhow::bail!("Choose a file of 50 MiB or less.")
 }
 
 pub async fn execute(
