@@ -237,7 +237,7 @@ const NETWORK_WRITES: &[Write] = &[Write {
     method: Method::POST,
     path: "/api/v1/infrastructure/networks/{connection}/revoke",
     send: Send::Choice {
-        form: INFRASTRUCTURE_DISCONNECT,
+        form: r#"{"connection":"required: the id of the network the person confirmed disconnecting, after you told them build providers using it stop being available for new builds; this can't be undone","revision":"required: that network's revision as the read shows it"}"#,
         name: "connection",
         ids: infrastructure_disconnectable,
         request: Some("{}"),

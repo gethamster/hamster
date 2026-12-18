@@ -5673,9 +5673,10 @@ async fn postgres_instance_build_network_and_secret_settings_show_their_pages() 
         let (leaving, _, leaving_revision, _) = connection("Leaving tailnet").await?;
         let refused = admin.call("update", "settings/instance/networks/disconnect", Some(&json!({"connection": leaving, "revision": leaving_revision}).to_string())).await?;
         assert_eq!(refused["error"]["code"], "conflict", "a disconnect already under way: {refused}");
-        let refused = admin.call("update", "settings/instance/build-providers/disconnect", Some(&json!({"connection": leaving, "revision": leaving_revision}).to_string())).await?;
-        assert_eq!(refused["error"]["code"], "conflict", "a network isn't on the Build providers page: {refused}");
         let (_, _, tailnet_revision, _) = connection("Fixture tailnet").await?;
+        let refused = admin.call("update", "settings/instance/build-providers/disconnect", Some(&json!({"connection": tailnet, "revision": tailnet_revision}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        assert!(refused["error"]["message"].as_str().unwrap().starts_with("The page doesn't show that item now"), "the Build providers page refuses its network picker's id itself: {refused}");
         let stale = admin.call("update", "settings/instance/networks/disconnect", Some(&json!({"connection": tailnet, "revision": tailnet_revision + 1}).to_string())).await?;
         assert_eq!(stale["error"]["code"], "conflict", "{stale}");
         assert_eq!(connection("Fixture tailnet").await?.1, "active");
