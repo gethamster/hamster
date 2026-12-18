@@ -158,7 +158,12 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
         "not_run",
         "passed",
     ];
-    checks.sort_by_key(|c| order.iter().position(|k| *k == overall_kind(c)));
+    checks.sort_by_key(|c| {
+        (
+            order.iter().position(|k| *k == overall_kind(c)),
+            order.iter().position(|k| *k == kind(c)),
+        )
+    });
     let first = *checks.first()?;
     let merged = change["state"] == "merged";
     let enforce = first["verdictMode"] == "enforce";
