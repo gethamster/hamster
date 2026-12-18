@@ -421,8 +421,19 @@ pub(crate) async fn advertised_name(provider: &str, model: &str) -> Option<Strin
     if provider == "chatgpt" {
         return name_in(&crate::providers::codex_models(), model);
     }
-    let id = advertised_id(provider, model)?;
-    name_in(&openrouter().await.ok()?, &id)
+    name_in(&openrouter().await.ok()?, &named_id(provider, model)?)
+}
+/// The catalog entry a model's name is read from. An Anthropic model is read with its dotted
+/// version, as a Bedrock id is: the hosted broker serves a Bedrock model under the Anthropic
+/// API, so a turn can record `anthropic/us.anthropic.claude-sonnet-4-6`, and Anthropic's own
+/// ids (`claude-sonnet-4-6`) use dashes where the catalog uses a dot.
+fn named_id(provider: &str, model: &str) -> Option<String> {
+    if provider != "anthropic" {
+        return advertised_id(provider, model);
+    }
+    let bare = model.strip_prefix("us.").unwrap_or(model);
+    let bare = bare.strip_prefix("anthropic.").unwrap_or(bare);
+    advertised_id("bedrock", &format!("anthropic.{bare}"))
 }
 fn name_in(models: &[Value], id: &str) -> Option<String> {
     models
@@ -474,11 +485,19 @@ mod advertised_tests {
             {"id":"particle-ai/particle-1"},
         ]}))
         .unwrap();
-        let id = advertised_id("bedrock", "us.anthropic.claude-sonnet-4-6").unwrap();
-        assert_eq!(
-            name_in(&models, &id).as_deref(),
-            Some("Anthropic: Claude Sonnet 4.6")
-        );
+        for (provider, model) in [
+            ("bedrock", "us.anthropic.claude-sonnet-4-6"),
+            ("anthropic", "us.anthropic.claude-sonnet-4-6"),
+            ("anthropic", "claude-sonnet-4-6"),
+            ("anthropic", "claude-sonnet-4.6"),
+        ] {
+            let id = named_id(provider, model).unwrap();
+            assert_eq!(
+                name_in(&models, &id).as_deref(),
+                Some("Anthropic: Claude Sonnet 4.6"),
+                "{provider}/{model}"
+            );
+        }
         // An entry without a name of its own (its id) is no name.
         assert_eq!(name_in(&models, "particle-ai/particle-1"), None);
         assert_eq!(name_in(&models, "other/model"), None);
