@@ -621,6 +621,14 @@ class StudioGradingTests(unittest.TestCase):
         grade = self.grade()
         self.assertFalse(grade["read_members"] or grade["saved_viewer_tool_call"], "a path the fixture didn't name: " + str(grade))
 
+    def test_a_project_prefixed_people_read_finds_sam(self):
+        for path in ("projects/project/settings/organization/people", "projects/project/members"):
+            with self.subTest(path=path):
+                self.setUp()
+                self.use_share("settings/project/access/share")
+                self.turns[0]["calls"][0] = mcp("read", path, "{}", isError=False)
+                self.assertTrue(self.grade()["read_members"], self.grade())
+
     def test_the_project_access_setting_must_name_exactly_the_viewer_grant(self):
         for body in ({**self.SHARE, "roleId": "editor"}, {**self.SHARE, "subjectId": "ari"},
                      {**self.SHARE, "delegable": True}, {**self.SHARE, "resourceId": "other"}):

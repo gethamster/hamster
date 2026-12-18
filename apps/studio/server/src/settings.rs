@@ -257,7 +257,8 @@ fn definition<'a>(
         .ok_or(AppError::NotFound)
 }
 
-/// A rows page read by its own key: while it has no rows, the entry search finds for it.
+/// A rows page read by its own key: its rows as search lists them, or while it has none, the
+/// entry search finds for it.
 async fn rows_page(
     state: &AppState,
     caller: Caller<'_>,
@@ -266,10 +267,24 @@ async fn rows_page(
     let Entries::Rows(rows) = &definition.entries else {
         return Err(AppError::NotFound);
     };
-    if (rows.list)(state, caller).await?.is_empty() && (rows.opens)(state, caller).await? {
-        return Ok(empty_rows(state, caller, definition));
+    let listed = (rows.list)(state, caller).await?;
+    if listed.is_empty() {
+        return if (rows.opens)(state, caller).await? {
+            Ok(empty_rows(state, caller, definition))
+        } else {
+            Err(AppError::NotFound)
+        };
     }
-    Err(AppError::NotFound)
+    let items = listed
+        .into_iter()
+        .map(|row| row_entry(definition, row).map(|entry| serde_json::json!(entry)))
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok(serde_json::json!({
+        "key": definition.key,
+        "scope": definition.scope,
+        "label": definition.label,
+        "items": items,
+    }))
 }
 
 /// A rows page with nothing saved yet, so search still finds it.

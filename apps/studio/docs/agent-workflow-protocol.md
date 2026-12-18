@@ -234,8 +234,11 @@ that covers every project. The rows are `settings/organization/people` (`people/
 `people/set-project-role`, `people/remove-project-role`), `settings/organization/groups`
 (`groups/add-member`, `groups/remove-member`) and `settings/project/access` (`access/share`,
 `access/revoke`). The `members`, `members/<memberId>/…` and `grants` paths above stay as compatibility paths
-for clients that call them, with their own request and response contracts, under the same
-own-person and coverage rules. Not every older request has a Settings equivalent: an older
+for clients that call them, with their own request and response contracts. They don't keep the
+rows' rules: suspending, restoring and group membership through them need a connection that
+covers every project, and so does a grant outside the connection's projects, but reading
+`members` and the invitation paths check no coverage, and none of them keeps a change to the
+connection's own person with the person. Not every older request has a Settings equivalent: an older
 `create grants` can name any resource, while Project access always grants on the selected project.
 
 A member's agent chooses the model each job runs on through the same Studio functions as

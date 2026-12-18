@@ -6594,6 +6594,11 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         let budget = connection.call("update", &format!("{prefixed}/comparisons"), Some(r#"{"enabled":true,"comparisons":9}"#)).await?;
         assert_eq!(budget["changed"], true, "{budget}");
         assert_eq!(stored().await?["comparisons"], 9);
+        // The budget change leaves the switch as the page shows it.
+        let switched = connection.call("update", &format!("{prefixed}/comparisons"), Some(r#"{"enabled":false,"comparisons":8}"#)).await?;
+        assert_eq!(switched["error"]["code"], "conflict", "{switched}");
+        let read = stored().await?;
+        assert_eq!((&read["enabled"], &read["comparisons"]), (&json!(true), &json!(9)), "{read}");
         let refused = connection.call("update", &format!("{prefixed}/comparisons"), Some(r#"{"enabled":true,"comparisons":13}"#)).await?;
         assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
         // The switch keeps the stored budget, as the page's switch does.
@@ -6798,7 +6803,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             assert_eq!(entry["url"], link.url(state.config.origin(), project));
             let changes = match key {
                 "delivery/general" => json!(["delivery/general/save"]),
-                "access" => json!(["access/share", "access/inheritance", "access/move", "access/revoke"]),
+                // The organization is the only parent, and the project is in it already.
+                "access" => json!(["access/share", "access/inheritance", "access/revoke"]),
                 _ => Value::Null,
             };
             assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
@@ -6856,6 +6862,12 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             let refused = connection.call("update", "settings/project/delivery/general/save", Some(form)).await?;
             assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
         }
+        // Previews isn't offered on this installation, so the page hides it and the save can't set it.
+        let delivery = page(format!("{admin}/delivery-settings")).await?;
+        assert_ne!(delivery["previewLinks"]["offered"], true, "{delivery}");
+        let refused = connection.call("update", "settings/project/delivery/general/save", Some(r#"{"docker":"off","previewLinks":true}"#)).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        assert_eq!(page(format!("{admin}/delivery-settings")).await?["previewLinks"], delivery["previewLinks"]);
         let refused = reader_connection.call("update", "settings/project/delivery/general/save", Some(r#"{"docker":"always"}"#)).await?;
         assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
         assert_eq!(page(format!("{admin}/delivery-settings")).await?["docker"], "off");
@@ -7111,11 +7123,15 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
             sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at,last_used_at) VALUES($1,$2,$3,$4,'other',$5,$6,now()+interval '1 hour',now())")
                 .bind(id).bind(whole.actor_id).bind(org).bind(project).bind(label).bind(format!("fixture hash {label}")).execute(&pool).await?;
         }
+        // Another of the person's agents works only on the project the narrow connection doesn't cover.
+        let elsewhere_agent = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at,last_used_at) VALUES($1,$2,$3,$4,'other','Other project agent','fixture hash other project',now()+interval '1 hour',now())")
+            .bind(elsewhere_agent).bind(whole.actor_id).bind(first).bind(uncovered).execute(&pool).await?;
         // A standalone webhook the person added on the Agents page reaches any project.
         let standalone = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at,last_used_at) VALUES($1,$2,$3,$4,'webhook','Standalone receiver','fixture hash standalone',now()+interval '1 hour',now())")
             .bind(standalone).bind(whole.actor_id).bind(first).bind(uncovered).execute(&pool).await?;
-        for (n, connection, project) in [(1, whole.id, home), (2, narrow.id, home), (3, abroad, elsewhere), (4, standalone, uncovered)] {
+        for (n, connection, project) in [(1, whole.id, home), (2, narrow.id, home), (3, abroad, elsewhere), (4, standalone, uncovered), (5, elsewhere_agent, uncovered)] {
             sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret,last_delivery_at) VALUES($1,$2,'message.updated','studio',$3,'https://hooks.example/alert','whsec_fixture',CASE WHEN $4 THEN now() END)")
                 .bind(format!("sub_0000000000000000000000000000c{n:03}")).bind(connection).bind(json!({"project": project.to_string()})).bind(connection == standalone).execute(&pool).await?;
         }
@@ -7181,6 +7197,7 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
             let receivers: Vec<_> = agents["value"]["updates"]["destinations"].as_array().unwrap().iter().map(|destination| destination["label"].clone()).collect();
             assert!(receivers.contains(&json!("Narrow agent")), "{agents}");
             assert_eq!(receivers.contains(&json!("Standalone receiver")), covered, "{agents}");
+            assert_eq!(receivers.contains(&json!("Other project agent")), covered, "{agents}");
             // Only the standalone webhook has delivered, so a connection that can't see it isn't told when.
             assert_eq!(agents["value"]["updates"]["lastDeliveredAt"].is_null(), !covered, "{agents}");
             assert!(!alerts.to_string().contains(&whole.id.to_string()) && !alerts.to_string().contains(&narrow.id.to_string()), "connection ids stay out: {alerts}");
@@ -7674,6 +7691,7 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
         assert_eq!(parent().await?, unit);
         assert_eq!(change("settings/project/access/move", json!({"parentId": org})).await?["changed"], true);
         assert_eq!(parent().await?, org);
+        assert_eq!(change("settings/project/access/move", json!({"parentId": org})).await?["error"]["code"], "conflict", "it is there already");
 
         // A connection limited to some projects still sees the pages that name no project.
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Uncovered admin project','uncovered-admin')")
@@ -8807,6 +8825,15 @@ async fn postgres_variable_rows_match_the_variables_route() -> anyhow::Result<()
         assert_eq!(first["variable"]["revision"], json!(2), "{first}");
         let read = call(&owner, "read", &row, None).await?;
         assert_eq!(read["revision"], json!(2), "{read}");
+        // The page's own key keeps reading once it has rows, and lists the rows search lists.
+        let page = call(&owner, "read", "settings/project/variables", None).await?;
+        let listed = call(&owner, "search", "settings/project?q=variables", None).await?;
+        assert_eq!(page["key"], "variables", "{page}");
+        let keys = |answer: &Value| { let mut keys: Vec<_> = answer["items"].as_array().into_iter().flatten().filter_map(|item| item["key"].as_str()).filter(|key| key.starts_with("variables/")).map(str::to_owned).collect(); keys.sort(); keys };
+        assert!(!keys(&page).is_empty() && keys(&page) == keys(&listed), "{page} {listed}");
+        // Someone else's connection reads its own project's page, never these rows.
+        let other = call(&stranger, "read", "settings/project/variables", None).await?;
+        assert!(keys(&page).iter().all(|key| !other.to_string().contains(key.as_str())), "{other}");
         assert_eq!(read["value"]["value"], "https://first.test", "{read}");
         let second = call(
             &owner,
