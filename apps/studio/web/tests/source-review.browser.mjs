@@ -6,7 +6,7 @@ import { noToast, toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
-const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', args: process.env.AGENT_BROWSER_ARGS?.split(',').filter(Boolean), headless: true });
 const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
 page.setDefaultTimeout(10000);
 const errors = [];
@@ -229,6 +229,21 @@ try {
   await page.goto(`${base}tests/managed-releases.html?tab=evidence&obligation=requirement-two&case=identity#releases?project=project-1&change=submission%3Aunknown`);
   await panel.getByText('Claim two',{exact:false}).waitFor();
   assert.equal(await panel.getByText('Claim one',{exact:false}).count(),0);
+  for (const [id, reverse] of [['two', false], ['one', false], ['two', true]]) {
+    change = {...change, checks: reverse ? [duplicate('two'), duplicate('one')] : [duplicate('one'), duplicate('two')]};
+    const before = requests.length;
+    await page.goto(`${base}tests/managed-releases.html?tab=evidence&obligation=requirement-${id}&action=request_evidence&case=${id}-${reverse}#releases?project=project-1&change=submission%3Aunknown`);
+    await panel.getByText(`Claim ${id}`,{exact:false}).waitFor();
+    assert.equal(requests.length, before, 'opening a request never sends it');
+    await panel.getByRole('button',{name:'Get fresh evidence'}).click();
+    await panel.getByText('Fresh evidence requested on the thread.').waitFor();
+    assert.equal(requests.length, before + 1);
+    assert.ok(requests[before].payload.text.includes('obligation "documented"'));
+    assert.ok(requests[before].payload.text.includes(`requirementId: "requirement-${id}"`));
+  }
+  assert.notEqual(requests[0].payload.text, requests[1].payload.text);
+  assert.equal(requests[0].payload.text, requests[2].payload.text);
+  requests.length = 0;
   // Links from chat focus the cited obligation. They may prepare a request, never send it.
   const evidenceLink = query => `${base}tests/managed-releases.html?tab=evidence&${query}#releases?project=project-1&change=submission%3Aunknown`;
   const pinned = { ...available.checks[1], source:{ kind:'decision', id:'c9f32e13-c2fd-4113-986e-2c4bb3d8be73', title:'Response time budget', revision:available.checks[1].verdictRevision } };

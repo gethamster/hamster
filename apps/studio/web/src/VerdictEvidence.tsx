@@ -108,11 +108,11 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
   const editable = !stale && canRequest(change);
   const retry = canRequest(change) && !!change.verdict?.actions?.includes('try_again');
   const revise = editable && !!locked.length && !retry && label !== 'Running';
-  const [request, setRequest] = useState<{ kind: VerdictRequestKind; obligation?: string } | null>(() => {
+  const [request, setRequest] = useState<{ kind: VerdictRequestKind; obligation?: string; requirementId?: string } | null>(() => {
     const action = query.get('action');
     if (action === 'refresh' && retry) return { kind: 'refresh' };
     if (action === 'revise_contract' && revise) return { kind: 'revise_contract' };
-    if (action === 'request_evidence' && editable && selected && result(selected) === 'Passed') return { kind: 'request_evidence', obligation: selected.name };
+    if (action === 'request_evidence' && editable && selected && result(selected) === 'Passed') return { kind: 'request_evidence', obligation: selected.name, requirementId: selected.requirementId };
     return null;
   });
   if (!first) return null;
@@ -161,7 +161,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
           <span className="min-w-0 flex-1 text-sm wrap-anywhere">{c.displayName || c.name}</span>
         </div> : <Obligation key={c.requirementId ?? `${c.contractHash}:${c.verdictId}:${c.name}`} check={c} project={project}
           focus={c === selected} suffix={visible.slice(0, i).some(prev => prev.verdictId === c.verdictId && !!prev.verdictFreeze === !!c.verdictFreeze) ? '-' + i : ''}
-          ask={editable && !request && !retry ? () => setRequest({ kind: 'request_evidence', obligation: c.name }) : undefined} />)}
+          ask={editable && !request && !retry ? () => setRequest({ kind: 'request_evidence', obligation: c.name, requirementId: c.requirementId }) : undefined} />)}
         {(all || visible.length < obligations.length) && <button type="button" className="min-h-11 w-full cursor-pointer border-t text-left text-xs text-muted-foreground hover:text-foreground sm:min-h-9" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${obligations.length}`}</button>}
         {checkedAt && Number.isFinite(checkedAt.getTime()) && !description && <p className="border-t pt-2.5 text-xs text-muted-foreground">{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} at {checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>}
       </div>
