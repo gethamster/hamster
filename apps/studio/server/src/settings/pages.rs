@@ -76,7 +76,8 @@ struct Write {
 }
 
 enum Send {
-    /// A button: one fixed request, and the agent sends no value.
+    /// A button: one fixed request, and the agent sends no value. The change reads the page
+    /// again and acts only while the page still offers the button.
     Fixed(Option<&'static str>),
     /// A form: the agent sends the JSON object the page's form sends, shaped as this shows.
     /// The route checks it exactly as it checks the page's own save, and as there, the last
@@ -967,7 +968,27 @@ const ALERT_WRITES: &[Write] = &[
         own: None,
         whole_organization: false,
     },
+    Write {
+        name: "test-destination",
+        router: crate::alerts::router,
+        method: Method::POST,
+        path: "/api/v1/alert-destinations/{destination}/test",
+        send: Send::Choice {
+            form: r#"{"destination":"the id of a destination in destinations; it gets a test alert, and a failed delivery answers with why it failed"}"#,
+            name: "destination",
+            ids: alert_destinations,
+            request: None,
+        },
+        offered: |read| !alert_destinations(read).is_empty(),
+        own: None,
+        whole_organization: false,
+    },
 ];
+
+/// Test shows beside each destination the page lists.
+fn alert_destinations(read: &Value) -> Vec<Value> {
+    ids_in(read, "destinations")
+}
 
 fn any_fields(_: &Value, _: &serde_json::Map<String, Value>) -> bool {
     true
@@ -1542,6 +1563,20 @@ fn dependencies_unavailable(read: &mut Value) {
     }
 }
 
+/// The release track and the update policy show while the updater supports them and is idle.
+fn updates_track(read: &Value) -> bool {
+    updates_ready(read, "track")
+}
+
+fn updates_schedule(read: &Value) -> bool {
+    updates_ready(read, "schedule")
+}
+
+/// Use automatic updates: the updater supports it and the policy isn't automatic already.
+fn updates_automatic(read: &Value) -> bool {
+    updates_ready(read, "automatic") && read["status"]["automatic_updates"] != true
+}
+
 /// Check for updates: the updater supports it and is neither busy nor waiting on recovery.
 fn updates_check(read: &Value) -> bool {
     updates_ready(read, "check")
@@ -2077,7 +2112,9 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
             fields: &[],
         }],
-        // GitHub repositories are chosen through `update source/repositories`.
+        // GitHub repositories are chosen through `update source/repositories`. Connecting,
+        // changing, removing and force-syncing an export stay off this row: connecting carries
+        // the other host's token, and force sync overwrites commits on another host.
         writes: &[Write {
             name: "our-git",
             router: crate::source::router,
@@ -2643,6 +2680,44 @@ pub(super) const PAGES: &[Page] = &[
                 own: None,
                 whole_organization: false,
             },
+            Write {
+                name: "track",
+                router: crate::system_updates::router,
+                method: Method::POST,
+                path: "/api/v1/system/updates",
+                send: Send::Fields {
+                    form: r#"{"track":"general-release, early-release or developer-preview"}"#,
+                    fixed: Some(r#"{"action":"track"}"#),
+                    fits: any_fields,
+                },
+                offered: updates_track,
+                own: None,
+                whole_organization: false,
+            },
+            Write {
+                name: "automatic",
+                router: crate::system_updates::router,
+                method: Method::POST,
+                path: "/api/v1/system/updates",
+                send: Send::Fixed(Some(r#"{"action":"automatic"}"#)),
+                offered: updates_automatic,
+                own: None,
+                whole_organization: false,
+            },
+            Write {
+                name: "schedule",
+                router: crate::system_updates::router,
+                method: Method::POST,
+                path: "/api/v1/system/updates",
+                send: Send::Fields {
+                    form: r#"{"schedule":"{\"enabled\": true to install nightly at minute_utc, false for manual updates, \"minute_utc\": the minute of the day in UTC, 0 to 1439}"}"#,
+                    fixed: Some(r#"{"action":"schedule"}"#),
+                    fits: any_fields,
+                },
+                offered: updates_schedule,
+                own: None,
+                whole_organization: false,
+            },
         ],
         withhold: &["/status/error"],
         hidden: None,
@@ -2900,7 +2975,11 @@ async fn change(
                 None => Value::Object(fields).to_string(),
             })
         }
-        _ => body,
+        Send::Fixed(_) => {
+            offered_now(state, caller, page, write).await?;
+            body
+        }
+        Send::Form(_) => body,
     };
     let (status, refused) = call(
         state,
