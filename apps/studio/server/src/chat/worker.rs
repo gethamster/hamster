@@ -2488,6 +2488,7 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
+                chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
@@ -2516,7 +2517,7 @@ pub(super) async fn route_chief_turn(
                 message.in_thread,
                 &message.text,
             );
-            let mut args = json!({"idempotencyKey": key, "message": text});
+            let mut args = json!({"idempotencyKey": key, "message": text, "chat": chat});
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
             }
@@ -2568,6 +2569,7 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
+                chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
@@ -2596,7 +2598,7 @@ pub(super) async fn route_chief_turn(
                 message.in_thread,
                 &message.text,
             );
-            let mut args = json!({"idempotencyKey": key, "message": text});
+            let mut args = json!({"idempotencyKey": key, "message": text, "chat": chat});
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
             }
@@ -2642,7 +2644,12 @@ pub(super) async fn route_chief_turn(
 
 enum PreparedChief {
     NoteSent,
-    Send { text: String, media_ids: Vec<Uuid> },
+    Send {
+        text: String,
+        media_ids: Vec<Uuid>,
+        /// Where the message came from and who sent it (`addressee::origin`).
+        chat: Value,
+    },
 }
 
 /// Prepares a Slack message (and any attached files) for Chief: downloads and stores Slack files
@@ -2826,7 +2833,12 @@ async fn prepare_chief_message(
             text.push_str(&attachments);
         }
     }
-    Ok(PreparedChief::Send { text, media_ids })
+    let chat = super::addressee::origin(state, install, &effective, grant.project_id).await;
+    Ok(PreparedChief::Send {
+        text,
+        media_ids,
+        chat,
+    })
 }
 
 /// Looks up the Hamster thread bound to `(install, conversation, thread)` if any (either as a
@@ -3071,12 +3083,15 @@ async fn continue_ask(
     event_id: &str,
     shown_status: bool,
 ) -> AppResult<bool> {
-    let PreparedChief::Send { text, media_ids } =
-        prepare_chief_message(state, install, message, grant, event_id, Some(earlier)).await?
+    let PreparedChief::Send {
+        text,
+        media_ids,
+        chat,
+    } = prepare_chief_message(state, install, message, grant, event_id, Some(earlier)).await?
     else {
         return Ok(false);
     };
-    let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier});
+    let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier, "chat": chat});
     if !media_ids.is_empty() {
         args["mediaIds"] = json!(media_ids);
     }
@@ -7580,7 +7595,7 @@ pub(in crate::chat) mod tests {
                     name: "mention-crop.png".into(),
                 }],
             };
-            let super::PreparedChief::Send { text, media_ids } =
+            let super::PreparedChief::Send { text, media_ids, .. } =
                 super::prepare_chief_message(&state, &install, &top_level, &grant, "EvTop1", None)
                     .await?
             else {
@@ -7594,7 +7609,7 @@ pub(in crate::chat) mod tests {
                 "1 mention image + 1 deduped lookback image (FMENTION1 duplicate skipped)"
             );
             assert!(text.contains("UNTRUSTED RECENT CHANNEL CONTEXT"));
-            assert!(text.contains("<<<untrusted-data source=\"UNTRUSTED RECENT CHANNEL CONTEXT\">>>"));
+            assert!(text.contains(&format!("<<<untrusted-data source=\"{}\">>>", crate::chat::channel_context::CONTEXT_LABEL)));
             assert!(text.contains("Alice: Checkout just started returning 502 after deploy #42"));
             assert!(text.contains("Mallory External (not linked):"));
             assert!(text.contains("[attachments: 502-error.png, dup-of-mention.png]"));
@@ -7614,6 +7629,7 @@ pub(in crate::chat) mod tests {
             let super::PreparedChief::Send {
                 text: reply_text,
                 media_ids: reply_media,
+                ..
             } = super::prepare_chief_message(
                 &state,
                 &install,
@@ -7854,7 +7870,7 @@ pub(in crate::chat) mod tests {
                 //     makes exactly 1 conversations.replies call, 1 files.info call, 1 download.
                 let expected_shot1_id =
                     super::lookback_media_id(install.id, project, grant.actor_id, "FSHOT1");
-                let super::PreparedChief::Send { text, media_ids } =
+                let super::PreparedChief::Send { text, media_ids, .. } =
                     super::prepare_chief_message(&state, &install, &mention, &grant, "Ev1", None)
                         .await?
                 else {
@@ -8203,7 +8219,7 @@ pub(in crate::chat) mod tests {
                     name: "sample-config.json".into(),
                 }],
             };
-            let super::PreparedChief::Send { text, media_ids } =
+            let super::PreparedChief::Send { text, media_ids, .. } =
                 super::prepare_chief_message(&state, &install, &json_dm, &grant, "EvJson1", None)
                     .await?
             else {
@@ -8227,7 +8243,7 @@ pub(in crate::chat) mod tests {
                 }],
                 ..json_dm.clone()
             };
-            let super::PreparedChief::Send { text: pdf_text, media_ids: pdf_media } =
+            let super::PreparedChief::Send { text: pdf_text, media_ids: pdf_media, .. } =
                 super::prepare_chief_message(&state, &install, &pdf_dm, &grant, "EvPdf1", None)
                     .await?
             else {

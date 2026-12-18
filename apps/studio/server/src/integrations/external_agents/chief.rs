@@ -1625,9 +1625,8 @@ pub(super) async fn execute(
                 .is_some_and(|v| !v.is_null());
             let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
                 Some(earlier) => {
-                    let id =
-                        continuation(state, grant, &json!({ "invocationId": earlier }), &send)
-                            .await?;
+                    let id = continuation(state, grant, &json!({ "invocationId": earlier }), &send)
+                        .await?;
                     // A follow-up from outside a chat app (MCP) makes a Slack-started
                     // conversation more than the Slack conversation (`readers`).
                     if crate::chat::Provider::parse(&grant.client_id).is_none() {
@@ -1678,7 +1677,12 @@ pub(super) async fn execute(
             // Delivery goes through the team workspace route, as any Chief message does. An ask
             // queued while the workspace started (`queue`) is Studio's dispatcher's to send: a
             // repeat with its key only reads it.
-            let send_result = if media_ids.is_empty() {
+            // A chat app says where its message came from (`chat`), kept out of the words.
+            let chat = args
+                .get("chat")
+                .filter(|c| c.is_object())
+                .filter(|_| crate::chat::Provider::parse(&grant.client_id).is_some());
+            let send_result = if media_ids.is_empty() && chat.is_none() {
                 super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
                     .await
             } else {
@@ -1687,17 +1691,34 @@ pub(super) async fn execute(
                 let files =
                     crate::media::agent_parts(state, grant.actor_id, &media_ids, &mut budget)
                         .await?;
-                super::super::conversations::send_with_provenance(
-                    state,
-                    grant.actor_id,
-                    conversation,
-                    &send,
-                    &text,
-                    &files,
-                    &media_ids,
-                    None,
-                )
-                .await
+                match chat {
+                    Some(chat) => {
+                        super::super::conversations::send_chat(
+                            state,
+                            grant.actor_id,
+                            conversation,
+                            &send,
+                            &text,
+                            &files,
+                            &media_ids,
+                            chat,
+                        )
+                        .await
+                    }
+                    None => {
+                        super::super::conversations::send_with_provenance(
+                            state,
+                            grant.actor_id,
+                            conversation,
+                            &send,
+                            &text,
+                            &files,
+                            &media_ids,
+                            None,
+                        )
+                        .await
+                    }
+                }
             };
             if let Err(error) = send_result {
                 let queued = matches!(error, AppError::Unavailable(_))
