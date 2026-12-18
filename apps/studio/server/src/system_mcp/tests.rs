@@ -1878,6 +1878,15 @@ async fn postgres_agent_invites_to_chosen_projects_in_one_call() -> anyhow::Resu
         tx.commit().await?;
         let descubre = created["id"].clone();
 
+        // An invitation names only projects the connection covers, unless it covers them all.
+        let uncovered = json!({"path":"invitations?email=new@example.test&projects=Descubre&role=Read%20only","body":"New"});
+        let refused = tenant.call("create", uncovered).await?;
+        assert_eq!(refused["structuredContent"]["error"]["code"], "forbidden", "{refused}");
+        let none: i64 = sqlx::query_scalar("SELECT count(*) FROM identity_invitations WHERE org_id=$1").bind(org).fetch_one(&pool).await?;
+        assert_eq!(none, 0);
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3::uuid)")
+            .bind(tenant.owner.id).bind(org).bind(descubre.as_str().unwrap()).execute(&pool).await?;
+
         let admin = json!({"path":"invitations?email=new@example.test&projects=Descubre&role=Admin"});
         let refused = tenant.call("create", admin).await?;
         assert_eq!(refused["isError"], true, "{refused}");
@@ -1914,8 +1923,16 @@ async fn postgres_agent_invites_to_chosen_projects_in_one_call() -> anyhow::Resu
         assert_eq!(result["invitations"].as_array().map(Vec::len), Some(2), "{bulk}");
         assert_eq!(result["access"]["scope"], "projects", "{bulk}");
 
-        // A pending invitation is widened to the workspace before acceptance.
+        // Nor is a pending invitation moved to a project the connection doesn't cover.
         let id = invited["structuredContent"]["invitationId"].as_str().unwrap().to_owned();
+        let mut tx = pool.begin().await?;
+        let input = crate::authz::ProjectInput { name: "Otra".into(), unit_id: None, repository_id: None, slug: None, backend_tenant_id: None, backend_project_id: None };
+        crate::authz::create_project_in_tx(&tenant.state, &mut tx, actor, org, input).await?;
+        tx.commit().await?;
+        let moved = tenant.call("update", json!({"path": format!("invitations/{id}?projects=Otra")})).await?;
+        assert_eq!(moved["structuredContent"]["error"]["code"], "forbidden", "{moved}");
+
+        // A pending invitation is widened to the workspace before acceptance.
         let edited = tenant
             .call("update", json!({"path": format!("invitations/{id}?role=Contributor")}))
             .await?;
@@ -3556,12 +3573,10 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{by_reader}"
     );
 
-    // People spans the organization: a connection missing a project reads no members until
-    // it covers that project too.
+    // A connection missing a project still reads members, so a grantor's agent can find the
+    // teammate it grants to; People's changes need every project, so cover Billing here.
     let narrow = call(&admin, "read", json!({"path":"members"})).await?;
-    assert_eq!(refused(&narrow), "forbidden", "{narrow}");
-    assert!(narrow.to_string().contains("doesn't cover every project"), "{narrow}");
-    assert!(narrow["structuredContent"]["error"]["recovery"].as_str().unwrap_or_default().contains("Settings > Agents"), "{narrow}");
+    assert_eq!(narrow["isError"], false, "{narrow}");
     sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
         .bind(admin.id).bind(admin.org_id).bind(other).execute(&pool).await?;
 
@@ -3703,6 +3718,8 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
     ] {
         let refusal = call(&admin, verb, json!({"path": path})).await?;
         assert_eq!(refused(&refusal), "forbidden", "{path}: {refusal}");
+        let recovery = refusal["structuredContent"]["error"]["recovery"].as_str().unwrap_or_default();
+        assert!(recovery.contains("Settings > Agents"), "{path}: {refusal}");
     }
     assert!(!in_group(&pool, admin.org_id, group, reader.actor_id).await?);
     let removed = call(&admin, "update", json!({"path": format!("grants/{on_project}/removal")})).await?;
