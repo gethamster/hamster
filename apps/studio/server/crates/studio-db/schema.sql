@@ -1237,6 +1237,7 @@ CREATE TABLE public.chat_installs (
     alignment_channel text,
     update_notified_version bigint DEFAULT 0 NOT NULL,
     update_notice_messages jsonb,
+    channel_intros text[],
     CONSTRAINT chat_installs_alignment_channel_check CHECK (((alignment_channel IS NULL) OR ((char_length(alignment_channel) >= 1) AND (char_length(alignment_channel) <= 256)))),
     CONSTRAINT chat_installs_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
     CONSTRAINT chat_installs_app_user_id_check CHECK (((char_length(app_user_id) >= 1) AND (char_length(app_user_id) <= 256))),
@@ -4728,6 +4729,25 @@ CREATE TABLE public.users (
 );
 
 --
+-- Name: verdict_refresh_jobs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.verdict_refresh_jobs (
+    submission_id uuid NOT NULL,
+    desired_head text NOT NULL,
+    freeze_id text NOT NULL,
+    running_head text,
+    running_freeze_id text,
+    running_attempt uuid,
+    running_binding uuid,
+    failure text,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT verdict_refresh_jobs_check CHECK (((running_head IS NULL) = (running_freeze_id IS NULL))),
+    CONSTRAINT verdict_refresh_jobs_check1 CHECK (((running_head IS NULL) = (running_attempt IS NULL))),
+    CONSTRAINT verdict_refresh_jobs_check2 CHECK (((running_head IS NULL) = (running_binding IS NULL)))
+);
+
+--
 -- Name: vocabulary_changes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -7600,6 +7620,13 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE public.users
     ADD CONSTRAINT users_preferred_coding_agent_check CHECK ((preferred_coding_agent = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text]))) NOT VALID;
+
+--
+-- Name: verdict_refresh_jobs verdict_refresh_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.verdict_refresh_jobs
+    ADD CONSTRAINT verdict_refresh_jobs_pkey PRIMARY KEY (submission_id);
 
 --
 -- Name: vocabulary_changes vocabulary_changes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -12119,6 +12146,13 @@ ALTER TABLE ONLY public.thread_subscriptions
 
 ALTER TABLE ONLY public.thread_subscriptions
     ADD CONSTRAINT thread_subscriptions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: verdict_refresh_jobs verdict_refresh_jobs_submission_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.verdict_refresh_jobs
+    ADD CONSTRAINT verdict_refresh_jobs_submission_id_fkey FOREIGN KEY (submission_id) REFERENCES public.source_submissions(id) ON DELETE CASCADE;
 
 --
 -- Name: vocabulary_changes vocabulary_changes_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

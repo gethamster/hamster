@@ -5648,7 +5648,7 @@ pub(crate) async fn ensure_list_feed(
         Some(project) => Some(project),
         None => {
             let candidates: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM projects WHERE org_id=$1 AND archived_at IS NULL ORDER BY created_at, id",
+                "SELECT p.id FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id WHERE p.org_id=$1 AND p.archived_at IS NULL ORDER BY r.created_at, p.id",
             )
             .bind(org_id)
             .fetch_all(&state.pool)
@@ -6361,10 +6361,11 @@ async fn set(
         if let Some(install) = &install {
             for channel_id in &channels_to_validate {
                 if !previous_channels.contains(channel_id) {
-                    let _ = super::slack::api::post(
-                        &install.token,
+                    post_channel_intro(
+                        &state.pool,
+                        install,
+                        LIST_INTRO,
                         channel_id,
-                        None,
                         "This channel stays in sync both ways. Each open thread gets a message. Reply under it to comment. Mention me to ask.",
                     )
                     .await;
@@ -6416,11 +6417,59 @@ fn save_refusal_from_error(error: &str) -> Option<&'static str> {
     posting_problem(error).map(|_| SAVE_NOT_IN)
 }
 
-/// Welcome only the first time a channel becomes the list. Saving the same channel again,
-/// including one an app update copied onto the new install, stays quiet.
-#[cfg(test)]
-fn welcomes_list(previous: Option<&str>, chosen: &str) -> bool {
-    previous != Some(chosen)
+/// The one-time intro of the two-way sync channel.
+pub(crate) const LIST_INTRO: &str = "list";
+
+/// Claims a channel's one-time intro of `kind` for the install. True only the first time: an app
+/// update or a reconnect to the same workspace carries the claims to the new install.
+pub(crate) async fn claim_channel_intro(
+    pool: &PgPool,
+    install: Uuid,
+    kind: &str,
+    channel: &str,
+) -> AppResult<bool> {
+    let claimed = sqlx::query(
+        "UPDATE chat_installs SET channel_intros=array_append(COALESCE(channel_intros,'{}'),$2) \
+         WHERE id=$1 AND revoked_at IS NULL AND NOT ($2=ANY(COALESCE(channel_intros,'{}')))",
+    )
+    .bind(install)
+    .bind(format!("{kind}:{channel}"))
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(claimed == 1)
+}
+
+/// Posts a channel's intro once. A failed post gives the claim back, so a later save tries again.
+pub(crate) async fn post_channel_intro(
+    pool: &PgPool,
+    install: &super::Install,
+    kind: &str,
+    channel: &str,
+    text: &str,
+) {
+    match claim_channel_intro(pool, install.id, kind, channel).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::warn!(install = %install.id, channel, kind, %error, "could not claim a Slack channel intro");
+            return;
+        }
+    }
+    let Err(error) = super::slack::api::post(&install.token, channel, None, text).await else {
+        return;
+    };
+    tracing::warn!(install = %install.id, channel, kind, %error, "could not post a Slack channel intro");
+    if let Err(error) = sqlx::query(
+        "UPDATE chat_installs SET channel_intros=array_remove(channel_intros,$2) WHERE id=$1",
+    )
+    .bind(install.id)
+    .bind(format!("{kind}:{channel}"))
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(install = %install.id, channel, kind, %error, "could not release a Slack channel intro");
+    }
 }
 
 pub(crate) async fn active_install(
@@ -6488,13 +6537,6 @@ pub(crate) mod tests {
             super::super::ingress::slack_thread_list_ingress_exercise(&pool).await
         })
         .await
-    }
-
-    #[test]
-    fn a_carried_thread_list_channel_does_not_welcome_again() {
-        assert!(!welcomes_list(Some("C9"), "C9"));
-        assert!(welcomes_list(None, "C9"));
-        assert!(welcomes_list(Some("C1"), "C9"));
     }
 
     #[test]
@@ -7940,6 +7982,46 @@ pub(crate) mod tests {
             fallback_reply_text(origin, "Posted", std::slice::from_ref(&legacy_img), ""),
             format!("Posted\n<{}|Legacy shot>", legacy_img.url)
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_list_feed_without_a_chosen_project_picks_the_oldest_readable_project()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("slack_thread_list_no_project", |pool| async move {
+            let state = test_state(pool.clone()).await;
+            let owner = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Owner',$2)")
+                .bind(owner)
+                .bind(format!("{owner}@example.test"))
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(format!("sync-{project}"))
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let install_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT','token-ref',8,NULL,'C9')")
+                .bind(install_id)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+
+            ensure_list_feed(&state, install_id, owner, None).await?;
+            assert!(list_connection(&pool, install_id).await?.is_some());
+            Ok(())
+        })
+        .await
     }
 
     #[tokio::test]

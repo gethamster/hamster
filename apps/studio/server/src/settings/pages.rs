@@ -15,11 +15,13 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use studio_identity::{
     agent_access::Grant,
     settings::{Authority, Caller, Scope, Target},
 };
 use tower::ServiceExt;
+use uuid::Uuid;
 
 pub(super) struct Page {
     pub(super) key: &'static str,
@@ -164,6 +166,81 @@ fn inference_connections(read: &mut Value, scope: &str) {
     }
 }
 
+/// Personal Source lists the person's Git connections that aren't revoked.
+fn live_git_connections(read: &mut Value) {
+    if let Some(connections) = read["gitConnections"]["connections"].as_array_mut() {
+        connections.retain(|connection| connection["status"] != "revoked");
+    }
+}
+
+/// Agents lists the person's connections in the connection's organization, each with only the
+/// projects this connection covers. Revoked ones and connection ids stay out, as before.
+fn covered_agent_connections(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>) {
+    let covers = |project: &Value| {
+        project
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_some_and(|id| covered.contains(&id))
+    };
+    if let Some(connections) = read["connections"].as_array_mut() {
+        connections.retain(|connection| {
+            connection["orgId"] == json!(organization) && connection["status"] != "revoked"
+        });
+        for connection in connections {
+            if !covers(&connection["projectId"]) {
+                connection["projectId"] = Value::Null;
+                connection["projectName"] = Value::Null;
+            }
+            if let Some(also) = connection["alsoProjects"].as_array_mut() {
+                also.retain(|project| covers(&project["id"]));
+            }
+        }
+    }
+    if let Some(organizations) = read["browserOnlyOrgIds"].as_array_mut() {
+        organizations.retain(|id| *id == json!(organization));
+    }
+}
+
+/// Alerts lists the person's alerts, the projects they can alert on and their agents' webhooks
+/// in every organization; an agent sees only its connection's organization and covered projects.
+fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>) {
+    let covers = |project: &Value| {
+        project
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_some_and(|id| covered.contains(&id))
+    };
+    if let Some(items) = read["items"].as_array_mut() {
+        items.retain(|alert| covers(&alert["projectId"]));
+    }
+    if let Some(projects) = read["projects"].as_array_mut() {
+        projects
+            .retain(|project| project["orgId"] == json!(organization) && covers(&project["id"]));
+    }
+    if let Some(agents) = read["agents"].as_array_mut() {
+        for agent in agents.iter_mut() {
+            if let Some(projects) = agent["projectIds"].as_array_mut() {
+                projects.retain(|project| covers(project));
+            }
+        }
+        agents.retain(|agent| {
+            agent["projectIds"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty())
+        });
+    }
+    let used: Vec<Value> = read["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|alert| alert["destinationId"].clone())
+        .filter(|id| !id.is_null())
+        .collect();
+    if let Some(destinations) = read["destinations"].as_array_mut() {
+        destinations.retain(|destination| used.contains(&destination["id"]));
+    }
+}
+
 /// While the service doesn't answer, the page lists no caches.
 fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
@@ -195,16 +272,25 @@ enum Who {
     Route,
     /// The page belongs to the installation's administrators, as its handler checks.
     InstallationAdministrator,
-    /// Every signed-in person opens the page, and its read writes, so search never runs it.
+    /// Every signed-in person opens the page, so search runs none of its reads: they write,
+    /// reach outside Studio or cost more than a search should.
     Anyone,
     /// The read route reaches outside Studio, so the same action its handler checks on the
     /// organization decides.
     OrganizationAction(&'static str),
+    /// The project page shows for this action on the project, as the Settings nav decides,
+    /// and its reads write, reach outside Studio, or check less than the page does.
+    ProjectAction(&'static str),
 }
 
 enum Reach {
     /// The page shows only what the connection's organization or project holds.
     Grant,
+    /// The page lists the person's things in every organization they belong to, so the answer
+    /// keeps only the connection's organization and the projects it covers. This narrows reads
+    /// only: a write on such a page checks the connection's coverage of what it changes itself.
+    /// Rows with this reach name their fields, so a new field stays out until it is narrowed.
+    Covered(fn(&mut Value, Uuid, &BTreeSet<Uuid>)),
     /// The page shows every project in the organization, so only a connection covering all
     /// of them may see it.
     WholeOrganization,
@@ -514,6 +600,173 @@ pub(super) const PAGES: &[Page] = &[
         link: Link::Project(ProjectSettingsPage::Dependencies),
     },
     Page {
+        key: "delivery/general",
+        scope: Scope::Project,
+        label: "Delivery",
+        search_words: &[
+            "delivery",
+            "delivery sandbox",
+            "sandbox size",
+            "docker",
+            "preview links",
+            "largest size",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::delivery_settings::router,
+        read: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Delivery),
+    },
+    Page {
+        key: "build",
+        scope: Scope::Project,
+        label: "Project build",
+        search_words: &["build", "build provider", "build connection", "dagger"],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::providers::infrastructure::router,
+        read: "/api/v1/organizations/{org}/projects/{project}/build-connection",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Build),
+    },
+    Page {
+        key: "source",
+        scope: Scope::Project,
+        label: "Project source",
+        search_words: &[
+            "source",
+            "repository",
+            "repositories",
+            "github",
+            "our git",
+            "base branch",
+            "export",
+        ],
+        who: Who::ProjectAction("git_merge"),
+        router: crate::source::router,
+        read: "/api/v1/admin/organizations/{org}/projects/{project}/source",
+        fields: &[],
+        also: &[Also {
+            name: "github",
+            router: crate::github::router,
+            read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &[
+            "/github/githubWaitingAuthorizations",
+            "/github/installations",
+            "/github/repositories",
+        ],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Source),
+    },
+    Page {
+        key: "telemetry",
+        scope: Scope::Project,
+        label: "Telemetry",
+        search_words: &[
+            "telemetry",
+            "signals",
+            "ingest",
+            "telemetry credentials",
+            "otel",
+            "handoff",
+            "github issues",
+        ],
+        who: Who::ProjectAction("read"),
+        router: crate::signal_discovery::router,
+        read: "/api/v1/organizations/{org}/projects/{project}/telemetry/github",
+        fields: &[],
+        also: &[
+            Also {
+                name: "credentials",
+                router: crate::telemetry::router,
+                read: "/api/v1/organizations/{org}/projects/{project}/telemetry?view=credentials",
+                fields: &[],
+            },
+            Also {
+                name: "handoff",
+                router: crate::signal_discovery::router,
+                read: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                fields: &[],
+            },
+        ],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Telemetry),
+    },
+    Page {
+        key: "knowledge",
+        scope: Scope::Project,
+        label: "Knowledge dreaming",
+        search_words: &[
+            "knowledge",
+            "dreaming",
+            "knowledge maintenance",
+            "comparisons",
+            "manual review",
+            "background review",
+        ],
+        who: Who::ProjectAction("manage_access"),
+        router: crate::knowledge_files::router,
+        read: "/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true",
+        fields: &[
+            "enabled",
+            "comparisons",
+            "canChange",
+            "activeRun",
+            "cooldownUntil",
+            "lastReview",
+        ],
+        also: &[],
+        writes: &[],
+        withhold: &["/activeRun/id", "/activeRun/deferredReason"],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Knowledge),
+    },
+    Page {
+        key: "access",
+        scope: Scope::Project,
+        label: "Project access",
+        search_words: &[
+            "access",
+            "project access",
+            "grants",
+            "who has access",
+            "private project",
+            "inheritance",
+        ],
+        who: Who::ProjectAction("manage_access"),
+        router: crate::authz::router,
+        read: "/api/v1/admin/organizations/{org}/projects/{project}/access-options",
+        fields: &[],
+        also: &[Also {
+            name: "access",
+            router: crate::authz::router,
+            read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Access),
+    },
+    Page {
         key: "inference/connections",
         scope: Scope::Instance,
         label: "Instance inference connections",
@@ -616,6 +869,91 @@ pub(super) const PAGES: &[Page] = &[
         hidden: Some(personal_inference_models),
         reach: Reach::Grant,
         link: Link::Tab(SettingsPage::PersonalInference, "models"),
+    },
+    Page {
+        key: "source",
+        scope: Scope::Personal,
+        label: "My source connections",
+        search_words: &[
+            "github",
+            "git",
+            "my github",
+            "github account",
+            "link github",
+            "git connections",
+            "git tokens",
+            "personal source",
+        ],
+        who: Who::Anyone,
+        router: crate::github::router,
+        read: "/api/v1/github/account",
+        fields: &[],
+        also: &[Also {
+            name: "gitConnections",
+            router: crate::agent_access::router,
+            read: "/api/v1/git-connections",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &["/githubWaitingAuthorizations"],
+        hidden: Some(live_git_connections),
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::PersonalSource),
+    },
+    Page {
+        key: "agents/connections",
+        scope: Scope::Personal,
+        label: "Agent connections",
+        search_words: &[
+            "agents",
+            "my agents",
+            "connected clients",
+            "agent project reach",
+            "last used",
+        ],
+        who: Who::Anyone,
+        router: crate::agent_access::router,
+        read: "/api/v1/agent-connections",
+        fields: &[
+            "connections",
+            "mcpUrl",
+            "connectGuideUrl",
+            "browserOnlyOrgIds",
+            "oauthClients",
+            "levels",
+        ],
+        also: &[],
+        writes: &[],
+        withhold: &["/connections/*/id"],
+        hidden: None,
+        reach: Reach::Covered(covered_agent_connections),
+        link: Link::Page(SettingsPage::PersonalAgents),
+    },
+    Page {
+        key: "alerts",
+        scope: Scope::Instance,
+        label: "Alerts",
+        search_words: &[
+            "alerts",
+            "telemetry alerts",
+            "alert destinations",
+            "webhooks",
+            "notify",
+        ],
+        who: Who::Anyone,
+        router: crate::alerts::router,
+        read: "/api/v1/alerts",
+        fields: &["items", "agents", "projects", "destinations"],
+        also: &[],
+        writes: &[],
+        withhold: &[
+            "/items/*/lastDeliveryError",
+            "/items/*/agentId",
+            "/agents/*/id",
+        ],
+        hidden: None,
+        reach: Reach::Covered(covered_alerts),
+        link: Link::Page(SettingsPage::InstanceAlerts),
     },
     Page {
         key: "build-providers",
@@ -839,6 +1177,15 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
     if let Some(hidden) = page.hidden {
         hidden(&mut value);
     }
+    if let Reach::Covered(narrow) = page.reach {
+        let grant = grant(caller)?;
+        let covered = studio_identity::agent_access::covered_projects(state, grant)
+            .await?
+            .into_iter()
+            .map(|project| project.id)
+            .collect();
+        narrow(&mut value, grant.org_id, &covered);
+    }
     withhold_secrets(&mut value);
     let changes: Vec<_> = page
         .writes
@@ -932,15 +1279,28 @@ async fn opens(state: &AppState, caller: Caller<'_>, page: &Page) -> AppResult<b
             crate::auth::identity::installation_administrator(&state.pool, grant.actor_id).await
         }
         Who::Anyone => Ok(true),
-        Who::OrganizationAction(action) => match state
-            .authz
-            .check(grant.actor_id, grant.org_id, grant.org_id, action)
-            .await
-        {
-            Ok(()) => Ok(true),
-            Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
-            Err(error) => Err(error),
-        },
+        Who::OrganizationAction(action) => allows(state, grant, grant.org_id, action).await,
+        Who::ProjectAction(action) => allows(state, grant, project(caller, grant), action).await,
+    }
+}
+
+async fn allows(state: &AppState, grant: &Grant, resource: Uuid, action: &str) -> AppResult<bool> {
+    match state
+        .authz
+        .check(grant.actor_id, grant.org_id, resource, action)
+        .await
+    {
+        Ok(()) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The project a call runs against: the one the caller named, else the connection's own.
+fn project(caller: Caller<'_>, grant: &Grant) -> Uuid {
+    match caller.target {
+        Target::Project(project) => project,
+        _ => grant.project_id,
     }
 }
 
@@ -976,7 +1336,7 @@ fn needs_person(entry: &mut Value, reason: &str) {
 /// the page still shows their names and history.
 async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool> {
     match page.reach {
-        Reach::Grant => Ok(true),
+        Reach::Grant | Reach::Covered(_) => Ok(true),
         Reach::WholeOrganization => Ok(sqlx::query_scalar(
             "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND NOT agent_connection_covers($1,p.id))",
         )
@@ -999,10 +1359,7 @@ async fn call(
 ) -> AppResult<(StatusCode, Value)> {
     let person = caller.person(state).await?;
     let grant = grant(caller)?;
-    let project = match caller.target {
-        Target::Project(project) => project,
-        _ => grant.project_id,
-    };
+    let project = project(caller, grant);
     let path = path
         .replace("{org}", &grant.org_id.to_string())
         .replace("{project}", &project.to_string());

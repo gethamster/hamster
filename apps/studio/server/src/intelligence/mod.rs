@@ -238,6 +238,8 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.suspend"
             | "team.coding"
             | "team.validation"
+            | "team.verdict_refresh.claim"
+            | "team.verdict_refresh.complete"
             | "team.code_checkpoint"
             | "team.code_checkpoint.read"
             | "team.source.list"
@@ -641,6 +643,8 @@ pub(crate) const THREAD_ONLY_CAPABILITIES: &[&str] = &[
     "team.preview",
     "team.coding",
     "team.validation",
+    "team.verdict_refresh.claim",
+    "team.verdict_refresh.complete",
     "team.code_checkpoint",
     "team.code_checkpoint.read",
     "team.source.list",
@@ -681,6 +685,8 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.suspend",
         "team.coding",
         "team.validation",
+        "team.verdict_refresh.claim",
+        "team.verdict_refresh.complete",
         "team.code_checkpoint",
         "team.code_checkpoint.read",
         "team.source.list",
@@ -1252,8 +1258,10 @@ pub async fn execute(
     }
     // The starter of a Chief conversation lets a named teammate open it, or asks why they cannot.
     if capability == "conversation.readers" {
-        return crate::integrations::conversations::reader_tool::execute_native(state, context, args)
-            .await;
+        return crate::integrations::conversations::reader_tool::execute_native(
+            state, context, args,
+        )
+        .await;
     }
     if capability == "threads.close" {
         return workspace::close_thread(state, context, args).await;
