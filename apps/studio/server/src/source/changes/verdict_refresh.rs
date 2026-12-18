@@ -269,7 +269,8 @@ mod tests {
             }
             command.arg("--test-threads=1").env(
                 "OSS_VERDICT_TEST_BINARY",
-                "/sandbox/.system-agent/bin/oss-verdict",
+                std::env::var_os("OSS_VERDICT_TEST_BINARY")
+                    .unwrap_or_else(|| "/sandbox/.system-agent/bin/oss-verdict".into()),
             );
             let output = command.output()?;
             anyhow::ensure!(
