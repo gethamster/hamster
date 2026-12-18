@@ -100,7 +100,13 @@ pub(super) async fn list_watermark(
     let row: (String, String, String, String, String, i64, String, String) = sqlx::query_as(
         "SELECT
             (SELECT count(*)::text || ':' || COALESCE(max(updated_at)::text, '')
-               FROM source_submissions WHERE project_id = $1),
+               FROM source_submissions WHERE project_id = $1)
+              || '|' || (SELECT count(*)::text || ':' || COALESCE(max(j.updated_at)::text, '')
+                    FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id
+                   WHERE s.project_id=$1)
+              || '|' || (SELECT count(*)::text || ':' || COALESCE(max(v.recorded_at)::text, '')
+                    FROM team_validation_runs v JOIN team_work w ON w.thread_id=v.thread_id
+                   WHERE w.project_id=$1 AND v.command->>1='run'),
             (SELECT count(*)::text || ':' || COALESCE(max(observed_at)::text, '')
                FROM source_merged_revisions WHERE project_id = $1),
             (SELECT count(*)::text || ':' || COALESCE(max(x.updated_at)::text, '')
@@ -179,6 +185,8 @@ pub(super) async fn detail_watermark(
                     || COALESCE((SELECT count(*)::text || ':' || COALESCE(max(v.recorded_at)::text, '')
                                    FROM team_validation_runs v
                                   WHERE v.thread_id = s.thread_id), '') || '|'
+                    || COALESCE((SELECT j.updated_at::text FROM verdict_refresh_jobs j
+                                  WHERE j.submission_id=s.id), '') || '|'
                     || COALESCE((SELECT count(*)::text || ':' || COALESCE(max(x.updated_at)::text, '')
                                    FROM source_export_pulls x
                                   WHERE x.repository_id = s.repository_id AND x.thread_id = s.thread_id), ''),
