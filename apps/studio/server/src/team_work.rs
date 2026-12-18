@@ -2455,7 +2455,17 @@ pub(crate) async fn native(
         let op = text(&args, "operationId", 128)?;
         crate::integrations::operations::validate_operation(op)?;
         let respondent = id(&args, "respondentId")?;
+        // Linked once here, so Studio, Slack and the System MCP all show the same link.
         let question = text(&args, "question", 10000)?;
+        let question = match context.project_id {
+            Some(project) => crate::system_mcp::links::linkify_delivery_question(
+                question,
+                state.config.origin(),
+                project,
+            ),
+            None => crate::system_mcp::links::linkify_settings(question, state.config.origin()),
+        };
+        let question = question.as_str();
         let wait_for_answer = match args.get("waitForAnswer") {
             None => true,
             Some(Value::Bool(value)) => *value,
@@ -5622,11 +5632,11 @@ mod continuation_link_tests;
 #[cfg(test)]
 mod delegation_tests;
 #[cfg(test)]
+mod delivery_routing_tests;
+#[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
 mod help_dispatch_tests;
-#[cfg(test)]
-mod delivery_routing_tests;
 pub(crate) mod knowledge_bundle;
 pub mod knowledge_fetches;
 #[cfg(test)]
