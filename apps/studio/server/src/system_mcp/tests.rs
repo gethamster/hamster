@@ -6495,6 +6495,7 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             let changes = match key {
                 "delivery/general" => json!(["delivery/general/save"]),
                 "telemetry" => json!(["telemetry/handoff-on"]),
+                "access" => json!(["access/revoke"]),
                 _ => Value::Null,
             };
             assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
@@ -7028,6 +7029,7 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
             assert_eq!(entry["url"], format!("{}/#settings/{page}?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
             let changes = match page {
                 "activity" | "projects" => Value::Null,
+                "groups" => json!(["groups/add", "groups/remove-member"]),
                 _ => json!([format!("{page}/add")]),
             };
             assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
@@ -7073,9 +7075,95 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
             assert_eq!(plain.call("read", &format!("settings/organization/{page}"), None).await?["error"]["code"], "not_found", "{page}");
         }
 
+        // People, Groups and Project access take access away as their pages do, but never from
+        // the person the connection acts for.
+        let other = viewer(&state, &owner, "Removable member").await?;
+        let (org, project) = (owner.org_id, owner.project_id);
+        let tier = |level: i16| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM authz_roles WHERE org_id=$1 AND tier=$2").bind(org).bind(level).fetch_one(&pool).await?) } };
+        let give = |subject: uuid::Uuid, role: uuid::Uuid, source: &'static str| { let pool = pool.clone(); async move {
+            let id = uuid::Uuid::new_v4();
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow',$6)")
+                .bind(id).bind(org).bind(project).bind(subject).bind(role).bind(source).execute(&pool).await?;
+            anyhow::Ok(id)
+        } };
+        let (admin_tier, contributor) = (tier(3).await?, tier(2).await?);
+        let own_project_role = give(owner.actor_id, admin_tier, "role").await?;
+        let other_project_role = give(other.actor_id, contributor, "role").await?;
+        let own_reader = give(owner.actor_id, role, "explicit").await?;
+        let other_reader = give(other.actor_id, role, "explicit").await?;
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+            .bind(org).bind(group).bind(other.actor_id).execute(&pool).await?;
+        let change = |key: &'static str, form: Value| {
+            let connection = &connection;
+            async move { connection.call("update", key, Some(&form.to_string())).await }
+        };
+        let granted = |id: uuid::Uuid| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM authz_grants WHERE id=$1)").bind(id).fetch_one(&pool).await?) } };
+        let active = |user: uuid::Uuid| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, bool>("SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).fetch_one(&pool).await?) } };
+        let in_group = |user: uuid::Uuid| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM authz_group_members WHERE group_id=$1 AND user_id=$2)").bind(group).bind(user).fetch_one(&pool).await?) } };
+        let people = connection.call("read", "settings/organization/people", None).await?;
+        assert_eq!(people["changes"], json!(["people/suspend", "people/remove-project-role"]), "{people}");
+        let access = connection.call("read", "settings/project/access", None).await?;
+        assert_eq!(access["changes"], json!(["access/revoke"]), "{access}");
+        for (key, form) in [
+            ("settings/organization/people/suspend", json!({"member": owner.actor_id})),
+            ("settings/organization/people/remove-project-role", json!({"grant": own_project_role})),
+            ("settings/organization/groups/remove-member", json!({"group": group, "userId": owner.actor_id})),
+            ("settings/project/access/revoke", json!({"grant": own_reader})),
+        ] {
+            let refused = change(key, form.clone()).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{key} {form}: {refused}");
+            assert!(refused.to_string().contains("This would change your own access."), "{refused}");
+        }
+        assert!(active(owner.actor_id).await? && in_group(owner.actor_id).await?);
+        assert!(granted(own_project_role).await? && granted(own_reader).await?);
+        for (key, form, code) in [
+            ("settings/organization/people/remove-project-role", json!({"grant": uuid::Uuid::new_v4()}), "conflict"),
+            ("settings/organization/groups/remove-member", json!({"group": uuid::Uuid::new_v4(), "userId": other.actor_id}), "conflict"),
+            ("settings/organization/groups/remove-member", json!({"group": group}), "invalid_input"),
+            ("settings/organization/groups/remove-member", json!({"group": group, "userId": other.actor_id, "remove": false}), "invalid_input"),
+            ("settings/project/access/revoke", json!({"grant": own_project_role, "depth": 1}), "invalid_input"),
+        ] {
+            let refused = change(key, form.clone()).await?;
+            assert_eq!(refused["error"]["code"], code, "{key} {form}: {refused}");
+        }
+        assert!(in_group(other.actor_id).await?);
+        let removed = change("settings/organization/groups/remove-member", json!({"group": group, "userId": other.actor_id})).await?;
+        assert_eq!(removed["changed"], true, "{removed}");
+        assert!(!in_group(other.actor_id).await?);
+        assert_eq!(change("settings/organization/people/remove-project-role", json!({"grant": other_project_role})).await?["changed"], true);
+        assert!(!granted(other_project_role).await?);
+        assert_eq!(change("settings/project/access/revoke", json!({"grant": other_reader})).await?["changed"], true);
+        assert!(!granted(other_reader).await?);
+        // An inherited row has no Revoke on the project's page; a group's grant does, even for
+        // a group the person belongs to.
+        let inherited = sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM authz_grants WHERE org_id=$1 AND resource_id=$1 AND subject_type='user' AND subject_id=$2 LIMIT 1")
+            .bind(org).bind(owner.actor_id).fetch_one(&pool).await?;
+        assert_eq!(change("settings/project/access/revoke", json!({"grant": inherited})).await?["error"]["code"], "conflict");
+        assert!(granted(inherited).await?);
+        let group_reader = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'group',$4,$5,'allow','explicit')")
+            .bind(group_reader).bind(org).bind(project).bind(group).bind(role).execute(&pool).await?;
+        assert_eq!(change("settings/project/access/revoke", json!({"grant": group_reader})).await?["changed"], true);
+        assert!(!granted(group_reader).await?);
+        let suspended = change("settings/organization/people/suspend", json!({"member": other.actor_id})).await?;
+        assert_eq!(suspended["changed"], true, "{suspended}");
+        assert!(!active(other.actor_id).await?);
+        let again = change("settings/organization/people/suspend", json!({"member": other.actor_id})).await?;
+        assert_eq!(again["error"]["code"], "conflict", "a suspended member shows no Suspend: {again}");
+
         // A connection limited to some projects still sees the pages that name no project.
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Uncovered admin project','uncovered-admin')")
             .bind(uuid::Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+        // A group's grants can reach any project, so only a connection covering them all removes
+        // someone from one.
+        let plain_id = sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM users WHERE name='Admin viewer'").fetch_one(&pool).await?;
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+            .bind(org).bind(group).bind(plain_id).execute(&pool).await?;
+        let narrow_groups = connection.call("read", "settings/organization/groups", None).await?;
+        assert_eq!(narrow_groups["changes"], json!(["groups/add"]), "{narrow_groups}");
+        let refused = change("settings/organization/groups/remove-member", json!({"group": group, "userId": plain_id})).await?;
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        assert!(in_group(plain_id).await?);
         for (page, state_now) in [("units", "readable"), ("groups", "readable"), ("roles", "readable"), ("projects", "needs_person"), ("activity", "needs_person")] {
             let entry = connection.call("read", &format!("settings/organization/{page}"), None).await?;
             assert_eq!(entry["state"], state_now, "{page}: {entry}");

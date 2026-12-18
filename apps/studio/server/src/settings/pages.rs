@@ -66,6 +66,12 @@ struct Write {
     send: Send,
     /// Whether the page, as its read shows it, shows this change's control to the person now.
     offered: fn(&Value) -> bool,
+    /// The person whose own access a choice or form changes, from the page as it reads now and
+    /// the fields sent. A change to the connection's own person's access stays with them.
+    subject: Option<fn(&Value, &serde_json::Map<String, Value>) -> Option<Value>>,
+    /// Whether the change can alter access on any project, so only a connection covering every
+    /// project in the organization may make it, though the page itself reads more narrowly.
+    whole_organization: bool,
 }
 
 enum Send {
@@ -183,6 +189,8 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
             request: Some(r#"{"action":"select"}"#),
         },
         offered: inference_select_offered,
+        subject: None,
+        whole_organization: false,
     },
     Write {
         name: "disconnect",
@@ -196,6 +204,8 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
             request: Some(r#"{"action":"revoke"}"#),
         },
         offered: inference_revoke_offered,
+        subject: None,
+        whole_organization: false,
     },
 ];
 
@@ -213,6 +223,8 @@ const BUILD_PROVIDER_WRITES: &[Write] = &[
             fits: active_infrastructure_fits,
         },
         offered: infrastructure_active,
+        subject: None,
+        whole_organization: false,
     },
     Write {
         name: "disconnect",
@@ -226,6 +238,8 @@ const BUILD_PROVIDER_WRITES: &[Write] = &[
             request: Some("{}"),
         },
         offered: infrastructure_disconnect_offered,
+        subject: None,
+        whole_organization: false,
     },
 ];
 
@@ -243,6 +257,8 @@ const NETWORK_WRITES: &[Write] = &[Write {
         request: Some("{}"),
     },
     offered: infrastructure_disconnect_offered,
+    subject: None,
+    whole_organization: false,
 }];
 
 const INFRASTRUCTURE_DISCONNECT: &str = r#"{"connection":"required: the id of the connection the person confirmed disconnecting; this can't be undone","revision":"required: that connection's revision as the read shows it"}"#;
@@ -292,22 +308,29 @@ const UNIT_WRITES: &[Write] = &[Write {
         fits: unit_parent_fits,
     },
     offered: always,
+    subject: None,
+    whole_organization: false,
 }];
 
-/// Add group, as the Groups page shows it. Adding or removing members changes access and isn't
-/// here.
-const GROUP_WRITES: &[Write] = &[Write {
-    name: "add",
-    router: crate::authz::router,
-    method: Method::POST,
-    path: "/api/v1/admin/organizations/{org}/groups",
-    send: Send::Fields {
-        form: r#"{"name":"the group's name"}"#,
-        fixed: None,
-        fits: new_group_name,
+/// Add group, as the Groups page shows it, and Remove beside each person in a group. Adding a
+/// person gives access and isn't here.
+const GROUP_WRITES: &[Write] = &[
+    Write {
+        name: "add",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/groups",
+        send: Send::Fields {
+            form: r#"{"name":"the group's name"}"#,
+            fixed: None,
+            fits: new_group_name,
+        },
+        offered: always,
+        subject: None,
+        whole_organization: false,
     },
-    offered: always,
-}];
+    GROUP_MEMBER_REMOVE,
+];
 
 /// Add role, as the Roles page shows it. Editing a role changes what its holders can do and
 /// isn't here.
@@ -322,7 +345,172 @@ const ROLE_WRITES: &[Write] = &[Write {
         fits: any_fields,
     },
     offered: always,
+    subject: None,
+    whole_organization: false,
 }];
+
+const GROUP_MEMBER_REMOVE: Write = Write {
+    name: "remove-member",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/groups/{group}/members",
+    send: Send::Fields {
+        form: r#"{"group":"an id from groups","userId":"the id of a person in that group's members the person confirmed removing; they lose the access the group gives them"}"#,
+        fixed: Some(r#"{"remove":true}"#),
+        fits: in_group,
+    },
+    offered: group_has_members,
+    subject: Some(|_, fields| fields.get("userId").cloned()),
+    whole_organization: true,
+};
+
+fn group_members<'a>(read: &'a Value, group: &Value) -> impl Iterator<Item = &'a Value> {
+    read["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |shown| shown["id"] == *group)
+        .flat_map(|shown| shown["members"].as_array().into_iter().flatten())
+}
+
+fn group_has_members(read: &Value) -> bool {
+    ids_in(read, "groups")
+        .iter()
+        .any(|group| group_members(read, group).next().is_some())
+}
+
+fn in_group(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let (Some(group), Some(user)) = (fields.get("group"), fields.get("userId")) else {
+        return false;
+    };
+    group_members(read, group).any(|member| member["id"] == *user)
+}
+
+/// Suspend beside each active member, and Remove beside each project role in a member's
+/// Change role panel. Restoring a member and giving or changing roles aren't here.
+const PEOPLE_WRITES: &[Write] = &[
+    Write {
+        name: "suspend",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/members/{member}",
+        send: Send::Choice {
+            form: r#"{"member":"the id of an active member in members the person confirmed suspending; they lose their access to this organization at once"}"#,
+            name: "member",
+            ids: active_members,
+            request: Some(r#"{"active":false}"#),
+        },
+        offered: has_active_member,
+        subject: Some(|_, fields| fields.get("member").cloned()),
+        whole_organization: false,
+    },
+    Write {
+        name: "remove-project-role",
+        router: crate::authz::router,
+        method: Method::DELETE,
+        path: "/api/v1/admin/organizations/{org}/grants/{grant}",
+        send: Send::Choice {
+            form: r#"{"grant":"a grantId from a member's access.projects the person confirmed removing; on that project the member then has their workspace role"}"#,
+            name: "grant",
+            ids: project_role_grants,
+            request: None,
+        },
+        offered: has_project_role,
+        subject: Some(project_role_holder),
+        whole_organization: false,
+    },
+];
+
+fn active_members(read: &Value) -> Vec<Value> {
+    read["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|member| member["active"] == true)
+        .map(|member| member["id"].clone())
+        .collect()
+}
+
+fn has_active_member(read: &Value) -> bool {
+    !active_members(read).is_empty()
+}
+
+fn project_roles(member: &Value) -> Vec<Value> {
+    member["access"]["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|role| role["grantId"].clone())
+        .collect()
+}
+
+/// Change role shows for an active member who isn't a guest, while the page lists roles.
+fn project_role_grants(read: &Value) -> Vec<Value> {
+    if read["tiers"].as_array().is_none_or(Vec::is_empty) {
+        return Vec::new();
+    }
+    read["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|member| member["active"] == true && member["kind"] != "guest")
+        .flat_map(project_roles)
+        .collect()
+}
+
+fn has_project_role(read: &Value) -> bool {
+    !project_role_grants(read).is_empty()
+}
+
+fn project_role_holder(read: &Value, fields: &serde_json::Map<String, Value>) -> Option<Value> {
+    let grant = fields.get("grant")?;
+    read["members"]
+        .as_array()?
+        .iter()
+        .find(|member| project_roles(member).contains(grant))
+        .map(|member| member["id"].clone())
+}
+
+/// Revoke beside each grant made on the project itself that the person can revoke. Sharing
+/// and inheritance give access and aren't here.
+const ACCESS_WRITES: &[Write] = &[Write {
+    name: "revoke",
+    router: crate::authz::router,
+    method: Method::DELETE,
+    path: "/api/v1/admin/organizations/{org}/grants/{grant}",
+    send: Send::Choice {
+        form: r#"{"grant":"the id of a grant in access.grants with canRevoke true and depth 0 that the person confirmed revoking"}"#,
+        name: "grant",
+        ids: revocable_grants,
+        request: None,
+    },
+    offered: has_revocable_grant,
+    subject: Some(grant_person),
+    whole_organization: false,
+}];
+
+fn project_grants(read: &Value) -> impl Iterator<Item = &Value> {
+    read["access"]["grants"].as_array().into_iter().flatten()
+}
+
+fn revocable_grants(read: &Value) -> Vec<Value> {
+    project_grants(read)
+        .filter(|grant| grant["canRevoke"] == true && grant["depth"] == 0)
+        .map(|grant| grant["id"].clone())
+        .collect()
+}
+
+fn has_revocable_grant(read: &Value) -> bool {
+    !revocable_grants(read).is_empty()
+}
+
+/// The person a grant is given to; a group's grant names nobody.
+fn grant_person(read: &Value, fields: &serde_json::Map<String, Value>) -> Option<Value> {
+    let grant = fields.get("grant")?;
+    project_grants(read)
+        .find(|shown| shown["id"] == *grant && shown["subject_type"] == "user")
+        .map(|shown| shown["subject_id"].clone())
+}
 
 fn always(_: &Value) -> bool {
     true
@@ -364,6 +552,8 @@ const ALERT_WRITES: &[Write] = &[
             fits: alert_fits,
         },
         offered: alerts_addable,
+        subject: None,
+        whole_organization: false,
     },
     Write {
         name: "edit",
@@ -376,6 +566,8 @@ const ALERT_WRITES: &[Write] = &[
             fits: alert_edit_fits,
         },
         offered: alerts_editable,
+        subject: None,
+        whole_organization: false,
     },
     Write {
         name: "delete",
@@ -389,6 +581,8 @@ const ALERT_WRITES: &[Write] = &[
             request: None,
         },
         offered: alerts_listed,
+        subject: None,
+        whole_organization: false,
     },
 ];
 
@@ -458,6 +652,8 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
             fits: any_fields,
         },
         offered: manages_instance_models,
+        subject: None,
+        whole_organization: false,
     },
     Write {
         name: "reasoning",
@@ -470,6 +666,8 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
             fits: any_fields,
         },
         offered: instance_reasoning_adjustable,
+        subject: None,
+        whole_organization: false,
     },
 ];
 
@@ -486,6 +684,8 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
             fits: any_fields,
         },
         offered: |_| true,
+        subject: None,
+        whole_organization: false,
     },
     Write {
         name: "reasoning",
@@ -498,6 +698,8 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
             fits: any_fields,
         },
         offered: personal_reasoning_adjustable,
+        subject: None,
+        whole_organization: false,
     },
     Write {
         name: "coding-agent",
@@ -510,6 +712,8 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
             fits: any_fields,
         },
         offered: |_| true,
+        subject: None,
+        whole_organization: false,
     },
 ];
 
@@ -909,7 +1113,7 @@ pub(super) const PAGES: &[Page] = &[
                 "mode",
             ],
         }],
-        writes: &[],
+        writes: PEOPLE_WRITES,
         withhold: &["/identity/users/*/issuer", "/identity/users/*/subject"],
         hidden: None,
         reach: Reach::WholeOrganization,
@@ -1105,6 +1309,8 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"channel":"required: a channel id from threadList.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
                 ),
                 offered: thread_list_shown,
+                subject: None,
+                whole_organization: false,
             },
             Write {
                 name: "alignment-channel",
@@ -1115,6 +1321,8 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"channel":"required: a channel id from alignmentChannel.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
                 ),
                 offered: alignment_channel_shown,
+                subject: None,
+                whole_organization: false,
             },
             Write {
                 name: "external-sharing",
@@ -1123,6 +1331,8 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/admin/organizations/{org}/media/external-sharing",
                 send: Send::Form(r#"{"enabled":"required: true or false"}"#),
                 offered: external_sharing_managed,
+                subject: None,
+                whole_organization: false,
             },
         ],
         withhold: &[],
@@ -1179,6 +1389,8 @@ pub(super) const PAGES: &[Page] = &[
                 request: None,
             },
             offered: github_accounts_shown,
+            subject: None,
+            whole_organization: false,
         }],
         withhold: &["/githubWaitingAuthorizations"],
         hidden: None,
@@ -1213,6 +1425,8 @@ pub(super) const PAGES: &[Page] = &[
             path: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations/retry",
             send: Send::Fixed(None),
             offered: dependencies_retry,
+            subject: None,
+            whole_organization: false,
         }],
         withhold: &["/preparations/*/status/logTail"],
         hidden: Some(dependencies_unavailable),
@@ -1245,6 +1459,8 @@ pub(super) const PAGES: &[Page] = &[
                 r#"{"docker":"optional: automatic, always or off (dockerModes)","size":"optional: a value from sizes, when chooseSize","largestSize":"optional: a value from sizes, not smaller than size","previewLinks":"optional: true or false, when previewLinks.offered. Send at least one; the others keep their value"}"#,
             ),
             offered: delivery_shown,
+            subject: None,
+            whole_organization: false,
         }],
         withhold: &[],
         hidden: None,
@@ -1270,6 +1486,8 @@ pub(super) const PAGES: &[Page] = &[
                 r#"{"connectionIds":"required: the project's whole ordered list, highest priority first, ids from connections. One left out is removed; [] uses the installation default"}"#,
             ),
             offered: build_shown,
+            subject: None,
+            whole_organization: false,
         }],
         withhold: &[],
         hidden: None,
@@ -1309,6 +1527,8 @@ pub(super) const PAGES: &[Page] = &[
                 r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
             ),
             offered: our_git_selectable,
+            subject: None,
+            whole_organization: false,
         }],
         withhold: &[
             "/github/githubWaitingAuthorizations",
@@ -1363,6 +1583,8 @@ pub(super) const PAGES: &[Page] = &[
                     shown: handoff_running_as,
                 },
                 offered: handoff_turn_on,
+                subject: None,
+                whole_organization: false,
             },
             Write {
                 name: "handoff-off",
@@ -1371,6 +1593,8 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
                 send: Send::Fixed(None),
                 offered: handoff_turn_off,
+                subject: None,
+                whole_organization: false,
             },
             Write {
                 name: "start-work",
@@ -1381,6 +1605,8 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"on":"required: true or false; true needs a repository selected in Source"}"#,
                 ),
                 offered: handoff_start_work,
+                subject: None,
+                whole_organization: false,
             },
             Write {
                 name: "github",
@@ -1391,6 +1617,8 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"repositoryId":"required: a repositoryId from repositories; a paused one can only be switched off","enabled":"required: true or false","routes":"required: that repository's whole routes object as the read shows it, with the changes the person chose"}"#,
                 ),
                 offered: github_intake,
+                subject: None,
+                whole_organization: false,
             },
         ],
         withhold: &[],
@@ -1432,6 +1660,8 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"enabled":"required: true or false","comparisons":"required: the comparisons the read shows; this switch keeps the stored number"}"#,
                 ),
                 offered: knowledge_changeable,
+                subject: None,
+                whole_organization: false,
             },
             Write {
                 name: "comparisons",
@@ -1442,6 +1672,8 @@ pub(super) const PAGES: &[Page] = &[
                     r#"{"enabled":"required: the enabled the read shows","comparisons":"required: 1 to 12 per review"}"#,
                 ),
                 offered: knowledge_comparisons,
+                subject: None,
+                whole_organization: false,
             },
             Write {
                 name: "run",
@@ -1453,6 +1685,8 @@ pub(super) const PAGES: &[Page] = &[
                     shown: knowledge_last_review,
                 },
                 offered: knowledge_run,
+                subject: None,
+                whole_organization: false,
             },
         ],
         withhold: &["/activeRun/id", "/activeRun/deferredReason"],
@@ -1482,7 +1716,7 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
             fields: &[],
         }],
-        writes: &[],
+        writes: ACCESS_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -1805,6 +2039,8 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/system/updates",
                 send: Send::Fixed(Some(r#"{"action":"check"}"#)),
                 offered: updates_check,
+                subject: None,
+                whole_organization: false,
             },
             Write {
                 name: "install",
@@ -1816,6 +2052,8 @@ pub(super) const PAGES: &[Page] = &[
                     shown: updates_available,
                 },
                 offered: updates_install,
+                subject: None,
+                whole_organization: false,
             },
         ],
         withhold: &["/status/error"],
@@ -1924,10 +2162,12 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
         narrow(&mut value, grant.org_id, &covered);
     }
     withhold_secrets(&mut value);
+    let whole = !page.writes.iter().any(|write| write.whole_organization)
+        || covers_organization(state, grant(caller)?).await?;
     let offered: Vec<_> = page
         .writes
         .iter()
-        .filter(|write| (write.offered)(&value))
+        .filter(|write| (write.offered)(&value) && (whole || !write.whole_organization))
         .collect();
     if !offered.is_empty() {
         let key = |write: &Write| format!("{}/{}", page.key, write.name);
@@ -2018,7 +2258,9 @@ async fn change(
         ));
     }
     let grant = grant(caller)?;
-    if !reaches(state, grant, page).await? {
+    if !reaches(state, grant, page).await?
+        || (write.whole_organization && !covers_organization(state, grant).await?)
+    {
         return Err(AppError::Forbidden);
     }
     let mut path = write.path.to_owned();
@@ -2034,7 +2276,10 @@ async fn change(
             request,
         } => {
             let (chosen, rest) = chosen_id(form, name, body.as_deref().unwrap_or_default())?;
-            still_chosen(state, caller, page, write, ids, &chosen).await?;
+            let read = still_chosen(state, caller, page, write, ids, &chosen).await?;
+            let mut sent = rest.clone();
+            sent.insert(name.to_owned(), chosen.clone());
+            not_own(grant, write, &read, &sent)?;
             path = path.replace(&format!("{{{name}}}"), &path_segment(&chosen)?);
             request
                 .map(|request| with_fixed(write, rest, request))
@@ -2042,11 +2287,13 @@ async fn change(
         }
         Send::Fields { form, fixed, fits } => {
             let mut fields = whole_form(form, body.as_deref().unwrap_or_default())?;
-            if !fits(&offered_now(state, caller, page, write).await?, &fields) {
+            let read = offered_now(state, caller, page, write).await?;
+            if !fits(&read, &fields) {
                 return Err(AppError::Conflict(
                     "The page doesn't show that choice now. Read the page again.".into(),
                 ));
             }
+            not_own(grant, write, &read, &fields)?;
             for name in path_names(write.path) {
                 if let Some(id) = fields.remove(name) {
                     path = path.replace(&format!("{{{name}}}"), &path_segment(&id)?);
@@ -2198,7 +2445,26 @@ fn chosen_id(
     }
 }
 
-/// Whether the page still shows the button beside the chosen item.
+/// Refuses a change to the access of the person the connection acts for.
+fn not_own(
+    grant: &Grant,
+    write: &Write,
+    read: &Value,
+    fields: &serde_json::Map<String, Value>,
+) -> AppResult<()> {
+    let own = Value::String(grant.actor_id.to_string());
+    if write
+        .subject
+        .is_some_and(|subject| subject(read, fields).as_ref() == Some(&own))
+    {
+        return Err(AppError::Invalid(
+            "This would change your own access. Make that change yourself in Studio.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The page as it reads now, while it still shows the button beside the chosen item.
 async fn still_chosen(
     state: &AppState,
     caller: Caller<'_>,
@@ -2206,10 +2472,10 @@ async fn still_chosen(
     write: &Write,
     ids: fn(&Value) -> Vec<Value>,
     chosen: &Value,
-) -> AppResult<()> {
+) -> AppResult<Value> {
     let read = offered_now(state, caller, page, write).await?;
     if ids(&read).contains(chosen) {
-        Ok(())
+        Ok(read)
     } else {
         Err(AppError::Conflict(
             "The page doesn't show that item now. Read it again and confirm with the person."
@@ -2339,14 +2605,18 @@ fn needs_person(entry: &mut Value, reason: &str) {
 async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool> {
     match page.reach {
         Reach::Grant | Reach::Covered(_) => Ok(true),
-        Reach::WholeOrganization => Ok(sqlx::query_scalar(
-            "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND NOT agent_connection_covers($1,p.id))",
-        )
-        .bind(grant.id)
-        .bind(grant.org_id)
-        .fetch_one(&state.pool)
-        .await?),
+        Reach::WholeOrganization => covers_organization(state, grant).await,
     }
+}
+
+async fn covers_organization(state: &AppState, grant: &Grant) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND NOT agent_connection_covers($1,p.id))",
+    )
+    .bind(grant.id)
+    .bind(grant.org_id)
+    .fetch_one(&state.pool)
+    .await?)
 }
 
 /// The page's own route, run in-process as the connection's person. The organization and
@@ -2597,6 +2867,13 @@ mod tests {
                     write.name
                 );
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
+                assert!(
+                    write.subject.is_none()
+                        || matches!(write.send, Send::Choice { .. } | Send::Fields { .. }),
+                    "{}/{} checks its subject only on a choice or form",
+                    page.key,
+                    write.name
+                );
                 if let Send::Form(form) | Send::Choice { form, .. } | Send::Fields { form, .. } =
                     write.send
                 {
