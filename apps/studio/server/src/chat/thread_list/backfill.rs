@@ -64,7 +64,7 @@ pub(crate) fn intro(public_origin: &str, more_than_limit: bool) -> String {
         return base.to_owned();
     }
     format!(
-        "{base} Only the {LIMIT} most recently updated open threads get one now; the others get one when they next change. <{}/#threads|See all threads in Hamster>",
+        "{base} Up to the {LIMIT} most recently updated open threads get one now; the others get one when they next change. <{}/#threads|See all threads in Hamster>",
         public_origin.trim_end_matches('/')
     )
 }
@@ -92,6 +92,8 @@ pub(crate) fn spawn(state: &AppState, install: Install, channel: String, reader:
 /// tried. A failed card is logged and skipped; the thread's next activity tries again.
 async fn run(state: &AppState, install: &Install, channel: &str, threads: &[Uuid]) -> usize {
     let origin = public_origin(state);
+    // One Slack channel check for the whole run, not one per card.
+    let mut cache = super::SweepCache::default();
     let mut tried = 0;
     for &thread in threads {
         if tried == LIMIT {
@@ -118,7 +120,7 @@ async fn run(state: &AppState, install: &Install, channel: &str, threads: &[Uuid
         );
         // A bare `thread.updated` names no change, so only the card is posted, no reply.
         let event = serde_json::json!({"name": "thread.updated", "data": {"threadId": thread}});
-        if let Err(error) = super::show_in_list(
+        if let Err(error) = super::show_in_list_with_cache(
             state,
             install,
             channel,
@@ -129,6 +131,7 @@ async fn run(state: &AppState, install: &Install, channel: &str, threads: &[Uuid
             &url,
             &card,
             &event,
+            &mut cache,
         )
         .await
         {
@@ -136,6 +139,11 @@ async fn run(state: &AppState, install: &Install, channel: &str, threads: &[Uuid
             if super::is_permanent_list_error(&error) {
                 break;
             }
+        }
+        // A stopped channel (archived, public, app removed) takes no more cards; its admins
+        // were told on the first card.
+        if matches!(cache.channel_stopped(install, channel).await, Ok(Some(_))) {
+            break;
         }
     }
     tried
@@ -151,7 +159,7 @@ mod tests {
         assert!(short.contains("Each open thread gets a message."));
         assert!(!short.contains("#threads"));
         let long = intro("https://h.example/", true);
-        assert!(long.contains("Only the 50 most recently updated open threads"));
+        assert!(long.contains("Up to the 50 most recently updated open threads"));
         assert!(long.contains("<https://h.example/#threads|See all threads in Hamster>"));
     }
 
