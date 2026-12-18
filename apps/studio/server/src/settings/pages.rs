@@ -177,10 +177,16 @@ fn delivery_shown(_: &Value) -> bool {
     true
 }
 
-/// The project's build providers show, with Add, Remove and the priority arrows, to everyone
-/// who can open the page: its read already needs an organization admin.
-fn build_shown(_: &Value) -> bool {
-    true
+/// The project's build providers can be changed while it has one chosen (Remove and the
+/// priority arrows) or one active to add; the page's read already needs an organization admin.
+fn build_shown(read: &Value) -> bool {
+    let has = |list: &str, found: fn(&Value) -> bool| {
+        read[list]
+            .as_array()
+            .is_some_and(|items| items.iter().any(found))
+    };
+    has("connectionIds", |_| true)
+        || has("connections", |connection| connection["state"] == "active")
 }
 
 /// The knowledge dreaming switch is enabled for someone who may change it.

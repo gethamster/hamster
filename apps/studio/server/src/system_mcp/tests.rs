@@ -6339,7 +6339,6 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             let changes = match key {
                 "delivery/general" => json!(["delivery/general/save"]),
                 "telemetry" => json!(["telemetry/handoff-on"]),
-                "build" => json!(["build/providers"]),
                 _ => Value::Null,
             };
             assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
@@ -6392,6 +6391,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT connection_id FROM project_build_candidates WHERE project_id=$1 ORDER BY position")
                 .bind(project).fetch_all(&pool).await?)
         };
+        let entry = connection.call("read", "settings/project/build", None).await?;
+        assert_eq!(entry["changes"], json!(["build/providers"]), "providers can be added now: {entry}");
         let saved = connection.call("update", "settings/project/build/providers", Some(&json!({"connectionIds": [providers[1], providers[0]]}).to_string())).await?;
         assert_eq!((&saved["changed"], &saved["answer"]["connectionIds"]), (&json!(true), &json!([providers[1], providers[0]])), "{saved}");
         assert_eq!(chosen().await?, vec![providers[1], providers[0]]);
