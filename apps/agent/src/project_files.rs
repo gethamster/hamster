@@ -74,6 +74,11 @@ impl Project {
             CREATE INDEX IF NOT EXISTS removals ON entries(audience,kind,key);
             CREATE INDEX IF NOT EXISTS paths ON entries(audience,kind,path,key);
             CREATE INDEX IF NOT EXISTS objects ON entries(hash);
+            CREATE TABLE IF NOT EXISTS generations(audience TEXT,kind TEXT,slot TEXT,PRIMARY KEY(audience,kind));
+            CREATE VIEW IF NOT EXISTS active AS
+                SELECT c.*,coalesce(g.slot,c.audience) AS slot FROM cursors c LEFT JOIN generations g USING(audience,kind);
+            CREATE TABLE IF NOT EXISTS discard(slot TEXT,kind TEXT,deadline INTEGER,PRIMARY KEY(slot,kind));
+            CREATE INDEX IF NOT EXISTS discard_at ON discard(deadline);
             CREATE TABLE IF NOT EXISTS retired(hash TEXT PRIMARY KEY);
             CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(text, tokenize='trigram', content='',contentless_delete=1);
             CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON entries BEGIN
@@ -103,24 +108,68 @@ impl Project {
     // A delete queues only its own object. Holding the local writer fence here prevents
     // a concurrent publisher from reusing it between the final reference check and unlink.
     async fn cleanup(&mut self) -> anyhow::Result<()> {
-        let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM retired) OR EXISTS(SELECT 1 FROM cursors WHERE used<unixepoch()-604800)").fetch_one(&mut self.db).await?;
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM retired)
+            OR EXISTS(SELECT 1 FROM cursors WHERE used<unixepoch()-604800)
+            OR EXISTS(SELECT 1 FROM discard WHERE deadline<=unixepoch())",
+        )
+        .fetch_one(&mut self.db)
+        .await?;
         if !pending {
             return Ok(());
         }
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("DELETE FROM entries WHERE (audience,kind) IN (SELECT audience,kind FROM cursors WHERE used<unixepoch()-604800);
-                     DELETE FROM cursors WHERE used<unixepoch()-604800;").execute(&mut *tx).await?;
-        let retired:Vec<String>=sqlx::query_scalar("SELECT hash FROM retired WHERE NOT EXISTS (SELECT 1 FROM entries WHERE entries.hash=retired.hash)").fetch_all(&mut *tx).await?;
-        for hash in retired {
-            let path = self.root.join("published").join(format!("{hash}.md"));
-            if let Err(e) = tokio::fs::remove_file(path).await
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(e.into());
-            }
-        }
-        sqlx::query("DELETE FROM retired").execute(&mut *tx).await?;
+        sqlx::query("INSERT OR IGNORE INTO discard SELECT slot,kind,0 FROM active WHERE used<unixepoch()-604800;
+            DELETE FROM generations WHERE (audience,kind) IN (SELECT audience,kind FROM cursors WHERE used<unixepoch()-604800);
+            DELETE FROM cursors WHERE used<unixepoch()-604800;").execute(&mut *tx).await?;
         tx.commit().await?;
+        loop {
+            let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+            let stale: Option<(String, String)> =
+                sqlx::query_as("SELECT slot,kind FROM discard WHERE deadline<=unixepoch() LIMIT 1")
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if let Some((slot, kind)) = &stale {
+                let removed = sqlx::query(
+                    "DELETE FROM entries WHERE rowid IN
+                    (SELECT rowid FROM entries WHERE audience=? AND kind=? LIMIT 128)",
+                )
+                .bind(slot)
+                .bind(kind)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                if removed < 128 {
+                    sqlx::query("DELETE FROM discard WHERE slot=? AND kind=?")
+                        .bind(slot)
+                        .bind(kind)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            let retired: Vec<(String,bool)>=sqlx::query_as(
+                "SELECT hash, NOT EXISTS(SELECT 1 FROM entries WHERE hash=retired.hash) FROM retired LIMIT 128"
+            ).fetch_all(&mut *tx).await?;
+            for (hash, unused) in &retired {
+                if *unused {
+                    let path = self.root.join("published").join(format!("{hash}.md"));
+                    if let Err(e) = tokio::fs::remove_file(path).await
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        return Err(e.into());
+                    }
+                }
+                sqlx::query("DELETE FROM retired WHERE hash=?")
+                    .bind(hash)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            if stale.is_none() && retired.len() < 128 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
         let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
             .fetch_one(&mut self.db)
             .await?;
@@ -286,14 +335,110 @@ impl Project {
         }
     }
 
+    // A generation is private until the cursor and pointer commit together. A
+    // stopped process leaves a leased generation for the next cleanup to reap.
+    async fn build_generation(&mut self, kind: &str) -> anyhow::Result<String> {
+        let slot = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO discard VALUES(?,?,unixepoch()+3600)")
+            .bind(&slot)
+            .bind(kind)
+            .execute(&mut self.db)
+            .await?;
+        let mut start = 0;
+        let mut longest = Duration::ZERO;
+        loop {
+            let end: Option<i64> = sqlx::query_scalar(
+                "SELECT max(boundary) FROM
+                (SELECT rowid AS boundary FROM updates WHERE rowid>? ORDER BY rowid LIMIT 128)",
+            )
+            .bind(start)
+            .fetch_one(&mut self.db)
+            .await?;
+            let Some(end) = end else { break };
+            let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+            let clock = std::time::Instant::now();
+            let lease=sqlx::query("UPDATE discard SET deadline=unixepoch()+3600 WHERE slot=? AND kind=? AND deadline>unixepoch()")
+                .bind(&slot).bind(kind).execute(&mut *tx).await?;
+            ensure!(
+                lease.rows_affected() == 1,
+                "This refresh expired. Try again."
+            );
+            Self::insert(&mut tx, &self.root, &slot, kind, start, end).await?;
+            tx.commit().await?;
+            longest = longest.max(clock.elapsed());
+            start = end;
+            tokio::task::yield_now().await;
+        }
+        tracing::debug!(
+            kind,
+            longest_write_ms = longest.as_millis() as u64,
+            "Built project index"
+        );
+        #[cfg(test)]
+        println!("Longest generation write {longest:?}");
+        Ok(slot)
+    }
+
+    async fn insert(
+        db: &mut SqliteConnection,
+        root: &std::path::Path,
+        slot: &str,
+        kind: &str,
+        start: i64,
+        end: i64,
+    ) -> anyhow::Result<()> {
+        if kind == "knowledge" {
+            let mut files = sqlx::query_as::<_, (String, String)>(
+                "SELECT hash,body FROM updates WHERE rowid>? AND rowid<=? AND id IS NOT NULL",
+            )
+            .bind(start)
+            .bind(end)
+            .fetch(&mut *db);
+            while let Some((hash, text)) = files.try_next().await? {
+                let dest = root.join("published").join(format!("{hash}.md"));
+                if !tokio::fs::try_exists(&dest).await? {
+                    let temp = tempfile::NamedTempFile::new_in(root.join("published"))?;
+                    tokio::fs::write(temp.path(), &text).await?;
+                    temp.persist(dest)?;
+                }
+            }
+        }
+        sqlx::query(
+            "INSERT INTO entries
+            SELECT ?,?,id,key,path,hash,length(CAST(body AS BLOB)) FROM updates
+            WHERE rowid>? AND rowid<=? AND id IS NOT NULL",
+        )
+        .bind(slot)
+        .bind(kind)
+        .bind(start)
+        .bind(end)
+        .execute(&mut *db)
+        .await?;
+        // Drive the join from the delta even when the project contains years of files.
+        sqlx::query(
+            "INSERT INTO terms(rowid,text)
+            SELECT e.rowid,u.path || char(10) || u.body FROM updates u CROSS JOIN entries e
+            WHERE u.rowid>? AND u.rowid<=? AND e.audience=? AND e.kind=? AND e.id=u.id",
+        )
+        .bind(start)
+        .bind(end)
+        .bind(slot)
+        .bind(kind)
+        .execute(&mut *db)
+        .await?;
+        Ok(())
+    }
+
     async fn apply(
         &mut self,
         kind: &str,
         prev: Option<(i64, i64)>,
         version: i64,
     ) -> anyhow::Result<bool> {
-        // Record new objects for collection before placing bytes. Even a crash
-        // between rename and commit leaves an indexed candidate for the next sweep.
+        ensure!(
+            prev.is_none_or(|(policy, _)| policy <= self.policy),
+            "Access changed. Try again."
+        );
         if kind == "knowledge" && prev != Some((self.policy, version)) {
             sqlx::query(
                 "INSERT OR IGNORE INTO retired SELECT hash FROM updates WHERE hash IS NOT NULL",
@@ -301,65 +446,67 @@ impl Project {
             .execute(&mut self.db)
             .await?;
         }
+        let built = if prev.is_none_or(|(policy, _)| policy != self.policy) {
+            Some(self.build_generation(kind).await?)
+        } else {
+            None
+        };
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let now: Option<(i64, i64)> =
-            sqlx::query_as("SELECT policy,version FROM cursors WHERE audience=? AND kind=?")
+        #[cfg(test)]
+        let switch = std::time::Instant::now();
+        let active: Option<(i64, i64, String)> =
+            sqlx::query_as("SELECT policy,version,slot FROM active WHERE audience=? AND kind=?")
                 .bind(&self.audience)
                 .bind(kind)
                 .fetch_optional(&mut *tx)
                 .await?;
+        let now = active.as_ref().map(|(p, v, _)| (*p, *v));
         if now != prev {
+            if let Some(slot) = built {
+                sqlx::query("UPDATE discard SET deadline=0 WHERE slot=? AND kind=?")
+                    .bind(slot)
+                    .bind(kind)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
             return Ok(now == Some((self.policy, version)));
         }
-        ensure!(
-            prev.is_none_or(|(policy, _)| policy <= self.policy),
-            "Access changed. Try again."
-        );
         if prev == Some((self.policy, version)) {
             sqlx::query("UPDATE cursors SET used=unixepoch() WHERE audience=? AND kind=? AND used<unixepoch()-60").bind(&self.audience).bind(kind).execute(&mut *tx).await?;
             tx.commit().await?;
             return Ok(true);
         }
-        if prev.is_some_and(|(policy, _)| policy != self.policy) {
-            sqlx::query("DELETE FROM entries WHERE audience=? AND kind=?")
+        if let Some(slot) = built {
+            let claimed =
+                sqlx::query("DELETE FROM discard WHERE slot=? AND kind=? AND deadline>unixepoch()")
+                    .bind(&slot)
+                    .bind(kind)
+                    .execute(&mut *tx)
+                    .await?;
+            ensure!(
+                claimed.rows_affected() == 1,
+                "This refresh expired. Try again."
+            );
+            if let Some((_, _, old)) = active {
+                sqlx::query("INSERT INTO discard VALUES(?,?,0)")
+                    .bind(old)
+                    .bind(kind)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            sqlx::query("INSERT OR REPLACE INTO generations VALUES(?,?,?)")
                 .bind(&self.audience)
                 .bind(kind)
+                .bind(slot)
                 .execute(&mut *tx)
                 .await?;
         } else {
-            // A permitted document deletion still uses its ID for earlier agents.
-            sqlx::query("DELETE FROM entries WHERE audience=? AND kind=? AND id IN (SELECT key FROM updates WHERE id IS NULL)").bind(&self.audience).bind(kind).execute(&mut *tx).await?;
-            sqlx::query("DELETE FROM entries WHERE audience=? AND kind=? AND key IN (SELECT key FROM updates)").bind(&self.audience).bind(kind).execute(&mut *tx).await?;
+            let (_, _, slot) = active.context("Refresh the project files and try again.")?;
+            sqlx::query("DELETE FROM entries WHERE audience=? AND kind=? AND id IN (SELECT key FROM updates WHERE id IS NULL)").bind(&slot).bind(kind).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM entries WHERE audience=? AND kind=? AND key IN (SELECT key FROM updates)").bind(&slot).bind(kind).execute(&mut *tx).await?;
+            Self::insert(&mut tx, &self.root, &slot, kind, 0, i64::MAX).await?;
         }
-        // Stream Markdown objects only. Let SQLite insert metadata and the FTS
-        // rows as sets, with no per-item executor round trips for media.
-        if kind == "knowledge" {
-            let mut files = sqlx::query_as::<_, (String, String)>(
-                "SELECT hash,body FROM updates WHERE id IS NOT NULL",
-            )
-            .fetch(&mut *tx);
-            while let Some((hash, text)) = files.try_next().await? {
-                let dest = self.root.join("published").join(format!("{hash}.md"));
-                if !tokio::fs::try_exists(&dest).await? {
-                    let temp = tempfile::NamedTempFile::new_in(self.root.join("published"))?;
-                    tokio::fs::write(temp.path(), &text).await?;
-                    temp.persist(dest)?;
-                }
-            }
-        }
-        sqlx::query("INSERT INTO entries
-            SELECT ?,?,id,key,path,hash,length(CAST(body AS BLOB)) FROM updates WHERE id IS NOT NULL")
-            .bind(&self.audience).bind(kind).execute(&mut *tx).await?;
-        // Drive the join from the delta even when the project contains years of files.
-        sqlx::query(
-            "INSERT INTO terms(rowid,text)
-            SELECT e.rowid,u.path || char(10) || u.body FROM updates u CROSS JOIN entries e
-            WHERE e.audience=? AND e.kind=? AND e.id=u.id",
-        )
-        .bind(&self.audience)
-        .bind(kind)
-        .execute(&mut *tx)
-        .await?;
         sqlx::query("INSERT OR REPLACE INTO cursors VALUES(?,?,?,?,unixepoch())")
             .bind(&self.audience)
             .bind(kind)
@@ -368,6 +515,8 @@ impl Project {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        #[cfg(test)]
+        println!("Publication transaction {:?}", switch.elapsed());
         Ok(true)
     }
 
@@ -385,8 +534,11 @@ impl Project {
     ) -> anyhow::Result<Vec<(String, String, i64)>> {
         let mut sql = sqlx::QueryBuilder::new("SELECT id,path,bytes FROM entries WHERE kind=");
         sql.push_bind(kind)
-            .push(" AND audience=")
-            .push_bind(&self.audience);
+            .push(" AND audience=(SELECT slot FROM active WHERE audience=")
+            .push_bind(&self.audience)
+            .push(" AND kind=")
+            .push_bind(kind)
+            .push(")");
         if kind == "media" && !after.is_empty() {
             let (date, id) = after
                 .rsplit_once('|')
@@ -426,7 +578,7 @@ impl Project {
 
     pub async fn identity(&mut self, key: &str) -> anyhow::Result<Option<(Uuid, String)>> {
         let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT id,path FROM entries WHERE audience=? AND kind='knowledge' AND (id=? OR path=?)",
+            "SELECT id,path FROM entries WHERE audience=(SELECT slot FROM active WHERE audience=? AND kind='knowledge') AND kind='knowledge' AND (id=? OR path=?)",
         )
         .bind(&self.audience).bind(key)
         .bind(key)
@@ -437,7 +589,7 @@ impl Project {
 
     pub async fn file(&mut self, key: &str) -> anyhow::Result<Option<File>> {
         let row: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT id,path,hash FROM entries WHERE audience=? AND kind='knowledge' AND (id=? OR path=?)",
+            "SELECT id,path,hash FROM entries WHERE audience=(SELECT slot FROM active WHERE audience=? AND kind='knowledge') AND kind='knowledge' AND (id=? OR path=?)",
         )
         .bind(&self.audience).bind(key)
         .bind(key)
@@ -469,6 +621,67 @@ mod tests {
     use serde_json::Value;
     use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
 
+    fn context() -> ExecutionContext {
+        ExecutionContext {
+            organization_id: "org".into(),
+            actor_id: "a".into(),
+            initiating_actor_id: "a".into(),
+            audience: vec!["a".into()],
+            project_id: Some(Uuid::new_v4().to_string()),
+            resource_id: None,
+            conversation_id: Some("first".into()),
+            policy_revision: 1,
+            external_grant_id: None,
+            capabilities: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn replacement_is_invisible_until_publication_and_interrupted_builds_expire()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut ctx = context();
+        let mut reader = Project::at(dir.path().into(), &ctx).await?;
+        sqlx::query("INSERT INTO updates VALUES('old','a','2026-01-01','','former')")
+            .execute(&mut reader.db)
+            .await?;
+        assert!(reader.apply("media", None, 1).await?);
+        ctx.policy_revision += 1;
+        let mut writer = Project::at(dir.path().into(), &ctx).await?;
+        sqlx::query("INSERT INTO updates VALUES('new','b','2026-01-02','','replacement')")
+            .execute(&mut writer.db)
+            .await?;
+        let abandoned = writer.build_generation("media").await?;
+        assert_eq!(reader.hits("media", None, "", "", 10).await?[0].0, "a");
+        assert!(
+            reader
+                .hits("media", Some("replacement"), "", "", 10)
+                .await?
+                .is_empty()
+        );
+        // New permissions can change the visible set without changing the content revision.
+        assert!(writer.apply("media", Some((1, 1)), 1).await?);
+        assert_eq!(reader.hits("media", None, "", "", 10).await?[0].0, "b");
+        assert!(
+            reader
+                .hits("media", Some("former"), "", "", 10)
+                .await?
+                .is_empty()
+        );
+        sqlx::query("UPDATE discard SET deadline=0 WHERE slot=?")
+            .bind(abandoned)
+            .execute(&mut writer.db)
+            .await?;
+        reader.cleanup().await?;
+        for table in ["entries", "terms", "generations"] {
+            let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&mut reader.db)
+                .await?;
+            assert_eq!(count, 1, "{table}");
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn conversations_reuse_the_cursor_and_search_only_their_audience() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -492,18 +705,7 @@ mod tests {
         }).mount(&server).await;
         let _env = crate::budgets::smoke::StudioEnvironment::start(&server.uri()).await;
         let client = StudioClient::for_tests_at(&format!("{}/", server.uri()));
-        let mut ctx = ExecutionContext {
-            organization_id: "org".into(),
-            actor_id: "a".into(),
-            initiating_actor_id: "a".into(),
-            audience: vec!["a".into()],
-            project_id: Some(Uuid::new_v4().to_string()),
-            resource_id: None,
-            conversation_id: Some("first".into()),
-            policy_revision: 1,
-            external_grant_id: None,
-            capabilities: vec![],
-        };
+        let mut ctx = context();
         let old = dir
             .path()
             .join("project-files")
