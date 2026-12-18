@@ -1988,7 +1988,7 @@ fn blocked(report: Report) -> Value {
 /// unreachable host) gets its own question and fix; continuing without the repository is
 /// offered first.
 fn checkout_blocked(what: &str, error: &str) -> Value {
-    let cause = checkout_failure::Cause::of(error);
+    let cause = checkout_failure::Cause::of(error, checkout_failure::egress_proxy_host().as_deref());
     let fix = cause.fix();
     let mut context = format!("{what} could not be checked out in this sandbox: {error}");
     context.truncate(context.floor_char_boundary(600 - fix.len() - 2));

@@ -562,13 +562,26 @@ fn map_plain_markdown(text: &str, plain: &dyn Fn(&str, &mut String)) -> String {
     out
 }
 
-/// How a delivery question names the project's Source settings page ("the project's Source
-/// settings", "Source settings", any case). The sandbox knows no Studio address, so Studio links
-/// these words where it knows the thread's project, whether the model kept the sandbox's
-/// sentence word for word or put it in its own words.
+/// How a delivery question names the project's Source settings page: "the project's Source
+/// settings" in any case, or "Source settings" written as the page's name. The sandbox knows no
+/// Studio address, so Studio links these words where it knows the thread's project, whether the
+/// model kept the sandbox's sentence word for word or put it in its own words. Lower-case
+/// "source settings" ("open source settings") is not the page; see [`names_the_page`].
 static SOURCE_SETTINGS_WORDS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:the project's |the project’s )?source settings\b").expect("valid regex")
+    Regex::new(r"\b(?i:the project['’]s source settings)\b|\bSource settings\b")
+        .expect("valid regex")
 });
+
+/// Whether a [`SOURCE_SETTINGS_WORDS`] match at `start` names the project's page. A bare
+/// "Source settings" after a capitalised word ("Personal Source settings", "Open Source
+/// settings") may be another page or a product name, so only "the project's" form links there.
+fn names_the_page(before: &str, found: &str) -> bool {
+    if !found.starts_with("Source") {
+        return true;
+    }
+    let previous = before.strip_suffix(' ').and_then(|text| text.split(' ').next_back());
+    !previous.is_some_and(|word| word.starts_with(|c: char| c.is_uppercase()))
+}
 
 /// [`linkify_settings`] for a delivery question, which may also link the one project-scoped
 /// page the sandbox names: [`SOURCE_SETTINGS_WORDS`] becomes a link to `project`'s Source
@@ -581,6 +594,9 @@ pub(crate) fn linkify_delivery_question(text: &str, origin: &str, project: Uuid)
     map_plain_markdown(text, &|plain, out| {
         let mut last = 0;
         for found in SOURCE_SETTINGS_WORDS.find_iter(plain) {
+            if !names_the_page(&plain[..found.start()], found.as_str()) {
+                continue;
+            }
             linkify_plain_settings(&plain[last..found.start()], base, out);
             out.push_str(&format!("[{}]({url})", found.as_str()));
             last = found.end();
@@ -1260,6 +1276,20 @@ mod tests {
         // Words inside another link's label stay that link: no link inside a link.
         let other = "See [why the project's Source settings matter](https://example.com/doc).";
         assert_eq!(linkify_delivery_question(other, origin, project), other);
+        // "the project's" form links in any case.
+        assert_eq!(
+            linkify_delivery_question("Check the project's source settings.", origin, project),
+            format!("Check [the project's source settings]({url}).")
+        );
+        // Words that are not the project's page stay plain.
+        for plain in [
+            "Change the open source settings of the repository.",
+            "Open Source settings are elsewhere.",
+            "Check your Personal Source settings.",
+            "Personal source settings apply.",
+        ] {
+            assert_eq!(linkify_delivery_question(plain, origin, project), plain);
+        }
     }
 
     #[test]
