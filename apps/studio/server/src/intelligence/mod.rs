@@ -524,6 +524,14 @@ async fn native_context(
     context.project_id = row.get("project_id");
     context.initiating_actor_id = row.get("creator_id");
     context.external_grant_id = claims.external_grant_id;
+    if participant {
+        // The session, its history and the Slack thread it answers in are the starter's (a
+        // Chief conversation is private to them) and the channel's, so a participant's turn
+        // reads only what the starter may read too, and the channel's audience below.
+        context.audience.push(context.initiating_actor_id);
+        context.audience.sort_unstable();
+        context.audience.dedup();
+    }
     chat_audience(state, &mut context, id).await?;
     // System has two agents, Chief and a thread's delivery agent, and neither starts child
     // sessions. A claim that names another agent or a parent session is refused.
@@ -575,7 +583,7 @@ pub(crate) async fn turn_context(
 }
 
 /// Whether this call is a participant's turn in a Chief conversation someone else started,
-/// and they may take it (`readers::access`): `Ok(false)` for the starter or a team thread
+/// and they may take it (`readers::steers`): `Ok(false)` for the starter or a team thread
 /// conversation, which keep their grant checks; a refused participant is `Forbidden`.
 async fn participant_turn(
     state: &AppState,
@@ -587,7 +595,7 @@ async fn participant_turn(
     {
         return Ok(false);
     }
-    match crate::integrations::conversations::readers::access(
+    match crate::integrations::conversations::readers::steers(
         state,
         claims.actor_id,
         claims.organization_id,
@@ -596,7 +604,7 @@ async fn participant_turn(
     )
     .await?
     {
-        Ok(_) => Ok(true),
+        Ok(()) => Ok(true),
         Err(_) => Err(AppError::Forbidden),
     }
 }

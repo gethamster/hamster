@@ -156,10 +156,33 @@ pub(crate) async fn access(
     slack_thread(state, actor, org, id).await
 }
 
+/// Whether `actor`, who did not start the Chief conversation `id` in `org`, may send turns in
+/// it: they read its project and take part in the Slack channel thread it came from, where
+/// their messages carry their name. A member the starter added only reads it.
+pub(crate) async fn steers(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    id: Uuid,
+    project: Option<Uuid>,
+) -> AppResult<Result<(), Refusal>> {
+    let Some(project) = project else {
+        return Ok(Err(Refusal::NotFromChannelThread));
+    };
+    match state.authz.check(actor, org, project, "read").await {
+        Ok(()) => {}
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            return Ok(Err(Refusal::NoProjectAccess));
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(slack_thread(state, actor, org, id).await?.map(|_| ()))
+}
+
 /// Whether `actor` may run a model call in the conversation `id` of `org`, inside the
 /// caller's transaction. The permission store answers for the starter and anyone who may
-/// comment on it. A participant of a shared Chief conversation reaches it only through
-/// [`access`], and its turns use the conversation's model budget like the starter's, so it
+/// comment on it. A participant of a shared Chief conversation steers it only through
+/// [`steers`], and its turns use the conversation's model budget like the starter's, so it
 /// is admitted too. The extra check runs only when the store refuses.
 pub(crate) async fn may_use_models(
     state: &AppState,
@@ -187,8 +210,8 @@ pub(crate) async fn may_use_models(
     let Some(project) = project else {
         return Err(AppError::Forbidden);
     };
-    match access(state, actor, org, id, project).await? {
-        Ok(_) => Ok(()),
+    match steers(state, actor, org, id, project).await? {
+        Ok(()) => Ok(()),
         Err(_) => Err(AppError::Forbidden),
     }
 }

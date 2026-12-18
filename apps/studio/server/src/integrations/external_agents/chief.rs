@@ -134,10 +134,15 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
 }
 
 /// The ask `args` names that a chat app's member follows and continues: their own, or one
-/// they take part in from its shared Slack thread (`conversations::readers`). `true` when it
-/// is someone else's: the participant check runs where the conversation is opened, once
-/// for the turn, and the turn acts with the member's own permissions.
-async fn followed(state: &AppState, grant: &Grant, args: &Value) -> AppResult<(Uuid, bool)> {
+/// they take part in from its shared Slack thread (`conversations::readers::steers`). `true`
+/// when it is someone else's; the turn then acts with the member's own permissions. An ask
+/// they do not take part in (a direct message, a channel they are not in, a web ask, or one
+/// the starter only added them to read) is `NotFound`, as anyone else's ask is.
+pub(crate) async fn followed(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+) -> AppResult<(Uuid, bool)> {
     match owned(state, grant, args).await {
         Ok(id) => return Ok((id, false)),
         Err(AppError::NotFound) if crate::chat::Provider::parse(&grant.client_id).is_some() => {}
@@ -156,7 +161,20 @@ async fn followed(state: &AppState, grant: &Grant, args: &Value) -> AppResult<(U
     if !shared {
         return Err(AppError::NotFound);
     }
-    Ok((id, true))
+    // Only an ask the member takes part in from its shared Slack thread: a direct message,
+    // a private channel they are not in or a web ask stays its starter's.
+    match crate::integrations::conversations::readers::steers(
+        state,
+        grant.actor_id,
+        grant.org_id,
+        id,
+        Some(grant.project_id),
+    )
+    .await?
+    {
+        Ok(()) => Ok((id, true)),
+        Err(_) => Err(AppError::NotFound),
+    }
 }
 
 /// The ask a cancel may stop, and the asker it is read and stopped as: the caller's own ask,

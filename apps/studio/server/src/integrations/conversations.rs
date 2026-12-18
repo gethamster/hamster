@@ -196,9 +196,11 @@ pub struct Conversation {
     pub dream_run: Option<&'static str>,
     /// Present for minion-placed work: route and sign for its current generation.
     pub minion: Option<crate::team_work::minion::Route>,
-    /// Opened by a member who did not start this Chief conversation ([`readers`]): they may
-    /// read it only.
+    /// Opened by a member who did not start this Chief conversation ([`readers`]).
     pub reader: bool,
+    /// A reader who takes part in its Slack thread, so may also send turns in it
+    /// ([`readers::steers`]); a member the starter added only reads it.
+    pub steers: bool,
 }
 impl Conversation {
     /// Whom the agent's session belongs to when `sender` sends a turn: the starter of a
@@ -218,7 +220,11 @@ impl Conversation {
             None => Some("personal"),
             _ => None,
         };
-        json!({"id":self.id,"orgId":self.org,"threadId":self.thread,"projectId":self.project,"scope":scope,"agentSessionId":self.session,"applicationId":self.application_id,"applicationRevision":self.application_revision,"access":if self.reader { "participant" } else { "owner" }})
+        json!({"id":self.id,"orgId":self.org,"threadId":self.thread,"projectId":self.project,"scope":scope,"agentSessionId":self.session,"applicationId":self.application_id,"applicationRevision":self.application_revision,"access":match (self.reader, self.steers) {
+            (false, _) => "owner",
+            (true, true) => "participant",
+            (true, false) => "reader",
+        }})
     }
 }
 pub async fn load(
@@ -280,14 +286,23 @@ pub(crate) async fn authorized(
     // may read and message (`readers`): each message is a turn that acts with its sender's
     // own permissions. Stopping it and its other actions stay the starter's.
     let reader = (thread.is_none() || thread == Some(org)) && creator != actor;
+    let mut steers = false;
     if reader {
         if !matches!(action, "read" | "comment") || thread == Some(org) {
             return Err(AppError::Forbidden);
         }
-        if readers::access(state, actor, org, id, row.get("project_id"))
+        // Anyone who may open it reads it; only a member of its Slack thread, whose
+        // messages carry their name, sends turns in it. A member the starter added reads.
+        let project = row.get("project_id");
+        steers = readers::steers(state, actor, org, id, project)
             .await?
-            .is_err()
-        {
+            .is_ok();
+        let allowed = steers
+            || (action == "read"
+                && readers::access(state, actor, org, id, project)
+                    .await?
+                    .is_ok());
+        if !allowed {
             return Err(AppError::Forbidden);
         }
     }
@@ -301,7 +316,7 @@ pub(crate) async fn authorized(
     {
         return Err(AppError::Forbidden);
     }
-    // A reader holds no grant on the private conversation: `readers::access` stood in for it.
+    // A reader holds no grant on the private conversation: `readers` stood in for it.
     if !reader {
         state.authz.check(actor, org, id, action).await?;
     }
@@ -402,6 +417,7 @@ pub(crate) async fn authorized(
         ),
         minion: None,
         reader,
+        steers,
     })
 }
 
@@ -1241,14 +1257,29 @@ async fn send_upstream(
     sending: Sending,
 ) -> AppResult<Value> {
     let Sending { dispatch, wait } = sending;
-    // A participant's turn goes only to an agent that acts on it as them (`speaker`).
-    if conversation.reader {
-        speaker::ensure(&Clients::configured(conversation.org)?, conversation).await?;
-    }
     let mut conversation = conversation.clone();
     let (mut restored, mut rerouted) = (false, false);
     let mut backoff = wait.map(Backoff::start);
     loop {
+        // A participant's turn goes only to an agent that acts on it as them (`speaker`),
+        // asked again for each attempt: a restored session or a new route may reach another
+        // agent. An agent that does not answer yet is waited for like an unreached delivery.
+        if conversation.reader {
+            match speaker::ensure(&Clients::configured(conversation.org)?, &conversation).await {
+                Ok(()) => {}
+                Err(AppError::AgentUnreachable) => {
+                    let waited = match backoff.as_mut() {
+                        Some(backoff) => backoff.pause().await,
+                        None => false,
+                    };
+                    if !waited {
+                        return Err(AppError::AgentUnreachable);
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
         let attempt = send_upstream_once(
             state,
             actor,
@@ -1952,15 +1983,29 @@ async fn history_from(
     if conversation.reader {
         projection["starterName"] = json!(starter.filter(|n| !n.trim().is_empty()));
     }
-    // The names a message here may start with (`Name: words`, as a chat app sends a person's
-    // words): its starter and everyone who sent a message, so the page shows each under them.
-    let speakers: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT u.name FROM users u WHERE btrim(u.name)<>'' AND (u.id=(SELECT creator_id FROM agent_conversations WHERE id=$1) OR u.id IN (SELECT b.actor_id FROM backend_operations b WHERE b.resource_id=$1 AND b.action='agent_message'))",
+    // Who sent each message, from Studio's own record of the sender (the turn it signed),
+    // never from the message's words: a message here may read `Name: words`, as a chat app
+    // sends a person's words, and the page shows it under its recorded sender only. The most
+    // recent 500, which covers every message a page shows.
+    let said: Vec<(Option<String>, Option<String>, Uuid)> = sqlx::query_as(
+        "SELECT b.request->>'text',u.name,b.actor_id FROM backend_operations b LEFT JOIN users u ON u.id=b.actor_id WHERE b.org_id=$1 AND b.resource_id=$2 AND b.action='agent_message' ORDER BY b.updated_at DESC LIMIT 500",
     )
+    .bind(conversation.org)
     .bind(id)
     .fetch_all(&state.pool)
     .await?;
-    projection["speakers"] = json!(speakers);
+    projection["said"] = json!(
+        said.into_iter()
+            .rev()
+            .filter_map(|(text, name, sender)| {
+                Some(json!({
+                    "text": text?,
+                    "speaker": name.filter(|n| !n.trim().is_empty()),
+                    "own": sender == actor,
+                }))
+            })
+            .collect::<Vec<_>>()
+    );
     projection["events"] = json!(page.events);
     projection["pendingMessages"] = json!(admission::pending(state, conversation, actor).await?);
     // Older stored events remain; fetch them with `?before=` (never from the harness).

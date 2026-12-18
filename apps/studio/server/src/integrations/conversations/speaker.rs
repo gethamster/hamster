@@ -9,10 +9,13 @@
 //! ([`AppError::SpeakerUnsupported`]): Slack then starts the teammate's own ask, and Hamster
 //! says that only the starter can steer until Chief updates.
 //!
-//! The answer is asked once per sandbox generation (its route binding and booted revision)
-//! and kept in memory, so a turn reads it from the cache. An agent found older is asked
-//! again after [`RECHECK_OLDER`], since a workspace that sleeps and wakes gets the current
-//! agent; an agent that did not answer is not remembered.
+//! The answer is kept in memory per sandbox generation (its route binding and booted
+//! revision), so most turns read it from the cache, and is asked again after [`RECHECK`] (an
+//! agent found older after [`RECHECK_OLDER`], since a workspace that sleeps and wakes gets the
+//! current agent). Each send attempt checks again, so a restored session or a new route is
+//! checked too. A conversation whose revision Studio does not know is asked on every turn, and
+//! an agent that did not answer is not remembered: the turn waits for it as for an unreached
+//! delivery ([`AppError::AgentUnreachable`]).
 use super::Conversation;
 use crate::error::{AppError, AppResult};
 use crate::integrations::clients::{self, Clients};
@@ -22,6 +25,8 @@ use std::time::{Duration, Instant};
 
 /// The agent-harness level whose agent acts on a turn as its signed speaker.
 const SPEAKER_LEVEL: u64 = 8;
+/// How long an agent found serving [`SPEAKER_LEVEL`] is taken as such.
+const RECHECK: Duration = Duration::from_secs(60);
 /// How long an agent found older than [`SPEAKER_LEVEL`] is taken as such.
 const RECHECK_OLDER: Duration = Duration::from_secs(5 * 60);
 /// More generations than any installation runs at once; past it the cache starts over.
@@ -39,14 +44,16 @@ pub(super) async fn ensure(clients: &Clients, conversation: &Conversation) -> Ap
         return Ok(());
     }
     let key = generation(conversation);
-    let speaks = match remembered(&key) {
+    let speaks = match key.as_deref().and_then(remembered) {
         Some(speaks) => speaks,
         None => {
-            let answer = probe(clients, conversation).await;
-            if let Some(speaks) = answer {
+            let speaks = probe(clients, conversation)
+                .await
+                .ok_or(AppError::AgentUnreachable)?;
+            if let Some(key) = key {
                 remember(key, speaks);
             }
-            answer.unwrap_or(false)
+            speaks
         }
     };
     if speaks {
@@ -58,22 +65,21 @@ pub(super) async fn ensure(clients: &Clients, conversation: &Conversation) -> Ap
 }
 
 /// The sandbox generation a conversation reaches: a workspace route's binding (new for each
-/// generation) and the revision it booted with, else the agent URL and its revision.
-fn generation(conversation: &Conversation) -> String {
+/// generation) and the revision it booted with, else the agent URL and its revision. `None`
+/// when the revision is unknown, so nothing is remembered for it.
+fn generation(conversation: &Conversation) -> Option<String> {
     match &conversation.minion {
-        Some(route) => format!(
-            "binding:{}:{}",
-            route.binding,
-            route.revision.as_deref().unwrap_or_default()
-        ),
-        None => format!(
-            "runtime:{}:{}",
-            conversation.runtime_url,
-            conversation
+        Some(route) => {
+            let revision = route.revision.as_deref().filter(|r| !r.is_empty())?;
+            Some(format!("binding:{}:{revision}", route.binding))
+        }
+        None => {
+            let revision = conversation
                 .application_revision
                 .as_deref()
-                .unwrap_or_default()
-        ),
+                .filter(|r| !r.is_empty())?;
+            Some(format!("runtime:{}:{revision}", conversation.runtime_url))
+        }
     }
 }
 
@@ -82,7 +88,8 @@ fn remembered(key: &str) -> Option<bool> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (speaks, learned) = levels.get(key)?;
-    (*speaks || learned.elapsed() < RECHECK_OLDER).then_some(*speaks)
+    let kept = if *speaks { RECHECK } else { RECHECK_OLDER };
+    (learned.elapsed() < kept).then_some(*speaks)
 }
 
 fn remember(key: String, speaks: bool) {
@@ -97,7 +104,7 @@ fn remember(key: String, speaks: bool) {
 
 /// Asks the conversation's agent which agent-harness levels it serves: `Some(true)` from
 /// level 8, `Some(false)` for an agent that answers without it (one from before level 8
-/// reports no levels), `None` when no agent answered.
+/// reports no levels, and an older one has no such route), `None` when no agent answered.
 async fn probe(clients: &Clients, conversation: &Conversation) -> Option<bool> {
     // `/version` takes no authentication; sign as the starter, with no speaker.
     let request = clients
@@ -110,6 +117,10 @@ async fn probe(clients: &Clients, conversation: &Conversation) -> Option<bool> {
         )
         .ok()?;
     let (status, body) = clients::receive(request.send().await).await.ok()?;
+    // An agent with no `/version` route at all is older still.
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Some(false);
+    }
     if !status.is_success() {
         return None;
     }
@@ -145,16 +156,55 @@ mod tests {
     }
 
     #[test]
-    fn an_older_agent_is_asked_again_and_a_newer_one_is_kept() {
+    fn a_conversation_with_no_known_revision_is_never_remembered() {
+        let mut conversation = Conversation {
+            id: uuid::Uuid::new_v4(),
+            org: uuid::Uuid::new_v4(),
+            creator: uuid::Uuid::new_v4(),
+            thread: None,
+            project: None,
+            application_id: "system-agent".into(),
+            application_revision: Some("rev-1".into()),
+            tenant: "tenant".into(),
+            backend_project: "profile".into(),
+            runtime_url: "http://127.0.0.1:9".into(),
+            session: None,
+            native_external_grant: None,
+            reader: true,
+            steers: true,
+            dream_run: None,
+            minion: None,
+        };
+        assert_eq!(
+            generation(&conversation).as_deref(),
+            Some("runtime:http://127.0.0.1:9:rev-1")
+        );
+        for unknown in [None, Some(String::new())] {
+            conversation.application_revision = unknown;
+            assert_eq!(generation(&conversation), None);
+        }
+    }
+
+    #[test]
+    fn every_answer_is_asked_again_after_a_while() {
         remember("test:newer".into(), true);
         remember("test:older".into(), false);
         assert_eq!(remembered("test:newer"), Some(true));
         assert_eq!(remembered("test:older"), Some(false));
-        LEVELS
-            .lock()
-            .unwrap()
-            .insert("test:older".into(), (false, Instant::now() - RECHECK_OLDER));
-        assert_eq!(remembered("test:older"), None, "asked again");
+        let mut levels = LEVELS.lock().unwrap();
+        levels.insert("test:older".into(), (false, Instant::now() - RECHECK_OLDER));
+        levels.insert("test:newer".into(), (true, Instant::now() - RECHECK));
+        drop(levels);
+        assert_eq!(
+            remembered("test:older"),
+            None,
+            "an older agent is asked again"
+        );
+        assert_eq!(
+            remembered("test:newer"),
+            None,
+            "a newer one is asked again too"
+        );
         assert_eq!(remembered("test:unknown"), None);
     }
 }
