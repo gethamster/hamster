@@ -96,8 +96,8 @@ enum Send {
         /// person saw, added to it.
         request: Option<&'static str>,
     },
-    /// A form the agent sends whole: every field `form` marks required and none it doesn't
-    /// name, so a field left out can't fall to the route's default. `fixed` holds what the page
+    /// A form the agent sends whole, every field `form` names and no other, so a field left
+    /// out can't fall to the route's default. `fixed` holds what the page
     /// itself sends, such as its scope, laid over the agent's fields. The change reads the page
     /// again and acts only while the page still offers it.
     Fields {
@@ -264,13 +264,20 @@ fn manages_instance_models(read: &Value) -> bool {
     read["canManageInstance"] == true
 }
 
-/// Reasoning shows once the Discovery model offers levels.
 fn instance_reasoning_adjustable(read: &Value) -> bool {
-    manages_instance_models(read) && read["reasoningOptions"]["instance"]["adjustable"] == true
+    manages_instance_models(read) && reasoning_picker(&read["reasoningOptions"]["instance"])
 }
 
 fn personal_reasoning_adjustable(read: &Value) -> bool {
-    read["reasoningOptions"]["personal"]["adjustable"] == true
+    reasoning_picker(&read["reasoningOptions"]["personal"])
+}
+
+/// The reasoning picker shows once the Discovery model advertises levels.
+fn reasoning_picker(options: &Value) -> bool {
+    options["adjustable"] == true
+        && options["supported"]
+            .as_array()
+            .is_some_and(|levels| !levels.is_empty())
 }
 
 /// Use provider shows beside each active connection the person manages that isn't in use.
@@ -1880,27 +1887,21 @@ fn with_fixed(
     Ok(Value::Object(fields).to_string())
 }
 
-/// The body when it holds every field `form` marks required and only fields `form` names.
+/// The body when it holds exactly the fields `form` names.
 fn whole_form(form: &str, body: &str) -> AppResult<serde_json::Map<String, Value>> {
-    let form = match serde_json::from_str::<Value>(form) {
-        Ok(Value::Object(form)) => form,
-        _ => serde_json::Map::new(),
+    let Ok(Value::Object(form)) = serde_json::from_str::<Value>(form) else {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "a form that isn't an object"
+        )));
     };
     match serde_json::from_str::<Value>(body) {
         Ok(Value::Object(body))
-            if body.keys().all(|key| form.contains_key(key))
-                && form.iter().all(|(key, about)| {
-                    !about
-                        .as_str()
-                        .is_some_and(|about| about.starts_with("required"))
-                        || body.contains_key(key)
-                }) =>
+            if body.len() == form.len() && body.keys().all(|key| form.contains_key(key)) =>
         {
             Ok(body)
         }
         _ => Err(AppError::Invalid(
-            "Send every field the read's forms mark required, and only the fields they show."
-                .into(),
+            "Send every field the read's forms show for this change, and only those.".into(),
         )),
     }
 }

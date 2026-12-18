@@ -5665,7 +5665,8 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
         let mut state = state_for(pool.clone()).await?;
         std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("inference-browser-fixture".into());
         crate::variables::sealed::register(&pool);
-        crate::provider_models::catalog::set_for_test(json!([])).await;
+        crate::provider_models::catalog::set_for_test(json!([{"id": "particle-ai/particle-1", "context_length": 1_048_576,
+            "reasoning": {"supported_efforts": ["high", "medium", "low"], "default_effort": "medium"}}])).await;
         let owner = member(&state, "Inference owner").await?;
         let elsewhere = member(&state, "Other organization owner").await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true) ON CONFLICT DO NOTHING")
@@ -5790,7 +5791,7 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
         assert!(instance_models.get("changes").is_none(), "not an installation administrator: {instance_models}");
         let models_key = "settings/personal/inference/models";
         let personal_models = connection.call("read", models_key, None).await?;
-        assert_eq!(personal_models["changes"], json!(["inference/models/default", "inference/models/reasoning", "inference/models/coding-agent"]), "{personal_models}");
+        assert_eq!(personal_models["changes"], json!(["inference/models/default", "inference/models/coding-agent"]), "Codex advertises no reasoning levels: {personal_models}");
         assert!(personal_models["forms"]["inference/models/default"].get("scope").is_none(), "{personal_models}");
         let defaults = "SELECT scope, model_id FROM provider_model_defaults WHERE role='system' ORDER BY scope, owner_user_id NULLS FIRST";
         let before = sqlx::query_as::<_, (String, String)>(defaults).fetch_all(&pool).await?;
@@ -5808,6 +5809,19 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
         let owned = sqlx::query_scalar::<_, String>("SELECT model_id FROM provider_model_defaults WHERE role='system' AND scope='personal' AND owner_user_id=$1").bind(owner.actor_id).fetch_one(&pool).await?;
         assert_eq!(owned, "gpt-5-codex");
         assert_eq!(sqlx::query_scalar::<_, String>("SELECT model_id FROM provider_model_defaults WHERE role='decisions' AND scope='instance'").fetch_one(&pool).await?, "instance-decisions-model");
+        let openrouter = uuid::Uuid::new_v4();
+        let name = openrouter.simple().to_string();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'inference-fixture','openrouter','api-key','openrouter','personal',$2,$2,'Personal OpenRouter',$3,$4,'active',true)")
+            .bind(openrouter).bind(owner.actor_id).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+        let discovery = connection.call("update", &format!("{models_key}/default"), Some(&json!({"role": "discovery", "connectionId": openrouter, "modelId": "particle-ai/particle-1"}).to_string())).await?;
+        assert_eq!(discovery["changed"], true, "{discovery}");
+        let reread = connection.call("read", models_key, None).await?;
+        assert!(reread["changes"].as_array().unwrap().contains(&json!("inference/models/reasoning")), "the model advertises levels: {reread}");
+        let refused = connection.call("update", &format!("{models_key}/reasoning"), Some("{}")).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        let set = connection.call("update", &format!("{models_key}/reasoning"), Some(&json!({"effort": "high"}).to_string())).await?;
+        assert_eq!(set["changed"], true, "{set}");
+        assert_eq!(set["answer"]["reasoning"], json!([{"scope": "personal", "role": "discovery", "effort": "high"}]), "{set}");
         let cleared = connection.call("update", &format!("{models_key}/reasoning"), Some(&json!({"effort": null}).to_string())).await?;
         assert_eq!(cleared["changed"], true, "{cleared}");
         let efforts = sqlx::query_scalar::<_, String>("SELECT scope FROM provider_model_reasoning ORDER BY scope").fetch_all(&pool).await?;
