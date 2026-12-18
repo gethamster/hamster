@@ -76,9 +76,14 @@ enum Send {
     /// save wins. The route runs in-process, outside the HTTP stack's per-address limit and
     /// with no browser session, so a route that needs either can't be a form.
     Form(&'static str),
-    /// A button whose request carries what the page shows beside it. The change reads the page
-    /// first and sends nothing unless the page offers the button now.
-    Shown(fn(&Value) -> Value),
+    /// A button whose request carries what the page shows beside it, such as the release an
+    /// install button names. The read lists `shown` under `forms`; the agent sends it back as the
+    /// person confirmed it. The change reads the page again and sends `request` with it only
+    /// while the page still offers the button and still shows exactly that.
+    Shown {
+        request: &'static str,
+        shown: fn(&Value) -> Value,
+    },
 }
 
 /// The thread list section shows once the organization's Slack app is installed.
@@ -289,11 +294,10 @@ fn updates_install(read: &Value) -> bool {
     updates_ready(read, "install") && available.is_object() && available["no_change"] != true
 }
 
-/// The install button's request names the release the page shows as available.
-fn updates_install_request(read: &Value) -> Value {
+/// The release the install button names: the one the page shows as available.
+fn updates_available(read: &Value) -> Value {
     let available = &read["status"]["available"];
     json!({
-        "action": "install",
         "release_id": available["release_id"],
         "catalog_sha256": available["catalog_sha256"],
     })
@@ -1170,7 +1174,10 @@ pub(super) const PAGES: &[Page] = &[
                 router: crate::system_updates::router,
                 method: Method::POST,
                 path: "/api/v1/system/updates",
-                send: Send::Shown(updates_install_request),
+                send: Send::Shown {
+                    request: r#"{"action":"install"}"#,
+                    shown: updates_available,
+                },
                 offered: updates_install,
             },
         ],
@@ -1292,7 +1299,8 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             .iter()
             .filter_map(|write| match write.send {
                 Send::Form(form) => Some((key(write), serde_json::from_str(form).ok()?)),
-                Send::Fixed(_) | Send::Shown(_) => None,
+                Send::Shown { shown, .. } => Some((key(write), shown(&value))),
+                Send::Fixed(_) => None,
             })
             .collect();
         if !forms.is_empty() {
@@ -1334,10 +1342,10 @@ async fn change(
 ) -> AppResult<Value> {
     let body = match (&write.send, value) {
         (Send::Fixed(body), None) => body.map(str::to_owned),
-        (Send::Fixed(_) | Send::Shown(_), Some(_)) => {
+        (Send::Fixed(_), Some(_)) => {
             return Err(AppError::Invalid("This change takes no value.".into()));
         }
-        (Send::Form(_), Some(form))
+        (Send::Form(_) | Send::Shown { .. }, Some(form))
             if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) =>
         {
             Some(form.to_owned())
@@ -1347,14 +1355,22 @@ async fn change(
                 "Send the page's form as a JSON object, shaped as the read's forms show.".into(),
             ));
         }
-        (Send::Shown(_), None) => None,
+        (Send::Shown { .. }, _) => {
+            return Err(AppError::Invalid(
+                "Send back what the read's forms show for this change, as the person confirmed it."
+                    .into(),
+            ));
+        }
     };
     let grant = grant(caller)?;
     if !reaches(state, grant, page).await? {
         return Err(AppError::Forbidden);
     }
     let body = match write.send {
-        Send::Shown(request) => Some(shown(state, caller, page, write, request).await?),
+        Send::Shown { request, shown } => {
+            let confirmed = body.as_deref().unwrap_or_default();
+            Some(still_shown(state, caller, page, write, request, shown, confirmed).await?)
+        }
         _ => body,
     };
     let (status, mut answer) = call(
@@ -1390,16 +1406,21 @@ async fn change(
 }
 
 /// The request a shown button sends, built from the page as the person sees it now.
-async fn shown(
+async fn still_shown(
     state: &AppState,
     caller: Caller<'_>,
     page: &Page,
     write: &Write,
-    request: fn(&Value) -> Value,
+    request: &str,
+    shown: fn(&Value) -> Value,
+    confirmed: &str,
 ) -> AppResult<String> {
     let (status, mut read) = call(state, caller, page.router, Method::GET, page.read, None).await?;
     if !status.is_success() {
-        return Err(refusal(status, &read));
+        return Err(match refusal(status, &read) {
+            AppError::Unauthorized => AppError::ReauthenticationRequired,
+            error => error,
+        });
     }
     keep(&mut read, page.fields, page.key)?;
     if !(write.offered)(&read) {
@@ -1407,7 +1428,18 @@ async fn shown(
             "The page doesn't offer this change now. Read the page again.".into(),
         ));
     }
-    Ok(request(&read).to_string())
+    let now = shown(&read);
+    if serde_json::from_str::<Value>(confirmed).ok().as_ref() != Some(&now) {
+        return Err(AppError::Conflict(
+            "The page shows something else now. Read it again and confirm with the person.".into(),
+        ));
+    }
+    let mut request: Value = serde_json::from_str(request)
+        .map_err(|error| AppError::Internal(anyhow::anyhow!(error)))?;
+    if let (Some(request), Value::Object(now)) = (request.as_object_mut(), now) {
+        request.extend(now);
+    }
+    Ok(request.to_string())
 }
 
 /// Whether the person can open the page, without changing anything: the route's own answer
