@@ -8014,7 +8014,7 @@ CREATE INDEX chat_events_finished ON public.chat_events USING btree (updated_at)
 -- Name: chat_events_slack_dm_recent; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX chat_events_slack_dm_recent ON public.chat_events USING btree (install_id, (((envelope -> 'event'::text) ->> 'channel'::text)), received_at DESC, event_id DESC) WHERE ((((envelope -> 'event'::text) ->> 'type'::text) = 'message'::text) AND (((envelope -> 'event'::text) ->> 'channel_type'::text) = 'im'::text) AND (((envelope -> 'event'::text) ->> 'bot_id'::text) IS NULL));
+CREATE INDEX chat_events_slack_dm_recent ON public.chat_events USING btree (install_id, (((envelope -> 'event'::text) ->> 'channel'::text)), received_at DESC, event_id DESC) WHERE ((((envelope -> 'event'::text) ->> 'type'::text) = 'message'::text) AND (((envelope -> 'event'::text) ->> 'channel_type'::text) = 'im'::text) AND (((envelope -> 'event'::text) ->> 'bot_id'::text) IS NULL) AND (COALESCE(((envelope -> 'event'::text) ->> 'subtype'::text), ''::text) <> ALL (ARRAY['message_changed'::text, 'message_deleted'::text])));
 
 --
 -- Name: chat_installs_one_active; Type: INDEX; Schema: public; Owner: -
