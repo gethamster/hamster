@@ -5665,7 +5665,8 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
         let mut state = state_for(pool.clone()).await?;
         std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("inference-browser-fixture".into());
         crate::variables::sealed::register(&pool);
-        crate::provider_models::catalog::set_for_test(json!([])).await;
+        crate::provider_models::catalog::set_for_test(json!([{"id": "particle-ai/particle-1", "context_length": 1_048_576,
+            "reasoning": {"supported_efforts": ["high", "medium", "low"], "default_effort": "medium"}}])).await;
         let owner = member(&state, "Inference owner").await?;
         let elsewhere = member(&state, "Other organization owner").await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true) ON CONFLICT DO NOTHING")
@@ -5783,6 +5784,53 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
                 assert!(!text.contains(KEY) && ids.values().all(|(_, reference)| !text.contains(reference.as_str())), "{text}");
             }
         }
+
+        // The Models tabs change only their own scope's choices, with every field the form
+        // marks required, and the instance tab only for an installation administrator.
+        let instance_models = connection.call("read", "settings/instance/inference/models", None).await?;
+        assert!(instance_models.get("changes").is_none(), "not an installation administrator: {instance_models}");
+        let models_key = "settings/personal/inference/models";
+        let personal_models = connection.call("read", models_key, None).await?;
+        assert_eq!(personal_models["changes"], json!(["inference/models/default", "inference/models/coding-agent"]), "Codex advertises no reasoning levels: {personal_models}");
+        assert!(personal_models["forms"]["inference/models/default"].get("scope").is_none(), "{personal_models}");
+        let defaults = "SELECT scope, model_id FROM provider_model_defaults WHERE role='system' ORDER BY scope, owner_user_id NULLS FIRST";
+        let before = sqlx::query_as::<_, (String, String)>(defaults).fetch_all(&pool).await?;
+        let refused = connection.call("update", "settings/instance/inference/models/default", Some(&json!({"role": "decisions", "connectionId": null, "modelId": null}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        let personal_codex = ids["Personal Codex"].0;
+        for form in [json!({"role": "system"}), json!({"role": "system", "connectionId": personal_codex, "modelId": "gpt-5-codex", "scope": "instance"}), json!({})] {
+            let refused = connection.call("update", &format!("{models_key}/default"), Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
+        }
+        assert_eq!(sqlx::query_as::<_, (String, String)>(defaults).fetch_all(&pool).await?, before, "a refused form changed nothing");
+        let saved = connection.call("update", &format!("{models_key}/default"), Some(&json!({"role": "system", "connectionId": personal_codex, "modelId": "gpt-5-codex"}).to_string())).await?;
+        assert_eq!(saved["changed"], true, "{saved}");
+        assert!(saved["answer"]["defaults"].as_array().unwrap().iter().any(|default| default["scope"] == "personal" && default["modelId"] == "gpt-5-codex"), "{saved}");
+        let owned = sqlx::query_scalar::<_, String>("SELECT model_id FROM provider_model_defaults WHERE role='system' AND scope='personal' AND owner_user_id=$1").bind(owner.actor_id).fetch_one(&pool).await?;
+        assert_eq!(owned, "gpt-5-codex");
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT model_id FROM provider_model_defaults WHERE role='decisions' AND scope='instance'").fetch_one(&pool).await?, "instance-decisions-model");
+        let openrouter = uuid::Uuid::new_v4();
+        let name = openrouter.simple().to_string();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'inference-fixture','openrouter','api-key','openrouter','personal',$2,$2,'Personal OpenRouter',$3,$4,'active',true)")
+            .bind(openrouter).bind(owner.actor_id).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+        let discovery = connection.call("update", &format!("{models_key}/default"), Some(&json!({"role": "discovery", "connectionId": openrouter, "modelId": "particle-ai/particle-1"}).to_string())).await?;
+        assert_eq!(discovery["changed"], true, "{discovery}");
+        let reread = connection.call("read", models_key, None).await?;
+        assert!(reread["changes"].as_array().unwrap().contains(&json!("inference/models/reasoning")), "the model advertises levels: {reread}");
+        let refused = connection.call("update", &format!("{models_key}/reasoning"), Some("{}")).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        let set = connection.call("update", &format!("{models_key}/reasoning"), Some(&json!({"effort": "high"}).to_string())).await?;
+        assert_eq!(set["changed"], true, "{set}");
+        assert_eq!(set["answer"]["reasoning"], json!([{"scope": "personal", "role": "discovery", "effort": "high"}]), "{set}");
+        let cleared = connection.call("update", &format!("{models_key}/reasoning"), Some(&json!({"effort": null}).to_string())).await?;
+        assert_eq!(cleared["changed"], true, "{cleared}");
+        let efforts = sqlx::query_scalar::<_, String>("SELECT scope FROM provider_model_reasoning ORDER BY scope").fetch_all(&pool).await?;
+        assert_eq!(efforts, ["instance"], "the personal level is cleared and the instance's stays");
+        let refused = connection.call("update", &format!("{models_key}/coding-agent"), Some("{}")).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        let chosen = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": "codex"}).to_string())).await?;
+        assert_eq!(chosen["changed"], true, "{chosen}");
+        assert_eq!(chosen["answer"]["codingAgent"], "codex", "{chosen}");
 
         // Use provider and Disconnect act on a connection the page shows beside them, at the
         // revision the person saw.
