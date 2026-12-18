@@ -6139,18 +6139,54 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
         assert!(browser_rows.iter().any(|r| r["label"] == "Revoked sibling") && browser_rows.iter().any(|r| r["label"] == "Different organization"), "{browser}");
         for row in rows {
             let mut shown = browser_rows.iter().find(|r| r["label"] == row["label"]).unwrap().clone();
-            shown.as_object_mut().unwrap().remove("id");
             let covered = |project: &Value| ["Events", "Extra project"].contains(&project["name"].as_str().unwrap_or_default());
             shown["alsoProjects"].as_array_mut().unwrap().retain(covered);
             assert_eq!(*row, shown);
         }
         assert!(rows.iter().any(|r| r["label"] == "Visible sibling"));
-        assert!(!entry.to_string().contains(&caller.id.to_string()));
-        let update = client.call("update", &format!("{key}?expectedValue=old"), Some("rename")).await?;
-        assert_eq!(update["error"]["code"], "not_found", "the page offers agents no change: {update}");
         let removal = client.call("update", &format!("{key}/removal?expectedValue=1"), None).await?;
         assert_eq!(removal["error"]["code"], "not_found");
-        assert_eq!(client.call("read", key, None).await?["value"], entry["value"]);
+
+        // Rename, a notification level, Revoke and the webhook's Test and Remove, as the page
+        // offers them; never on the connection the agent itself uses.
+        let sibling = sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM agent_connections WHERE label='Visible sibling'").fetch_one(&pool).await?;
+        let elsewhere = sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM agent_connections WHERE label='Different organization'").fetch_one(&pool).await?;
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES($1,$2,'message.updated','{}','https://receiver.example/hook','whsec_fixture','studio')")
+            .bind("sub_00000000000000000000000000000a11").bind(sibling).execute(&pool).await?;
+        let entry = client.call("read", key, None).await?;
+        assert_eq!(entry["changes"], json!(["agents/connections/rename", "agents/connections/notifications", "agents/connections/revoke", "agents/connections/webhook-test", "agents/connections/webhook-remove"]), "{entry}");
+        assert_eq!(entry["value"]["updates"]["destinations"][0]["host"], "receiver.example", "{entry}");
+        assert!(!entry.to_string().contains("receiver.example/hook") && !entry.to_string().contains("whsec_fixture"), "{entry}");
+        let change = |name: &'static str, form: Value| {
+            let client = &client;
+            async move { client.call("update", &format!("{key}/{name}"), Some(&form.to_string())).await }
+        };
+        let live = |id: uuid::Uuid| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, bool>("SELECT revoked_at IS NULL FROM agent_connections WHERE id=$1").bind(id).fetch_one(&pool).await?) } };
+        for (name, form, code) in [
+            ("revoke", json!({"connection": caller.id}), "invalid_input"),
+            ("revoke", json!({"connection": elsewhere}), "conflict"),
+            ("rename", json!({"connection": elsewhere, "label": "Moved"}), "conflict"),
+            ("rename", json!({"connection": sibling}), "invalid_input"),
+            ("notifications", json!({"target": sibling, "profile": "loud"}), "conflict"),
+            ("webhook-remove", json!({"connection": caller.id}), "conflict"),
+        ] {
+            let refused = change(name, form.clone()).await?;
+            assert_eq!(refused["error"]["code"], code, "{name} {form}: {refused}");
+        }
+        assert!(live(caller.id).await? && live(elsewhere).await?);
+        let renamed = change("rename", json!({"connection": sibling, "label": "Renamed sibling"})).await?;
+        assert_eq!(renamed["changed"], true, "{renamed}");
+        assert!(renamed["answer"].to_string().contains("Renamed sibling"), "{renamed}");
+        assert_eq!(change("notifications", json!({"target": sibling, "profile": "none"})).await?["changed"], true);
+        let profile = sqlx::query_scalar::<_, String>("SELECT profile FROM member_notification_profiles WHERE target=$1").bind(sibling.to_string()).fetch_one(&pool).await?;
+        assert_eq!(profile, "none");
+        assert_eq!(change("webhook-remove", json!({"connection": sibling})).await?["changed"], true);
+        let hooks = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio'").bind(sibling).fetch_one(&pool).await?;
+        assert_eq!(hooks, 0);
+        assert_eq!(change("revoke", json!({"connection": sibling})).await?["changed"], true);
+        assert!(!live(sibling).await?);
+        let after = client.call("read", key, None).await?;
+        assert_eq!(after["value"]["connections"].as_array().map(Vec::len), Some(1), "{after}");
         Ok(())
     }).await
 }

@@ -66,9 +66,10 @@ struct Write {
     send: Send,
     /// Whether the page, as its read shows it, shows this change's control to the person now.
     offered: fn(&Value) -> bool,
-    /// Why a choice or form would change the connection's own person's access, from the page as
-    /// it reads now, the fields sent and that person's id. Such a change stays with them.
-    own: Option<fn(&Value, &serde_json::Map<String, Value>, &Value) -> Option<&'static str>>,
+    /// Why a choice or form would change the access of the connection's own person or of the
+    /// connection itself, from the page as it reads now and the fields sent. Such a change stays
+    /// with the person.
+    own: Option<fn(&Value, &serde_json::Map<String, Value>, &Grant) -> Option<&'static str>>,
     /// Whether the change can alter access on any project, so only a connection covering every
     /// project in the organization may make it, though the page itself reads more narrowly.
     whole_organization: bool,
@@ -361,7 +362,7 @@ const GROUP_MEMBER_ADD: Write = Write {
         fits: not_in_group,
     },
     offered: has_group,
-    own: Some(|_, fields, own| same_person(fields.get("userId"), own).then_some(OWN_ACCESS)),
+    own: Some(|_, fields, grant| same_person(fields.get("userId"), grant).then_some(OWN_ACCESS)),
     whole_organization: true,
 };
 
@@ -392,7 +393,7 @@ const GROUP_MEMBER_REMOVE: Write = Write {
         fits: in_group,
     },
     offered: group_has_members,
-    own: Some(|_, fields, own| same_person(fields.get("userId"), own).then_some(OWN_ACCESS)),
+    own: Some(|_, fields, grant| same_person(fields.get("userId"), grant).then_some(OWN_ACCESS)),
     whole_organization: true,
 };
 
@@ -433,7 +434,9 @@ const PEOPLE_WRITES: &[Write] = &[
             request: Some(r#"{"active":false}"#),
         },
         offered: has_active_member,
-        own: Some(|_, fields, own| same_person(fields.get("member"), own).then_some(OWN_ACCESS)),
+        own: Some(|_, fields, grant| {
+            same_person(fields.get("member"), grant).then_some(OWN_ACCESS)
+        }),
         whole_organization: false,
     },
     Write {
@@ -448,7 +451,9 @@ const PEOPLE_WRITES: &[Write] = &[
             request: Some(r#"{"active":true}"#),
         },
         offered: has_suspended_member,
-        own: Some(|_, fields, own| same_person(fields.get("member"), own).then_some(OWN_ACCESS)),
+        own: Some(|_, fields, grant| {
+            same_person(fields.get("member"), grant).then_some(OWN_ACCESS)
+        }),
         whole_organization: false,
     },
     Write {
@@ -462,7 +467,9 @@ const PEOPLE_WRITES: &[Write] = &[
             fits: workspace_role_fits,
         },
         offered: has_role_holder,
-        own: Some(|_, fields, own| same_person(fields.get("subjectId"), own).then_some(OWN_ACCESS)),
+        own: Some(|_, fields, grant| {
+            same_person(fields.get("subjectId"), grant).then_some(OWN_ACCESS)
+        }),
         whole_organization: false,
     },
     Write {
@@ -477,8 +484,8 @@ const PEOPLE_WRITES: &[Write] = &[
             request: None,
         },
         offered: has_workspace_role_set_here,
-        own: Some(|read, fields, own| {
-            same_person(workspace_role_holder(read, fields).as_ref(), own).then_some(OWN_ACCESS)
+        own: Some(|read, fields, grant| {
+            same_person(workspace_role_holder(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
     },
@@ -493,7 +500,9 @@ const PEOPLE_WRITES: &[Write] = &[
             fits: project_role_fits,
         },
         offered: has_role_holder,
-        own: Some(|_, fields, own| same_person(fields.get("subjectId"), own).then_some(OWN_ACCESS)),
+        own: Some(|_, fields, grant| {
+            same_person(fields.get("subjectId"), grant).then_some(OWN_ACCESS)
+        }),
         whole_organization: false,
     },
     Write {
@@ -508,8 +517,8 @@ const PEOPLE_WRITES: &[Write] = &[
             request: None,
         },
         offered: has_project_role,
-        own: Some(|read, fields, own| {
-            same_person(project_role_holder(read, fields).as_ref(), own).then_some(OWN_ACCESS)
+        own: Some(|read, fields, grant| {
+            same_person(project_role_holder(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
     },
@@ -697,9 +706,9 @@ const ACCESS_WRITES: &[Write] = &[
             fits: share_fits,
         },
         offered: can_share,
-        own: Some(|_, fields, own| {
+        own: Some(|_, fields, grant| {
             (fields.get("subjectType") == Some(&json!("user"))
-                && same_person(fields.get("subjectId"), own))
+                && same_person(fields.get("subjectId"), grant))
             .then_some(OWN_ACCESS)
         }),
         whole_organization: false,
@@ -753,8 +762,8 @@ const ACCESS_WRITES: &[Write] = &[
             request: None,
         },
         offered: has_revocable_grant,
-        own: Some(|read, fields, own| {
-            same_person(grant_person(read, fields).as_ref(), own).then_some(OWN_ACCESS)
+        own: Some(|read, fields, grant| {
+            same_person(grant_person(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
     },
@@ -826,7 +835,7 @@ fn share_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
 fn private_without_own_access(
     read: &Value,
     fields: &serde_json::Map<String, Value>,
-    own: &Value,
+    connection: &Grant,
 ) -> Option<&'static str> {
     let keeps = project_grants(read).any(|grant| {
         let live = grant["expires_at"]
@@ -836,7 +845,7 @@ fn private_without_own_access(
             });
         live && grant["depth"] == 0
             && grant["subject_type"] == "user"
-            && grant["subject_id"] == *own
+            && same_person(Some(&grant["subject_id"]), connection)
             && grant["effect"] == "allow"
             && grant["actions"]
                 .as_array()
@@ -1309,6 +1318,141 @@ fn live_git_connections(read: &mut Value) {
 
 /// Agents lists the person's connections in the connection's organization, each with only the
 /// projects this connection covers. Revoked ones and connection ids stay out, as before.
+/// Rename, a notification level and Revoke beside each of the person's agents in the
+/// connection's organization, Test and Remove beside each webhook, and the person's Slack
+/// direct messages level. Adding an agent, its projects, a new token and a webhook's address
+/// stay with the person.
+const AGENT_CONNECTION_WRITES: &[Write] = &[
+    Write {
+        name: "rename",
+        router: crate::agent_access::router,
+        method: Method::PATCH,
+        path: "/api/v1/agent-connections/{connection}",
+        send: Send::Fields {
+            form: r#"{"connection":"the id of a connection in connections","label":"its new name"}"#,
+            fixed: None,
+            fits: |read, fields| {
+                fields
+                    .get("connection")
+                    .is_some_and(|connection| agent_connections(read).contains(connection))
+            },
+        },
+        offered: |read| !agent_connections(read).is_empty(),
+        own: None,
+        whole_organization: false,
+    },
+    Write {
+        name: "notifications",
+        router: crate::system_mcp::events::updates::router,
+        method: Method::PUT,
+        path: "/api/v1/organizations/{org}/updates/profiles",
+        send: Send::Fields {
+            form: r#"{"target":"the id of a connection in connections","profile":"all, balanced or none, as levels describes them"}"#,
+            fixed: None,
+            fits: |read, fields| {
+                fields
+                    .get("target")
+                    .is_some_and(|connection| agent_connections(read).contains(connection))
+                    && notification_level(fields.get("profile"))
+            },
+        },
+        offered: |read| !agent_connections(read).is_empty(),
+        own: None,
+        whole_organization: false,
+    },
+    Write {
+        name: "revoke",
+        router: crate::agent_access::router,
+        method: Method::DELETE,
+        path: "/api/v1/agent-connections/{connection}",
+        send: Send::Choice {
+            form: r#"{"connection":"the id of a connection in connections the person confirmed revoking; its agent stops working at once and this can't be undone"}"#,
+            name: "connection",
+            ids: agent_connections,
+            request: None,
+        },
+        offered: |read| !agent_connections(read).is_empty(),
+        own: Some(|_, fields, grant| {
+            same_id(fields.get("connection"), grant.id)
+                .then_some("This is the connection you're using. Revoke it yourself in Studio.")
+        }),
+        whole_organization: false,
+    },
+    Write {
+        name: "webhook-test",
+        router: crate::system_mcp::events::settings::router,
+        method: Method::POST,
+        path: "/api/v1/agent-connections/{connection}/webhook/test",
+        send: Send::Choice {
+            form: r#"{"connection":"the connectionId of a webhook in updates.destinations; it gets a signed test event"}"#,
+            name: "connection",
+            ids: webhooks,
+            request: None,
+        },
+        offered: |read| !webhooks(read).is_empty(),
+        own: None,
+        whole_organization: false,
+    },
+    Write {
+        name: "webhook-remove",
+        router: crate::system_mcp::events::settings::router,
+        method: Method::DELETE,
+        path: "/api/v1/agent-connections/{connection}/webhook",
+        send: Send::Choice {
+            form: r#"{"connection":"the connectionId of a webhook in updates.destinations the person confirmed removing; its updates stop"}"#,
+            name: "connection",
+            ids: webhooks,
+            request: None,
+        },
+        offered: |read| !webhooks(read).is_empty(),
+        own: None,
+        whole_organization: false,
+    },
+    Write {
+        name: "slack-direct-messages",
+        router: crate::chat::mine::router,
+        method: Method::PUT,
+        path: "/api/v1/organizations/{org}/chat/slack/direct-messages",
+        send: Send::Fields {
+            form: r#"{"profile":"all, balanced or none (Home only), as levels describes them"}"#,
+            fixed: None,
+            fits: |_, fields| notification_level(fields.get("profile")),
+        },
+        offered: |read| read["slackDirectMessages"]["linked"] == true,
+        own: None,
+        whole_organization: false,
+    },
+];
+
+/// The person's live agents in the connection's organization, as the page lists them.
+fn agent_connections(read: &Value) -> Vec<Value> {
+    read["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|connection| connection["status"] != "revoked")
+        .map(|connection| connection["id"].clone())
+        .collect()
+}
+
+fn notification_level(profile: Option<&Value>) -> bool {
+    profile
+        .and_then(Value::as_str)
+        .is_some_and(|profile| matches!(profile, "all" | "balanced" | "none"))
+}
+
+/// Webhooks the Webhooks & notifications card lists, each with Test and Remove.
+fn webhooks(read: &Value) -> Vec<Value> {
+    read["updates"]["destinations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|destination| destination["kind"] == "webhook")
+        .map(|destination| destination["connectionId"].clone())
+        .filter(|id| !id.is_null())
+        .collect()
+}
+
 fn covered_agent_connections(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>) {
     let covers = |project: &Value| {
         project
@@ -2252,9 +2396,22 @@ pub(super) const PAGES: &[Page] = &[
             "oauthClients",
             "levels",
         ],
-        also: &[],
-        writes: &[],
-        withhold: &["/connections/*/id"],
+        also: &[
+            Also {
+                name: "updates",
+                router: crate::system_mcp::events::updates::router,
+                read: "/api/v1/organizations/{org}/updates",
+                fields: &[],
+            },
+            Also {
+                name: "slackDirectMessages",
+                router: crate::chat::mine::router,
+                read: "/api/v1/organizations/{org}/chat/slack/direct-messages",
+                fields: &[],
+            },
+        ],
+        writes: AGENT_CONNECTION_WRITES,
+        withhold: &["/updates/destinations/*/lastDeliveryError"],
         hidden: None,
         reach: Reach::Covered(covered_agent_connections),
         link: Link::Page(SettingsPage::PersonalAgents),
@@ -2831,10 +2988,9 @@ fn not_own(
     read: &Value,
     fields: &serde_json::Map<String, Value>,
 ) -> AppResult<()> {
-    let own = Value::String(grant.actor_id.to_string());
     match write
         .own
-        .and_then(|own_access| own_access(read, fields, &own))
+        .and_then(|own_access| own_access(read, fields, grant))
     {
         Some(refusal) => Err(AppError::Invalid(refusal.into())),
         None => Ok(()),
@@ -2844,10 +3000,14 @@ fn not_own(
 const OWN_ACCESS: &str = "This would change your own access. Make that change yourself in Studio.";
 
 /// Whether a sent id names the connection's own person, however the id is written.
-fn same_person(sent: Option<&Value>, own: &Value) -> bool {
-    let person = |id: &Value| id.as_str().and_then(|text| Uuid::parse_str(text).ok());
-    sent.and_then(person)
-        .is_some_and(|sent| Some(sent) == person(own))
+fn same_person(sent: Option<&Value>, grant: &Grant) -> bool {
+    same_id(sent, grant.actor_id)
+}
+
+fn same_id(sent: Option<&Value>, id: Uuid) -> bool {
+    sent.and_then(Value::as_str)
+        .and_then(|text| Uuid::parse_str(text).ok())
+        == Some(id)
 }
 
 /// The page as it reads now, while it still shows the button beside the chosen item.
