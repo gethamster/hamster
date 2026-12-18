@@ -1563,30 +1563,6 @@ fn dependencies_unavailable(read: &mut Value) {
     }
 }
 
-/// Force-sync shows beside an export whose remote branch diverged from Our Git's, while the
-/// page lists exports: the project's source is Our Git, exports are available, and the
-/// export's repository is one the project selected.
-fn diverged_exports(read: &Value) -> Vec<Value> {
-    if read["provider"] != "our_git" || read["exportAvailable"] != true {
-        return Vec::new();
-    }
-    let selected: Vec<&Value> = read["repositories"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|repository| &repository["repositoryId"])
-        .collect();
-    read["exports"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|export| {
-            export["state"] == "diverged" && selected.contains(&&export["repositoryId"])
-        })
-        .map(|export| export["repositoryId"].clone())
-        .collect()
-}
-
 /// The release track and the update policy show while the updater supports them and is idle.
 fn updates_track(read: &Value) -> bool {
     updates_ready(read, "track")
@@ -2136,38 +2112,21 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
             fields: &[],
         }],
-        // GitHub repositories are chosen through `update source/repositories`. Connecting an
-        // export carries the other host's token; changing or removing one stays on
-        // `source/export`.
-        writes: &[
-            Write {
-                name: "our-git",
-                router: crate::source::router,
-                method: Method::PUT,
-                path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection",
-                send: Send::Form(
-                    r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
-                ),
-                offered: our_git_selectable,
-                own: None,
-                whole_organization: false,
-            },
-            Write {
-                name: "export-force-sync",
-                router: crate::source::router,
-                method: Method::POST,
-                path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/force-sync",
-                send: Send::Choice {
-                    form: r#"{"repository":"the repositoryId of an export in exports whose state is diverged, that the person confirmed force-syncing: the base branch on the other host is overwritten with Our Git's, and commits only there are replaced"}"#,
-                    name: "repository",
-                    ids: diverged_exports,
-                    request: None,
-                },
-                offered: |read| !diverged_exports(read).is_empty(),
-                own: None,
-                whole_organization: false,
-            },
-        ],
+        // GitHub repositories are chosen through `update source/repositories`. Connecting,
+        // changing, removing and force-syncing an export stay off this row: connecting carries
+        // the other host's token, and force sync overwrites commits on another host.
+        writes: &[Write {
+            name: "our-git",
+            router: crate::source::router,
+            method: Method::PUT,
+            path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection",
+            send: Send::Form(
+                r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
+            ),
+            offered: our_git_selectable,
+            own: None,
+            whole_organization: false,
+        }],
         withhold: &[
             "/github/githubWaitingAuthorizations",
             "/github/installations",
