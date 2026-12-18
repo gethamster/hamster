@@ -151,7 +151,7 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(refusal["delivery"]["reason"], "project_unsure", "{refusal}");
     assert_eq!(refusal["project"]["id"], json!(platform), "{refusal}");
     assert!(!agent_access::covers(&pool, chief.grant.id, system).await?);
-    // A later ask on that record never starts work in the guess.
+    // A retry of the same ask replays the record: no new words, no work in the guess.
     let again = delegate_as(&state, &uncovered, request.clone()).await?;
     assert_eq!(again["threadId"], refusal["threadId"], "{again}");
     assert_eq!(again["delivery"]["reason"], "project_unsure", "{again}");
@@ -396,6 +396,19 @@ pub(super) struct Member {
     pub(super) grant: Grant,
 }
 
+/// A loopback decision model for these tests: routing needs r0, and the delivery gate reads an
+/// ask to "Record" an idea as built elsewhere and anything else as a plain build ask.
+async fn gate_and_route(axum::Json(request): axum::Json<Value>) -> axum::Json<Value> {
+    let record = request["state"]
+        .as_str()
+        .is_some_and(|state| state.contains("Record "));
+    let elsewhere = if record { 1.0 } else { 0.0 };
+    axum::Json(
+        json!({"answers":{"source":{"noul":1.0},"complete":{"noul":1.0},"r0":{"noul":1.0},
+        "elsewhere":{"noul":elsewhere},"explicit":{"noul":0.0},"risky":{"noul":0.0}}}),
+    )
+}
+
 pub(super) async fn member(
     state: &AppState,
     actor: Uuid,
@@ -553,9 +566,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(source).bind(project).execute(&pool).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let broker = format!("http://{}", listener.local_addr()?);
-    let app = axum::Router::new().route("/sessions/decision", axum::routing::post(|| async {
-        axum::Json(json!({"answers":{"source":{"noul":1.0},"complete":{"noul":1.0},"r0":{"noul":1.0}}}))
-    }));
+    let app = axum::Router::new().route("/sessions/decision", axum::routing::post(gate_and_route));
     let decision_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     // SAFETY: ignored database tests run one per process.
     unsafe {
@@ -1966,9 +1977,7 @@ async fn prototype_handoff(pool: PgPool, url: String) -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let broker = format!("http://{}", listener.local_addr()?);
-    let app = axum::Router::new().route("/sessions/decision", axum::routing::post(|| async {
-        axum::Json(json!({"answers":{"source":{"noul":1.0},"complete":{"noul":1.0},"r0":{"noul":1.0}}}))
-    }));
+    let app = axum::Router::new().route("/sessions/decision", axum::routing::post(gate_and_route));
     let decision_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     // SAFETY: ignored database tests run one per process.

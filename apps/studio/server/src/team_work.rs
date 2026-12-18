@@ -34,8 +34,9 @@ pub async fn keep_status_facts(state: AppState) {
 }
 pub(crate) mod status;
 pub(crate) use completion::pull_request as delivery_pull_request;
-pub(crate) mod preview;
 pub(crate) mod delivery_gate;
+pub(crate) mod preview;
+pub(crate) mod project_move;
 pub(crate) mod project_routing;
 pub(crate) use project_routing::for_source as delegated_source_context;
 mod proof_rotation;
@@ -3088,40 +3089,39 @@ pub(crate) async fn delegate(
         }
         None => true,
     };
-    let earlier = match context.conversation_id {
-        Some(conversation) => started_by(&state.pool, context.organization_id, conversation)
-            .await?
-            .first()
-            .copied(),
-        None => None,
-    };
-    // A replay of an ask whose thread already has work returns that thread; the gate adds
-    // nothing there and would only cost a model call.
-    let replay_with_work = match earlier {
-        Some(thread) => {
-            has_work(&state.pool, thread).await?
-                || observed_state(&state.pool, thread).await? == "closed"
-        }
-        None => false,
-    };
+    use delivery_gate::Hold;
+    let before = decided(
+        &state.pool,
+        context.organization_id,
+        context.conversation_id,
+    )
+    .await?;
     let member = delivery_gate::member_words(state, context).await;
     let asked = member.as_ref().map(|(operation, _)| operation.clone());
     // On a record thread, only a newer message from the member decides again. A retry or a
     // re-delivered event of the same message keeps the recorded hold, so a second model
     // sample cannot start work the first one held.
-    let recorded = match earlier {
-        Some(thread) if !replay_with_work => Some(record_delivery(&state.pool, thread).await?),
-        _ => None,
-    };
-    let same_ask = recorded
+    let same_ask = before
+        .recorded
         .as_ref()
         .is_some_and(|delivery| delivery["asked"].as_str() == asked.as_deref());
-    // A record opened in routing's best guess never starts work there on its own: the person
-    // confirms or changes the project first.
-    let guessed = recorded
-        .as_ref()
-        .is_some_and(|delivery| delivery["reason"] == delivery_gate::Hold::ProjectUnsure.as_str());
-    let fresh = !replay_with_work && !same_ask;
+    let fresh = !before.worked && !same_ask;
+    // The thread this chat already opened with no work starts only on an explicit go-ahead
+    // (delivery_gate::combine), and the gate sees the offer a short "yes" or "1" answers.
+    let held = before.recorded.as_ref().map(|delivery| {
+        delivery["reason"]
+            .as_str()
+            .and_then(Hold::parse)
+            .unwrap_or(Hold::Requested)
+    });
+    // Naming the project answers the only doubt of a record opened in routing's best guess:
+    // it moves there (project_move), and the new words are gated as a new ask.
+    let renamed = held == Some(Hold::ProjectUnsure)
+        && fresh
+        && args
+            .get("projectId")
+            .is_some_and(|project| !project.is_null());
+    let offered = before.recorded.as_ref().and_then(delivery_gate::offer);
     // Whether delivery starts is the decision model's call on the member's own words, not
     // Chief's flag (delivery_gate). Every thread, a record included, goes to the project that
     // holds its code: answering in a channel's default project does not choose that. Both
@@ -3133,33 +3133,31 @@ pub(crate) async fn delegate(
                 context,
                 args,
                 member.as_ref().map(|(_, text)| text.as_str()),
+                held.filter(|_| !renamed),
+                offered.as_deref(),
             )),
-            Box::pin(project_routing::resolve(state, context, args)),
+            Box::pin(project_routing::resolve_with(state, context, args, renamed)),
         )
     } else {
         (
-            if replay_with_work {
+            if before.worked {
                 delivery_gate::Intent::Unconfigured
             } else {
-                delivery_gate::Intent::Hold(delivery_gate::Hold::Requested)
+                delivery_gate::Intent::Hold(Hold::Requested)
             },
             Box::pin(project_routing::resolve(state, context, args)).await,
         )
     };
-    let mut deliver = intent.delivers(chief_delivers) && !guessed;
-    let mut hold = (!deliver).then(|| {
-        if guessed {
-            delivery_gate::Hold::ProjectUnsure
-        } else {
-            intent.hold().unwrap_or(delivery_gate::Hold::Requested)
-        }
-    });
+    let mut deliver = intent.delivers(chief_delivers);
+    let mut hold = (!deliver).then(|| intent.hold().unwrap_or(Hold::Requested));
     // An unsure project is never a question: the thread opens in routing's best guess with no
     // work, and the card offers the other project or a change. A routing outage still refuses
     // delivery; a record the member builds elsewhere then stays in the home project, with no
     // build offered from it.
     let (routed_state, routed_context, offer, alternates) = match routed {
-        Ok(project_routing::Resolution::Ready(state, context)) => (state, context, true, Vec::new()),
+        Ok(project_routing::Resolution::Ready(state, context)) => {
+            (state, context, true, Vec::new())
+        }
         Ok(project_routing::Resolution::Unsure {
             state,
             context,
@@ -3203,7 +3201,7 @@ pub(crate) async fn delegate(
     let mut gated = args.clone();
     gated["startDelivery"] = json!(deliver);
     let args = &gated;
-    let gate = delivery_gate::Gate {
+    let mut gate = delivery_gate::Gate {
         hold,
         offer,
         alternates,
@@ -3251,7 +3249,50 @@ pub(crate) async fn delegate(
             return Ok(paused);
         }
     }
-    let mut receipt = delegate_thread(state, context, args, gate).await?;
+    // One decision per chat at a time: a call that overlapped another for this chat (a retry,
+    // a re-delivered event) replays what the first one decided instead of acting on its own
+    // model sample. The lock is taken after the model calls, so no connection waits on them.
+    let mut lock = state.pool.begin().await?;
+    if let Some(conversation) = context.conversation_id {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("team-delegate:{conversation}"))
+            .execute(&mut *lock)
+            .await?;
+    }
+    let mut replayed;
+    let args = if decided(
+        &state.pool,
+        context.organization_id,
+        context.conversation_id,
+    )
+    .await?
+        != before
+    {
+        tracing::info!(conversation = ?context.conversation_id, "delegate: an overlapping call decided first; replaying it");
+        replayed = args.clone();
+        replayed["startDelivery"] = json!(false);
+        gate = delivery_gate::Gate {
+            hold: Some(Hold::Requested),
+            fresh: false,
+            ..gate
+        };
+        &replayed
+    } else {
+        if renamed && let (Some(thread), Some(project)) = (before.earlier, context.project_id) {
+            project_move::guessed_record(
+                state,
+                context.actor_id,
+                context.organization_id,
+                thread,
+                project,
+            )
+            .await?;
+        }
+        args
+    };
+    let receipt = delegate_thread(state, context, args, gate).await;
+    lock.commit().await?;
+    let mut receipt = receipt?;
     if context.project_id != answer_project {
         let name: String =
             sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
@@ -3359,6 +3400,37 @@ fn requires_task_contract(args: &Value, mode: &str) -> bool {
     args["readOnly"] == false && matches!(mode, "report" | "enforce")
 }
 
+/// What a chat already decided: the thread it started, whether work runs there (or it is
+/// Closed), and the newest delivery decision of a thread with no work.
+#[derive(Debug, PartialEq)]
+struct Decided {
+    earlier: Option<Uuid>,
+    worked: bool,
+    recorded: Option<Value>,
+}
+
+async fn decided(pool: &sqlx::PgPool, org: Uuid, conversation: Option<Uuid>) -> AppResult<Decided> {
+    let earlier = match conversation {
+        Some(conversation) => started_by(pool, org, conversation).await?.first().copied(),
+        None => None,
+    };
+    let worked = match earlier {
+        Some(thread) => {
+            has_work(pool, thread).await? || observed_state(pool, thread).await? == "closed"
+        }
+        None => false,
+    };
+    let recorded = match earlier {
+        Some(thread) if !worked => Some(record_delivery(pool, thread).await?),
+        _ => None,
+    };
+    Ok(Decided {
+        earlier,
+        worked,
+        recorded,
+    })
+}
+
 async fn delegate_thread(
     state: &AppState,
     context: &ExecutionContext,
@@ -3454,12 +3526,11 @@ async fn delegate_thread(
     // Delivery that cannot run for this member now (rights, a repository, a coding model)
     // opens the thread with the reason and the way to fix it, instead of failing or waiting.
     if start_delivery
-        && let Some(block) = crate::chat::slack::views::prototype_handoff::blocker(
+        && let Some(block) = crate::chat::slack::views::prototype_handoff::delivery_blocker(
             state,
             &grant,
             grant.org_id,
             grant.project_id,
-            None,
         )
         .await?
     {
@@ -4295,10 +4366,7 @@ pub(crate) struct Origin(Value, bool);
 
 impl Origin {
     fn new(gate: &delivery_gate::Gate, args: &Value) -> Self {
-        let reason = gate
-            .hold
-            .unwrap_or(delivery_gate::Hold::Requested)
-            .as_str();
+        let reason = gate.hold.unwrap_or(delivery_gate::Hold::Requested).as_str();
         Self(
             json!({
                 "delivery": {"reason": reason, "offer": gate.offer, "alternates": gate.alternates,
@@ -4355,7 +4423,7 @@ async fn record_origin(
 /// offered, from the newest decision. A thread opened before the gate has none.
 pub(crate) async fn record_delivery(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<Value> {
     Ok(sqlx::query_scalar(
-        "SELECT data->'delivery' FROM audit_events WHERE resource_id=$1 AND action IN ('thread.origin','thread.delivery_hold') ORDER BY created_at DESC LIMIT 1",
+        "SELECT data->'delivery' FROM audit_events WHERE resource_id=$1 AND action IN ('thread.origin','thread.delivery_hold') ORDER BY created_at DESC,id DESC LIMIT 1",
     )
     .bind(thread)
     .fetch_optional(pool)
@@ -4365,9 +4433,10 @@ pub(crate) async fn record_delivery(pool: &sqlx::PgPool, thread: Uuid) -> AppRes
 }
 
 /// What Chief tells the person about a record thread. It must never say work is underway.
-const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code, and they can name the right project or ask you to build it there. When delivery.offer is true, say they can ask you to build it in the cloud or hand it to their local agent.";
+const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent.";
 /// What Chief tells the person about a delivery it started.
-const DELIVERY_NOTE: &str = "Delivery started on this thread in the project named here. Say so in one line with its link.";
+const DELIVERY_NOTE: &str =
+    "Delivery started on this thread in the project named here. Say so in one line with its link.";
 
 /// What a replayed receipt tells Chief, so the person hears of it and a second, different request
 /// in the same ask is not dropped without a word.
@@ -5999,6 +6068,8 @@ mod delegation_tests;
 mod delivery_routing_tests;
 #[cfg(test)]
 mod delivery_tests;
+#[cfg(test)]
+mod held_delivery_tests;
 #[cfg(test)]
 mod help_dispatch_tests;
 pub(crate) mod knowledge_bundle;

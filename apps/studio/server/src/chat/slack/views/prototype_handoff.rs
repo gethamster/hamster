@@ -27,7 +27,7 @@ use studio_core::PRODUCT_NAME;
 mod cloud;
 pub(super) use cloud::submit_cloud;
 // The same readiness check gates a Chief delivery and a thread's Build button (team_work).
-pub(crate) use cloud::blocker;
+pub(crate) use cloud::{blocker, delivery_blocker};
 
 pub(crate) const SEND_PROTOTYPE_LOCAL: &str = "hamster_send_prototype_local";
 const NOTE_FIELD: &str = "note";

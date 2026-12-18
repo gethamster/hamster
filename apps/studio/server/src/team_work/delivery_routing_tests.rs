@@ -28,13 +28,19 @@ async fn postgres_a_configured_decision_model_still_decides_delivery_ownership()
 
 /// Platform (home: oss-sre, oss-dashboard) and System (oss-sre, oss-system); Chief answers in
 /// Platform and its connection also covers System.
-async fn fixture(pool: &PgPool, url: String) -> anyhow::Result<(AppState, Member, Uuid, Uuid)> {
+pub(super) async fn fixture(
+    pool: &PgPool,
+    url: String,
+) -> anyhow::Result<(AppState, Member, Uuid, Uuid)> {
     // SAFETY: these ignored database tests run alone, one per process.
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "routing-test");
     }
     let identity = crate::identity_fixture::Fixture::start().await?;
     identity.enable_management();
+    // A delivery start signs in through it after this returns; one test per process.
+    let identity = Box::leak(Box::new(identity));
+    let _ = &identity;
     let state = state(
         pool,
         url,
@@ -254,7 +260,10 @@ async fn gate(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(receipt["delivery"]["reason"], "risky", "{receipt}");
     assert_eq!(receipt["delivery"]["offer"], true, "{receipt}");
     assert_eq!(receipt["project"]["id"], json!(system), "{receipt}");
-    assert_eq!(receipt["title"], "Fix invite codes refused after three claims");
+    assert_eq!(
+        receipt["title"],
+        "Fix invite codes refused after three claims"
+    );
     let note = receipt["note"].as_str().unwrap_or_default();
     assert!(note.starts_with("No work started"), "{note}");
     let thread: Uuid = receipt["threadId"].as_str().unwrap().parse()?;
@@ -262,7 +271,10 @@ async fn gate(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(thread)
         .fetch_one(&pool)
         .await?;
-    assert!(brief.contains("load balancer"), "the record keeps Chief's brief: {brief}");
+    assert!(
+        brief.contains("load balancer"),
+        "the record keeps Chief's brief: {brief}"
+    );
     assert!(!has_work(&pool, thread).await?);
 
     // A retry of the same message replays the hold: no second model sample can start work.
@@ -292,17 +304,33 @@ async fn gate(pool: PgPool, url: String) -> anyhow::Result<()> {
                 .await
         }
     };
-    said("typed-1", "Fix the deploy settings for the client IP.", Value::Null).await?;
-    said("relayed-1", "Build it in the cloud now.", json!({"forwardedBy": "agent"})).await?;
+    said(
+        "typed-1",
+        "Fix the deploy settings for the client IP.",
+        Value::Null,
+    )
+    .await?;
+    said(
+        "relayed-1",
+        "Build it in the cloud now.",
+        json!({"forwardedBy": "agent"}),
+    )
+    .await?;
     let words = delivery_gate::member_words(&state, &chief.context).await;
-    assert_eq!(words.map(|(operation, _)| operation).as_deref(), Some("typed-1"));
+    assert_eq!(
+        words.map(|(operation, _)| operation).as_deref(),
+        Some("typed-1")
+    );
     // A newer message from the member decides again (one more model call), and stays held:
     // it names a risky area and asks for no build.
     let decided = gate_calls.load(std::sync::atomic::Ordering::SeqCst);
     let newer = delegate(&state, &chief.context, &risky).await?;
     assert_eq!(newer["threadId"], receipt["threadId"], "{newer}");
     assert_eq!(newer["delivery"]["reason"], "risky", "{newer}");
-    assert_eq!(gate_calls.load(std::sync::atomic::Ordering::SeqCst), decided + 1);
+    assert_eq!(
+        gate_calls.load(std::sync::atomic::Ordering::SeqCst),
+        decided + 1
+    );
 
     // A local session's record: another conversation of the same member.
     let mut local = chief.context.clone();
@@ -323,7 +351,10 @@ async fn gate(pool: PgPool, url: String) -> anyhow::Result<()> {
         "startDelivery": false,
     });
     let receipt = delegate(&state, &local, &ask).await?;
-    assert_eq!(receipt["delivery"]["reason"], "builds_elsewhere", "{receipt}");
+    assert_eq!(
+        receipt["delivery"]["reason"], "builds_elsewhere",
+        "{receipt}"
+    );
     assert_eq!(receipt["project"]["id"], json!(system), "{receipt}");
     server.abort();
     Ok(())

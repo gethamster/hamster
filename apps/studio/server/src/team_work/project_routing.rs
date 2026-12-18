@@ -26,6 +26,18 @@ pub(crate) async fn resolve(
     context: &ExecutionContext,
     args: &Value,
 ) -> AppResult<Resolution> {
+    resolve_with(state, context, args, false).await
+}
+
+/// [`resolve`], where `renamed` lets a project the member names (`projectId`) replace the
+/// project of this chat's thread: only for a record opened in routing's best guess
+/// (`project_unsure`), which `project_move` then moves.
+pub(crate) async fn resolve_with(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+    renamed: bool,
+) -> AppResult<Resolution> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     let home = context.project_id.ok_or(AppError::Forbidden)?;
     let managed: bool =
@@ -135,7 +147,10 @@ pub(crate) async fn resolve(
         if !candidates.iter().any(|candidate| candidate.id == requested) {
             return Err(AppError::NotFound);
         }
-        if !separate && let Some(thread) = existing.first() {
+        if !separate
+            && !renamed
+            && let Some(thread) = existing.first()
+        {
             sqlx::query_scalar::<_, Uuid>(
                 "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2",
             )

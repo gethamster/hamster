@@ -1,0 +1,161 @@
+//! Moves a thread that opened with no work in routing's best guess (`project_unsure`) to the
+//! project its member then names, so "it is in System" builds there. Only such a record moves:
+//! nothing ran on it and nobody else follows it, so nothing of it stays in the guessed project.
+use super::*;
+
+/// What Chief tells the member when the record cannot move.
+fn refused(why: &str) -> AppError {
+    AppError::ConflictWithRecovery {
+        message: format!("Hamster cannot move this thread to the project you named: {why}"),
+        recovery: "Ask Hamster to build it in the project it is in, or start a new ask in the right project.".into(),
+    }
+}
+
+/// Moves `thread` to `to` for `actor`. A thread already in `to` is a replay and changes nothing.
+/// `state` checks the member's rights across projects: create in `to`, read in the guessed one.
+pub(crate) async fn guessed_record(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    to: Uuid,
+) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    let from: Uuid = sqlx::query_scalar(
+        "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread' FOR UPDATE",
+    )
+    .bind(thread)
+    .bind(org)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten()
+    .ok_or(AppError::NotFound)?;
+    if from == to {
+        return Ok(());
+    }
+    let reason: Option<String> = sqlx::query_scalar(
+        "SELECT data->'delivery'->>'reason' FROM audit_events WHERE resource_id=$1 \
+         AND action IN ('thread.origin','thread.delivery_hold') ORDER BY created_at DESC,id DESC LIMIT 1",
+    )
+    .bind(thread)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    if reason.as_deref() != Some(delivery_gate::Hold::ProjectUnsure.as_str()) {
+        return Err(refused("it was not opened in a guessed project."));
+    }
+    let worked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1) \
+             OR EXISTS(SELECT 1 FROM team_delegations WHERE thread_id=$1)",
+    )
+    .bind(thread)
+    .fetch_one(&mut *tx)
+    .await?;
+    if worked {
+        return Err(refused("work already started on it."));
+    }
+    // Only the asking member: no other member, follower, message author or teammate message.
+    let shared: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM workspace_thread_members WHERE thread_id=$1 AND user_id<>$2) \
+             OR EXISTS(SELECT 1 FROM thread_subscriptions WHERE thread_id=$1 AND member_id<>$2) \
+             OR EXISTS(SELECT 1 FROM workspace_messages WHERE thread_id=$1 AND author_id<>$2) \
+             OR EXISTS(SELECT 1 FROM team_messages WHERE thread_id=$1)",
+    )
+    .bind(thread)
+    .bind(actor)
+    .fetch_one(&mut *tx)
+    .await?;
+    if shared {
+        return Err(refused("other people already follow it where it is."));
+    }
+    // Checked while the thread is locked, so the move and the rights agree.
+    for (project, permission) in [(to, "create"), (from, "read")] {
+        match state.authz.check(actor, org, project, permission).await {
+            Ok(()) => {}
+            Err(AppError::Forbidden | AppError::NotFound) => {
+                return Err(refused("you cannot open threads there."));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    sqlx::query("UPDATE resources SET project_id=$2, parent_id=CASE WHEN parent_id=$3 THEN $2 ELSE parent_id END WHERE id=$1")
+        .bind(thread)
+        .bind(to)
+        .bind(from)
+        .execute(&mut *tx)
+        .await?;
+    // Its attachments, its activity feed (notifications) and lesson hints follow it; hints from
+    // the guessed project's knowledge are dropped and derived again where it now is.
+    sqlx::query("UPDATE resources SET project_id=$2 WHERE parent_id=$1 AND project_id=$3")
+        .bind(thread)
+        .bind(to)
+        .bind(from)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE thread_activity SET project_id=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(to)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM thread_lesson_triggers WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'thread.project_moved',$4)")
+        .bind(org)
+        .bind(actor)
+        .bind(thread)
+        .bind(json!({"from": from, "to": to, "actorId": actor}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    retire_list_cards(state, thread).await;
+    tracing::info!(%thread, %from, %to, "guessed record moved to the named project");
+    Ok(())
+}
+
+/// Removes the thread's card from the Slack thread lists it was posted to for the guessed
+/// project; the next sweep posts it where its new project lists threads. A card Slack keeps
+/// (an outage) stays tracked, so a later move or edit still finds it.
+async fn retire_list_cards(state: &AppState, thread: Uuid) {
+    let cards: Vec<(Uuid, String, String)> = match sqlx::query_as(
+        "SELECT install_id,channel_id,parent_ts FROM slack_thread_list_rows WHERE resource_id=$1",
+    )
+    .bind(thread)
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(cards) => cards,
+        Err(error) => {
+            tracing::warn!(%error, %thread, "moved thread: its list cards could not be read");
+            return;
+        }
+    };
+    for (install, channel, ts) in cards {
+        let removed = match crate::chat::install(state, install).await {
+            Ok(Some(found)) => crate::chat::slack::api::delete_message(&found.token, &channel, &ts)
+                .await
+                .map(|_| ()),
+            // A revoked install has no card to keep in step.
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        match removed {
+            Ok(()) => {
+                if let Err(error) = sqlx::query(
+                    "DELETE FROM slack_thread_list_rows WHERE install_id=$1 AND resource_id=$2",
+                )
+                .bind(install)
+                .bind(thread)
+                .execute(&state.pool)
+                .await
+                {
+                    tracing::warn!(%error, %thread, "moved thread: list card row not cleared");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, %thread, %install, "moved thread: old list card not removed")
+            }
+        }
+    }
+}
