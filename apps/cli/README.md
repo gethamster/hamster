@@ -33,7 +33,9 @@ the shell (`AWS_ACCESS_KEY_ID` and the rest) work instead of a profile. A missin
 or expired sign-in stops a Bedrock `cargo dev` before it builds anything and says
 which command signs in again. `DEV_MODEL_PROVIDER=bedrock` asks for Bedrock
 explicitly; `DEV_MODEL_PROVIDER=none` asks for the first-run choice even with AWS
-configured.
+configured. A model chosen in Studio on a start without one stays saved and outranks
+Bedrock or OpenRouter on a later start; that start says so and names the Settings
+choice that hands Chief to the installation model.
 
 To use OpenRouter instead, set `DEV_MODEL_PROVIDER=openrouter` and your own key in
 `MODEL_BROKER_INSTALL_OPENROUTER_API_KEY`; the stack then serves

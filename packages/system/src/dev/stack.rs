@@ -7,7 +7,7 @@ use super::{
     layout::{Layout, Slot, ports, slot},
     leftovers, login,
     model_broker::{self, ModelPath, Prepared as PreparedBroker},
-    secrets,
+    model_choice, secrets,
     secrets::Secrets,
     services::{self, listening},
     supervise::{self, Supervisor, stopping},
@@ -756,6 +756,9 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     wait_for(&mut supervisor, "web", || listening(ports().web))?;
     // Studio requests the fixture project's team workspace itself; the owner places it.
     let link = banner(layout, &secrets)?;
+    if let Some(notice) = model_choice::remember(&layout.path(model_choice::FILE), model.as_ref()) {
+        eprintln!("{notice}\n");
+    }
     if model.is_none() {
         eprintln!(
             "No installation model: Studio asks you to connect a provider and choose Chief's \
