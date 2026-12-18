@@ -4604,5 +4604,6 @@ fn row_settings_accept_variable_sized_forms_and_mark_person_written_fields() {
         assert!(super::untrusted(operation).contains(&"label"));
         assert!(super::untrusted(operation).contains(&"value"));
         assert!(super::untrusted(operation).contains(&"forms"));
+        assert!(super::untrusted(operation).contains(&"items"));
     }
 }

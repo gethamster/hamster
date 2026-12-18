@@ -1290,10 +1290,12 @@ const THROUGH_SLACK: &str = "You're working through Slack, and removing the Slac
 
 /// Delivery's controls show to everyone who can open the page: its read already needs an
 /// organization admin.
-/// The Previews part shows only while the installation offers previews, so the save sets
-/// preview links only then.
-fn previews_shown(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
-    !fields.contains_key("previewLinks") || read["previewLinks"]["offered"] == true
+/// The Previews part shows only while the installation offers previews, and the size pickers
+/// only while it offers more than one size, so the save sets those fields only then.
+fn delivery_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    (!fields.contains_key("previewLinks") || read["previewLinks"]["offered"] == true)
+        && (!(fields.contains_key("size") || fields.contains_key("largestSize"))
+            || read["chooseSize"] == true)
 }
 
 fn delivery_shown(_: &Value) -> bool {
@@ -2224,7 +2226,7 @@ pub(super) const PAGES: &[Page] = &[
             path: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
             send: Send::Form {
                 form: r#"{"docker":"optional: automatic, always or off (dockerModes)","size":"optional: a value from sizes, when chooseSize","largestSize":"optional: a value from sizes, not smaller than size","previewLinks":"optional: true or false, when previewLinks.offered. Send at least one; the others keep their value"}"#,
-                fits: previews_shown,
+                fits: delivery_fits,
             },
             offered: delivery_shown,
             own: None,

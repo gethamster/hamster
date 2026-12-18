@@ -6868,6 +6868,12 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         let refused = connection.call("update", "settings/project/delivery/general/save", Some(r#"{"docker":"off","previewLinks":true}"#)).await?;
         assert_eq!(refused["error"]["code"], "conflict", "{refused}");
         assert_eq!(page(format!("{admin}/delivery-settings")).await?["previewLinks"], delivery["previewLinks"]);
+        // This installation offers one size, so the page shows no size pickers and the save can't set one.
+        assert_ne!(delivery["chooseSize"], true, "{delivery}");
+        for form in [json!({"size": delivery["size"]}), json!({"docker": "off", "largestSize": delivery["largestSize"]})] {
+            let refused = connection.call("update", "settings/project/delivery/general/save", Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{form}: {refused}");
+        }
         let refused = reader_connection.call("update", "settings/project/delivery/general/save", Some(r#"{"docker":"always"}"#)).await?;
         assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
         assert_eq!(page(format!("{admin}/delivery-settings")).await?["docker"], "off");
