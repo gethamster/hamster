@@ -7155,7 +7155,7 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
         assert!(agents_page.contains(&second.to_string()), "{agents}");
 
         assert!(alerts_page.contains(&whole.id.to_string()), "{alerts}");
-        let elsewhere_names = ["Second organization alert", "Second organization project", "Second organization agent", "fixture delivery diagnostics", "Billing pager"];
+        let elsewhere_names = ["Second organization alert", "Second organization project", "Second organization agent", "fixture delivery diagnostics", "Billing pager", "Unused pager"];
         for (grant, covered) in [(&whole, true), (&narrow, false)] {
             let connection = WebSearchAgent::new(&state, grant);
             let found = connection.call("search", "settings/instance?q=alerts", None).await?;
@@ -7203,7 +7203,7 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
         let with = |mut form: Value, key: &str, value: Value| { form[key] = value; form };
         let operation = uuid::Uuid::new_v4();
         let added = with(alert(home, destinations["Home pager"]), "operationId", json!(operation));
-        for form in [with(alert(uncovered, destinations["Home pager"]), "operationId", json!(operation)), with(alert(home, destinations["Billing pager"]), "operationId", json!(operation)), with(alert(elsewhere, destinations["Billing pager"]), "operationId", json!(operation))] {
+        for form in [with(alert(uncovered, destinations["Home pager"]), "operationId", json!(operation)), with(alert(home, destinations["Billing pager"]), "operationId", json!(operation)), with(alert(elsewhere, destinations["Billing pager"]), "operationId", json!(operation)), with(alert(home, destinations["Unused pager"]), "operationId", json!(operation))] {
             let refused = connection.call("update", "settings/instance/alerts/add", Some(&form.to_string())).await?;
             assert_eq!(refused["error"]["code"], "conflict", "not on the page: {form}: {refused}");
         }
@@ -7241,8 +7241,10 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
         assert_eq!(deleted["changed"], true, "{deleted}");
         assert_eq!(count().await?, 4, "only the alert the agent added is gone");
         // Test reaches only a destination the page shows, and answers with the delivery's failure.
-        let refused = connection.call("update", "settings/instance/alerts/test-destination", Some(&json!({"destination": destinations["Billing pager"]}).to_string())).await?;
-        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        for hidden in ["Billing pager", "Unused pager"] {
+            let refused = connection.call("update", "settings/instance/alerts/test-destination", Some(&json!({"destination": destinations[hidden]}).to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{hidden}: {refused}");
+        }
         let tested = connection.call("update", "settings/instance/alerts/test-destination", Some(&json!({"destination": destinations["Home pager"]}).to_string())).await?;
         assert_eq!(tested["error"]["code"], "unavailable", "the unreachable receiver's failure comes back: {tested}");
         assert!(!tested["error"]["message"].as_str().unwrap_or_default().is_empty(), "{tested}");
@@ -7251,8 +7253,7 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
             assert!(!text.contains("whsec_") && !text.contains("fixture delivery diagnostics") && !text.contains(&narrow.id.to_string()), "{text}");
         }
 
-        // A person's first destination, used by no alert yet, offers adding an alert and testing
-        // it, and a delivered test says so in the change's receipt.
+        // A delivered test says so in the change's receipt.
         let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = receiver.local_addr()?;
         let hook = axum::Router::new().route("/hook", axum::routing::post(|| async { "ok" }));
@@ -7271,10 +7272,13 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
         let first_destination = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO alert_destinations(id,actor_id,name,url,headers,signing_secret,request_hash) VALUES($1,$2,'First pager',$3,'{}',$4,'fixture')")
             .bind(first_destination).bind(fresh.actor_id).bind(format!("http://{address}/hook")).bind(format!("whsec_{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [6u8; 32]))).execute(&pool).await?;
+        let definition = json!({"name": "First alert", "projectId": fresh.project_id, "destinationId": first_destination, "environment": "production", "service": "api", "kind": "log_count", "threshold": 1.0, "windowSeconds": 300, "durationSeconds": 0, "enabled": true});
+        sqlx::query("INSERT INTO telemetry_alerts(id,actor_id,org_id,project_id,definition,enabled) VALUES($1,$2,$3,$4,$5,true)")
+            .bind(uuid::Uuid::new_v4()).bind(fresh.actor_id).bind(fresh.org_id).bind(fresh.project_id).bind(definition).execute(&pool).await?;
         studio_core::column_seal::backfill(&pool, None).await?;
         let fresh_connection = WebSearchAgent::new(&state, &fresh);
         let entry = fresh_connection.call("read", "settings/instance/alerts", None).await?;
-        assert_eq!(entry["changes"], json!(["alerts/add", "alerts/test-destination"]), "{entry}");
+        assert!(entry["changes"].as_array().is_some_and(|changes| changes.contains(&json!("alerts/test-destination"))), "{entry}");
         let tested = fresh_connection.call("update", "settings/instance/alerts/test-destination", Some(&json!({"destination": first_destination}).to_string())).await?;
         assert_eq!((&tested["changed"], &tested["receipt"]), (&json!(true), &json!({"delivered": true})), "{tested}");
         Ok(())

@@ -1619,7 +1619,7 @@ fn covered_agent_connections(
             let last = destinations
                 .iter()
                 .filter_map(|destination| destination["lastDeliveryAt"].as_str())
-                .max()
+                .max_by_key(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                 .map(str::to_owned);
             updates["setUp"] = json!(set_up);
             updates["lastDeliveredAt"] = json!(last);
