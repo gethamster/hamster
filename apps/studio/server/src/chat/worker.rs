@@ -3251,7 +3251,7 @@ async fn join(
 fn dm_not_ready(state: &AppState, id: Uuid) -> String {
     let url = conversation_url(state.config.origin(), id);
     format!(
-        "Chief couldn’t add this reply. Check the conversation in Hamster and try again when Chief is ready. {url}"
+        "Your message was not sent. Check the conversation in Hamster and send your message again when Chief is ready. {url}"
     )
 }
 
@@ -10183,7 +10183,10 @@ pub(in crate::chat) mod tests {
                 enqueue("busy-old","1700.5",Some("1700.1"),"How far away is it?").await?;
                 assert!(super::next_event(&state).await?);
                 assert_eq!(sent(),4,"a busy invocation must not receive another turn");
-                assert_eq!(posts.lock().unwrap().iter().filter(|s|s.contains("try again when Chief is ready")).count(),2);
+                let busy_replies = posts.lock().unwrap().iter().filter(|s| {
+                    s.contains("Your message was not sent.") && s.contains("send your message again when Chief is ready")
+                }).count();
+                assert_eq!(busy_replies,2);
                 let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_asks WHERE state='answered'").fetch_one(&pool).await?;
                 assert_eq!(count,2);
                 Ok(())
