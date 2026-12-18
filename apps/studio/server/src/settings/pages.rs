@@ -73,6 +73,9 @@ struct Write {
     /// Whether the change can alter access on any project, so only a connection covering every
     /// project in the organization may make it, though the page itself reads more narrowly.
     whole_organization: bool,
+    /// Top-level fields of the route's own answer that the change passes on beside the page as
+    /// it reads now, such as the id of a request the route accepted. Never the whole answer.
+    receipt: &'static [&'static str],
 }
 
 enum Send {
@@ -139,42 +142,38 @@ fn our_git_selectable(read: &Value) -> bool {
             .is_some_and(|repositories| !repositories.is_empty())
 }
 
-/// The hand-off's Turn on (or Run as you) shows to a manager unless it already runs as them or
-/// Signals can't be read.
-fn handoff_turn_on(read: &Value) -> bool {
-    let handoff = &read["handoff"];
-    let yours = handoff["canStartWork"] == true;
-    handoff["canManage"] == true
-        && (handoff["on"] == false
-            || (handoff["operator"] == false
-                && !(handoff["active"] == true && yours)
-                && handoff["stopped"] != "signals"))
-}
-
 /// The hand-off's Turn off shows to a manager while a member's hand-off is on.
 fn handoff_turn_off(read: &Value) -> bool {
     let handoff = &read["handoff"];
     handoff["canManage"] == true && handoff["on"] == true && handoff["operator"] == false
 }
 
-/// Turn on runs the hand-off as the person, taking it over from the member it runs as now,
-/// whom the button names; the agent confirms that member.
-fn handoff_running_as(read: &Value) -> Value {
-    json!({ "runningAs": read["handoff"]["turnedOnBy"] })
+/// Start work's switch shows only to the member who turned the hand-off on, and it can be
+/// switched off while it is on.
+fn handoff_start_work_on(read: &Value) -> bool {
+    read["handoff"]["canStartWork"] == true && read["handoff"]["startWork"] == true
 }
 
-/// Start work shows only to the member who turned the hand-off on.
-fn handoff_start_work(read: &Value) -> bool {
-    read["handoff"]["canStartWork"] == true
+/// Repositories whose GitHub intake is on, paused ones included, each with its switch.
+fn github_intake_enabled(read: &Value) -> impl Iterator<Item = &Value> {
+    read["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|repository| repository["enabled"] == true)
 }
 
-/// GitHub intake's switch shows to a manager beside each repository; a paused one can only be
-/// switched off.
-fn github_intake(read: &Value) -> bool {
-    read["canManage"] == true
-        && read["repositories"]
-            .as_array()
-            .is_some_and(|repositories| !repositories.is_empty())
+/// GitHub intake's switch shows to a manager beside each repository.
+fn github_intake_on(read: &Value) -> bool {
+    read["canManage"] == true && github_intake_enabled(read).next().is_some()
+}
+
+/// The repository's intake is on, and the routes sent are the ones the page shows for it.
+fn github_intake_on_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    github_intake_enabled(read).any(|repository| {
+        Some(&repository["repositoryId"]) == fields.get("repositoryId")
+            && Some(&repository["routes"]) == fields.get("routes")
+    })
 }
 
 /// Use provider and Disconnect, as each Inference connections page shows them.
@@ -193,6 +192,7 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
         offered: inference_select_offered,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "disconnect",
@@ -208,6 +208,7 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
         offered: inference_revoke_offered,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
 ];
 
@@ -227,6 +228,7 @@ const BUILD_PROVIDER_WRITES: &[Write] = &[
         offered: infrastructure_active,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "disconnect",
@@ -242,6 +244,7 @@ const BUILD_PROVIDER_WRITES: &[Write] = &[
         offered: infrastructure_disconnect_offered,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
 ];
 
@@ -261,6 +264,7 @@ const NETWORK_WRITES: &[Write] = &[Write {
     offered: infrastructure_disconnect_offered,
     own: None,
     whole_organization: false,
+    receipt: &[],
 }];
 
 const INFRASTRUCTURE_DISCONNECT: &str = r#"{"connection":"required: the id of the connection the person confirmed disconnecting; this can't be undone","revision":"required: that connection's revision as the read shows it"}"#;
@@ -312,6 +316,7 @@ const UNIT_WRITES: &[Write] = &[Write {
     offered: always,
     own: None,
     whole_organization: false,
+    receipt: &[],
 }];
 
 /// Add group, as the Groups page shows it, and Add person and Remove beside each person in a
@@ -330,6 +335,7 @@ const GROUP_WRITES: &[Write] = &[
         offered: always,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
     GROUP_MEMBER_ADD,
     GROUP_MEMBER_REMOVE,
@@ -350,6 +356,7 @@ const ROLE_WRITES: &[Write] = &[Write {
     offered: always,
     own: None,
     whole_organization: false,
+    receipt: &[],
 }];
 
 const GROUP_MEMBER_ADD: Write = Write {
@@ -365,6 +372,7 @@ const GROUP_MEMBER_ADD: Write = Write {
     offered: has_group,
     own: Some(|_, fields, grant| same_person(fields.get("userId"), grant).then_some(OWN_ACCESS)),
     whole_organization: true,
+    receipt: &[],
 };
 
 fn has_group(read: &Value) -> bool {
@@ -396,6 +404,7 @@ const GROUP_MEMBER_REMOVE: Write = Write {
     offered: group_has_members,
     own: Some(|_, fields, grant| same_person(fields.get("userId"), grant).then_some(OWN_ACCESS)),
     whole_organization: true,
+    receipt: &[],
 };
 
 fn group_members<'a>(read: &'a Value, group: &Value) -> impl Iterator<Item = &'a Value> {
@@ -439,6 +448,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(fields.get("member"), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "restore",
@@ -456,6 +466,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(fields.get("member"), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "set-workspace-role",
@@ -472,6 +483,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(fields.get("subjectId"), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "reset-workspace-role",
@@ -489,6 +501,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(workspace_role_holder(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "set-project-role",
@@ -505,6 +518,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(fields.get("subjectId"), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "remove-project-role",
@@ -522,6 +536,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(project_role_holder(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        receipt: &[],
     },
 ];
 
@@ -713,6 +728,7 @@ const ACCESS_WRITES: &[Write] = &[
             .then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "inheritance",
@@ -732,6 +748,7 @@ const ACCESS_WRITES: &[Write] = &[
         offered: |read| read["access"]["canChangeInheritance"] == true,
         own: Some(private_without_own_access),
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "move",
@@ -747,9 +764,14 @@ const ACCESS_WRITES: &[Write] = &[
                     .is_some_and(|parent| project_parents(read).contains(parent))
             },
         },
-        offered: |read| read["access"]["resource"].is_object() && !project_parents(read).is_empty(),
+        offered: |read| {
+            read["access"]["resource"].is_object()
+                && manages_organization(read)
+                && !project_parents(read).is_empty()
+        },
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "revoke",
@@ -767,6 +789,7 @@ const ACCESS_WRITES: &[Write] = &[
             same_person(grant_person(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        receipt: &[],
     },
 ];
 
@@ -858,6 +881,12 @@ fn private_without_own_access(
 }
 
 /// Change parent lists the organization and its business units.
+/// Change parent shows only to an organization admin, whom moving a project needs: the
+/// organization overview answers only them.
+fn manages_organization(read: &Value) -> bool {
+    read["organizationAdmin"].is_object()
+}
+
 fn project_parents(read: &Value) -> Vec<Value> {
     read["resources"]
         .as_array()
@@ -938,6 +967,7 @@ const ALERT_WRITES: &[Write] = &[
         offered: alerts_addable,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "edit",
@@ -952,6 +982,7 @@ const ALERT_WRITES: &[Write] = &[
         offered: alerts_editable,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "delete",
@@ -967,6 +998,7 @@ const ALERT_WRITES: &[Write] = &[
         offered: alerts_listed,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "test-destination",
@@ -982,6 +1014,7 @@ const ALERT_WRITES: &[Write] = &[
         offered: |read| !alert_destinations(read).is_empty(),
         own: None,
         whole_organization: false,
+        receipt: &["delivered"],
     },
 ];
 
@@ -1058,6 +1091,7 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
         offered: manages_instance_models,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "reasoning",
@@ -1072,6 +1106,7 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
         offered: instance_reasoning_adjustable,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
 ];
 
@@ -1090,6 +1125,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         offered: |_| true,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "reasoning",
@@ -1104,6 +1140,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         offered: personal_reasoning_adjustable,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
     Write {
         name: "coding-agent",
@@ -1118,6 +1155,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         offered: |_| true,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
 ];
 
@@ -1395,6 +1433,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         offered: |read| !agent_connections(read).is_empty(),
         own: None,
         whole_organization: true,
+        receipt: &[],
     },
     Write {
         name: "notifications",
@@ -1402,17 +1441,18 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         method: Method::PUT,
         path: "/api/v1/organizations/{org}/updates/profiles",
         send: Send::Fields {
-            form: r#"{"target":"the id of a connection in connections","profile":"all, balanced or none, as levels describes them"}"#,
+            form: r#"{"target":"the id of a connection in connections, or the connectionId of a standalone webhook in updates.destinations","profile":"all, balanced or none, as levels describes them"}"#,
             fixed: None,
             fits: |read, fields| {
                 fields
                     .get("target")
-                    .is_some_and(|connection| agent_connections(read).contains(connection))
+                    .is_some_and(|target| notification_targets(read).contains(target))
             },
         },
-        offered: |read| !agent_connections(read).is_empty(),
+        offered: |read| !notification_targets(read).is_empty(),
         own: None,
         whole_organization: true,
+        receipt: &[],
     },
     Write {
         name: "revoke",
@@ -1430,6 +1470,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
             same_id(fields.get("connection"), grant.id).then_some(OWN_CONNECTION)
         }),
         whole_organization: true,
+        receipt: &[],
     },
     Write {
         name: "webhook-remove",
@@ -1445,6 +1486,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         offered: |read| !webhooks(read).is_empty(),
         own: None,
         whole_organization: true,
+        receipt: &[],
     },
     Write {
         name: "slack-direct-messages",
@@ -1459,6 +1501,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         offered: |read| read["slackDirectMessages"]["linked"] == true,
         own: None,
         whole_organization: false,
+        receipt: &[],
     },
 ];
 
@@ -1471,6 +1514,20 @@ fn agent_connections(read: &Value) -> Vec<Value> {
         .filter(|connection| connection["status"] != "revoked")
         .map(|connection| connection["id"].clone())
         .collect()
+}
+
+/// Each agent and each standalone webhook has its own notification level on the page.
+fn notification_targets(read: &Value) -> Vec<Value> {
+    let mut targets = agent_connections(read);
+    targets.extend(
+        read["updates"]["destinations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|destination| destination["standalone"] == true)
+            .map(|destination| destination["connectionId"].clone()),
+    );
+    targets
 }
 
 const OWN_CONNECTION: &str =
@@ -1490,7 +1547,12 @@ fn webhooks(read: &Value) -> Vec<Value> {
 
 /// Agents lists the person's connections in the connection's organization, each with only the
 /// projects this connection covers. Revoked ones stay out, as before.
-fn covered_agent_connections(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>) {
+fn covered_agent_connections(
+    read: &mut Value,
+    organization: Uuid,
+    covered: &BTreeSet<Uuid>,
+    whole: bool,
+) {
     let covers = |project: &Value| {
         project
             .as_str()
@@ -1514,17 +1576,36 @@ fn covered_agent_connections(read: &mut Value, organization: Uuid, covered: &BTr
     if let Some(organizations) = read["browserOnlyOrgIds"].as_array_mut() {
         organizations.retain(|id| *id == json!(organization));
     }
+    // A destination shows with its connection; a standalone webhook has no connection in the
+    // list and can reach any project, so only a connection covering every project sees it.
+    let kept = agent_connections(read);
+    if let Some(destinations) = read["updates"]["destinations"].as_array_mut() {
+        destinations.retain(|destination| match &destination["connectionId"] {
+            Value::Null => true,
+            id => kept.contains(id) || (whole && destination["standalone"] == true),
+        });
+    }
 }
 
 /// Alerts lists the person's alerts, the projects they can alert on and their agents' webhooks
 /// in every organization; an agent sees only its connection's organization and covered projects.
-fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>) {
+fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>, _: bool) {
     let covers = |project: &Value| {
         project
             .as_str()
             .and_then(|id| Uuid::parse_str(id).ok())
             .is_some_and(|id| covered.contains(&id))
     };
+    let used = |read: &Value| -> Vec<Value> {
+        read["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|alert| alert["destinationId"].clone())
+            .filter(|id| !id.is_null())
+            .collect()
+    };
+    let anywhere = used(read);
     if let Some(items) = read["items"].as_array_mut() {
         items.retain(|alert| covers(&alert["projectId"]));
     }
@@ -1544,15 +1625,13 @@ fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>
                 .is_some_and(|ids| !ids.is_empty())
         });
     }
-    let used: Vec<Value> = read["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|alert| alert["destinationId"].clone())
-        .filter(|id| !id.is_null())
-        .collect();
+    // A destination no alert uses yet shows, for a first alert and its test; one used only by
+    // alerts the connection doesn't see stays hidden.
+    let kept = used(read);
     if let Some(destinations) = read["destinations"].as_array_mut() {
-        destinations.retain(|destination| used.contains(&destination["id"]));
+        destinations.retain(|destination| {
+            kept.contains(&destination["id"]) || !anywhere.contains(&destination["id"])
+        });
     }
 }
 
@@ -1597,21 +1676,18 @@ fn updates_available(read: &Value) -> Value {
     })
 }
 
+/// While recovery is required the page still offers the track and the policy; only checking
+/// and installing wait for it.
 fn updates_ready(read: &Value, action: &str) -> bool {
     let supported = read["supported_actions"]
         .as_array()
         .is_none_or(|actions| actions.iter().any(|supported| supported == action));
     let phase = read["status"]["phase"].as_str().unwrap_or_default();
+    let recovering = phase == "recovery_required" && ["check", "install"].contains(&action);
     supported
         && read["pending"].is_null()
-        && ![
-            "checking",
-            "downloading",
-            "restarting",
-            "verifying",
-            "recovery_required",
-        ]
-        .contains(&phase)
+        && !recovering
+        && !["checking", "downloading", "restarting", "verifying"].contains(&phase)
 }
 
 /// How search learns that the person can open a page without changing anything.
@@ -1638,10 +1714,13 @@ enum Reach {
     /// keeps only the connection's organization and the projects it covers. This narrows reads
     /// only: a write on such a page checks the connection's coverage of what it changes itself.
     /// Rows with this reach name their fields, so a new field stays out until it is narrowed.
-    Covered(fn(&mut Value, Uuid, &BTreeSet<Uuid>)),
+    /// The last argument says whether the connection covers every project in the organization.
+    Covered(fn(&mut Value, Uuid, &BTreeSet<Uuid>, bool)),
     /// The page shows every project in the organization, so only a connection covering all
     /// of them may see it.
     WholeOrganization,
+    /// The page's reads need the person's own browser session, so it stays with them.
+    Person,
 }
 
 enum Link {
@@ -1880,6 +1959,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: thread_list_shown,
                 own: None,
                 whole_organization: false,
+                receipt: &[],
             },
             Write {
                 name: "alignment-channel",
@@ -1892,6 +1972,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: alignment_channel_shown,
                 own: None,
                 whole_organization: false,
+                receipt: &[],
             },
             Write {
                 name: "external-sharing",
@@ -1902,6 +1983,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: external_sharing_managed,
                 own: None,
                 whole_organization: false,
+                receipt: &[],
             },
             Write {
                 name: "disconnect",
@@ -1915,6 +1997,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: slack_installed,
                 own: Some(through_slack),
                 whole_organization: false,
+                receipt: &[],
             },
             Write {
                 name: "cancel-waiting-app",
@@ -1928,6 +2011,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: slack_app_waiting,
                 own: None,
                 whole_organization: false,
+                receipt: &[],
             },
         ],
         withhold: &[],
@@ -1986,6 +2070,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: github_accounts_shown,
             own: None,
             whole_organization: false,
+            receipt: &[],
         }],
         withhold: &["/githubWaitingAuthorizations"],
         hidden: None,
@@ -2022,6 +2107,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: dependencies_retry,
             own: None,
             whole_organization: false,
+            receipt: &[],
         }],
         withhold: &["/preparations/*/status/logTail"],
         hidden: Some(dependencies_unavailable),
@@ -2056,6 +2142,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: delivery_shown,
             own: None,
             whole_organization: false,
+            receipt: &[],
         }],
         withhold: &[],
         hidden: None,
@@ -2083,6 +2170,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: build_shown,
             own: None,
             whole_organization: false,
+            receipt: &[],
         }],
         withhold: &[],
         hidden: None,
@@ -2126,6 +2214,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: our_git_selectable,
             own: None,
             whole_organization: false,
+            receipt: &[],
         }],
         withhold: &[
             "/github/githubWaitingAuthorizations",
@@ -2169,20 +2258,9 @@ pub(super) const PAGES: &[Page] = &[
         ],
         // A credential is revoked through `update signals/credentials/<credentialId>/revocation`,
         // which takes a key, and one is created only in Studio, where its token is shown once.
+        // Turning the hand-off, Start work or GitHub intake on sets up work that runs in the
+        // person's name with nobody watching, so only switching them off is a change here.
         writes: &[
-            Write {
-                name: "handoff-on",
-                router: crate::signal_discovery::router,
-                method: Method::PUT,
-                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
-                send: Send::Shown {
-                    request: "{}",
-                    shown: handoff_running_as,
-                },
-                offered: handoff_turn_on,
-                own: None,
-                whole_organization: false,
-            },
             Write {
                 name: "handoff-off",
                 router: crate::signal_discovery::router,
@@ -2192,30 +2270,33 @@ pub(super) const PAGES: &[Page] = &[
                 offered: handoff_turn_off,
                 own: None,
                 whole_organization: false,
+                receipt: &[],
             },
             Write {
                 name: "start-work",
                 router: crate::signal_discovery::router,
                 method: Method::PUT,
                 path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff/start-work",
-                send: Send::Form(
-                    r#"{"on":"required: true or false; true needs a repository selected in Source"}"#,
-                ),
-                offered: handoff_start_work,
+                send: Send::Fixed(Some(r#"{"on":false}"#)),
+                offered: handoff_start_work_on,
                 own: None,
                 whole_organization: false,
+                receipt: &[],
             },
             Write {
                 name: "github",
                 router: crate::signal_discovery::router,
                 method: Method::PUT,
                 path: "/api/v1/organizations/{org}/projects/{project}/telemetry/github",
-                send: Send::Form(
-                    r#"{"repositoryId":"required: a repositoryId from repositories; a paused one can only be switched off","enabled":"required: true or false","routes":"required: that repository's whole routes object as the read shows it, with the changes the person chose"}"#,
-                ),
-                offered: github_intake,
+                send: Send::Fields {
+                    form: r#"{"repositoryId":"a repositoryId from repositories whose intake is enabled; this switches it off","routes":"that repository's routes object exactly as the read shows it"}"#,
+                    fixed: Some(r#"{"enabled":false}"#),
+                    fits: github_intake_on_fits,
+                },
+                offered: github_intake_on,
                 own: None,
                 whole_organization: false,
+                receipt: &[],
             },
         ],
         withhold: &[],
@@ -2259,6 +2340,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: knowledge_changeable,
                 own: None,
                 whole_organization: false,
+                receipt: &[],
             },
             Write {
                 name: "comparisons",
@@ -2271,6 +2353,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: knowledge_comparisons,
                 own: None,
                 whole_organization: false,
+                receipt: &[],
             },
             Write {
                 name: "run",
@@ -2284,6 +2367,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: knowledge_run,
                 own: None,
                 whole_organization: false,
+                receipt: &[],
             },
         ],
         withhold: &["/activeRun/id", "/activeRun/deferredReason"],
@@ -2307,14 +2391,22 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::authz::router,
         read: "/api/v1/admin/organizations/{org}/projects/{project}/access-options",
         fields: &[],
-        also: &[Also {
-            name: "access",
-            router: crate::authz::router,
-            read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
-            fields: &[],
-        }],
+        also: &[
+            Also {
+                name: "access",
+                router: crate::authz::router,
+                read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
+                fields: &[],
+            },
+            Also {
+                name: "organizationAdmin",
+                router: crate::authz::router,
+                read: OVERVIEW,
+                fields: &["memberCount"],
+            },
+        ],
         writes: ACCESS_WRITES,
-        withhold: &[],
+        withhold: &["/organizationAdmin/memberCount"],
         hidden: None,
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Access),
@@ -2454,6 +2546,32 @@ pub(super) const PAGES: &[Page] = &[
         link: Link::Page(SettingsPage::PersonalSource),
     },
     Page {
+        key: "security",
+        scope: Scope::Personal,
+        label: "Security",
+        search_words: &[
+            "security",
+            "password",
+            "passkeys",
+            "passkey",
+            "authenticator",
+            "two-factor",
+            "2fa",
+            "connected accounts",
+            "account id",
+        ],
+        who: Who::Anyone,
+        router: crate::auth::identity_admin::router,
+        read: "/api/v1/identity/me/password",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Person,
+        link: Link::Page(SettingsPage::PersonalSecurity),
+    },
+    Page {
         key: "agents/connections",
         scope: Scope::Personal,
         label: "Agent connections",
@@ -2463,6 +2581,11 @@ pub(super) const PAGES: &[Page] = &[
             "connected clients",
             "agent project reach",
             "last used",
+            "notifications",
+            "webhooks",
+            "webhook",
+            "slack",
+            "mcp",
         ],
         who: Who::Anyone,
         router: crate::agent_access::router,
@@ -2666,6 +2789,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: updates_check,
                 own: None,
                 whole_organization: false,
+                receipt: &["requestId"],
             },
             Write {
                 name: "install",
@@ -2679,6 +2803,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: updates_install,
                 own: None,
                 whole_organization: false,
+                receipt: &["requestId"],
             },
             Write {
                 name: "track",
@@ -2693,6 +2818,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: updates_track,
                 own: None,
                 whole_organization: false,
+                receipt: &["requestId"],
             },
             Write {
                 name: "automatic",
@@ -2703,6 +2829,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: updates_automatic,
                 own: None,
                 whole_organization: false,
+                receipt: &["requestId"],
             },
             Write {
                 name: "schedule",
@@ -2717,6 +2844,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: updates_schedule,
                 own: None,
                 whole_organization: false,
+                receipt: &["requestId"],
             },
         ],
         withhold: &["/status/error"],
@@ -2735,6 +2863,8 @@ const IDENTITY: &str = "/api/v1/identity/{org}";
 
 const WHOLE_ORGANIZATION: &str = "This page covers every project in the organization, and this connection reaches only some of them. Open it in signed-in Studio.";
 const SIGN_IN: &str = "This needs a recent sign-in. Open the page in signed-in Studio.";
+const OWN_SESSION: &str = "This page shows the person's own sign-in methods and opens only in their own signed-in Studio.";
+const NOT_SET_UP: &str = "This part of the page isn't set up on this installation.";
 
 pub(super) fn find(caller: Caller<'_>, key: &str) -> Option<&'static Page> {
     PAGES
@@ -2758,7 +2888,9 @@ pub(super) async fn found(
         return Ok(None);
     }
     let mut entry = entry(state, caller, page);
-    if !reaches(state, grant(caller)?, page).await? {
+    if matches!(page.reach, Reach::Person) {
+        needs_person(&mut entry, OWN_SESSION);
+    } else if !reaches(state, grant(caller)?, page).await? {
         needs_person(&mut entry, WHOLE_ORGANIZATION);
     }
     Ok(Some(entry))
@@ -2766,6 +2898,10 @@ pub(super) async fn found(
 
 pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> AppResult<Value> {
     let mut entry = entry(state, caller, page);
+    if matches!(page.reach, Reach::Person) {
+        needs_person(&mut entry, OWN_SESSION);
+        return Ok(entry);
+    }
     if !reaches(state, grant(caller)?, page).await? {
         if !opens(state, caller, page).await? {
             return Err(AppError::NotFound);
@@ -2777,7 +2913,7 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
         call(state, caller, page.router, Method::GET, page.read, None).await?;
     if !status.is_success() {
         return match refusal(status, &value) {
-            AppError::ReauthenticationRequired | AppError::Unauthorized => {
+            AppError::ReauthenticationRequired => {
                 needs_person(&mut entry, SIGN_IN);
                 Ok(entry)
             }
@@ -2791,8 +2927,11 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             call(state, caller, also.router, Method::GET, also.read, None).await?;
         if !status.is_success() {
             match refusal(status, &more) {
-                AppError::Forbidden | AppError::Unavailable(_) => more = Value::Null,
-                AppError::ReauthenticationRequired | AppError::Unauthorized => {
+                AppError::Forbidden
+                | AppError::NotFound
+                | AppError::Unavailable(_)
+                | AppError::NotConfigured(_) => more = Value::Null,
+                AppError::ReauthenticationRequired => {
                     needs_person(&mut entry, SIGN_IN);
                     return Ok(entry);
                 }
@@ -2822,7 +2961,8 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             .into_iter()
             .map(|project| project.id)
             .collect();
-        narrow(&mut value, grant.org_id, &covered);
+        let whole = covers_organization(state, grant).await?;
+        narrow(&mut value, grant.org_id, &covered, whole);
     }
     withhold_secrets(&mut value);
     let whole = !page.writes.iter().any(|write| write.whole_organization)
@@ -2975,13 +3115,12 @@ async fn change(
                 None => Value::Object(fields).to_string(),
             })
         }
-        Send::Fixed(_) => {
+        Send::Fixed(_) | Send::Form(_) => {
             offered_now(state, caller, page, write).await?;
             body
         }
-        Send::Form(_) => body,
     };
-    let (status, refused) = call(
+    let (status, answered) = call(
         state,
         caller,
         write.router,
@@ -2991,10 +3130,7 @@ async fn change(
     )
     .await?;
     if !status.is_success() {
-        return Err(match refusal(status, &refused) {
-            AppError::Unauthorized => AppError::ReauthenticationRequired,
-            error => error,
-        });
+        return Err(refusal(status, &answered));
     }
     // The change has happened: a failed audit must not turn it into a reported failure.
     if let Err(error) = studio_identity::agent_access::audit_operation_on(
@@ -3018,7 +3154,16 @@ async fn change(
             Value::Null
         }
     };
-    Ok(json!({"key": key, "changed": true, "answer": answer}))
+    let mut changed = json!({"key": key, "changed": true, "answer": answer});
+    if !write.receipt.is_empty() {
+        changed["receipt"] = write
+            .receipt
+            .iter()
+            .map(|field| ((*field).to_owned(), answered[*field].clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
+    Ok(changed)
 }
 
 /// The page as the agent reads it now, while it still offers `write`.
@@ -3290,7 +3435,7 @@ fn needs_person(entry: &mut Value, reason: &str) {
 /// the page still shows their names and history.
 async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool> {
     match page.reach {
-        Reach::Grant | Reach::Covered(_) => Ok(true),
+        Reach::Grant | Reach::Covered(_) | Reach::Person => Ok(true),
         Reach::WholeOrganization => covers_organization(state, grant).await,
     }
 }
@@ -3342,11 +3487,18 @@ async fn call(
 fn refusal(status: StatusCode, body: &Value) -> AppError {
     let message = body["error"].as_str().unwrap_or_default().to_owned();
     match status {
-        StatusCode::UNAUTHORIZED => AppError::Unauthorized,
+        // The route runs as the person without a session, so a 401 is the installation's own
+        // service sign-in missing, not the person's.
+        StatusCode::UNAUTHORIZED => AppError::NotConfigured(NOT_SET_UP.into()),
+        StatusCode::NOT_IMPLEMENTED if message.is_empty() => {
+            AppError::NotConfigured(NOT_SET_UP.into())
+        }
+        StatusCode::NOT_IMPLEMENTED => AppError::NotConfigured(message),
         StatusCode::FORBIDDEN if body["code"] == "reauthentication_required" => {
             AppError::ReauthenticationRequired
         }
-        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => AppError::Forbidden,
+        StatusCode::FORBIDDEN => AppError::Forbidden,
+        StatusCode::NOT_FOUND => AppError::NotFound,
         // A body the route can't parse is refused before its handler runs, with no sentence.
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY if message.is_empty() => {
             AppError::Invalid(
@@ -3423,11 +3575,23 @@ fn secret(name: &str) -> bool {
         "password",
         "secret",
         "token",
-        "code",
         "usercode",
+        "devicecode",
+        "verificationcode",
+        "authcode",
+        "authorizationcode",
         "recoveryurl",
     ];
-    const ENDINGS: &[&str] = &["secret", "token", "password", "privatekey", "apikey"];
+    const ENDINGS: &[&str] = &[
+        "secret",
+        "token",
+        "password",
+        "passphrase",
+        "privatekey",
+        "apikey",
+        "authorization",
+        "pem",
+    ];
     let name: String = name
         .chars()
         .filter(|ch| *ch != '_' && *ch != '-')
@@ -3458,6 +3622,61 @@ mod tests {
                 "user_code": {"present": true}, "max_tokens": 9,
             })
         );
+    }
+
+    /// A status or error code passes through; sign-in codes, authorization values, passphrases
+    /// and PEM keys don't.
+    #[test]
+    fn a_status_code_stays_and_sign_in_secrets_go() {
+        let mut answer = json!({
+            "error": {"code": "rate_limited", "message": "kept"}, "status": {"code": 2},
+            "deviceCode": "fixture", "verification_code": "fixture", "authCode": "fixture",
+            "Authorization": "Bearer fixture", "proxyAuthorization": "fixture",
+            "passphrase": "fixture", "keyPassphrase": "fixture", "privateKeyPem": "fixture",
+            "certificatePem": "",
+        });
+        withhold_secrets(&mut answer);
+        assert_eq!(
+            answer,
+            json!({
+                "error": {"code": "rate_limited", "message": "kept"}, "status": {"code": 2},
+                "deviceCode": {"present": true}, "verification_code": {"present": true},
+                "authCode": {"present": true}, "Authorization": {"present": true},
+                "proxyAuthorization": {"present": true}, "passphrase": {"present": true},
+                "keyPassphrase": {"present": true}, "privateKeyPem": {"present": true},
+                "certificatePem": {"present": false},
+            })
+        );
+    }
+
+    /// A route's 404, 501 and 401 stay what they are instead of reading as the person's refusal
+    /// or sign-in.
+    #[test]
+    fn a_route_refusal_keeps_its_kind() {
+        let message = json!({"error": "The service isn't set up."});
+        assert!(matches!(
+            refusal(StatusCode::NOT_FOUND, &message),
+            AppError::NotFound
+        ));
+        assert!(matches!(
+            refusal(StatusCode::FORBIDDEN, &message),
+            AppError::Forbidden
+        ));
+        assert!(matches!(
+            refusal(StatusCode::NOT_IMPLEMENTED, &message),
+            AppError::NotConfigured(text) if text == "The service isn't set up."
+        ));
+        assert!(matches!(
+            refusal(StatusCode::UNAUTHORIZED, &Value::Null),
+            AppError::NotConfigured(text) if text == NOT_SET_UP
+        ));
+        assert!(matches!(
+            refusal(
+                StatusCode::FORBIDDEN,
+                &json!({"code": "reauthentication_required"})
+            ),
+            AppError::ReauthenticationRequired
+        ));
     }
 
     #[test]

@@ -145,6 +145,8 @@ pub struct Rows {
     pub list: for<'a> fn(&'a AppState, Caller<'a>) -> Operation<'a, Vec<Row>>,
     pub change: for<'a> fn(&'a AppState, Caller<'a>, &'a str, i64, Form) -> Operation<'a, Row>,
     pub end: Option<for<'a> fn(&'a AppState, Caller<'a>, &'a str, i64) -> Operation<'a, ()>>,
+    /// Whether the caller can open the page, so search finds it while it has no rows yet.
+    pub opens: for<'a> fn(&'a AppState, Caller<'a>) -> Operation<'a, bool>,
 }
 
 #[derive(Clone, Copy, Serialize)]

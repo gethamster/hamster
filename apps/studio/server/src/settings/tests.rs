@@ -421,6 +421,33 @@ pub(crate) async fn browser_get(
     Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
 }
 
+/// A browser change through a smoke session, as the page's own button sends it.
+pub(crate) async fn browser_send(
+    app: &axum::Router,
+    state: &crate::AppState,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    body: Value,
+) -> anyhow::Result<(StatusCode, Value)> {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("origin", state.config.public_origin.as_str())
+                .header("content-type", "application/json")
+                .header("cookie", cookie)
+                .header("x-studio-csrf", "fixture")
+                .body(Body::from(serde_json::to_vec(&body)?))?,
+        )
+        .await?;
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await?;
+    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}
+
 async fn browser_save(
     app: &axum::Router,
     state: &crate::AppState,

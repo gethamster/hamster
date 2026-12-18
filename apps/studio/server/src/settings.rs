@@ -84,6 +84,8 @@ pub async fn search(
 ) -> AppResult<Vec<serde_json::Value>> {
     caller.recheck(state).await?;
     let words: Vec<_> = words(query).collect();
+    // No words lists every page in the scope the person can open.
+    let every = words.is_empty();
     let mut matches = Vec::new();
     for definition in definitions() {
         if definition.scope != caller.target.scope() {
@@ -91,19 +93,23 @@ pub async fn search(
         }
         let score = score(definition.label, definition.search_words, &words);
         match &definition.entries {
-            Entries::One { .. } if score > 0 => {
+            Entries::One { .. } if score > 0 || every => {
                 if let Some(entry) = definition.entry(state, caller).await? {
                     matches.push((score, serde_json::json!(entry)));
                 }
             }
             Entries::One { .. } => {}
             Entries::Rows(rows) => {
-                for row in (rows.list)(state, caller).await? {
+                let listed = (rows.list)(state, caller).await?;
+                if listed.is_empty() && (score > 0 || every) && (rows.opens)(state, caller).await? {
+                    matches.push((score, empty_rows(state, caller, definition)));
+                }
+                for row in listed {
                     let rank = score
                         + self::words(&row.label)
                             .filter(|word| words.contains(word))
                             .count();
-                    if rank > 0 {
+                    if rank > 0 || every {
                         matches.push((rank, serde_json::json!(row_entry(definition, row)?)));
                     }
                 }
@@ -112,7 +118,7 @@ pub async fn search(
     }
     for page in pages::PAGES {
         let score = score(page.label, page.search_words, &words);
-        if page.scope != caller.target.scope() || score == 0 {
+        if page.scope != caller.target.scope() || (score == 0 && !every) {
             continue;
         }
         if let Some(entry) = pages::found(state, caller, page).await? {
@@ -242,6 +248,26 @@ fn definition<'a>(
             _ => None,
         })
         .ok_or(AppError::NotFound)
+}
+
+/// A rows page with nothing saved yet: search still finds it, and adding the first row stays
+/// on the page.
+fn empty_rows(state: &AppState, caller: Caller<'_>, definition: &Definition) -> serde_json::Value {
+    let origin = state.config.origin().trim_end_matches('/');
+    let url = match caller.target {
+        Target::Project(project) => {
+            format!("{origin}/#settings/projects/{project}/{}", definition.page)
+        }
+        _ => crate::system_mcp::links::settings(origin, None),
+    };
+    serde_json::json!({
+        "key": definition.key,
+        "scope": definition.scope,
+        "label": definition.label,
+        "state": "needs_person",
+        "reason": "Nothing is saved on this page yet. Adding the first one stays with the person on the page.",
+        "url": url,
+    })
 }
 
 fn row_entry(definition: &Definition, row: Row) -> AppResult<Entry> {

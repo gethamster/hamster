@@ -55,6 +55,7 @@ pub(crate) const VARIABLES: Definition = Definition {
         end: Some(|state, caller, id, revision| {
             Box::pin(async move { end_row(state, caller, id, revision).await })
         }),
+        opens: |state, caller| Box::pin(async move { opens(state, caller).await }),
     }),
 };
 
@@ -74,6 +75,14 @@ pub(super) async fn list_rows(state: &AppState, caller: Caller<'_>) -> AppResult
         .iter()
         .map(|row| row_of(state, project, row))
         .collect())
+}
+
+async fn opens(state: &AppState, caller: Caller<'_>) -> AppResult<bool> {
+    match page_of(state, caller).await {
+        Ok((org, project)) => may_manage(state, caller, org, project).await,
+        Err(AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 async fn read_row(
