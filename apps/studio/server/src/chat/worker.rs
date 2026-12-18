@@ -6097,19 +6097,23 @@ async fn post_ask(
             Ok(false) => {}
             Err(error) if super::slack::refused_blocks(&error) => {
                 tracing::warn!(%error, install = %install.id, "chat answer blocks refused");
-                // A picture Slack cannot fetch refuses the whole message: keep the buttons.
+                // A picture Slack cannot fetch refuses the whole message: keep the buttons, and
+                // never send the picture again, also not in the new post below.
+                let mut gone = false;
                 if let Some(kept) = without_images(&blocks) {
+                    blocks = kept;
                     match super::slack::api::update_blocks(
                         &install.token,
                         conversation,
                         ts,
                         body,
-                        kept,
+                        blocks.clone(),
                     )
                     .await
                     {
                         Ok(true) => return Ok(()),
-                        Ok(false) => {}
+                        // The message is gone: post the reply below, without the picture.
+                        Ok(false) => gone = true,
                         Err(error) if super::slack::refused_blocks(&error) => {
                             tracing::warn!(%error, install = %install.id, "chat answer blocks refused without images");
                         }
@@ -6117,8 +6121,9 @@ async fn post_ask(
                     }
                 }
                 let plain = super::slack::markdown::gfm_to_slack_mrkdwn(&fallback);
-                if super::slack::api::update_mrkdwn(&install.token, conversation, ts, &plain)
-                    .await?
+                if !gone
+                    && super::slack::api::update_mrkdwn(&install.token, conversation, ts, &plain)
+                        .await?
                 {
                     return Ok(());
                 }

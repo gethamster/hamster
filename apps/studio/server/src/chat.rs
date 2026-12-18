@@ -1109,7 +1109,9 @@ pub(crate) fn app_label(origin: &str) -> String {
 
 pub(crate) fn public_origin(state: &AppState) -> String {
     studio_core::env::var("STUDIO_CHAT_PUBLIC_ORIGIN")
-        .unwrap_or_else(|_| state.config.origin().to_owned())
+        .ok()
+        .filter(|origin| !origin.trim().is_empty())
+        .unwrap_or_else(|| state.config.origin().to_owned())
         .trim_end_matches('/')
         .to_owned()
 }

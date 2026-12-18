@@ -106,29 +106,35 @@ async fn postgres_inline_prototype_with_an_unlinked_person_offers_a_share_link()
     res
 }
 
-/// Slack refuses a whole message when it cannot fetch one of its pictures. The reply is posted
-/// again without the picture, so its buttons stay.
-#[tokio::test]
-#[allow(unsafe_code)]
-async fn a_refused_picture_keeps_the_reply_buttons() -> anyhow::Result<()> {
+/// A Slack stub that refuses any message with a picture, as Slack does when it cannot fetch
+/// one. `chat.update` without a picture answers `update`. Records each call as `method body`.
+async fn post_refusing_pictures(
+    stream: Option<streaming::Edit<'_>>,
+    update: serde_json::Value,
+) -> anyhow::Result<Vec<String>> {
     use axum::{Json, Router, extract::Path, routing::post};
     use std::sync::Mutex;
 
     let _lock = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;
-    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
-    let seen = bodies.clone();
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = calls.clone();
     let app = Router::new().route(
         "/{method}",
         post(move |Path(method): Path<String>, body: String| {
             let seen = seen.clone();
+            let update = update.clone();
             async move {
-                assert_eq!(method, "chat.postMessage");
                 let refused = body.contains("image_url");
-                seen.lock().unwrap().push(body);
-                Json(if refused {
-                    json!({"ok": false, "error": "invalid_blocks", "errors": ["downloading image failed"]})
-                } else {
-                    json!({"ok": true, "channel": "C_INTERNAL", "ts": "1.2", "message": {"thread_ts": "1.1"}})
+                seen.lock().unwrap().push(format!("{method} {body}"));
+                Json(match method.as_str() {
+                    _ if refused => {
+                        json!({"ok": false, "error": "invalid_blocks", "errors": ["downloading image failed"]})
+                    }
+                    "conversations.replies" => json!({"ok": true, "messages": []}),
+                    "chat.update" => update,
+                    _ => {
+                        json!({"ok": true, "channel": "C_INTERNAL", "ts": "1.2", "message": {"thread_ts": "1.1"}})
+                    }
                 })
             }
         }),
@@ -163,14 +169,94 @@ async fn a_refused_picture_keeps_the_reply_buttons() -> anyhow::Result<()> {
         outside_readers: true,
     }];
     let posted = post_ask(
-        &install, None, "C_INTERNAL", "1.1", "Here it is.", &images, None, None, None, &shares,
+        &install,
+        stream,
+        "C_INTERNAL",
+        "1.1",
+        "Here it is.",
+        &images,
+        None,
+        None,
+        None,
+        &shares,
     )
     .await;
     server.abort();
     posted?;
-    let bodies = bodies.lock().unwrap();
-    assert_eq!(bodies.len(), 2, "one refused post, then one without the picture");
-    assert!(!bodies[1].contains("image_url"), "{}", bodies[1]);
-    assert!(bodies[1].contains("actions"), "the buttons stay: {}", bodies[1]);
+    let calls = calls.lock().unwrap().clone();
+    Ok(calls)
+}
+
+fn methods(calls: &[String]) -> Vec<&str> {
+    calls
+        .iter()
+        .map(|call| call.split(' ').next().unwrap_or_default())
+        .collect()
+}
+
+/// Slack refuses a whole message when it cannot fetch one of its pictures. The reply is posted
+/// again without the picture, so its buttons stay.
+#[tokio::test]
+#[allow(unsafe_code)]
+async fn a_refused_picture_keeps_the_reply_buttons() -> anyhow::Result<()> {
+    let calls = post_refusing_pictures(None, json!({"ok": true})).await?;
+    assert_eq!(methods(&calls), ["chat.postMessage", "chat.postMessage"]);
+    assert!(!calls[1].contains("image_url"), "{}", calls[1]);
+    assert!(
+        calls[1].contains("actions"),
+        "the buttons stay: {}",
+        calls[1]
+    );
+    Ok(())
+}
+
+/// A streamed reply whose picture Slack refuses is edited again without it.
+#[tokio::test]
+#[allow(unsafe_code)]
+async fn a_refused_picture_in_a_streamed_reply_keeps_the_buttons() -> anyhow::Result<()> {
+    let stream = streaming::Edit {
+        ts: "1.5",
+        conversation_url: None,
+    };
+    let calls = post_refusing_pictures(Some(stream), json!({"ok": true})).await?;
+    assert_eq!(
+        methods(&calls),
+        ["conversations.replies", "chat.update", "chat.update"]
+    );
+    assert!(!calls[2].contains("image_url"), "{}", calls[2]);
+    assert!(
+        calls[2].contains("actions"),
+        "the buttons stay: {}",
+        calls[2]
+    );
+    Ok(())
+}
+
+/// When the streamed message is gone after a refused picture, the new post leaves the picture
+/// out at once instead of being refused again.
+#[tokio::test]
+#[allow(unsafe_code)]
+async fn a_gone_streamed_reply_posts_without_the_refused_picture() -> anyhow::Result<()> {
+    let stream = streaming::Edit {
+        ts: "1.5",
+        conversation_url: None,
+    };
+    let gone = json!({"ok": false, "error": "message_not_found"});
+    let calls = post_refusing_pictures(Some(stream), gone).await?;
+    assert_eq!(
+        methods(&calls),
+        [
+            "conversations.replies",
+            "chat.update",
+            "chat.update",
+            "chat.postMessage"
+        ]
+    );
+    assert!(!calls[3].contains("image_url"), "{}", calls[3]);
+    assert!(
+        calls[3].contains("actions"),
+        "the buttons stay: {}",
+        calls[3]
+    );
     Ok(())
 }
