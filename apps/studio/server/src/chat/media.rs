@@ -556,12 +556,13 @@ pub(crate) async fn share_link_hint(state: &AppState, grant: &Grant) -> AppResul
 
 /// The direct message to the person whose prototype was posted where some people cannot open
 /// it: a share link fixes that. It goes once, after the reply posts, with the reply's own
-/// `Share externally` button; ignoring it changes nothing.
+/// `Share externally` button; ignoring it changes nothing. The text is Slack mrkdwn, so the
+/// caption takes Slack's escaping and sits in quotes, not bold its own `*` could break.
 pub(crate) fn share_nudge_text(caption: &str) -> String {
     let caption = caption.split_whitespace().collect::<Vec<_>>().join(" ");
     format!(
-        "Some people where you asked can't open *{}* without a {} account. A share link lets them open it for 7 days.",
-        escape(&caption),
+        "Some people where you asked can't open “{}” without a {} account. A share link lets them open it for 7 days.",
+        super::slack::escaped(&caption),
         studio_core::PRODUCT_NAME
     )
 }
@@ -691,9 +692,9 @@ mod tests {
             ask_for_share_link(Some("  ")),
             "\nNo Hamster account? Ask the person who asked for it for a share link."
         );
-        let nudge = share_nudge_text("Pricing\n[simulator](https://evil)");
+        let nudge = share_nudge_text("<!channel> *Pricing*\n<https://evil|simulator>");
         assert!(
-            nudge.contains("*Pricing \\[simulator\\]\\(https://evil\\)*"),
+            nudge.contains("“&lt;!channel&gt; *Pricing* &lt;https://evil|simulator&gt;”"),
             "{nudge}"
         );
         assert!(nudge.contains("without a Hamster account"), "{nudge}");

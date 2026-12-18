@@ -241,7 +241,6 @@ fn revoked_receipt_blocks() -> Vec<Value> {
     )]
 }
 
-/// Opens the `Share prototype` modal when a user clicks `Share externally` on a Slack reply.
 /// The link lifetime choice a `SharePrototype` submission reads: this modal's, and the
 /// `Build prototype` modal's when it offers sharing for feedback instead.
 pub(super) fn ttl_input() -> Value {
@@ -258,6 +257,7 @@ pub(super) fn ttl_input() -> Value {
     )
 }
 
+/// Opens the `Share prototype` modal when a user clicks `Share externally` on a Slack reply.
 pub(super) async fn form(
     state: &AppState,
     install: &Install,
