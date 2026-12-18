@@ -784,6 +784,29 @@ mod wave1c_tests {
                 "{item_a}"
             );
 
+            // The summary a sandbox agent reads by default: one line per item, no bodies or
+            // delivery context, and a word filter that carries into the next page.
+            let summary = read(&state, &alice_grant, &json!({"detail": "summary"})).await?;
+            assert_eq!(summary["detail"], "summary");
+            let rows = summary["mine"]["items"].as_array().unwrap();
+            let row_b = rows.iter().find(|i| i["id"] == json!(dec_b)).expect("{summary}");
+            assert_eq!(row_b["choice"], "Short body.");
+            assert_eq!(row_b["path"], "decisions/b.md");
+            assert!(rows.iter().all(|i| i.get("content").is_none()
+                && i.get("deliveryContext").is_none() && i.get("links").is_none()));
+            let full = read(&state, &alice_grant, &json!({})).await?;
+            assert!(summary.to_string().len() * 4 < full.to_string().len());
+            let filtered = read(
+                &state,
+                &alice_grant,
+                &json!({"detail": "summary", "q": "second page", "group": "mine", "limit": 1}),
+            )
+            .await?;
+            let only: Vec<_> = filtered["mine"]["items"].as_array().unwrap().iter().map(|i| &i["id"]).collect();
+            assert_eq!(only, vec![&json!(dec_b)], "{filtered}");
+            assert_eq!(filtered["mine"]["total"], 1);
+            assert!(read(&state, &alice_grant, &json!({"detail": "all"})).await.is_err());
+
             // Two-viewer private thread isolation on batched team_questions (external + native).
             let bob_view = read(&state, &bob_grant, &json!({})).await?;
             let bob_text = bob_view.to_string();
