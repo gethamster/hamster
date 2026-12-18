@@ -725,8 +725,10 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         if change["forReviewer"] == true {
             carried_change["forReviewer"] = json!(true);
         }
-        let titled =
-            carried_change["title"].is_string() || carried_change["description"].is_string();
+        // Titles, descriptions, people's names and repository names are written by people.
+        let titled = ["title", "description", "requestedBy", "repository"]
+            .iter()
+            .any(|key| carried_change[*key].is_string());
         data["sourceChange"] = carried_change;
         if titled {
             push_untrusted(&mut data, "sourceChange");

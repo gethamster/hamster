@@ -817,16 +817,11 @@ fn approval_item(
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    let evidence = change["evidence"]
+    let meta = change_meta(change);
+    let open_label = if change["studioUrl"]
         .as_str()
-        .map(flat)
-        .filter(|label| !label.is_empty());
-    let meta = [size(change), evidence, merge_target(change)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let open_label = if change["studioUrl"].as_str().is_some_and(|url| !url.is_empty()) {
+        .is_some_and(|url| !url.is_empty())
+    {
         "Review changes"
     } else {
         concat!("Open in ", studio_core::product_name!())
@@ -863,6 +858,26 @@ fn approval_item(
         request: stable_id,
         detail,
     }
+}
+
+/// A change card's second line: size, evidence and merge target, each only when known.
+fn change_meta(change: &Value) -> String {
+    // `evidence` from a review request, `evidenceCheck` from a `changes.get` payload.
+    let evidence = change["evidence"]
+        .as_str()
+        .or_else(|| {
+            let check = &change["evidenceCheck"];
+            (check["state"] != "notRequired")
+                .then(|| check["label"].as_str())
+                .flatten()
+        })
+        .map(flat)
+        .filter(|label| !label.is_empty());
+    [size(change), evidence, merge_target(change)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// Where approving a change merges it: "Merges into main", or "Conflicts with main" while it
@@ -1596,15 +1611,17 @@ fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
     if !merged["card"]["thread"].is_object() && existing["card"]["thread"].is_object() {
         merged["card"]["thread"] = existing["card"]["thread"].clone();
     }
-    // Preserve diff-size `card.source` if incoming omitted fileCount/additions/deletions.
-    let incoming_source_empty = merged["card"]["source"]
+    // Keep the stored `card.source` when the incoming one says nothing new: a sparser event
+    // (no size or evidence) never drops what the card already shows.
+    let incoming_source = merged["card"]["source"].as_str().unwrap_or_default();
+    if let Some(existing_source) = existing["card"]["source"]
         .as_str()
-        .map(str::trim)
-        .is_none_or(str::is_empty);
-    if incoming_source_empty
-        && let Some(existing_source) = existing["card"]["source"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
+        .filter(|s| !s.trim().is_empty())
+        && incoming_source
+            .split(" · ")
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .all(|part| existing_source.split(" · ").any(|have| have == part))
     {
         merged["card"]["source"] = json!(existing_source);
     }
@@ -2974,8 +2991,6 @@ async fn render_outcome(
     Ok(true)
 }
 
-/// What a card says where blocks do not show (a notification): its context (with thread title
-/// when present) and its title.
 /// The card's kind as a short label: a code change to merge never reads as a decision.
 pub(crate) fn card_tag(card: &Value) -> Option<&'static str> {
     match card["kind"].as_str() {
@@ -2985,6 +3000,8 @@ pub(crate) fn card_tag(card: &Value) -> Option<&'static str> {
     }
 }
 
+/// What a card says where blocks do not show (a notification): its context (with thread title
+/// when present) and its title.
 pub(crate) fn card_text(card: &Value) -> String {
     let words = |field: &str| card[field].as_str().filter(|text| !text.is_empty());
     let tagged = [card_tag(card), words("context")]
@@ -5270,11 +5287,8 @@ async fn reconcile_approval_conflict(
                 card.insert("title".into(), json!(title));
                 card.insert("body".into(), json!(body));
             }
-            if let Some(diff_size) = size(&latest) {
-                let meta = std::iter::once(diff_size)
-                    .chain(merge_target(&latest))
-                    .collect::<Vec<_>>()
-                    .join(" · ");
+            let meta = change_meta(&latest);
+            if !meta.is_empty() {
                 card.insert("source".into(), json!(meta));
             }
         }

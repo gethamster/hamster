@@ -6565,6 +6565,12 @@ fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
     );
     assert_eq!(merged2["headSha"], "sha2");
     assert_eq!(merged2["card"]["source"], "3 files, +55 −5");
+
+    // A review request's evidence and merge target survive a later event that names neither.
+    let mut rich = first.detail.clone();
+    rich["card"]["source"] = json!("3 files, +40 −5 · Evidence attached · Merges into main");
+    let (kept, _) = merge_approval_detail(&rich, &first.detail);
+    assert_eq!(kept["card"]["source"], rich["card"]["source"]);
 }
 
 #[tokio::test]
