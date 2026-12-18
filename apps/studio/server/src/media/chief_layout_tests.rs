@@ -161,7 +161,7 @@ async fn postgres_chief_media_follows_changes_in_small_pages() -> anyhow::Result
         )
         .await?;
         finish(&state, item.id, owner, bytes).await?;
-        fill(&pool, org, project, owner, item.id, 1_500).await?;
+        fill(&pool, org, project, owner, item.id, 1_999).await?;
         let conv = conversation(&pool, org, project, owner).await;
         let ctx = chief(org, owner, project, conv);
 
@@ -190,7 +190,7 @@ async fn postgres_chief_media_follows_changes_in_small_pages() -> anyhow::Result
             items.len(),
             started.elapsed()
         );
-        assert_eq!(items.len(), 1_501);
+        assert_eq!(items.len(), 2_000);
         assert!(gone.is_empty(), "{gone:?}");
         assert!(largest < RELAY_LIMIT / 8, "a page of {largest} bytes");
 
