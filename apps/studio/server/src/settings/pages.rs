@@ -3503,8 +3503,9 @@ fn needs_person(entry: &mut Value, reason: &str) {
 }
 
 /// Whether the connection may see what the page shows: a whole-organization page needs a
-/// connection that covers every project in the organization, archived ones included, since
-/// the page still shows their names and history.
+/// connection that covers every live project in the organization. A connection can't cover an
+/// archived project, so the page still shows archived projects' names, grants, activity and
+/// usage to a connection that covers every live one.
 async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool> {
     match page.reach {
         Reach::Grant | Reach::Covered(_) | Reach::Person => Ok(true),
@@ -3514,7 +3515,7 @@ async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool
 
 pub(crate) async fn covers_organization(state: &AppState, grant: &Grant) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
-        "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND NOT agent_connection_covers($1,p.id))",
+        "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND p.archived_at IS NULL AND NOT agent_connection_covers($1,p.id))",
     )
     .bind(grant.id)
     .bind(grant.org_id)

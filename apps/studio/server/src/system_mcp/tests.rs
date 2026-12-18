@@ -8113,10 +8113,25 @@ async fn postgres_organization_usage_settings_run_the_usage_page_route() -> anyh
         sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
             .bind(owner.id).bind(owner.org_id).bind(sibling).execute(&pool).await?;
         assert_eq!(connection.call("read", key, None).await?["value"], browser);
-        // An archived project the connection does not cover still has history on the page.
+        // A connection can't cover an archived project, so one covering every live project still
+        // reads the whole-organization pages, archived projects' history included.
+        let archived = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO projects(id,org_id,name,slug,archived_at) VALUES($1,$2,'Archived usage project','archived-usage',now())")
+            .bind(archived).bind(owner.org_id).execute(&pool).await?;
+        let (_, browser) = browser_get(&app, &endpoint, &cookie).await?;
+        assert_eq!(connection.call("read", key, None).await?["value"], browser);
+        let people = connection.call("read", "settings/organization/people", None).await?;
+        assert_eq!(people["state"], "readable", "{people}");
+        // The archived project itself stays closed to the connection.
+        for (verb, path) in [("read", "settings/project/access"), ("update", "settings/project/delivery/general/save")] {
+            let refused = connection.call(verb, &format!("projects/{archived}/{path}"), Some(r#"{"docker":"off"}"#).filter(|_| verb == "update")).await?;
+            assert!(refused["error"]["code"].is_string(), "{verb} {path}: {refused}");
+        }
+        // A live project the connection doesn't cover still sends it to the page.
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Uncovered live project','uncovered-live')")
             .bind(uuid::Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
         assert_eq!(connection.call("read", key, None).await?["state"], "needs_person");
+        assert_eq!(connection.call("read", "settings/organization/people", None).await?["state"], "needs_person");
         Ok(())
     })
     .await
