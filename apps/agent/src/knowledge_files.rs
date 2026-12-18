@@ -352,13 +352,16 @@ async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> any
          - `drafts/` is this conversation's working tree; edit there, then save or checkpoint.\n\n\
          | Path | Type | Status | Applies to | Title |\n| --- | --- | --- | --- | --- |\n"
     );
+    crate::knowledge_io::write_all(
+        sandbox,
+        files
+            .iter()
+            .map(|file| (format!("{PUBLISHED}/{}", file.path), file.content.clone())),
+    )
+    .await?;
     let mut rows = Vec::new();
     let mut vocabulary = Vec::new();
     for file in &files {
-        sandbox
-            .write_text_file(&format!("{PUBLISHED}/{}", file.path), file.content.clone())
-            .await
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
         let meta = frontmatter(&file.content);
         if let Some(row) = term_row(&file.path, &file.content) {
             vocabulary.push(row);
@@ -500,18 +503,22 @@ async fn rescan(
         // Nothing on disk yet: keep the recorded tree rather than emptying it.
         return Ok(());
     };
+    let relatives: Vec<String> = paths
+        .iter()
+        .map(|found| found.trim_start_matches("./").to_owned())
+        .filter(|relative| file_path(relative).is_ok())
+        .collect();
+    let contents = crate::knowledge_io::read_all(
+        sandbox,
+        relatives
+            .iter()
+            .map(|relative| format!("{DRAFTS}/{relative}")),
+    )
+    .await?;
     let mut files = Vec::new();
     let mut reissued = Vec::new();
-    for found in paths {
-        let relative = found.trim_start_matches("./").to_owned();
-        if file_path(&relative).is_err() {
-            continue;
-        }
-        let bytes = sandbox
-            .read_binary_file(&format!("{DRAFTS}/{relative}"))
-            .await
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?
-            .context("Draft file disappeared while scanning")?;
+    for (relative, bytes) in relatives.into_iter().zip(contents) {
+        let bytes = bytes.context("Draft file disappeared while scanning")?;
         let content = String::from_utf8(bytes.to_vec())?;
         let declared = frontmatter(&content)
             .get("id")
@@ -845,12 +852,12 @@ pub async fn execute(
             checkpoint: None,
             layout: 2,
         };
-        for file in &copy.files {
-            sandbox
-                .write_text_file(&file_path(&file.path)?, file.content.clone())
-                .await
-                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-        }
+        let drafts = copy
+            .files
+            .iter()
+            .map(|file| Ok((file_path(&file.path)?, file.content.clone())))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        crate::knowledge_io::write_all(sandbox.as_ref(), drafts).await?;
         save(sandbox.as_ref(), &copy).await?;
         copy
     };
@@ -1950,7 +1957,23 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct MemorySandbox(std::sync::Mutex<BTreeMap<String, bytes::Bytes>>);
+    /// Files in memory. Each file call takes a millisecond and counts the calls in flight
+    /// (field 1) and the most at once (field 2).
+    struct MemorySandbox(
+        std::sync::Mutex<BTreeMap<String, bytes::Bytes>>,
+        std::sync::atomic::AtomicUsize,
+        std::sync::atomic::AtomicUsize,
+    );
+
+    impl MemorySandbox {
+        async fn call(&self) {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.1.fetch_add(1, SeqCst) + 1;
+            self.2.fetch_max(now, SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            self.1.fetch_sub(1, SeqCst);
+        }
+    }
 
     impl MemorySandbox {
         fn contains(&self, path: &str) -> bool {
@@ -1977,7 +2000,10 @@ mod tests {
             path: &str,
         ) -> adam::BoxFuture<'_, Result<Option<bytes::Bytes>, adam::BoxError>> {
             let value = self.0.lock().unwrap().get(path).cloned();
-            Box::pin(async move { Ok(value) })
+            Box::pin(async move {
+                self.call().await;
+                Ok(value)
+            })
         }
         fn write_text_file(
             &self,
@@ -1985,7 +2011,10 @@ mod tests {
             text: String,
         ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
             self.0.lock().unwrap().insert(path.into(), text.into());
-            Box::pin(async { Ok(()) })
+            Box::pin(async move {
+                self.call().await;
+                Ok(())
+            })
         }
         fn remove_path(
             &self,
@@ -2059,6 +2088,40 @@ mod tests {
         fn stop(&self) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
             unimplemented!()
         }
+    }
+
+    /// Foundry, 15 December 2026: the first list in a conversation took 10.7 s, one sandbox
+    /// file call after another for about 500 files. The calls now overlap, bounded.
+    #[tokio::test]
+    async fn materialize_writes_files_concurrently_and_reads_come_back_in_order() {
+        let sandbox = MemorySandbox::default();
+        let files: Vec<Value> = (0..100)
+            .map(|n| {
+                json!({"id": uuid::Uuid::new_v4(), "path": format!("notes/{n:03}.md"),
+                "content": format!("---\ntype: note\ntitle: N{n}\n---\n{n}\n")})
+            })
+            .collect();
+        let revision = uuid::Uuid::new_v4().to_string();
+        materialize(&sandbox, &json!({"revision": revision, "files": files}))
+            .await
+            .unwrap();
+        for n in 0..100 {
+            assert!(sandbox.contains(&format!("{PUBLISHED}/notes/{n:03}.md")));
+        }
+        let peak = sandbox.2.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(peak, crate::knowledge_io::CONCURRENCY);
+        let read = crate::knowledge_io::read_all(
+            &sandbox,
+            [7, 3, 99].map(|n| format!("{PUBLISHED}/notes/{n:03}.md")),
+        )
+        .await
+        .unwrap();
+        let bodies: Vec<String> = read
+            .into_iter()
+            .map(|b| String::from_utf8(b.unwrap().to_vec()).unwrap())
+            .collect();
+        assert!(bodies[0].ends_with("\n7\n") && bodies[1].ends_with("\n3\n"));
+        assert!(bodies[2].ends_with("\n99\n"));
     }
 
     #[tokio::test]

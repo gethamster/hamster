@@ -327,13 +327,13 @@ async fn model_refusals_answer_their_code_and_sentence() {
             ModelProviderRateLimited,
             "model_provider_rate_limited",
             true,
-            "The model provider is rate limiting calls, so the model was not asked. Try again in a few minutes.",
+            "The model provider is rate limiting the selected model, so the model was not asked. Try again in a few minutes, or choose another model in Settings.",
         ),
         (
             TeamModelCallsFull,
             "team_model_calls_full",
             true,
-            "Too many model calls are running for this team, so the model was not asked. Try again in a minute.",
+            "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
         ),
     ];
     assert_eq!(
