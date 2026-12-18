@@ -32,6 +32,53 @@ struct Fixture {
     server: tokio::task::JoinHandle<()>,
 }
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_main_update_queues_the_frozen_review() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("verdict_refresh_main", |pool| async move {
+        let fixture = Fixture::new(pool.clone()).await?;
+        let (thread, head) = fixture.thread("refresh.md").await?;
+        let submission = fixture.submit(thread, &head, "pending").await?;
+        let (conversation, grant) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+            .bind(conversation).bind(fixture.org).bind(fixture.project).bind(thread).bind(fixture.actor).execute(&pool).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'refresh-fixture')")
+            .bind(conversation).bind(fixture.org).bind(thread).bind(fixture.project).bind(fixture.actor).execute(&pool).await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'fixture','Refresh',now()+interval '1 hour')")
+            .bind(grant).bind(fixture.actor).bind(fixture.org).bind(fixture.project).execute(&pool).await?;
+        let pin = "a".repeat(64);
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,scope_binding) VALUES($1,$2,$3,$4,$5,$6,'refresh-start',repeat('a',64),'completed',$7)")
+            .bind(thread).bind(fixture.org).bind(fixture.project).bind(conversation).bind(fixture.actor).bind(grant)
+            .bind(json!({"scope":{"contentSha256":pin},"revision":"original","verdictContract":{}})).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'refresh')")
+            .bind(thread).bind(thread.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO project_variables(project_id,name,kind,value) VALUES($1,'VERDICT_MODE','variable','report')")
+            .bind(fixture.project).execute(&pool).await?;
+        let freeze = format!("scope-freeze:{pin}");
+        sqlx::query("INSERT INTO team_validation_runs(thread_id,operation_id,generation,member_id,command,exit_code,revisions,environment,started_at,finished_at) VALUES($1,$2,1,$3,$4,0,'{}',$5,now(),now())")
+            .bind(thread).bind(&freeze).bind(fixture.actor)
+            .bind(json!(["/sandbox/.system-agent/bin/oss-verdict","freeze"]))
+            .bind(json!({"verdictTrusted":true,"verdictScope":pin,"verdictRevision":"original","workingDirectory":"/sandbox/repos/repo","verdictStoreSha256":"b".repeat(64)})).execute(&pool).await?;
+        change(&fixture.repo, "new-main.md")?;
+        let base = git(&fixture.repo, &["rev-parse", "main"])?;
+        let branch = format!("threads/{thread}");
+        git(&fixture.repo, &["checkout", "-q", &branch])?;
+        git(&fixture.repo, &["merge", "--quiet", "-m", "Merge main", "main"])?;
+        git(&fixture.repo, &["checkout", "-q", "main"])?;
+        let merged = fixture.head(thread)?;
+        let tree = git(&fixture.repo, &["rev-parse", &format!("{merged}^{{tree}}")])?;
+        let checkout = Checkout::fetch(&fixture.remote, "main", &branch).await?;
+        let result = reconcile::record_pushed(&fixture.state, (fixture.project, thread, fixture.repository), &checkout, (&base, &head), (&merged, &tree))
+            .await.map_err(|e| anyhow::anyhow!("record pushed: {e}"))?;
+        assert!(matches!(result, Pushed::Frozen(_)));
+        let queued: (String, String) = sqlx::query_as("SELECT desired_head,freeze_id FROM verdict_refresh_jobs WHERE submission_id=$1")
+            .bind(submission).fetch_one(&pool).await?;
+        assert_eq!(queued, (merged, freeze));
+        fixture.server.abort();
+        Ok(())
+    }).await
+}
+
 impl Fixture {
     async fn new(pool: sqlx::PgPool) -> anyhow::Result<Self> {
         unsafe {
