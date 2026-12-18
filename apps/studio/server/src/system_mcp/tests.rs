@@ -3561,6 +3561,7 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let narrow = call(&admin, "read", json!({"path":"members"})).await?;
     assert_eq!(refused(&narrow), "forbidden", "{narrow}");
     assert!(narrow.to_string().contains("doesn't cover every project"), "{narrow}");
+    assert!(narrow["structuredContent"]["error"]["recovery"].as_str().unwrap_or_default().contains("Settings > Agents"), "{narrow}");
     sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
         .bind(admin.id).bind(admin.org_id).bind(other).execute(&pool).await?;
 

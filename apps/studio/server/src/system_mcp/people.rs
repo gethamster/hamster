@@ -168,31 +168,23 @@ fn not_own(grant: &Grant, member: Uuid) -> AppResult<()> {
     }
 }
 
+/// Why a connection limited to some projects is refused People and organization-wide grants.
+pub const NARROW: &str = "This connection doesn't cover every project in the organization, so this stays with the person in Studio.";
+
 /// People and its changes span the organization, so only a connection covering every project
 /// may use them, as Settings > People asks.
 async fn whole_organization(state: &AppState, grant: &Grant) -> AppResult<()> {
     if crate::settings::covers_organization(state, grant).await? {
         Ok(())
     } else {
-        Err(AppError::ForbiddenBecause(
-            "This connection doesn't cover every project in the organization, so this stays with the person in Studio."
-                .into(),
-        ))
+        Err(AppError::ForbiddenBecause(NARROW.into()))
     }
 }
 
 /// A grant on a project the connection covers stays within its reach; a grant anywhere else
 /// needs a connection covering every project.
 async fn within_reach(state: &AppState, grant: &Grant, resource: Uuid) -> AppResult<()> {
-    let covered: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$2 AND org_id=$3) AND agent_connection_covers($1,$2)",
-    )
-    .bind(grant.id)
-    .bind(resource)
-    .bind(grant.org_id)
-    .fetch_one(&state.pool)
-    .await?;
-    if covered {
+    if crate::agent_access::covers(&state.pool, grant.id, resource).await? {
         Ok(())
     } else {
         whole_organization(state, grant).await
