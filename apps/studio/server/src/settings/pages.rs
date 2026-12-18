@@ -1171,15 +1171,30 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         method: Method::POST,
         path: "/api/v1/models/coding-agent",
         send: Send::Form {
-            form: r#"{"codingAgent":"required: claude, codex or cursor, or null for Automatic"}"#,
+            form: r#"{"codingAgent":"required: Automatic as null, an id from connectedCodingAgents, or the saved codingAgent"}"#,
             fixed: None,
-            fits: any_fields,
+            fits: coding_agent_offered,
             whole: true,
         },
         offered: |_| true,
         extra: Extra::NONE,
     },
 ];
+
+/// The Coding agent picker lists Automatic, the agents the person connected, and the saved
+/// choice after its subscription was disconnected.
+fn coding_agent_offered(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    match fields.get("codingAgent") {
+        Some(Value::Null) => true,
+        Some(agent) => {
+            *agent == read["codingAgent"]
+                || read["connectedCodingAgents"]
+                    .as_array()
+                    .is_some_and(|connected| connected.contains(agent))
+        }
+        None => false,
+    }
+}
 
 fn manages_instance_models(read: &Value) -> bool {
     read["canManageInstance"] == true
@@ -1411,6 +1426,28 @@ fn personal_inference_models(read: &mut Value) {
     }
     keep_scope(&mut read["reasoning"], "personal");
     keep_scope_key(&mut read["reasoningOptions"], "personal");
+    let providers = read
+        .as_object_mut()
+        .and_then(|settings| settings.remove("providers"))
+        .unwrap_or_default();
+    let connected: Vec<&str> = [
+        ("claude", "claude-code"),
+        ("codex", "codex"),
+        ("cursor", "cursor"),
+    ]
+    .into_iter()
+    .filter(|(_, library)| {
+        providers["connections"]
+            .as_array()
+            .is_some_and(|connections| {
+                connections.iter().any(|connection| {
+                    connection["libraryId"] == *library && connection["state"] == "active"
+                })
+            })
+    })
+    .map(|(agent, _)| agent)
+    .collect();
+    read["connectedCodingAgents"] = json!(connected);
 }
 
 fn keep_scope(items: &mut Value, scope: &str) {
@@ -2519,7 +2556,13 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::provider_models::router,
         read: "/api/v1/models/settings",
         fields: &[],
-        also: &[],
+        also: &[Also {
+            name: "providers",
+            service_sign_in: false,
+            router: crate::providers::router,
+            read: "/api/v1/providers",
+            fields: &["connections"],
+        }],
         writes: PERSONAL_MODEL_WRITES,
         withhold: &["/administrators"],
         hidden: Some(personal_inference_models),
