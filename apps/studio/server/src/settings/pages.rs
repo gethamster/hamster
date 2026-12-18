@@ -66,8 +66,8 @@ struct Write {
     send: Send,
     /// Whether the page, as its read shows it, shows this change's control to the person now.
     offered: fn(&Value) -> bool,
-    /// Why a choice or form would change the access of the connection's own person or of the
-    /// connection itself, from the page as it reads now and the fields sent. Such a change stays
+    /// Why a choice, form or confirmed button would change the access of the connection's own
+    /// person or of the connection itself, from the page as it reads now and the fields sent. Such a change stays
     /// with the person.
     own: Option<fn(&Value, &serde_json::Map<String, Value>, &Grant) -> Option<&'static str>>,
     /// Whether the change can alter access on any project, so only a connection covering every
@@ -1165,6 +1165,39 @@ fn external_sharing_managed(read: &Value) -> bool {
     read["externalSharing"]["canManage"] == true
 }
 
+/// Disconnect shows beside the installed Slack app, which names its workspace.
+fn slack_installed(read: &Value) -> bool {
+    read["install"].is_object()
+}
+
+fn slack_workspace(read: &Value) -> Value {
+    json!({
+        "workspaceId": read["install"]["workspaceId"],
+        "workspaceName": read["install"]["workspaceName"],
+    })
+}
+
+/// Cancel shows while a Slack app Hamster made waits to be allowed.
+fn slack_app_waiting(read: &Value) -> bool {
+    read["pending"].is_object()
+}
+
+fn slack_waiting_app(read: &Value) -> Value {
+    json!({ "appId": read["pending"]["appId"] })
+}
+
+/// Removing the Slack app ends every connection made through it, so a connection Slack works
+/// through would end itself.
+fn through_slack(
+    _: &Value,
+    _: &serde_json::Map<String, Value>,
+    grant: &Grant,
+) -> Option<&'static str> {
+    (grant.client_id == "slack").then_some(THROUGH_SLACK)
+}
+
+const THROUGH_SLACK: &str = "You're working through Slack, and removing the Slack app would end this connection. Make that change yourself in Studio.";
+
 /// Delivery's controls show to everyone who can open the page: its read already needs an
 /// organization admin.
 fn delivery_shown(_: &Value) -> bool {
@@ -1319,7 +1352,8 @@ fn live_git_connections(read: &mut Value) {
 /// Rename, a notification level and Revoke beside each of the person's agents in the
 /// connection's organization, Remove beside each webhook, and the person's Slack direct messages
 /// level. Each change to an agent or webhook can cut off projects this connection doesn't cover,
-/// so only a connection covering every project makes it, and none touches the connection in use.
+/// so only a connection covering every project makes it. Only Revoke refuses the connection in
+/// use: its own name, level and webhook are the agent's to change through its own tools too.
 /// Adding an agent, its projects, a new token, a webhook's address and its test stay with the
 /// person.
 const AGENT_CONNECTION_WRITES: &[Write] = &[
@@ -1356,9 +1390,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
             },
         },
         offered: |read| !agent_connections(read).is_empty(),
-        own: Some(|_, fields, grant| {
-            same_id(fields.get("target"), grant.id).then_some(OWN_CONNECTION)
-        }),
+        own: None,
         whole_organization: true,
     },
     Write {
@@ -1390,9 +1422,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
             request: None,
         },
         offered: |read| !webhooks(read).is_empty(),
-        own: Some(|_, fields, grant| {
-            same_id(fields.get("connection"), grant.id).then_some(OWN_CONNECTION)
-        }),
+        own: None,
         whole_organization: true,
     },
     Write {
@@ -1835,6 +1865,32 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/admin/organizations/{org}/media/external-sharing",
                 send: Send::Form(r#"{"enabled":"required: true or false"}"#),
                 offered: external_sharing_managed,
+                own: None,
+                whole_organization: false,
+            },
+            Write {
+                name: "disconnect",
+                router: crate::chat::setup::router,
+                method: Method::DELETE,
+                path: "/api/v1/admin/organizations/{org}/chat/slack",
+                send: Send::Shown {
+                    request: "{}",
+                    shown: slack_workspace,
+                },
+                offered: slack_installed,
+                own: Some(through_slack),
+                whole_organization: false,
+            },
+            Write {
+                name: "cancel-waiting-app",
+                router: crate::chat::app::router,
+                method: Method::DELETE,
+                path: "/api/v1/admin/organizations/{org}/chat/slack/app",
+                send: Send::Shown {
+                    request: "{}",
+                    shown: slack_waiting_app,
+                },
+                offered: slack_app_waiting,
                 own: None,
                 whole_organization: false,
             },
@@ -2799,7 +2855,10 @@ async fn change(
     let body = match write.send {
         Send::Shown { request, shown } => {
             let confirmed = body.as_deref().unwrap_or_default();
-            Some(still_shown(state, caller, page, write, request, shown, confirmed).await?)
+            let (read, request) =
+                still_shown(state, caller, page, write, request, shown, confirmed).await?;
+            not_own(grant, write, &read, &serde_json::Map::new())?;
+            Some(request)
         }
         Send::Choice {
             form,
@@ -3059,7 +3118,7 @@ async fn still_shown(
     request: &str,
     shown: fn(&Value) -> Value,
     confirmed: &str,
-) -> AppResult<String> {
+) -> AppResult<(Value, String)> {
     let read = offered_now(state, caller, page, write).await?;
     let now = shown(&read);
     if serde_json::from_str::<Value>(confirmed).ok().as_ref() != Some(&now) {
@@ -3072,7 +3131,7 @@ async fn still_shown(
     if let (Some(request), Value::Object(now)) = (request.as_object_mut(), now) {
         request.extend(now);
     }
-    Ok(request.to_string())
+    Ok((read, request.to_string()))
 }
 
 /// Whether the person can open the page, without changing anything: the route's own answer
@@ -3416,8 +3475,11 @@ mod tests {
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
                 assert!(
                     write.own.is_none()
-                        || matches!(write.send, Send::Choice { .. } | Send::Fields { .. }),
-                    "{}/{} checks its person only on a choice or form",
+                        || matches!(
+                            write.send,
+                            Send::Choice { .. } | Send::Fields { .. } | Send::Shown { .. }
+                        ),
+                    "{}/{} checks its person only on a choice, form or confirmed button",
                     page.key,
                     write.name
                 );

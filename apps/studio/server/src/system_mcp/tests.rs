@@ -6148,11 +6148,14 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
         assert_eq!(removal["error"]["code"], "not_found");
 
         // Rename, a notification level, Revoke and Remove beside a webhook, as the page offers
-        // them, only on a connection covering every project and never on the connection in use.
+        // them, only on a connection covering every project. Only Revoke refuses the connection
+        // in use.
         let sibling = sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM agent_connections WHERE label='Visible sibling'").fetch_one(&pool).await?;
         let elsewhere = sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM agent_connections WHERE label='Different organization'").fetch_one(&pool).await?;
         sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES($1,$2,'message.updated','{}','https://receiver.example/hook','whsec_fixture','studio')")
             .bind("sub_00000000000000000000000000000a11").bind(sibling).execute(&pool).await?;
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES($1,$2,'message.updated','{}','https://receiver.example/hook','whsec_fixture','studio')")
+            .bind("sub_00000000000000000000000000000a12").bind(caller.id).execute(&pool).await?;
         let narrow = client.call("read", key, None).await?;
         assert!(narrow.get("changes").is_none(), "{narrow}");
         assert!(narrow["value"]["slackDirectMessages"].is_object() && narrow["value"]["slackDirectMessages"].get("projectName").is_none(), "{narrow}");
@@ -6171,12 +6174,10 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
         let live = |id: uuid::Uuid| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, bool>("SELECT revoked_at IS NULL FROM agent_connections WHERE id=$1").bind(id).fetch_one(&pool).await?) } };
         for (name, form, code) in [
             ("revoke", json!({"connection": caller.id}), "invalid_input"),
-            ("notifications", json!({"target": caller.id, "profile": "all"}), "invalid_input"),
             ("revoke", json!({"connection": elsewhere}), "conflict"),
             ("rename", json!({"connection": elsewhere, "label": "Moved"}), "conflict"),
             ("rename", json!({"connection": sibling}), "invalid_input"),
             ("notifications", json!({"target": sibling, "profile": "loud"}), "invalid_input"),
-            ("webhook-remove", json!({"connection": caller.id}), "conflict"),
         ] {
             let refused = change(name, form.clone()).await?;
             assert_eq!(refused["error"]["code"], code, "{name} {form}: {refused}");
@@ -6185,6 +6186,11 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
         let renamed = change("rename", json!({"connection": sibling, "label": "Renamed sibling"})).await?;
         assert_eq!(renamed["changed"], true, "{renamed}");
         assert!(renamed["answer"].to_string().contains("Renamed sibling"), "{renamed}");
+        // A name changes nobody's reach, so the connection in use may rename itself.
+        let in_use = change("rename", json!({"connection": caller.id, "label": "Renamed in use"})).await?;
+        assert_eq!(in_use["changed"], true, "{in_use}");
+        assert_eq!(change("notifications", json!({"target": caller.id, "profile": "balanced"})).await?["changed"], true);
+        assert_eq!(change("webhook-remove", json!({"connection": caller.id})).await?["changed"], true);
         assert_eq!(change("notifications", json!({"target": sibling, "profile": "none"})).await?["changed"], true);
         let profile = sqlx::query_scalar::<_, String>("SELECT profile FROM member_notification_profiles WHERE target=$1").bind(sibling.to_string()).fetch_one(&pool).await?;
         assert_eq!(profile, "none");
@@ -7480,8 +7486,10 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
 
         let agents = connection.call("read", "settings/organization/agents", None).await?;
         assert_eq!(agents["state"], "readable", "{agents}");
-        assert_eq!(agents["changes"], json!(["agents/thread-list", "agents/alignment-channel", "agents/external-sharing"]), "{agents}");
+        assert_eq!(agents["changes"], json!(["agents/thread-list", "agents/alignment-channel", "agents/external-sharing", "agents/disconnect"]), "{agents}");
         assert_eq!(agents["forms"]["agents/external-sharing"], json!({"enabled": "required: true or false"}));
+        let workspace = r#"{"workspaceId":"T1","workspaceName":"Agents workspace"}"#;
+        assert_eq!(agents["forms"]["agents/disconnect"], serde_json::from_str::<Value>(workspace)?);
         assert!(agents["forms"]["agents/thread-list"]["channel"].is_string(), "{agents}");
         let mut value = agents["value"].clone();
         let object = value.as_object_mut().unwrap();
@@ -7551,7 +7559,7 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         let plain = WebSearchAgent::new(&state, &viewer(&state, &owner, "Agents viewer").await?);
         assert_eq!(plain.call("search", "settings/organization?q=slack", None).await?["items"], json!([]));
         assert_eq!(plain.call("read", "settings/organization/agents", None).await?["error"]["code"], "not_found");
-        for (change, form) in [("external-sharing", r#"{"enabled":true}"#), ("thread-list", r#"{"channel":null}"#), ("alignment-channel", r#"{"channel":null}"#)] {
+        for (change, form) in [("external-sharing", r#"{"enabled":true}"#), ("thread-list", r#"{"channel":null}"#), ("alignment-channel", r#"{"channel":null}"#), ("disconnect", workspace)] {
             let refused = plain.call("update", &format!("settings/organization/agents/{change}"), Some(form)).await?;
             assert_eq!(refused["error"]["code"], "forbidden", "{change}: {refused}");
         }
@@ -7566,7 +7574,7 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         let narrow = connection.call("read", "settings/organization/agents", None).await?;
         assert_eq!(narrow["state"], "needs_person", "{narrow}");
         assert!(narrow.get("value").is_none() && !narrow.to_string().contains("agents-list"), "{narrow}");
-        for (change, form) in [("external-sharing", r#"{"enabled":true}"#), ("thread-list", r#"{"channel":null}"#), ("alignment-channel", r#"{"channel":null}"#)] {
+        for (change, form) in [("external-sharing", r#"{"enabled":true}"#), ("thread-list", r#"{"channel":null}"#), ("alignment-channel", r#"{"channel":null}"#), ("disconnect", workspace)] {
             let refused = connection.call("update", &format!("settings/organization/agents/{change}"), Some(form)).await?;
             assert_eq!(refused["error"]["code"], "forbidden", "{change}: {refused}");
         }
@@ -7574,8 +7582,32 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         assert_eq!(browser("/chat/slack/thread-list").await?["channel"], "C1");
         sqlx::query("DELETE FROM projects WHERE slug='uncovered-agents'").execute(&pool).await?;
 
+        // Cancel stops the waiting app the person saw.
+        sqlx::query("INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,app_version,state_hash,expires_at) VALUES($1,$2,'slack','A-WAITING','1.2','client-ref',2,repeat('a',64),now()+interval '1 day')")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+        let waiting = connection.call("read", "settings/organization/agents", None).await?;
+        assert_eq!(waiting["forms"]["agents/cancel-waiting-app"], json!({"appId": "A-WAITING"}), "{waiting}");
+        let stale = connection.call("update", "settings/organization/agents/cancel-waiting-app", Some(r#"{"appId":"A-OTHER"}"#)).await?;
+        assert_eq!(stale["error"]["code"], "conflict", "{stale}");
+        let cancelled = connection.call("update", "settings/organization/agents/cancel-waiting-app", Some(r#"{"appId":"A-WAITING"}"#)).await?;
+        assert_eq!(cancelled["changed"], true, "{cancelled}");
+        assert_eq!(browser("/chat/slack").await?["pending"], Value::Null);
+        // Disconnect removes the app the person saw, and never from a connection made through it.
+        let through = agent_access::create_internal(&state, owner.actor_id, owner.project_id, "slack", "Slack").await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U1',$3,$4)")
+            .bind(uuid::Uuid::new_v4()).bind(install).bind(owner.actor_id).bind(through.id).execute(&pool).await?;
+        let own = WebSearchAgent::new(&state, &through).call("update", "settings/organization/agents/disconnect", Some(workspace)).await?;
+        assert_eq!(own["error"]["code"], "invalid_input", "{own}");
+        assert!(own["error"]["message"].as_str().unwrap_or_default().contains("through Slack"), "{own}");
+        let other = connection.call("update", "settings/organization/agents/disconnect", Some(r#"{"workspaceId":"T2","workspaceName":"Agents workspace"}"#)).await?;
+        assert_eq!(other["error"]["code"], "conflict", "{other}");
+        assert!(browser("/chat/slack").await?["install"].is_object());
+        let disconnected = connection.call("update", "settings/organization/agents/disconnect", Some(workspace)).await?;
+        assert_eq!(disconnected["changed"], true, "{disconnected}");
+        let ended: bool = sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM agent_connections WHERE id=$1").bind(through.id).fetch_one(&pool).await?;
+        assert!(ended, "removing the app ends the connections made through it");
+
         // With no app installed the page shows only its setup and sharing, and so does the entry.
-        sqlx::query("UPDATE chat_installs SET revoked_at=now() WHERE id=$1").bind(install).execute(&pool).await?;
         let bare = connection.call("read", "settings/organization/agents", None).await?;
         assert_eq!(bare["state"], "readable", "{bare}");
         assert_eq!(bare["value"]["install"], Value::Null);
