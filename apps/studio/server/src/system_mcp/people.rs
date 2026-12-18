@@ -57,6 +57,12 @@ pub(super) async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
+    if matches!(
+        operation,
+        MEMBERS | SUSPEND | RESTORE | ADD_TO_GROUP | REMOVE_FROM_GROUP
+    ) {
+        whole_organization(state, grant).await?;
+    }
     match operation {
         MEMBERS => members(state, grant)
             .await
@@ -90,6 +96,19 @@ pub(super) async fn execute(
         GRANT => create_grant(state, grant, args).await,
         REMOVE_GRANT => {
             let id = id(args, "grantId")?;
+            let target: Option<(String, Uuid, Uuid)> = sqlx::query_as(
+                "SELECT subject_type,subject_id,resource_id FROM authz_grants WHERE org_id=$1 AND id=$2",
+            )
+            .bind(grant.org_id)
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some((subject_type, subject_id, resource)) = target {
+                within_reach(state, grant, resource).await?;
+                if subject_type == "user" {
+                    not_own(grant, subject_id)?;
+                }
+            }
             crate::authz::remove_grant_as(state, grant.actor_id, grant.org_id, id).await?;
             Ok(json!({"grantId": id, "removed": true}))
         }
@@ -102,6 +121,7 @@ pub(super) async fn execute(
                     "Use another administrator to suspend your membership in this instance.".into(),
                 ));
             }
+            not_own(grant, member)?;
             let org = grant.org_id;
             crate::authz::change_membership_as(state, grant.actor_id, org, member, restore).await?;
             let listed = concat!(
@@ -118,6 +138,7 @@ pub(super) async fn execute(
         }
         ADD_TO_GROUP | REMOVE_FROM_GROUP => {
             let (member, group) = (id(args, "memberId")?, id(args, "groupId")?);
+            not_own(grant, member)?;
             let remove = operation == REMOVE_FROM_GROUP;
             let (actor, org) = (grant.actor_id, grant.org_id);
             crate::authz::change_group_membership_as(state, actor, org, group, member, remove)
@@ -134,6 +155,47 @@ pub(super) async fn execute(
             Ok(json!({"memberId": member, "groupId": group, "inGroup": in_group}))
         }
         _ => Err(AppError::Invalid("Unsupported people operation.".into())),
+    }
+}
+
+/// Refuses a change whose direct subject is the connection's own person, as the Settings rows
+/// do. Groups the person belongs to are left alone.
+fn not_own(grant: &Grant, member: Uuid) -> AppResult<()> {
+    if member == grant.actor_id {
+        Err(AppError::Invalid(crate::settings::OWN_ACCESS.into()))
+    } else {
+        Ok(())
+    }
+}
+
+/// People and its changes span the organization, so only a connection covering every project
+/// may use them, as Settings > People asks.
+async fn whole_organization(state: &AppState, grant: &Grant) -> AppResult<()> {
+    if crate::settings::covers_organization(state, grant).await? {
+        Ok(())
+    } else {
+        Err(AppError::ForbiddenBecause(
+            "This connection doesn't cover every project in the organization, so this stays with the person in Studio."
+                .into(),
+        ))
+    }
+}
+
+/// A grant on a project the connection covers stays within its reach; a grant anywhere else
+/// needs a connection covering every project.
+async fn within_reach(state: &AppState, grant: &Grant, resource: Uuid) -> AppResult<()> {
+    let covered: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$2 AND org_id=$3) AND agent_connection_covers($1,$2)",
+    )
+    .bind(grant.id)
+    .bind(resource)
+    .bind(grant.org_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if covered {
+        Ok(())
+    } else {
+        whole_organization(state, grant).await
     }
 }
 
@@ -397,6 +459,10 @@ async fn create_grant(state: &AppState, grant: &Grant, args: &Value) -> AppResul
         Some(_) => id(args, "resourceId")?,
         None => grant.project_id,
     };
+    within_reach(state, grant, resource).await?;
+    if subject_type == "user" {
+        not_own(grant, subject_id)?;
+    }
     let existing: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_type=$3 AND subject_id=$4 AND role_id=$5 AND effect='allow' AND (expires_at IS NULL OR expires_at>now()) ORDER BY id LIMIT 1",
     )
