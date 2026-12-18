@@ -3471,10 +3471,14 @@ async fn show_in_list_with_cache(
                 return Ok(());
             }
         }
-        let can_upload_files = super::slack::writes_files(install.app_version)
-            && (!images.is_empty() || !videos.is_empty())
-            && may_upload_videos_to_channel(state, install, list_channel, thread_id).await;
-        if !videos.is_empty() && !can_upload_files {
+        let writes_files = super::slack::writes_files(install.app_version);
+        // Videos upload under the same rule as this channel's images: the sync channel was
+        // checked private and internal above, and every member already sees its images.
+        let can_upload_videos = writes_files && !videos.is_empty();
+        let can_upload_images = writes_files
+            && !images.is_empty()
+            && everyone_reads_thread(state, install, list_channel, thread_id).await;
+        if !videos.is_empty() && !can_upload_videos {
             other.push_str(&video_fallback_links(&public, &videos));
             videos.clear();
         }
@@ -3488,7 +3492,7 @@ async fn show_in_list_with_cache(
         else {
             return Ok(());
         };
-        reply.native_images = can_upload_files && !reply.images.is_empty();
+        reply.native_images = can_upload_images && !reply.images.is_empty();
         reply.mirrored_media_ids = event_media
             .into_iter()
             .filter(|id| !already_mirrored.contains(id))
@@ -4124,14 +4128,15 @@ pub(crate) fn video_fallback_links(origin: &str, videos: &[VideoRef]) -> String 
 }
 
 /// Enforces the 4-part private-channel audience rule (`super::audience::may_inline_in_project`)
-/// before natively uploading thread videos into a Slack 2-way sync channel:
+/// before natively uploading thread images into a Slack 2-way sync channel (otherwise they
+/// stay signed `image_url` blocks; videos upload without this rule):
 /// 1. Private channel or group DM,
 /// 2. Not shared outside the workspace (no Slack Connect),
 /// 3. At most 50 members (`conversations.members`),
 /// 4. Every human member (excluding app/bots) has a live chat link and can read `thread_id`.
 ///
 /// Fails closed (`false`) on any missing org/project or Slack/DB error.
-async fn may_upload_videos_to_channel(
+async fn everyone_reads_thread(
     state: &AppState,
     install: &super::Install,
     list_channel: &str,
@@ -4150,7 +4155,7 @@ async fn may_upload_videos_to_channel(
     {
         Ok(owner) => owner,
         Err(error) => {
-            tracing::warn!(%error, %thread_id, install = %install.id, "video upload channel check failed to load thread owner; falling back to link");
+            tracing::warn!(%error, %thread_id, install = %install.id, "image upload channel check failed to load thread owner; keeping image links");
             return false;
         }
     };
@@ -12113,27 +12118,27 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
 
                 // --- Part A: 4-part channel check for native video uploads ---
                 assert!(
-                    may_upload_videos_to_channel(&state, &install, "C_OK", thread_id).await,
-                    "private non-shared channel <=50 members where all humans are linked readers must allow video upload"
+                    everyone_reads_thread(&state, &install, "C_OK", thread_id).await,
+                    "private non-shared channel <=50 members where all humans are linked readers must allow native image upload"
                 );
                 assert!(
-                    !may_upload_videos_to_channel(&state, &install, "C_PUB", thread_id).await,
+                    !everyone_reads_thread(&state, &install, "C_PUB", thread_id).await,
                     "public channel must fail closed"
                 );
                 assert!(
-                    !may_upload_videos_to_channel(&state, &install, "C_EXT", thread_id).await,
+                    !everyone_reads_thread(&state, &install, "C_EXT", thread_id).await,
                     "Slack Connect with an unlinked member must fail closed"
                 );
                 assert!(
-                    !may_upload_videos_to_channel(&state, &install, "C_BIG", thread_id).await,
+                    !everyone_reads_thread(&state, &install, "C_BIG", thread_id).await,
                     "channel with >50 members must fail closed"
                 );
                 assert!(
-                    !may_upload_videos_to_channel(&state, &install, "C_UNLINKED", thread_id).await,
+                    !everyone_reads_thread(&state, &install, "C_UNLINKED", thread_id).await,
                     "channel with an unlinked human must fail closed"
                 );
                 assert!(
-                    !may_upload_videos_to_channel(&state, &install, "C_NOREAD", thread_id).await,
+                    !everyone_reads_thread(&state, &install, "C_NOREAD", thread_id).await,
                     "channel with a linked member lacking thread read access must fail closed"
                 );
 
@@ -14244,6 +14249,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
         let file_seq = Arc::new(AtomicUsize::new(0));
         let fail_upload_missing_scope = Arc::new(AtomicBool::new(false));
         let fail_upload_server_err = Arc::new(AtomicBool::new(false));
+        let stranger_in_channel = Arc::new(AtomicBool::new(false));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -14310,11 +14316,13 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     let ts_seq = ts_seq.clone();
                     let file_seq = file_seq.clone();
                     let fail_upload_missing_scope = fail_upload_missing_scope.clone();
+                    let stranger_in_channel = stranger_in_channel.clone();
                     move |Path(method): Path<String>, body: String| {
                         let calls = calls.clone();
                         let ts_seq = ts_seq.clone();
                         let file_seq = file_seq.clone();
                         let fail_upload_missing_scope = fail_upload_missing_scope.clone();
+                        let stranger_in_channel = stranger_in_channel.clone();
                         async move {
                             let fields: HashMap<String, String> =
                                 url::form_urlencoded::parse(body.as_bytes())
@@ -14341,14 +14349,22 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                                         })),
                                     )
                                 }
-                                "conversations.members" => (
-                                    StatusCode::OK,
-                                    Json(json!({
-                                        "ok": true,
-                                        "members": ["UBOT", "U_OWNER"],
-                                        "response_metadata": { "next_cursor": "" }
-                                    })),
-                                ),
+                                "conversations.members" => {
+                                    // A person with no Hamster link fails the image audience rule.
+                                    let members = if stranger_in_channel.load(Ordering::SeqCst) {
+                                        json!(["UBOT", "U_OWNER", "U_STRANGER"])
+                                    } else {
+                                        json!(["UBOT", "U_OWNER"])
+                                    };
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "members": members,
+                                            "response_metadata": { "next_cursor": "" }
+                                        })),
+                                    )
+                                }
                                 "chat.postMessage" => {
                                     let n = ts_seq.fetch_add(1, Ordering::SeqCst);
                                     let ch = fields.get("channel").cloned().unwrap_or_default();
@@ -14416,6 +14432,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             let bin_uploads = bin_uploads.clone();
             let fail_upload_missing_scope = fail_upload_missing_scope.clone();
             let fail_upload_server_err = fail_upload_server_err.clone();
+            let stranger_in_channel = stranger_in_channel.clone();
             async move {
                 let state = test_state(pool.clone()).await;
                 let owner = Uuid::new_v4();
@@ -14864,6 +14881,128 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
                     assert_eq!(blocks[1]["type"], "image");
                 }
+
+                // 5. A channel person without a Hamster link: the video still uploads natively
+                //    (same rule as the channel's images), while the image keeps its image_url block.
+                calls.lock().unwrap().clear();
+                bin_uploads.lock().unwrap().clear();
+                fail_upload_server_err.store(false, Ordering::SeqCst);
+                stranger_in_channel.store(true, Ordering::SeqCst);
+                let m5 = insert_png(
+                    pool.clone(),
+                    storage.clone(),
+                    "Mixed shot".into(),
+                    b"png-5".to_vec(),
+                )
+                .await?;
+                let v1 = Uuid::new_v4();
+                let video_obj = storage
+                    .put(&format!("media/{org}/{project}/{v1}"), b"mp4-1".to_vec())
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+                     VALUES($1,$2,$3,$4,'video','video/mp4',5,$5,'Walkthrough',$6,'ready',now())",
+                )
+                .bind(v1)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .bind(video_obj.sha256())
+                .bind(serde_json::to_value(&video_obj)?)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+                     VALUES($1,$2,'thread',$3,'upload',$4)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(v1)
+                .bind(thread_id.to_string())
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                let mixed_event = json!({
+                    "eventId": "evt-mixed-1",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-mixed-1",
+                        "threadId": thread_id.to_string(),
+                        "change": "media",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow added an image and a video to the thread",
+                        "media": [
+                            {
+                                "id": m5.to_string(),
+                                "kind": "image",
+                                "caption": "Mixed shot",
+                                "access": true,
+                                "url": format!("http://localhost/m/{m5}/original/999/sig5"),
+                                "previewUrl": format!("http://localhost/m/{m5}/preview/999/sig5")
+                            },
+                            {
+                                "id": v1.to_string(),
+                                "kind": "video",
+                                "caption": "Walkthrough",
+                                "access": true,
+                                "url": format!("http://localhost/m/{v1}/original/999/sigv")
+                            }
+                        ]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v9,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &mixed_event,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let get_urls: Vec<_> = log
+                        .iter()
+                        .filter(|(m, _)| m == "files.getUploadURLExternal")
+                        .collect();
+                    assert_eq!(get_urls.len(), 1, "only the video uploads: {log:?}");
+                    assert!(
+                        get_urls[0].1.get("filename").is_some_and(|f| f.ends_with(".mp4")),
+                        "video upload keeps its .mp4 name: {get_urls:?}"
+                    );
+                    let complete = log
+                        .iter()
+                        .find(|(m, _)| m == "files.completeUploadExternal")
+                        .expect("video must complete its native upload");
+                    let files_json: Value = serde_json::from_str(
+                        complete.1.get("files").map(String::as_str).unwrap_or("[]"),
+                    )?;
+                    assert_eq!(files_json[0]["title"], "Walkthrough");
+                    let image_post = log
+                        .iter()
+                        .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
+                        .expect("image keeps its image_url block");
+                    let blocks: Value = serde_json::from_str(image_post.1.get("blocks").unwrap())?;
+                    assert!(
+                        blocks.as_array().unwrap().iter().any(|b| b["type"] == "image"),
+                        "image block expected: {blocks}"
+                    );
+                }
+                {
+                    let bins = bin_uploads.lock().unwrap();
+                    assert_eq!(bins.len(), 1);
+                    assert_eq!(bins[0].2, b"mp4-1");
+                }
+                let tracked_video: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_media WHERE media_id=$1",
+                )
+                .bind(v1)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(tracked_video, 1, "uploaded video is tracked for cleanup");
 
                 Ok(())
             }
