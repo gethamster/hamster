@@ -2937,7 +2937,15 @@ pub(super) async fn update(
                 .into(),
         )));
     }
-    Some(change(state, caller, key, page, write, value).await)
+    // A change that needs the person's sign-in answers as the page's read does.
+    Some(match change(state, caller, key, page, write, value).await {
+        Err(AppError::ReauthenticationRequired) => {
+            let mut entry = entry(state, caller, page);
+            needs_person(&mut entry, SIGN_IN);
+            Ok(entry)
+        }
+        answer => answer,
+    })
 }
 
 /// The page's own write, as the person's button sends it: the route decides, exactly as it
@@ -3138,6 +3146,9 @@ async fn offered_now(
             AppError::NotFound => AppError::Forbidden,
             error => error,
         })?;
+    if entry["reason"] == SIGN_IN {
+        return Err(AppError::ReauthenticationRequired);
+    }
     let value = entry.get("value").cloned().unwrap_or(Value::Null);
     if value.is_null()
         || !(write.offered)(&value)
@@ -3679,6 +3690,21 @@ mod tests {
             assert!(
                 matches!(changed, Err(AppError::ReauthenticationRequired)),
                 "{:?}",
+                changed.map(|_| ())
+            );
+            let gated = page(refusing_router, "/api/v1/fixture/sign-in", &[]);
+            let changed = change(
+                &state,
+                caller,
+                "fixture/save",
+                &gated,
+                &SIGN_IN_WRITES[0],
+                None,
+            )
+            .await;
+            assert!(
+                matches!(changed, Err(AppError::ReauthenticationRequired)),
+                "a page whose read needs the sign-in asks for it: {:?}",
                 changed.map(|_| ())
             );
             Ok(())
