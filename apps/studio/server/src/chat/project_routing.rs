@@ -870,16 +870,36 @@ pub(crate) fn extract_reply_link_ids(result: &Value, origin: &str) -> ReplyLinkI
     ids
 }
 
-/// Record IDs in the results of the tool calls Chief made in this turn. Studio also records a
-/// source for each record its recall reads before the model call (memory, knowledge search,
-/// vocabulary, guidance), so a recorded source alone does not mean the reply used it.
+/// Chief tools that read project data. A result of one of them that names no recorded source
+/// (an empty thread list, knowledge files that are not Studio records) read the turn's project.
+const PROJECT_READ_TOOLS: &[&str] = &[
+    "context",
+    "knowledge_files",
+    "knowledge_context",
+    "knowledge_neighbors",
+    "team_status",
+    "decisions_list",
+    "feature_context",
+    "search",
+    "read_hit",
+    "research_list",
+    "research_read",
+    "research_search",
+    "goals_list",
+    "goals_get",
+];
+
+/// IDs in each result of the tool calls Chief made in this turn, and whether the result came
+/// from a project read. Studio also records a source for each record its recall reads before
+/// the model call (memory, knowledge search, vocabulary, guidance), so a recorded source alone
+/// does not mean the reply used it.
 async fn turn_tool_reads(
     pool: &PgPool,
     conversation_id: Uuid,
     turn_started_at: DateTime<Utc>,
-) -> AppResult<Vec<Uuid>> {
-    let outputs: Vec<Value> = sqlx::query_scalar(
-        "SELECT event->'data'->'result'->'output' \
+) -> AppResult<Vec<(bool, Vec<Uuid>)>> {
+    let results: Vec<(Option<String>, Value)> = sqlx::query_as(
+        "SELECT event->'data'->'result'->>'toolName', event->'data'->'result'->'output' \
          FROM conversation_events \
          WHERE conversation_id = $1 \
            AND recorded_at >= $2 \
@@ -890,18 +910,25 @@ async fn turn_tool_reads(
     .bind(turn_started_at)
     .fetch_all(pool)
     .await?;
-    let mut ids = std::collections::BTreeSet::new();
-    for output in &outputs {
-        crate::intelligence::sources::references(output, &mut ids);
-    }
-    Ok(ids.into_iter().collect())
+    Ok(results
+        .iter()
+        .map(|(tool, output)| {
+            let mut ids = std::collections::BTreeSet::new();
+            crate::intelligence::sources::references(output, &mut ids);
+            let project_read = tool
+                .as_deref()
+                .is_some_and(|tool| PROJECT_READ_TOOLS.contains(&tool));
+            (project_read, ids.into_iter().collect())
+        })
+        .collect())
 }
 
 /// Computes the Slack reply footer cue for a completed Chief reply in a multi-project organization,
 /// enforcing zero existence leakage (`readable_rows` for `actor_id`):
 /// 1. Unions current-turn `intelligence_context_sources` (`observed_at >= turn_started_at`) that a
 ///    tool call of this turn returned ([`turn_tool_reads`]) with projects of any Studio threads,
-///    knowledge docs, or projects linked in `result`.
+///    knowledge docs, or projects linked in `result`. A project read ([`PROJECT_READ_TOOLS`])
+///    whose result names no recorded source counts `home_project_id`, the project the turn ran in.
 /// A reply that only names a project, with no tool read or link in this turn (small talk,
 /// "thanks!"), gets no footer.
 #[allow(clippy::too_many_arguments)]
@@ -931,8 +958,13 @@ pub(crate) async fn cited_project_cue_for_reply(
         }
     };
 
-    let current_ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT r.project_id \
+    let tool_reads = turn_tool_reads(&state.pool, conversation_id, turn_started_at).await?;
+    let read_ids: Vec<Uuid> = tool_reads
+        .iter()
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .collect();
+    let current: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT DISTINCT s.source_id, r.project_id \
          FROM intelligence_context_sources s \
          JOIN resources r ON r.id = s.source_id \
          WHERE s.org_id = $1 \
@@ -945,11 +977,17 @@ pub(crate) async fn cited_project_cue_for_reply(
     .bind(org_id)
     .bind(conversation_id)
     .bind(turn_started_at)
-    .bind(turn_tool_reads(&state.pool, conversation_id, turn_started_at).await?)
+    .bind(&read_ids)
     .fetch_all(&state.pool)
     .await?;
-    for id in current_ids {
-        push_readable(id, &mut cited);
+    for (_, project_id) in &current {
+        push_readable(*project_id, &mut cited);
+    }
+    let reads_turn_project = tool_reads.iter().any(|(project_read, ids)| {
+        *project_read && !ids.iter().any(|id| current.iter().any(|(source, _)| source == id))
+    });
+    if reads_turn_project {
+        push_readable(home_project_id, &mut cited);
     }
 
     let link_ids = extract_reply_link_ids(result, origin);
@@ -1817,7 +1855,45 @@ mod tests {
                 .bind(at)
                 .execute(&pool)
             };
+            // A tool result exactly as the transcript stores it.
+            let tool_result = |tool: &str, output: Value, at: chrono::DateTime<Utc>| {
+                let index = harness_index.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                sqlx::query(
+                    "INSERT INTO conversation_events(conversation_id,generation,harness_index,event,recorded_at) VALUES($1,1,$2,$3,$4)",
+                )
+                .bind(conv_id)
+                .bind(index)
+                .bind(json!({"type":"action.result","data":{"result":{"kind":"tool-result","toolName":tool,"output":output}}}))
+                .bind(at)
+                .execute(&pool)
+            };
             observe(old_res, turn_start - chrono::Duration::minutes(5)).await?;
+
+            // Live Slack: "what threads or knowledge does Control have?" Chief listed the home
+            // project's threads (none) and its knowledge files, whose IDs are not Studio
+            // resources. The answer used home project data, so the footer names it.
+            let home_read_start = turn_start - chrono::Duration::minutes(2);
+            observe(sys_res, home_read_start + chrono::Duration::seconds(1)).await?;
+            tool_result("context", json!([]), home_read_start + chrono::Duration::seconds(2)).await?;
+            tool_result(
+                "knowledge_files",
+                json!({"next": null, "files": [{"id": Uuid::new_v4(), "path": "vocabulary/brief.md", "bytes": 713}]}),
+                home_read_start + chrono::Duration::seconds(3),
+            )
+            .await?;
+            assert_eq!(
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, home_read_start, &reply("System has no threads and one vocabulary term."), origin).await?,
+                ProjectCue { label: Some("Project: System".into()), multi_project: false },
+                "a tool read of the turn's own project data shows its footer"
+            );
+            // A web search is not project data.
+            let web_start = turn_start - chrono::Duration::minutes(1);
+            tool_result("search_web", json!({"results": [{"url": "https://example.com"}]}), web_start + chrono::Duration::seconds(2)).await?;
+            assert_eq!(
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, web_start, &reply("Example says hi."), origin).await?,
+                ProjectCue::default(),
+                "a web search must not show the project footer"
+            );
 
             // Small talk: the recall before the model call recorded a home-project source in
             // this turn, but no tool call read it. No footer.
