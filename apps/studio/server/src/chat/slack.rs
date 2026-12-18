@@ -2428,7 +2428,16 @@ fn slack_link(url: &str, label: &str) -> String {
 /// A card's grey first line: what it is, who and where (with clickable thread link when known),
 /// then when.
 fn card_context(card: &Value) -> Option<Value> {
-    let mut line = escaped(card["context"].as_str().unwrap_or_default());
+    // A bold label first, so a code change to merge never reads as a decision proposal.
+    let tag = super::prompts::card_tag(card)
+        .map(|tag| format!("*{}*", tag.to_uppercase()))
+        .unwrap_or_default();
+    let words = escaped(card["context"].as_str().unwrap_or_default());
+    let mut line = [tag.as_str(), words.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     if let Some(thread_title) = card["thread"]["title"]
         .as_str()
         .map(str::trim)
@@ -2580,7 +2589,7 @@ pub(crate) fn prompt_card_blocks(
         .flatten()
     {
         elements.push(views::button(
-            "Review & decide",
+            "Read proposal",
             views::CARD,
             &format!("{prompt}:{revision}"),
         ));
@@ -2596,7 +2605,7 @@ pub(crate) fn prompt_card_blocks(
     if !link.is_empty() {
         let parsed_doc = super::decision_view::parse_open_decision_value(link);
         if has_review_modal {
-            // DM decision cards use the single merged "Review & decide" form button; keep
+            // DM decision cards use the single merged "Read proposal" form button; keep
             // "Open in Hamster" only as a small secondary footer link.
             secondary_open = Some(format!("<{link}|Open in {PRODUCT_NAME}>"));
         } else if card["kind"] == "decision" || parsed_doc.is_some() {

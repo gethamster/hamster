@@ -1740,7 +1740,7 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
     ))[0];
     let card = &item.detail["card"];
     assert_eq!(card["kind"], "decision");
-    assert_eq!(card["context"], "Decision for you · proposed by Max");
+    assert_eq!(card["context"], "For you · proposed by Max");
     assert_eq!(card["title"], flat(&long));
     assert!(card.get("body").is_none() || card["body"].is_null());
     assert_eq!(card["why"], "Quiet DMs matter.");
@@ -1755,7 +1755,7 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
     );
     assert_eq!(
         blocks[1]["elements"][0]["text"],
-        "Decision for you · proposed by Max"
+        "*DECISION* For you · proposed by Max"
     );
     let statement_block = blocks[2]["text"]["text"].as_str().expect("statement block");
     assert!(
@@ -1803,7 +1803,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
     let all = texts(&blocks);
     assert!(
-        all.contains("Decision for you · proposed by Max")
+        all.contains("For you · proposed by Max")
             && all.contains("*Use one queue*")
             && all.contains("Quiet DMs matter.")
             && all.contains("From local work on oss-system branch b")
@@ -1815,7 +1815,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     assert_eq!(blocks[0]["type"], "divider");
     assert_eq!(
         blocks[1]["elements"][0]["text"],
-        "Decision for you · proposed by Max"
+        "*DECISION* For you · proposed by Max"
     );
     assert_eq!(
         blocks[2]["text"]["text"],
@@ -1840,7 +1840,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
     let all = texts(&blocks);
     assert!(
-        all.contains("Decision for you · proposed by Max")
+        all.contains("For you · proposed by Max")
             && all.contains("*Use one queue*")
             && all.contains("Quiet DMs matter.")
             && all.contains("*Rejected* by <@U1>")
@@ -1855,7 +1855,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
         "change": "retired", "decidedBy": {"actor": "Edwin"}}}));
     let all = texts(&outcome_blocks(&lead(&detail), &detail).1);
     assert!(
-        all.contains("Decision for you · proposed by Max")
+        all.contains("For you · proposed by Max")
             && all.contains("Quiet DMs matter.")
             && all.contains("*Retired* by Edwin"),
         "{all}"
@@ -1872,7 +1872,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     let (text, blocks) = outcome_blocks(&lead(&long_detail), &long_detail);
     let all = texts(&blocks);
     assert!(
-        all.contains("Decision for you · proposed by Max")
+        all.contains("For you · proposed by Max")
             && all.contains("reasons go on and on")
             && all.contains("&lt;!channel&gt;")
             && all.contains("Keep context visible after resolving.")
@@ -1918,7 +1918,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     assert_eq!(blocks.len(), 4, "{blocks:?}");
     assert_eq!(
         blocks[1]["elements"][0]["text"],
-        "Decision for you · proposed by Max"
+        "*DECISION* For you · proposed by Max"
     );
     assert_eq!(blocks[2]["text"]["text"], "*Use one queue*");
     assert!(texts(&blocks).contains("Rejected"));
@@ -1984,7 +1984,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         .expect("context block");
     assert!(
         ctx.starts_with(&format!(
-            "Decision for you · proposed by Max · on <{thread_url}|"
+            "*DECISION* For you · proposed by Max · on <{thread_url}|"
         )),
         "expected clickable thread link in context: {ctx}"
     );
@@ -2000,15 +2000,15 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     let review_btn = action_els
         .iter()
         .find(|e| e["action_id"] == "hamster_review_card")
-        .expect("single Review & decide modal button");
+        .expect("single Read proposal modal button");
     assert!(
         review_btn.get("url").is_none(),
         "in-Slack modal button must not open a browser tab"
     );
-    assert_eq!(review_btn["text"]["text"], "Review & decide");
+    assert_eq!(review_btn["text"]["text"], "Read proposal");
     assert!(
         !action_els.iter().any(|e| e["action_id"] == "open_decision"),
-        "pending DM decision cards must not duplicate Review & decide with a second Read proposal button"
+        "pending DM decision cards must not show a second Read proposal button"
     );
     let pending_footer = pending_blocks
         .last()
@@ -2073,7 +2073,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     );
     assert_eq!(
         fallback_blocks[1]["elements"][0]["text"],
-        "Decision for you · proposed by Max"
+        "*DECISION* For you · proposed by Max"
     );
     let fallback_els = fallback_blocks
         .iter()
@@ -2083,9 +2083,9 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     let fallback_btn = fallback_els
         .iter()
         .find(|e| e["action_id"] == "hamster_review_card")
-        .expect("fallback Review & decide button");
+        .expect("fallback Read proposal button");
     assert!(fallback_btn.get("url").is_none());
-    assert_eq!(fallback_btn["text"]["text"], "Review & decide");
+    assert_eq!(fallback_btn["text"]["text"], "Read proposal");
     assert!(
         !fallback_els
             .iter()
@@ -2134,14 +2134,16 @@ fn submitted() -> Value {
 fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
     let item = &items(&submitted())[0];
     let card = &item.detail["card"];
-    assert_eq!(card["context"], "Change to approve · on “Slack DM cards”");
+    assert_eq!(card["context"], "");
+    assert_eq!(card["thread"]["title"], "Slack DM cards");
     assert_eq!(card["title"], "Compact Slack DM cards");
     assert_eq!(card["source"], "2 files, +81 −3");
     let blocks =
         super::super::slack::prompt_card_blocks(card, Uuid::nil(), &[], "https://s/#releases");
     let all = texts(&blocks);
     assert!(
-        all.contains(concat!("Review in ", studio_core::product_name!()))
+        all.contains("*CODE CHANGE*")
+            && all.contains("Review changes")
             && all.contains("https://s/#releases"),
         "{all}"
     );
@@ -2151,6 +2153,32 @@ fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
         "{all}"
     );
     assert!(blocks.iter().any(|b| b["type"] == "actions"));
+    // Who raised it, the repository, the thread as a link, and where approving merges it.
+    let mut full = submitted();
+    full["data"]["studioUrl"] = json!("https://s/threads/t");
+    let change = &mut full["data"]["sourceChange"];
+    change["requestedBy"] = json!("Max");
+    change["repository"] = json!("system-0a1b/oss-system");
+    change["baseBranch"] = json!("main");
+    change["evidence"] = json!("Evidence attached");
+    let card = &items(&full)[0].detail["card"];
+    assert_eq!(card["context"], "Max · oss-system");
+    assert_eq!(
+        card["source"],
+        "2 files, +81 −3 · Evidence attached · Merges into main"
+    );
+    let all = texts(&super::super::slack::prompt_card_blocks(
+        card,
+        Uuid::nil(),
+        &APPROVAL_OPTIONS.as_array().unwrap().clone(),
+        "https://s/#releases",
+    ));
+    assert!(
+        all.contains("*CODE CHANGE* Max · oss-system · on <https://s/threads/t|Slack DM cards>")
+            && all.contains("Approve and merge")
+            && all.contains("2 files, +81 −3 · Evidence attached · Merges into main"),
+        "{all}"
+    );
     // Named after the change is waiting: the same card, and only while it is pending.
     let later = json!({"name": "thread.activity", "data": {
         "change": "review_requested", "threadId": Uuid::new_v4(), "summary": "Asked to review.",
@@ -2161,14 +2189,8 @@ fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
     }});
     let named = &items(&later)[0];
     assert_eq!(named.kind, "approval");
-    assert_eq!(
-        named.detail["card"]["open"],
-        concat!("Review in ", studio_core::product_name!())
-    );
-    assert_eq!(
-        named.detail["card"]["context"],
-        "Change to approve · on “Raise a branch”"
-    );
+    assert_eq!(named.detail["card"]["open"], "Review changes");
+    assert_eq!(named.detail["card"]["thread"]["title"], "Raise a branch");
     let mut held = later;
     held["data"]["data"]["state"] = json!("held");
     assert!(items(&held).is_empty());
@@ -4141,7 +4163,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     let (app_text, app_blocks) = outcome_blocks(&lead(&app_detail), &app_detail);
     let app_all = texts(&app_blocks);
     assert!(
-        app_all.contains("Change to approve · on “Slack DM cards”")
+        app_all.contains("*CODE CHANGE* · on “Slack DM cards”")
             && app_all.contains("<!date^")
             && app_all.contains(long_change_title)
             && app_all.contains("2 files, +81 −3")
@@ -6526,10 +6548,7 @@ fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
         !changed,
         "identical head/content must not trigger spurious update"
     );
-    assert_eq!(
-        merged["card"]["context"],
-        "Change to approve · on “Project invites”"
-    );
+    assert_eq!(merged["card"]["thread"]["title"], "Project invites");
     assert_eq!(merged["card"]["source"], "3 files, +40 −5");
 
     // New commit pushed to the same change -> same stable request id, content changed.
@@ -6546,6 +6565,12 @@ fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
     );
     assert_eq!(merged2["headSha"], "sha2");
     assert_eq!(merged2["card"]["source"], "3 files, +55 −5");
+
+    // A review request's evidence and merge target survive a later event that names neither.
+    let mut rich = first.detail.clone();
+    rich["card"]["source"] = json!("3 files, +40 −5 · Evidence attached · Merges into main");
+    let (kept, _) = merge_approval_detail(&rich, &first.detail);
+    assert_eq!(kept["card"]["source"], rich["card"]["source"]);
 }
 
 #[tokio::test]
@@ -6640,7 +6665,7 @@ async fn postgres_approval_card_updates_in_place_across_pushes_instead_of_postin
         assert_eq!(update_blocks.len(), 1, "expected exactly 1 in-place chat.update");
         assert!(update_blocks[0].contains("3 files, +65 −2"), "{}", update_blocks[0]);
         assert!(
-            update_blocks[0].contains("\"Approve\"") && update_blocks[0].contains("\"Reject\""),
+            update_blocks[0].contains("\"Approve and merge\"") && update_blocks[0].contains("\"Reject\""),
             "refresh_next must preserve prompt_options buttons instead of stripping them: {}",
             update_blocks[0]
         );
@@ -8529,13 +8554,13 @@ fn approval_item_populates_inline_approve_and_reject_options_when_head_sha_is_pr
         "expected Approve and Reject options: {opts:?}"
     );
     assert_eq!(opts[0]["id"], "approve");
-    assert_eq!(opts[0]["label"], "Approve");
+    assert_eq!(opts[0]["label"], "Approve and merge");
     assert_eq!(opts[0]["style"], "primary");
     assert_eq!(opts[1]["id"], "reject");
     assert_eq!(opts[1]["label"], "Reject");
     assert_eq!(opts[1]["style"], "danger");
 
-    // Slack card renders Approve, Reject, and Review in Hamster alongside each other.
+    // Slack card renders Approve and merge, Reject, and Review changes alongside each other.
     let prompt_id = Uuid::new_v4();
     let blocks = super::super::slack::prompt_card_blocks(
         &item.detail["card"],
@@ -8552,10 +8577,7 @@ fn approval_item_populates_inline_approve_and_reject_options_when_head_sha_is_pr
         rendered.contains(&format!("{prompt_id}:reject")),
         "{rendered}"
     );
-    assert!(
-        rendered.contains(concat!("Review in ", studio_core::product_name!())),
-        "{rendered}"
-    );
+    assert!(rendered.contains("Review changes"), "{rendered}");
 
     // click_choice_label recognizes approve and reject on approval prompts.
     let fake_prompt = Prompt {
@@ -8570,7 +8592,7 @@ fn approval_item_populates_inline_approve_and_reject_options_when_head_sha_is_pr
     };
     assert_eq!(
         click_choice_label(&fake_prompt, "approve").as_deref(),
-        Some("Approve")
+        Some("Approve and merge")
     );
     assert_eq!(
         click_choice_label(&fake_prompt, "reject").as_deref(),

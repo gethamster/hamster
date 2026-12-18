@@ -1569,7 +1569,7 @@ async fn act(
             .await
             .map(EventOutcome::from_acted);
     }
-    // An inline action click (Accept / Reject / Approve & merge / Request changes / Got it)
+    // An inline action click (Accept / Reject / Approve and merge / Request changes / Got it)
     // on a native Slack Block Kit card attached to a Chief reply.
     if let Some(click) = ChiefCardActionClick::of(envelope) {
         return chief_card_action_click(state, &install, click, event_id)
@@ -1631,7 +1631,7 @@ async fn act(
             .await
             .map(EventOutcome::from_acted);
     }
-    // An Approve & merge or Reject click on a pending change in Slack's Work Object Flexpane.
+    // An Approve and merge or Reject click on a pending change in Slack's Work Object Flexpane.
     if let Some(click) = super::unfurl::FlexpaneChangeClick::of(envelope) {
         return super::unfurl::handle_flexpane_change(state, &install, click, event_id)
             .await
@@ -5580,7 +5580,7 @@ async fn handle_assistant_status_shortcut(
             let url = (!origin.is_empty()).then(|| links::change(origin, target_project, change_id));
             let row_number = rows.len() + 1;
             let detail = match mode {
-                StatusTableMode::WaitingOnMe => "Change".to_owned(),
+                StatusTableMode::WaitingOnMe => "Code change".to_owned(),
                 StatusTableMode::ChannelStatus => {
                     if can_approve {
                         "Ready to approve".to_owned()
@@ -5697,7 +5697,7 @@ async fn handle_assistant_status_shortcut(
 }
 
 /// Verified `block_actions` click on an inline action button of a native Chief reply card
-/// (`Decision` Accept/Reject, `Change` Approve & merge/Request changes, `Message` Got it).
+/// (`Decision` Accept/Reject, `Change` Approve and merge/Request changes, `Message` Got it).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ChiefCardActionClick {
     pub(crate) user: String,

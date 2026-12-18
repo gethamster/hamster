@@ -710,7 +710,14 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
                 carried_change[key] = change[key].clone();
             }
         }
-        for key in ["canReview", "heldReason", "baseBranch", "requestedById"] {
+        for key in [
+            "canReview",
+            "heldReason",
+            "baseBranch",
+            "requestedById",
+            "requestedBy",
+            "repository",
+        ] {
             if !change[key].is_null() {
                 carried_change[key] = change[key].clone();
             }
@@ -718,11 +725,10 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         if change["forReviewer"] == true {
             carried_change["forReviewer"] = json!(true);
         }
-        if !spanning_changes(status).is_empty() && change["repository"].is_string() {
-            carried_change["repository"] = change["repository"].clone();
-        }
-        let titled =
-            carried_change["title"].is_string() || carried_change["description"].is_string();
+        // Titles, descriptions, people's names and repository names are written by people.
+        let titled = ["title", "description", "requestedBy", "repository"]
+            .iter()
+            .any(|key| carried_change[*key].is_string());
         data["sourceChange"] = carried_change;
         if titled {
             push_untrusted(&mut data, "sourceChange");
@@ -2404,7 +2410,7 @@ mod tests {
             vec![sent("held", "submission:two", "acme/two")]
         );
         assert!(events(Some(&pending), &pending).is_empty());
-        // One change of one repository sends what it did: once, without a repository.
+        // One change of one repository sends what it did once, naming its repository.
         let mut single = delivered(Some(("merged", true)));
         single["sourceChanges"] = json!([single["sourceChange"].clone()]);
         let mut named = single.clone();
@@ -2415,10 +2421,15 @@ mod tests {
                 (
                     "completed",
                     String::new(),
-                    Value::Null,
+                    json!("acme/one"),
                     json!("submission:s")
                 ),
-                ("merged", String::new(), Value::Null, json!("submission:s"))
+                (
+                    "merged",
+                    String::new(),
+                    json!("acme/one"),
+                    json!("submission:s")
+                )
             ]
         );
     }
