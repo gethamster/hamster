@@ -51,8 +51,16 @@ pub(super) async fn get(
         "ourGitCreations":pending,
         "ourGitRepositories":choices,
         "exportAvailable":crate::variables::secret_store::available(),
-        "exports":super::export::targets(&mut tx, project).await?,
     });
+    // Export targets name every repository of the project, so only an administrator reads them.
+    if state
+        .authz
+        .permissions(user.user_id, org, org, &["manage_org"])
+        .await?
+        .allows("manage_org")
+    {
+        result["exports"] = json!(super::export::targets(&mut tx, project).await?);
+    }
     if !selected.is_empty() {
         let mut repositories = Vec::with_capacity(selected.len());
         let mut connections = Vec::with_capacity(selected.len());

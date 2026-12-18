@@ -20,6 +20,7 @@ use studio_identity::{
     settings::{Authority, Caller, Scope, Target},
 };
 use tower::ServiceExt;
+use uuid::Uuid;
 
 pub(super) struct Page {
     pub(super) key: &'static str,
@@ -200,6 +201,9 @@ enum Who {
     /// The read route reaches outside Studio, so the same action its handler checks on the
     /// organization decides.
     OrganizationAction(&'static str),
+    /// The project page shows for this action on the project, as the Settings nav decides,
+    /// and its reads write, reach outside Studio, or check less than the page does.
+    ProjectAction(&'static str),
 }
 
 enum Reach {
@@ -512,6 +516,173 @@ pub(super) const PAGES: &[Page] = &[
         hidden: Some(dependencies_unavailable),
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Dependencies),
+    },
+    Page {
+        key: "delivery/general",
+        scope: Scope::Project,
+        label: "Delivery",
+        search_words: &[
+            "delivery",
+            "delivery sandbox",
+            "sandbox size",
+            "docker",
+            "preview links",
+            "largest size",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::delivery_settings::router,
+        read: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Delivery),
+    },
+    Page {
+        key: "build",
+        scope: Scope::Project,
+        label: "Project build",
+        search_words: &["build", "build provider", "build connection", "dagger"],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::providers::infrastructure::router,
+        read: "/api/v1/organizations/{org}/projects/{project}/build-connection",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Build),
+    },
+    Page {
+        key: "source",
+        scope: Scope::Project,
+        label: "Project source",
+        search_words: &[
+            "source",
+            "repository",
+            "repositories",
+            "github",
+            "our git",
+            "base branch",
+            "export",
+        ],
+        who: Who::ProjectAction("git_merge"),
+        router: crate::source::router,
+        read: "/api/v1/admin/organizations/{org}/projects/{project}/source",
+        fields: &[],
+        also: &[Also {
+            name: "github",
+            router: crate::github::router,
+            read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &[
+            "/github/githubWaitingAuthorizations",
+            "/github/installations",
+            "/github/repositories",
+        ],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Source),
+    },
+    Page {
+        key: "telemetry",
+        scope: Scope::Project,
+        label: "Telemetry",
+        search_words: &[
+            "telemetry",
+            "signals",
+            "ingest",
+            "telemetry credentials",
+            "otel",
+            "handoff",
+            "github issues",
+        ],
+        who: Who::ProjectAction("read"),
+        router: crate::signal_discovery::router,
+        read: "/api/v1/organizations/{org}/projects/{project}/telemetry/github",
+        fields: &[],
+        also: &[
+            Also {
+                name: "credentials",
+                router: crate::telemetry::router,
+                read: "/api/v1/organizations/{org}/projects/{project}/telemetry?view=credentials",
+                fields: &[],
+            },
+            Also {
+                name: "handoff",
+                router: crate::signal_discovery::router,
+                read: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                fields: &[],
+            },
+        ],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Telemetry),
+    },
+    Page {
+        key: "knowledge",
+        scope: Scope::Project,
+        label: "Knowledge dreaming",
+        search_words: &[
+            "knowledge",
+            "dreaming",
+            "knowledge maintenance",
+            "comparisons",
+            "manual review",
+            "background review",
+        ],
+        who: Who::ProjectAction("manage_access"),
+        router: crate::knowledge_files::router,
+        read: "/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true",
+        fields: &[
+            "enabled",
+            "comparisons",
+            "canChange",
+            "activeRun",
+            "cooldownUntil",
+            "lastReview",
+        ],
+        also: &[],
+        writes: &[],
+        withhold: &["/activeRun/id", "/activeRun/deferredReason"],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Knowledge),
+    },
+    Page {
+        key: "access",
+        scope: Scope::Project,
+        label: "Project access",
+        search_words: &[
+            "access",
+            "project access",
+            "grants",
+            "who has access",
+            "private project",
+            "inheritance",
+        ],
+        who: Who::ProjectAction("manage_access"),
+        router: crate::authz::router,
+        read: "/api/v1/admin/organizations/{org}/projects/{project}/access-options",
+        fields: &[],
+        also: &[Also {
+            name: "access",
+            router: crate::authz::router,
+            read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Access),
     },
     Page {
         key: "inference/connections",
@@ -932,15 +1103,28 @@ async fn opens(state: &AppState, caller: Caller<'_>, page: &Page) -> AppResult<b
             crate::auth::identity::installation_administrator(&state.pool, grant.actor_id).await
         }
         Who::Anyone => Ok(true),
-        Who::OrganizationAction(action) => match state
-            .authz
-            .check(grant.actor_id, grant.org_id, grant.org_id, action)
-            .await
-        {
-            Ok(()) => Ok(true),
-            Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
-            Err(error) => Err(error),
-        },
+        Who::OrganizationAction(action) => allows(state, grant, grant.org_id, action).await,
+        Who::ProjectAction(action) => allows(state, grant, project(caller, grant), action).await,
+    }
+}
+
+async fn allows(state: &AppState, grant: &Grant, resource: Uuid, action: &str) -> AppResult<bool> {
+    match state
+        .authz
+        .check(grant.actor_id, grant.org_id, resource, action)
+        .await
+    {
+        Ok(()) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The project a call runs against: the one the caller named, else the connection's own.
+fn project(caller: Caller<'_>, grant: &Grant) -> Uuid {
+    match caller.target {
+        Target::Project(project) => project,
+        _ => grant.project_id,
     }
 }
 
@@ -999,10 +1183,7 @@ async fn call(
 ) -> AppResult<(StatusCode, Value)> {
     let person = caller.person(state).await?;
     let grant = grant(caller)?;
-    let project = match caller.target {
-        Target::Project(project) => project,
-        _ => grant.project_id,
-    };
+    let project = project(caller, grant);
     let path = path
         .replace("{org}", &grant.org_id.to_string())
         .replace("{project}", &project.to_string());
