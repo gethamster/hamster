@@ -88,7 +88,7 @@ async fn postgres_inline_prototype_with_an_unlinked_person_offers_a_share_link()
         };
         assert_eq!(
             crate::chat::audience::may_inline_conversation(&state, &install, &owner, "C_INTERNAL", invocation).await,
-            crate::chat::audience::ConversationInline { inline: true, unlinked_humans: 1 },
+            crate::chat::audience::ConversationInline { inline: true, unlinked_human: true },
             "the picture shows inline, and one person there has no link"
         );
         let result = json!({"media": [{"mediaId": media, "caption": "Pricing"}]});

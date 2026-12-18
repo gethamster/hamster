@@ -4609,8 +4609,8 @@ async fn media_section(
         // One audience check covers every prototype that is on no thread.
         let mut inline_conversation: Option<super::audience::ConversationInline> = None;
         for item in created {
-            let (reach, unlinked_humans) = if is_private {
-                (Reach::Member, 0)
+            let (reach, unlinked_human) = if is_private {
+                (Reach::Member, false)
             } else if !item.thread_ids.is_empty() {
                 let inline = super::audience::may_inline(
                     state,
@@ -4620,7 +4620,7 @@ async fn media_section(
                     &item.thread_ids,
                 )
                 .await;
-                (if inline { Reach::Readers } else { Reach::Shared }, 0)
+                (if inline { Reach::Readers } else { Reach::Shared }, false)
             } else {
                 let audience = match inline_conversation {
                     Some(audience) => audience,
@@ -4642,11 +4642,11 @@ async fn media_section(
                 } else {
                     Reach::Shared
                 };
-                (reach, audience.unlinked_humans)
+                (reach, audience.unlinked_human)
             };
             // Shown as a link, or inline where some people have no link: either way some
             // people there cannot open it without a share link.
-            outside.push(reach == Reach::Shared || unlinked_humans > 0);
+            outside.push(reach == Reach::Shared || unlinked_human);
             with_reach.push((item, reach));
         }
         let share_enabled = crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)

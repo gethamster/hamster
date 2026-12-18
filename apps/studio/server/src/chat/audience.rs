@@ -101,13 +101,13 @@ pub(crate) async fn may_inline_conversation(
 ) -> ConversationInline {
     let links_only = ConversationInline {
         inline: false,
-        unlinked_humans: 0,
+        unlinked_human: false,
     };
     match conversation_audience(state, install, grant, conversation, invocation).await {
         Ok(audience) => match audience.blocked() {
             None => ConversationInline {
                 inline: true,
-                unlinked_humans: audience.unlinked_humans,
+                unlinked_human: audience.unlinked_human,
             },
             Some(reason) => {
                 tracing::info!(
@@ -128,13 +128,13 @@ pub(crate) async fn may_inline_conversation(
     }
 }
 
-/// The conversation picture decision, and how many people there cannot open its link.
+/// The conversation picture decision, and whether someone there cannot open its link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConversationInline {
     pub(crate) inline: bool,
-    /// People (not the app or bots) in the conversation with no live link on this install.
-    /// Counted only when `inline`: otherwise the post keeps links and says so anyway.
-    pub(crate) unlinked_humans: usize,
+    /// A person (not the app or a bot) in the conversation has no live link on this install.
+    /// Checked only when `inline`: otherwise the post keeps links and says so anyway.
+    pub(crate) unlinked_human: bool,
 }
 
 /// Why a conversation picture stays a link.
@@ -170,10 +170,10 @@ pub(crate) struct ConversationAudience {
     pub(crate) members: Option<usize>,
     /// Members with a live link on this install.
     pub(crate) linked: usize,
-    /// Linked members who cannot read the conversation.
+    /// Linked members who cannot read the conversation; the check stops at the first.
     pub(crate) cannot_read: usize,
-    /// Members who are people with no live link. Counted only when nothing blocks the picture.
-    pub(crate) unlinked_humans: usize,
+    /// A member is a person with no live link. Checked only when nothing blocks the picture.
+    pub(crate) unlinked_human: bool,
 }
 
 impl ConversationAudience {
@@ -206,7 +206,7 @@ async fn conversation_audience(
         members: None,
         linked: 0,
         cannot_read: 0,
-        unlinked_humans: 0,
+        unlinked_human: false,
     };
     if info.external || !info.closed_audience {
         return Ok(audience);
@@ -233,7 +233,9 @@ async fn conversation_audience(
         )
         .await?
         {
+            // One is enough to keep the picture a link.
             audience.cannot_read += 1;
+            return Ok(audience);
         }
     }
     if audience.blocked().is_none() {
@@ -241,20 +243,23 @@ async fn conversation_audience(
             .into_iter()
             .filter(|id| *id != install.app_user_id && !actors.contains_key(id))
             .collect();
-        audience.unlinked_humans = unlinked_humans(install, others).await;
+        audience.unlinked_human = any_person(install, others).await;
     }
     Ok(audience)
 }
 
-/// How many of `ids` (none linked, app left out) are people. A lookup error counts as a person,
-/// so the post errs toward offering a share link.
-async fn unlinked_humans(install: &Install, ids: Vec<String>) -> usize {
-    stream::iter(ids)
+/// Whether any of `ids` (none linked, app left out) is a person. Stops at the first. A lookup
+/// error counts as a person, so the post errs toward offering a share link.
+async fn any_person(install: &Install, ids: Vec<String>) -> bool {
+    let mut checks = stream::iter(ids)
         .map(|id| async move { install.provider.is_bot(install, &id).await })
-        .buffer_unordered(IS_BOT_CONCURRENCY)
-        .filter(|bot| std::future::ready(!matches!(bot, Ok(true))))
-        .count()
-        .await
+        .buffer_unordered(IS_BOT_CONCURRENCY);
+    while let Some(bot) = checks.next().await {
+        if !matches!(bot, Ok(true)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// One person in the conversation, before any read check.
@@ -784,7 +789,7 @@ mod tests {
             members,
             linked: 2,
             cannot_read,
-            unlinked_humans: 0,
+            unlinked_human: false,
         }
     }
 
@@ -1307,30 +1312,30 @@ mod tests {
                 app_version: 1,
                 managed: true,
             };
-            // (channel, inline, people with no link counted for the share link offer)
-            for (channel, inline, unlinked_humans) in [
-                ("C_OK", true, 0),
-                ("G_MPIM", true, 0),
-                ("C_BOT", true, 0),
-                ("C_PUBLIC", false, 0),
-                ("C_CONNECT", false, 0),
-                ("C_ORG", false, 0),
-                ("C_PENDING", false, 0),
+            // (channel, inline, someone with no link, so the post offers a share link)
+            for (channel, inline, unlinked_human) in [
+                ("C_OK", true, false),
+                ("G_MPIM", true, false),
+                ("C_BOT", true, false),
+                ("C_PUBLIC", false, false),
+                ("C_CONNECT", false, false),
+                ("C_ORG", false, false),
+                ("C_PENDING", false, false),
                 // Unlinked people no longer block a conversation picture in an internal channel,
                 // but they are counted so the post offers a share link.
-                ("C_GUEST", true, 1),
-                ("C_MIXED", false, 0),
-                ("C_OUTSIDER", false, 0),
-                ("C_SUSPENDED", false, 0),
-                ("C_LARGE", false, 0),
-                ("C_INFO_ERROR", false, 0),
-                ("C_MEMBERS_ERROR", false, 0),
+                ("C_GUEST", true, true),
+                ("C_MIXED", false, false),
+                ("C_OUTSIDER", false, false),
+                ("C_SUSPENDED", false, false),
+                ("C_LARGE", false, false),
+                ("C_INFO_ERROR", false, false),
+                ("C_MEMBERS_ERROR", false, false),
                 // Slack could not say whether this one is a bot: counted as a person.
-                ("C_USER_ERROR", true, 1),
+                ("C_USER_ERROR", true, true),
             ] {
                 assert_eq!(
                     super::may_inline_conversation(&state, &install, &owner, channel, invocation).await,
-                    super::ConversationInline { inline, unlinked_humans },
+                    super::ConversationInline { inline, unlinked_human },
                     "{channel}"
                 );
             }
