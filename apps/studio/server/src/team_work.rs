@@ -37,6 +37,9 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod delivery_gate;
 pub(crate) mod preview;
 pub(crate) mod project_move;
+// The held-delivery tests sit beside the move they test.
+#[cfg(test)]
+mod held_delivery_tests;
 pub(crate) mod project_routing;
 pub(crate) use project_routing::for_source as delegated_source_context;
 mod proof_rotation;
@@ -6082,8 +6085,6 @@ mod delegation_tests;
 mod delivery_routing_tests;
 #[cfg(test)]
 mod delivery_tests;
-#[cfg(test)]
-mod held_delivery_tests;
 #[cfg(test)]
 mod help_dispatch_tests;
 pub(crate) mod knowledge_bundle;
