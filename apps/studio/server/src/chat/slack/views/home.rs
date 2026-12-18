@@ -554,7 +554,7 @@ async fn revalidate_in_background(
     ) else {
         return;
     };
-    let default_project = person.project;
+    let default_project = dm_project(&person);
     let fingerprint = cache::fingerprint(
         &read,
         &projects,
@@ -695,6 +695,12 @@ async fn render_view(
     })
 }
 
+/// The member's own DM project, or nil when they chose none: the project of their Slack grant is
+/// not a default, so Home then labels no project "your DM project".
+fn dm_project(person: &Member) -> Uuid {
+    person.dm_project.unwrap_or_else(Uuid::nil)
+}
+
 /// Everything one Home render shows, gathered before any block is chosen.
 struct Page<'a> {
     origin: &'a str,
@@ -800,7 +806,7 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     if clicked == MENU && selected == "refresh" {
         cache::evict_connection(person.connection);
     }
-    let mut default_project = person.project;
+    let mut default_project = dm_project(&person);
     let make_default = (clicked == MENU)
         .then(|| selected.strip_prefix("default:"))
         .flatten();
