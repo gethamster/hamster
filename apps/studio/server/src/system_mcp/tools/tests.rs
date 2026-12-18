@@ -195,6 +195,9 @@ check = "check"
         let output = Command::new(&binary)
             .current_dir(&repo)
             .args(args)
+            .env_clear()
+            .env("HOME", root.path())
+            .env("PATH", "/usr/bin:/bin")
             .env("OSS_VERDICT_STORE", &store)
             .output()?;
         anyhow::ensure!(
