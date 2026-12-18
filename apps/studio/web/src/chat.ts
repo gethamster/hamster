@@ -4,7 +4,7 @@ import { request } from './api';
 export type ChatProvider = 'slack';
 
 /** An organization's own app for one provider. Studio never sends its credentials back. */
-export type ChatInstall = { workspaceId: string | null; workspaceName: string | null; linkedPeople: number; tokenRefused?: boolean; verifyUrl: string | null; updateAvailable: boolean; appVersion: number; manifestVersion: number; updateNotes: string[]; appUserId: string | null; projectId: string | null; directMessages: boolean; verifiedAt: string | null; connectedAt: string };
+export type ChatInstall = { workspaceId: string | null; workspaceName: string | null; linkedPeople: number; tokenRefused?: boolean; reinstallUrl?: string; verifyUrl: string | null; updateAvailable: boolean; appVersion: number; manifestVersion: number; updateNotes: string[]; appUserId: string | null; projectId: string | null; directMessages: boolean; verifiedAt: string | null; connectedAt: string };
 /**
  * `available`: whether this instance can store credentials. `requestUrl` is where the provider sends events;
  * `setup` is what the provider's setup page shows (Slack: `{ manifest }`). `cooldownMinutes` is the organization's
@@ -43,6 +43,8 @@ export type ChatThreadList = {
   channel: string | null;
   options: { id: string; name: string }[];
   optionsError?: string;
+  /** Slack refused the install's bot token on this read; Settings reloads the install row. */
+  tokenRefused?: boolean;
   /** Why the list cannot post in the selected channel. */
   problem?: string;
   /** People in the channel with no Hamster link. Bots are not counted. */

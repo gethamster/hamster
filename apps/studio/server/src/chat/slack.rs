@@ -1476,6 +1476,15 @@ pub(crate) fn verify_url(workspace_id: &str, app_id: &str) -> String {
     format!("https://app.slack.com/app-settings/{workspace_id}/{app_id}/app-manifest")
 }
 
+/// Install App page of the organization's app, where Slack issues a new bot token. Without an app
+/// id (an app made by hand), the list of the admin's apps.
+pub(crate) fn reinstall_url(app_id: Option<&str>) -> String {
+    match app_id.filter(|app| !app.is_empty() && app.bytes().all(|b| b.is_ascii_alphanumeric())) {
+        Some(app) => format!("https://api.slack.com/apps/{app}/install-on-team"),
+        None => "https://api.slack.com/apps".to_owned(),
+    }
+}
+
 /// Connect: Slack's `auth.test` proves the token works and names its workspace and bot user.
 pub(crate) async fn check(credentials: &Credentials) -> AppResult<Connected> {
     let response = api::request(&credentials.token, "auth.test", json!({})).await?;

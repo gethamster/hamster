@@ -51,11 +51,16 @@ async fn status(
     Path((org, provider)): Path<(Uuid, String)>,
 ) -> AppResult<Json<Value>> {
     let provider = admin(&state, &user, org, &provider).await?;
-    check_token_soon(&state, org, provider);
+    // Settings shows this load's answer when Slack replies quickly; a slow Slack only delays the
+    // result to the next load, the check keeps running in the background.
+    if let Some(check) = check_token_soon(&state, org, provider) {
+        let _ = tokio::time::timeout(TOKEN_CHECK_WAIT, check).await;
+    }
     view(&state, org, provider).await.map(Json)
 }
 
-/// Slack's refusals that mean the install's bot token no longer works. Only a reconnect clears them.
+/// Slack's refusals that mean the install's bot token no longer works. A reconnect, a token check or
+/// any later Slack call that works with the same token clears them.
 const REFUSED_TOKEN_CODES: [&str; 4] = [
     "invalid_auth",
     "account_inactive",
@@ -81,6 +86,15 @@ pub(crate) async fn note_refused_token(pool: &sqlx::PgPool, install: Uuid, error
     }
 }
 
+/// Clears the refused mark after a Slack call with the install's token worked again, so Settings
+/// and Channel routing recover without waiting for a token check. Costs one indexed no-op update
+/// while the token is fine.
+pub(crate) async fn note_token_works(pool: &sqlx::PgPool, install: Uuid) {
+    if let Err(db) = set_token_refused(pool, install, false).await {
+        tracing::warn!(%install, error = %db, "could not clear the chat install's refused token");
+    }
+}
+
 /// Records (`refused`) or clears that the provider refuses the install's token. A new install
 /// row (Replace credentials or a finished connect) starts clear.
 pub(crate) async fn set_token_refused(
@@ -102,14 +116,22 @@ pub(crate) async fn set_token_refused(
 /// How often opening Settings may ask Slack whether the install's token still works.
 const TOKEN_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Asks Slack (`auth.test`) in the background whether the install's token still works, at most
-/// once per `TOKEN_CHECK_INTERVAL` per install. Settings never waits for it; the next load shows it.
-fn check_token_soon(state: &AppState, org: Uuid, provider: Provider) {
+/// How long opening Settings waits for the token check before it answers.
+const TOKEN_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Asks Slack (`auth.test`) whether the install's token still works, at most once per
+/// `TOKEN_CHECK_INTERVAL` per organization in this process. Returns the running check, if one
+/// started, so Settings can wait for it up to `TOKEN_CHECK_WAIT`.
+fn check_token_soon(
+    state: &AppState,
+    org: Uuid,
+    provider: Provider,
+) -> Option<tokio::task::JoinHandle<()>> {
     static LAST: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<Uuid, std::time::Instant>>,
     > = std::sync::LazyLock::new(Default::default);
     if !matches!(provider, Provider::Slack) {
-        return;
+        return None;
     }
     {
         let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -118,16 +140,56 @@ fn check_token_soon(state: &AppState, org: Uuid, provider: Provider) {
             .get(&org)
             .is_some_and(|at| now.duration_since(*at) < TOKEN_CHECK_INTERVAL)
         {
-            return;
+            return None;
         }
         last.insert(org, now);
     }
     let state = state.clone();
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         if let Err(error) = check_token(&state, org, provider).await {
             tracing::warn!(%org, %error, "could not check the chat install's token");
         }
-    });
+    }))
+}
+
+/// How often the thread list sweep may ask Slack again about an install marked refused.
+const REFUSED_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// For an install marked refused, asks Slack (`auth.test`) again, at most once per
+/// `REFUSED_RECHECK_INTERVAL` per install in this process, and clears the mark when the token
+/// works. The thread list sweep calls it, so Settings recovers without a page load. An install
+/// that is not marked costs one indexed read.
+pub(crate) async fn recheck_refused_token(state: &AppState, install: &super::Install) {
+    static LAST: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<Uuid, std::time::Instant>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let refused = sqlx::query_scalar::<_, bool>(
+        "SELECT token_refused_at IS NOT NULL FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .fetch_optional(&state.pool)
+    .await;
+    if !matches!(refused, Ok(Some(true))) {
+        return;
+    }
+    {
+        let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = std::time::Instant::now();
+        if last
+            .get(&install.id)
+            .is_some_and(|at| now.duration_since(*at) < REFUSED_RECHECK_INTERVAL)
+        {
+            return;
+        }
+        last.insert(install.id, now);
+    }
+    // A transport failure or another refusal changes nothing.
+    if let Ok(response) =
+        super::slack::api::request(&install.token, "auth.test", json!({})).await
+        && response["ok"] == json!(true)
+    {
+        note_token_works(&state.pool, install.id).await;
+    }
 }
 
 async fn check_token(state: &AppState, org: Uuid, provider: Provider) -> AppResult<()> {
@@ -182,6 +244,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
             Vec::new()
         };
         json!({
+            "reinstallUrl": provider.reinstall_url(app_id.as_deref()),
             "verifyUrl": app_id.as_deref().zip(r.get::<Option<String>, _>("workspace_id")).and_then(|(app, workspace)| provider.verify_url(&workspace, app)),
             // Only an app Hamster made can be updated by Hamster.
             "updateAvailable": update_available,
@@ -701,6 +764,17 @@ mod tests {
     }
 
     #[test]
+    fn reinstall_links_only_a_plain_slack_app_id() {
+        use crate::chat::slack::reinstall_url;
+        assert_eq!(
+            reinstall_url(Some("A0CTQCFUN5R")),
+            "https://api.slack.com/apps/A0CTQCFUN5R/install-on-team"
+        );
+        assert_eq!(reinstall_url(None), "https://api.slack.com/apps");
+        assert_eq!(reinstall_url(Some("A1/../x")), "https://api.slack.com/apps");
+    }
+
+    #[test]
     fn only_refusals_of_the_token_itself_mark_it_refused() {
         for code in ["invalid_auth", "account_inactive", "token_revoked", "not_authed"] {
             let error = AppError::Unavailable(format!("Slack refused conversations.list ({code})."));
@@ -748,6 +822,17 @@ mod tests {
             // A successful auth.test clears it.
             set_token_refused(&pool, old, false).await?;
             assert_eq!(refused(view(&state, member.org_id, Provider::Slack).await?), false);
+
+            // Any later Slack call that works with the same token clears it too.
+            note_refused_token(&pool, old, &dead).await;
+            assert_eq!(refused(view(&state, member.org_id, Provider::Slack).await?), true);
+            note_token_works(&pool, old).await;
+            assert_eq!(refused(view(&state, member.org_id, Provider::Slack).await?), false);
+            // The warning links to where Slack issues a new token; a hand-made app gets the list.
+            assert_eq!(
+                view(&state, member.org_id, Provider::Slack).await?["install"]["reinstallUrl"],
+                "https://api.slack.com/apps"
+            );
 
             // Replace credentials makes a new install row, which starts clear.
             note_refused_token(&pool, old, &dead).await;

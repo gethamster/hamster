@@ -344,11 +344,13 @@ function ChannelRoutingSection({
   </section>;
 }
 
-function SlackChannelRouting({ orgId, appName, projects, busy }: {
+function SlackChannelRouting({ orgId, appName, projects, busy, onTokenRefused }: {
   orgId: string;
   appName: string;
   projects: { id: string; name: string }[];
   busy: boolean;
+  /** Slack refused the bot token while listing channels: the install row then shows the warning. */
+  onTokenRefused: () => void;
 }) {
   const queryClient = useQueryClient();
   const threadListQueryKey = useMemo(() => slackThreadListQueryKey(orgId), [orgId]);
@@ -365,6 +367,9 @@ function SlackChannelRouting({ orgId, appName, projects, busy }: {
     staleTime: 60_000,
     retry: false,
   });
+
+  const tokenRefused = !!threadListQuery.data?.tokenRefused || !!alignmentQuery.data?.tokenRefused;
+  useEffect(() => { if (tokenRefused) onTokenRefused(); }, [tokenRefused, onTokenRefused]);
 
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState('');
@@ -702,7 +707,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
               </span>
             </span>
           : workspaceName}
-        meta={refused ? <span role="alert" className="text-destructive">Slack no longer accepts this app. Reconnect to fix it.</span> : reachable ? undefined : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
+        meta={refused ? <span role="alert" className="text-destructive">Slack no longer accepts this app. <a className="underline" href={install.reinstallUrl ?? SLACK_APPS} target="_blank" rel="noreferrer">Reinstall it in Slack</a>, then choose <b>Replace credentials</b>.</span> : reachable ? undefined : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
         actions={<>{refused && !mode && <Button size="sm" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>}<Button size="sm" variant="secondary" disabled={busy} aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button></>}
         panel={manageForm}>
         {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || (!reachable && !refused) || (reachable && !refused && (install.projectId || projects.length > 0) && install.linkedPeople === 0)))) && <div className="grid gap-3">
@@ -731,6 +736,6 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       </DetailRow>
       {pendingRow}
     </DividedList>
-    {!refused && <SlackChannelRouting key={orgId} orgId={orgId} appName={appName} projects={projects} busy={busy} />}
+    {!refused && <SlackChannelRouting key={orgId} orgId={orgId} appName={appName} projects={projects} busy={busy} onTokenRefused={reload} />}
   </div>);
 }
