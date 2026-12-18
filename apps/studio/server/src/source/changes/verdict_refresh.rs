@@ -61,6 +61,99 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated TEST_DATABASE_URL"]
+    async fn postgres_refresh_claim_requires_the_original_receipt_and_pending_review()
+    -> anyhow::Result<()> {
+        let schema = studio_db::test_util::TestSchema::empty("verdict_claim", 2).await?;
+        let pool = schema.pool();
+        sqlx::raw_sql("CREATE TABLE source_submissions(id uuid PRIMARY KEY,thread_id uuid,project_id uuid,repository_id uuid,state text,head_sha text);
+            CREATE TABLE team_work(thread_id uuid,scope_binding jsonb,state text);
+            CREATE TABLE thread_source_bindings(thread_id uuid,checkout_paths jsonb,repositories jsonb);
+            CREATE TABLE our_git_repositories(id uuid,full_name text);
+            CREATE TABLE project_variables(project_id uuid,name text,environment text,kind text,value text);
+            CREATE TABLE team_validation_runs(thread_id uuid,operation_id text,command jsonb,exit_code bigint,missing_toolchain text,environment jsonb);
+            CREATE TABLE team_delivery_environments(thread_id uuid,phase text,sandbox_id text,sandbox_name text,route_url text,retire_reason text,wake_requested_at timestamptz,updated_at timestamptz);")
+            .execute(&pool).await?;
+        sqlx::query(include_str!(
+            "../../../crates/studio-db/migrations/20261217234404_verdict_refresh_jobs.sql"
+        ))
+        .execute(&pool)
+        .await?;
+        let (submission, thread, project, repo, binding) = (
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+        );
+        let pin = "a".repeat(64);
+        let freeze = format!("scope-freeze:{pin}");
+        sqlx::query("INSERT INTO source_submissions VALUES($1,$2,$3,$4,'pending','head')")
+            .bind(submission)
+            .bind(thread)
+            .bind(project)
+            .bind(repo)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO team_work VALUES($1,$2,'completed')")
+            .bind(thread)
+            .bind(json!({"scope":{"contentSha256":pin},"revision":"original","verdictContract":{}}))
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO thread_source_bindings VALUES($1,'{}','[{}]')")
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO our_git_repositories VALUES($1,'fixture/repo')")
+            .bind(repo)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO project_variables VALUES($1,'VERDICT_MODE','','variable','report')",
+        )
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO team_validation_runs VALUES($1,$2,$3,0,NULL,$4)")
+            .bind(thread).bind(&freeze).bind(json!(["/sandbox/.system-agent/bin/oss-verdict","freeze"]))
+            .bind(json!({"verdictTrusted":true,"verdictScope":pin,"verdictRevision":"original","workingDirectory":"/sandbox/repos/repo","verdictStoreSha256":"b".repeat(64)})).execute(&pool).await?;
+        let mut tx = pool.begin().await?;
+        assert!(queue_current(&mut tx, submission, false).await?);
+        let (target, attempt) = claim(&mut tx, submission, binding).await?.expect("claim");
+        assert_eq!(
+            target,
+            Target {
+                head: "head".into(),
+                freeze
+            }
+        );
+        assert!(claim(&mut tx, submission, binding).await?.is_none());
+        assert!(finish_claim(&mut tx, submission, &target, attempt).await?);
+        sqlx::query("UPDATE project_variables SET value='off'")
+            .execute(&mut *tx)
+            .await?;
+        assert!(!queue_current(&mut tx, submission, false).await?);
+        sqlx::query("UPDATE project_variables SET value='enforce'")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM team_validation_runs")
+            .execute(&mut *tx)
+            .await?;
+        assert!(!queue_current(&mut tx, submission, false).await?);
+        let failure: Option<String> =
+            sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1")
+                .bind(submission)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert!(failure.unwrap().contains("frozen contract"));
+        assert!(claim(&mut tx, submission, binding).await?.is_none());
+        tx.commit().await?;
+        pool.close().await;
+        schema.drop().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated TEST_DATABASE_URL"]
     async fn postgres_queue_coalesces_and_drops_finished_reviews() -> anyhow::Result<()> {
         let schema = studio_db::test_util::TestSchema::empty("verdict_refresh", 2).await?;
         let pool = schema.pool();
