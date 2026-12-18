@@ -91,6 +91,7 @@ function ChannelRoutingSection({
   queryError,
   blocked,
   onSavingChange,
+  onSaveFailed,
 }: {
   kind: ChannelRoutingKind;
   orgId: string;
@@ -105,6 +106,8 @@ function ChannelRoutingSection({
   /** Slack refused. The card shows why once; every section keeps its saved choice, read only. */
   blocked: boolean;
   onSavingChange: (saving: boolean) => void;
+  /** A save failed: Slack may have refused the token, which the install row then shows. */
+  onSaveFailed: () => void;
 }) {
   const queryClient = useQueryClient();
   const loadError = queryError ? userMessage(queryError) : '';
@@ -208,6 +211,7 @@ function ChannelRoutingSection({
       setChannel(previousChannel);
       setProjectDrafts(previousProjects);
       setSaveError({ field: fieldKey, message: userMessage(err) });
+      onSaveFailed();
     } finally {
       savingRef.current = false;
       if (alive.current) {
@@ -474,6 +478,7 @@ function SlackChannelRouting({ orgId, appName, appId, projects, busy, onTokenRef
       queryError={threadListQuery.error}
       blocked={blocked}
       onSavingChange={handleSavingChange}
+      onSaveFailed={onTokenRefused}
     />
     <ChannelRoutingSection
       key={`alignment:${orgId}`}
@@ -488,6 +493,7 @@ function SlackChannelRouting({ orgId, appName, appId, projects, busy, onTokenRef
       queryError={alignmentQuery.error}
       blocked={blocked}
       onSavingChange={handleSavingChange}
+      onSaveFailed={onTokenRefused}
     />
   </DividedList>;
 }

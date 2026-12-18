@@ -364,19 +364,14 @@ async fn show(
                 ),
                 Err(error) => (json!([]), Some(error)),
             };
-            let (notices, failed) = match notices_res {
-                Ok(notices) => (notices, failed),
-                Err(error) => (HashMap::new(), failed.or(Some(error))),
+            let (notices, notices_failed) = match notices_res {
+                Ok(notices) => (notices, None),
+                Err(error) => (HashMap::new(), Some(error)),
             };
-            let failed = match failed {
-                Some(error) => {
-                    let (failed, refused) =
-                        thread_list::channel_read_failure(&state, &install, error).await?;
-                    token_refused = refused;
-                    failed
-                }
-                None => None,
-            };
+            let (failed, refused) =
+                thread_list::channel_read_failures(&state, &install, failed, notices_failed)
+                    .await?;
+            token_refused = refused;
             (options, failed, notices)
         }
         None => (json!([]), None, HashMap::new()),
@@ -521,7 +516,7 @@ async fn set(
             return Err(AppError::NotFound);
         };
         for channel_id in &channels_to_validate {
-            thread_list::validate_slack_list_channel(&install, channel_id).await?;
+            thread_list::validate_slack_list_channel(&state.pool, &install, channel_id).await?;
         }
         Some(install)
     } else {
