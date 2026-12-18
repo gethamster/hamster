@@ -67,6 +67,8 @@ impl Project {
                 .create_if_missing(true)
                 .journal_mode(SqliteJournalMode::Wal)
                 .pragma("secure_delete", "ON")
+                // Trim a large WAL on reuse once outstanding readers let it reset.
+                .pragma("journal_size_limit", "67108864")
                 // SQLite retries SQLITE_BUSY locally, including schema creation and cleanup.
                 .busy_timeout(Duration::from_secs(60)),
         )
@@ -112,7 +114,10 @@ impl Project {
 
     // A delete queues only its own object. Holding the local writer fence here prevents
     // a concurrent publisher from reusing it between the final reference check and unlink.
-    async fn cleanup(&mut self) -> anyhow::Result<()> {
+    async fn cleanup(&mut self) -> anyhow::Result<Duration> {
+        let started = std::time::Instant::now();
+        const BUDGET: Duration = Duration::from_millis(250);
+        const FILE_BATCH: usize = 16;
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM retired)
             OR EXISTS(SELECT 1 FROM cursors WHERE used<unixepoch()-604800)
@@ -122,15 +127,20 @@ impl Project {
         .fetch_one(&mut self.db)
         .await?;
         if !pending {
-            return Ok(());
+            return Ok(Duration::ZERO);
         }
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let pass = std::time::Instant::now();
         sqlx::query("INSERT OR IGNORE INTO discard SELECT slot,kind,0 FROM active WHERE used<unixepoch()-604800;
             DELETE FROM generations WHERE (audience,kind) IN (SELECT audience,kind FROM cursors WHERE used<unixepoch()-604800);
             DELETE FROM cursors WHERE used<unixepoch()-604800;").execute(&mut *tx).await?;
         tx.commit().await?;
-        loop {
+        let mut longest = pass.elapsed();
+        // Each committed batch leaves the remaining work in discard/retired.
+        // Stop between batches. The next sync resumes even on an empty delta.
+        while started.elapsed() < BUDGET {
             let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+            let pass = std::time::Instant::now();
             // An interrupted filesystem write has no committed entry to fire
             // the forget trigger. Requeue the durable intent in bounded batches.
             let expired: Vec<String> = sqlx::query_scalar(
@@ -170,8 +180,8 @@ impl Project {
                 }
             }
             let retired: Vec<(String,bool)>=sqlx::query_as(
-                "SELECT hash, NOT EXISTS(SELECT 1 FROM entries WHERE hash=retired.hash) FROM retired LIMIT 128"
-            ).fetch_all(&mut *tx).await?;
+                "SELECT hash, NOT EXISTS(SELECT 1 FROM entries WHERE hash=retired.hash) FROM retired LIMIT ?"
+            ).bind(FILE_BATCH as i64).fetch_all(&mut *tx).await?;
             for (hash, unused) in &retired {
                 for suffix in if *unused {
                     &["part", "md"][..]
@@ -191,16 +201,23 @@ impl Project {
                     .await?;
             }
             tx.commit().await?;
-            if stale.is_none() && expired.len() < 128 && retired.len() < 128 {
+            longest = longest.max(pass.elapsed());
+            if stale.is_none() && expired.len() < 128 && retired.len() < FILE_BATCH {
                 break;
             }
-            tokio::task::yield_now().await;
+            // SQLite has no fair writer queue. Leave time for another
+            // connection's busy handler to acquire the lock between passes.
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // PASSIVE never waits for readers or takes the exclusive writer lock.
         sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
             .execute(&mut self.db)
             .await?;
-        Ok(())
+        tracing::debug!(
+            longest_pass_ms = longest.as_millis() as u64,
+            "Cleaned project index"
+        );
+        Ok(longest)
     }
 
     pub async fn sync(
@@ -406,6 +423,8 @@ impl Project {
 
     // Commit BEFORE touching the filesystem. The writer consumes the reservation
     // in the same transaction as its entries. Rollback restores it for cleanup.
+    // An unclaimed reservation expires after one hour, matching the build
+    // lease. The next cleanup can then reclaim any interrupted file write.
     async fn reserve(
         &mut self,
         kind: &str,
@@ -431,6 +450,10 @@ impl Project {
         end: i64,
         intent: Option<(String, u64)>,
     ) -> anyhow::Result<()> {
+        ensure!(
+            kind != "knowledge" || intent.is_some(),
+            "This file write was not reserved. Try again."
+        );
         if let Some((owner, count)) = intent {
             let claimed = sqlx::query("DELETE FROM writing WHERE owner=?")
                 .bind(owner)
@@ -1032,8 +1055,52 @@ mod tests {
             .execute(&mut restricted.db)
             .await?;
         let start = std::time::Instant::now();
-        restricted.cleanup().await?;
-        println!("20000 media cleanup: {:?}", start.elapsed());
+        let mut calls = 0;
+        let mut longest_pass = Duration::ZERO;
+        let mut longest_wait = Duration::ZERO;
+        let mut longest_call = Duration::ZERO;
+        loop {
+            // B attempts to write during each cleanup slice on connection A.
+            let cleanup = async {
+                let now = std::time::Instant::now();
+                let pass = restricted.cleanup().await?;
+                Ok::<_, anyhow::Error>((pass, now.elapsed()))
+            };
+            let competing = async {
+                tokio::time::sleep(Duration::from_millis(3)).await;
+                let now = std::time::Instant::now();
+                let tx = second.db.begin_with("BEGIN IMMEDIATE").await?;
+                let wait = now.elapsed();
+                tx.commit().await?;
+                Ok::<_, anyhow::Error>(wait)
+            };
+            let ((pass, call), wait) = tokio::try_join!(cleanup, competing)?;
+            longest_pass = longest_pass.max(pass);
+            longest_call = longest_call.max(call);
+            longest_wait = longest_wait.max(wait);
+            calls += 1;
+            let pending: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM discard WHERE deadline<=unixepoch())",
+            )
+            .fetch_one(&mut restricted.db)
+            .await?;
+            if !pending {
+                break;
+            }
+            assert!(calls < 200, "cleanup stopped making progress");
+        }
+        println!(
+            "20000 media cleanup: {:?} in {calls} calls, longest call {longest_call:?}, longest cleanup pass {longest_pass:?}, longest competing writer wait {longest_wait:?}",
+            start.elapsed()
+        );
+        assert!(
+            calls > 1,
+            "cleanup must return before all 20,000 entries are removed"
+        );
+        assert!(
+            longest_wait < Duration::from_secs(2),
+            "the writer must make progress during cleanup"
+        );
         assert!(restricted.hits("media", None, "", "", 20).await?.is_empty());
         Ok(())
     }
