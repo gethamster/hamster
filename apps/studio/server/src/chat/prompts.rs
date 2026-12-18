@@ -45,6 +45,12 @@ pub(crate) const MAX_BUTTONS: usize = 5;
 
 /// What [`answer`] says when the answer was recorded.
 pub(crate) const RECORDED: &str = "I recorded your answer.";
+
+/// The reaction that stands for a typed reply's outcome sentence, put on the person's own
+/// reply instead of posting the sentence: a recorded answer is a thumbs up.
+pub(crate) fn reaction_for(sentence: &str) -> Option<&'static str> {
+    (sentence == RECORDED).then_some(super::worker::ANSWER_TAKEN)
+}
 /// Outcome note when a DM prompt's project read access is revoked.
 const PROJECT_ACCESS_REVOKED_NOTE: &str = "Access to this project is no longer available.";
 /// Outcome note when a member can no longer act on a DM prompt (e.g. lost approve permission).
@@ -1879,14 +1885,18 @@ async fn insert_or_update_approval(
 /// Home only, Home itself says to link again. The link's own id is the prompt's target, so each
 /// lapse is told once.
 pub(crate) async fn lapse(pool: &sqlx::PgPool) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
     let ended: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(&format!(
         "UPDATE chat_links l SET revoked_at=now() FROM chat_installs i, agent_connections c \
          WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND {REACHES} \
          AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL) \
          RETURNING l.id,l.install_id,l.external_user_id,{SLACK_OPTED_IN}"
     ))
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    let installs: Vec<_> = ended.iter().map(|row| row.1).collect();
+    super::link::audience_changed(&mut tx, &installs).await?;
+    tx.commit().await?;
     for (link, install, user, _) in ended.into_iter().filter(|(.., opted_in)| *opted_in) {
         sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id) VALUES($1,$2,$3,'relink',$4) ON CONFLICT DO NOTHING")
             .bind(Uuid::new_v4()).bind(install).bind(user).bind(link)

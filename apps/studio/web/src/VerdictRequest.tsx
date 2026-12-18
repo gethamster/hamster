@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ApiError, command } from './api';
+import { ApiError, apiSession, command, post } from './api';
 import { userMessage } from './api-errors.mjs';
 import { Button } from './components/ui/button';
 import { Textarea } from './components/ui/textarea';
@@ -12,8 +12,8 @@ export function canRequest(change: ReleaseChange) {
 }
 
 /** A deep link can only open this prompt. Only a confirmation sends a request. */
-export function VerdictRequest({ change, kind, obligation, close }: {
-  change: ReleaseChange; kind: VerdictRequestKind; obligation?: string; close: () => void;
+export function VerdictRequest({ change, project, kind, obligation, close }: {
+  change: ReleaseChange; project: string; kind: VerdictRequestKind; obligation?: string; close: () => void;
 }) {
   const [step, setStep] = useState<'confirm' | 'sending' | 'sent'>('confirm');
   const [revision, setRevision] = useState('');
@@ -29,7 +29,14 @@ export function VerdictRequest({ change, kind, obligation, close }: {
       ? `Ask Chief to propose a new contract revision for ${target}. Keep the frozen contract intact. Requested change: ${revision.trim()}`
       : `Please run Verdict again on the clean revision ${target} against the current contract and record fresh evidence${obligation ? ' for obligation ' + JSON.stringify(obligation) : ''}. Do not edit, approve or merge the change.`;
     try {
-      await command(change.threadId, undefined, 'message', { text });
+      if (kind === 'refresh') {
+        const org = apiSession()?.projects.find(item => item.id === project)?.orgId;
+        if (!org) throw new Error('The project could not be found. Refresh and try again.');
+        const root = `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/releases/changes/${encodeURIComponent(change.id)}`;
+        await post(`${root}/verdict-refresh`, { headSha: change.headSha });
+      } else {
+        await command(change.threadId, undefined, 'message', { text });
+      }
       setStep('sent');
     } catch (failure) {
       if (failure instanceof ApiError && failure.stored) {
@@ -42,7 +49,7 @@ export function VerdictRequest({ change, kind, obligation, close }: {
     }
   }
   if (step === 'sent') return error ? <p role="alert">{error}</p>
-    : <p role="status" className="text-xs text-muted-foreground">{revise ? 'Contract revision requested on the thread.' : 'Fresh evidence requested on the thread.'}</p>;
+    : <p role="status" className="text-xs text-muted-foreground">{revise ? 'Contract revision requested on the thread.' : kind === 'refresh' ? 'Verdict check requested.' : 'Fresh evidence requested on the thread.'}</p>;
   return <div className="grid gap-2 text-sm wrap-anywhere">
     {revise ? <label className="grid gap-2">What should Chief change?
       <Textarea value={revision} disabled={step === 'sending'} onChange={event => setRevision(event.target.value)} />

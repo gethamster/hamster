@@ -37,7 +37,7 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
     crate::auth::identity_admin::SETTINGS
         .iter()
         .chain(crate::web_research::settings::definitions())
-        .chain([&crate::variables::rows::VARIABLES, &PERSONAL_AGENTS])
+        .chain([&crate::variables::rows::VARIABLES])
         .chain(test_definitions())
 }
 
@@ -50,38 +50,6 @@ fn test_definitions() -> &'static [Definition] {
 fn test_definitions() -> &'static [Definition] {
     &[]
 }
-
-const PERSONAL_AGENTS: Definition = Definition {
-    key: "agents/connections",
-    scope: studio_identity::settings::Scope::Personal,
-    page: "agents",
-    label: "Agent connections",
-    search_words: &[
-        "agents",
-        "my agents",
-        "connected clients",
-        "agent project reach",
-        "last used",
-    ],
-    entries: Entries::One {
-        kind: crate::agent_access::SETTINGS_CONNECTION_KIND,
-        visibility: studio_identity::settings::Visibility::Hidden,
-        resolve: |state, caller| {
-            Box::pin(async move {
-                let Authority::Agent(grant) = caller.authority else {
-                    return Ok(Resolution::Refused);
-                };
-                Ok(Resolution::NeedsPerson {
-                    value: crate::agent_access::settings_connections(state, grant).await?,
-                    reason: "Project names are limited to this connection’s access. Manage connections in signed-in Studio.",
-                    url: crate::system_mcp::links::SettingsPage::PersonalAgents
-                        .url(state.config.origin()),
-                })
-            })
-        },
-        change: None,
-    },
-};
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|ch: char| !ch.is_alphanumeric())
@@ -182,7 +150,7 @@ pub async fn update(
     expected: Option<&str>,
 ) -> AppResult<serde_json::Value> {
     caller.recheck(state).await?;
-    if let Some(changed) = pages::update(state, caller, key, value).await {
+    if let Some(changed) = pages::update(state, caller, key, value, expected).await {
         return changed;
     }
     let (setting, removal) = key

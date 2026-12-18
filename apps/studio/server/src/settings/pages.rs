@@ -15,6 +15,7 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use studio_identity::{
     agent_access::Grant,
     settings::{Authority, Caller, Scope, Target},
@@ -56,13 +57,150 @@ struct Also {
     fields: &'static [&'static str],
 }
 
-/// A change the page makes with one fixed request to its own write route.
+/// A change the page makes through its own write route, as the page's control sends it.
 struct Write {
     name: &'static str,
+    router: fn() -> Router<AppState>,
+    method: Method,
     path: &'static str,
-    body: Option<&'static str>,
-    /// Whether the page, as its read shows it, shows this change's button to the person now.
+    send: Send,
+    /// Whether the page, as its read shows it, shows this change's control to the person now.
     offered: fn(&Value) -> bool,
+}
+
+enum Send {
+    /// A button: one fixed request, and the agent sends no value.
+    Fixed(Option<&'static str>),
+    /// A form: the agent sends the JSON object the page's form sends, shaped as this shows.
+    /// The route checks it exactly as it checks the page's own save, and as there, the last
+    /// save wins. The route runs in-process, outside the HTTP stack's per-address limit and
+    /// with no browser session, so a route that needs either can't be a form.
+    Form(&'static str),
+    /// A button whose request carries what the page shows beside it, such as the release an
+    /// install button names. The read lists `shown` under `forms`; the agent sends it back as the
+    /// person confirmed it. The change reads the page again and sends `request` with it only
+    /// while the page still offers the button and still shows exactly that.
+    Shown {
+        request: &'static str,
+        shown: fn(&Value) -> Value,
+    },
+    /// A button the page shows beside each of several items, such as Disconnect beside each
+    /// account. The agent sends `{name: id}` with the id of the item the person chose, as
+    /// `form` says. The change reads the page again and acts only while the page still offers
+    /// the button beside that item, putting the id into the path's `{name}`. It sends no body.
+    Choice {
+        form: &'static str,
+        name: &'static str,
+        ids: fn(&Value) -> Vec<Value>,
+    },
+}
+
+/// Disconnect shows beside each GitHub account the organization connected.
+fn github_accounts(read: &Value) -> Vec<Value> {
+    read["installations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|installation| installation["id"].clone())
+        .collect()
+}
+
+/// The accounts and their Disconnect buttons show while the organization's GitHub App works.
+fn github_accounts_shown(read: &Value) -> bool {
+    read["configured"] == true && !github_accounts(read).is_empty()
+}
+
+/// The Built-in Git picker shows while Built-in Git is available and the project has repositories in it.
+fn our_git_selectable(read: &Value) -> bool {
+    read["ourGitAvailable"] == true
+        && read["ourGitRepositories"]
+            .as_array()
+            .is_some_and(|repositories| !repositories.is_empty())
+}
+
+/// The hand-off's Turn on (or Run as you) shows to a manager unless it already runs as them or
+/// Signals can't be read.
+fn handoff_turn_on(read: &Value) -> bool {
+    let handoff = &read["handoff"];
+    let yours = handoff["canStartWork"] == true;
+    handoff["canManage"] == true
+        && (handoff["on"] == false
+            || (handoff["operator"] == false
+                && !(handoff["active"] == true && yours)
+                && handoff["stopped"] != "signals"))
+}
+
+/// The hand-off's Turn off shows to a manager while a member's hand-off is on.
+fn handoff_turn_off(read: &Value) -> bool {
+    let handoff = &read["handoff"];
+    handoff["canManage"] == true && handoff["on"] == true && handoff["operator"] == false
+}
+
+/// Turn on runs the hand-off as the person, taking it over from the member it runs as now,
+/// whom the button names; the agent confirms that member.
+fn handoff_running_as(read: &Value) -> Value {
+    json!({ "runningAs": read["handoff"]["turnedOnBy"] })
+}
+
+/// Start work shows only to the member who turned the hand-off on.
+fn handoff_start_work(read: &Value) -> bool {
+    read["handoff"]["canStartWork"] == true
+}
+
+/// GitHub intake's switch shows to a manager beside each repository; a paused one can only be
+/// switched off.
+fn github_intake(read: &Value) -> bool {
+    read["canManage"] == true
+        && read["repositories"]
+            .as_array()
+            .is_some_and(|repositories| !repositories.is_empty())
+}
+
+/// The thread list section shows once the organization's Slack app is installed.
+fn thread_list_shown(read: &Value) -> bool {
+    read["threadList"].is_object()
+}
+
+/// The alignment channel section shows once the organization's Slack app is installed.
+fn alignment_channel_shown(read: &Value) -> bool {
+    read["alignmentChannel"].is_object()
+}
+
+/// The external sharing switch is enabled for someone who may manage it.
+fn external_sharing_managed(read: &Value) -> bool {
+    read["externalSharing"]["canManage"] == true
+}
+
+/// Delivery's controls show to everyone who can open the page: its read already needs an
+/// organization admin.
+fn delivery_shown(_: &Value) -> bool {
+    true
+}
+
+/// The knowledge dreaming switch is enabled for someone who may change it.
+fn knowledge_changeable(read: &Value) -> bool {
+    read["canChange"] == true
+}
+
+/// Comparisons per review shows while dreaming is on.
+fn knowledge_comparisons(read: &Value) -> bool {
+    knowledge_changeable(read) && read["enabled"] == true
+}
+
+/// Run a review now: dreaming is on, no review is queued or running, and the last one's
+/// cooldown has passed.
+fn knowledge_run(read: &Value) -> bool {
+    let cooling = read["cooldownUntil"]
+        .as_str()
+        .and_then(|until| chrono::DateTime::parse_from_rfc3339(until).ok())
+        .is_some_and(|until| until > chrono::Utc::now());
+    knowledge_comparisons(read) && read["activeRun"].is_null() && !cooling
+}
+
+/// A review request carries the last review the page shows, so a retry after that review
+/// finished no longer matches and starts nothing.
+fn knowledge_last_review(read: &Value) -> Value {
+    json!({ "lastReview": read["lastReview"] })
 }
 
 /// Rebuild caches: the person may approve, the service answers, and a cache failed.
@@ -165,6 +303,81 @@ fn inference_connections(read: &mut Value, scope: &str) {
     }
 }
 
+/// Personal Source lists the person's Git connections that aren't revoked.
+fn live_git_connections(read: &mut Value) {
+    if let Some(connections) = read["gitConnections"]["connections"].as_array_mut() {
+        connections.retain(|connection| connection["status"] != "revoked");
+    }
+}
+
+/// Agents lists the person's connections in the connection's organization, each with only the
+/// projects this connection covers. Revoked ones and connection ids stay out, as before.
+fn covered_agent_connections(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>) {
+    let covers = |project: &Value| {
+        project
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_some_and(|id| covered.contains(&id))
+    };
+    if let Some(connections) = read["connections"].as_array_mut() {
+        connections.retain(|connection| {
+            connection["orgId"] == json!(organization) && connection["status"] != "revoked"
+        });
+        for connection in connections {
+            if !covers(&connection["projectId"]) {
+                connection["projectId"] = Value::Null;
+                connection["projectName"] = Value::Null;
+            }
+            if let Some(also) = connection["alsoProjects"].as_array_mut() {
+                also.retain(|project| covers(&project["id"]));
+            }
+        }
+    }
+    if let Some(organizations) = read["browserOnlyOrgIds"].as_array_mut() {
+        organizations.retain(|id| *id == json!(organization));
+    }
+}
+
+/// Alerts lists the person's alerts, the projects they can alert on and their agents' webhooks
+/// in every organization; an agent sees only its connection's organization and covered projects.
+fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>) {
+    let covers = |project: &Value| {
+        project
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_some_and(|id| covered.contains(&id))
+    };
+    if let Some(items) = read["items"].as_array_mut() {
+        items.retain(|alert| covers(&alert["projectId"]));
+    }
+    if let Some(projects) = read["projects"].as_array_mut() {
+        projects
+            .retain(|project| project["orgId"] == json!(organization) && covers(&project["id"]));
+    }
+    if let Some(agents) = read["agents"].as_array_mut() {
+        for agent in agents.iter_mut() {
+            if let Some(projects) = agent["projectIds"].as_array_mut() {
+                projects.retain(|project| covers(project));
+            }
+        }
+        agents.retain(|agent| {
+            agent["projectIds"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty())
+        });
+    }
+    let used: Vec<Value> = read["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|alert| alert["destinationId"].clone())
+        .filter(|id| !id.is_null())
+        .collect();
+    if let Some(destinations) = read["destinations"].as_array_mut() {
+        destinations.retain(|destination| used.contains(&destination["id"]));
+    }
+}
+
 /// While the service doesn't answer, the page lists no caches.
 fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
@@ -174,9 +387,28 @@ fn dependencies_unavailable(read: &mut Value) {
 
 /// Check for updates: the updater supports it and is neither busy nor waiting on recovery.
 fn updates_check(read: &Value) -> bool {
+    updates_ready(read, "check")
+}
+
+/// Download and install: the updater supports it, is ready, and shows a newer release.
+fn updates_install(read: &Value) -> bool {
+    let available = &read["status"]["available"];
+    updates_ready(read, "install") && available.is_object() && available["no_change"] != true
+}
+
+/// The release the install button names: the one the page shows as available.
+fn updates_available(read: &Value) -> Value {
+    let available = &read["status"]["available"];
+    json!({
+        "release_id": available["release_id"],
+        "catalog_sha256": available["catalog_sha256"],
+    })
+}
+
+fn updates_ready(read: &Value, action: &str) -> bool {
     let supported = read["supported_actions"]
         .as_array()
-        .is_none_or(|actions| actions.iter().any(|action| action == "check"));
+        .is_none_or(|actions| actions.iter().any(|supported| supported == action));
     let phase = read["status"]["phase"].as_str().unwrap_or_default();
     supported
         && read["pending"].is_null()
@@ -196,7 +428,8 @@ enum Who {
     Route,
     /// The page belongs to the installation's administrators, as its handler checks.
     InstallationAdministrator,
-    /// Every signed-in person opens the page, and its read writes, so search never runs it.
+    /// Every signed-in person opens the page, so search runs none of its reads: they write,
+    /// reach outside Studio or cost more than a search should.
     Anyone,
     /// The read route reaches outside Studio, so the same action its handler checks on the
     /// organization decides.
@@ -209,6 +442,11 @@ enum Who {
 enum Reach {
     /// The page shows only what the connection's organization or project holds.
     Grant,
+    /// The page lists the person's things in every organization they belong to, so the answer
+    /// keeps only the connection's organization and the projects it covers. This narrows reads
+    /// only: a write on such a page checks the connection's coverage of what it changes itself.
+    /// Rows with this reach name their fields, so a new field stays out until it is narrowed.
+    Covered(fn(&mut Value, Uuid, &BTreeSet<Uuid>)),
     /// The page shows every project in the organization, so only a connection covering all
     /// of them may see it.
     WholeOrganization,
@@ -438,7 +676,36 @@ pub(super) const PAGES: &[Page] = &[
                 fields: &["enabled", "canManage"],
             },
         ],
-        writes: &[],
+        writes: &[
+            Write {
+                name: "thread-list",
+                router: crate::chat::thread_list::router,
+                method: Method::PUT,
+                path: "/api/v1/admin/organizations/{org}/chat/slack/thread-list",
+                send: Send::Form(
+                    r#"{"channel":"required: a channel id from threadList.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
+                ),
+                offered: thread_list_shown,
+            },
+            Write {
+                name: "alignment-channel",
+                router: crate::chat::alignment::router,
+                method: Method::PUT,
+                path: "/api/v1/admin/organizations/{org}/chat/slack/alignment-channel",
+                send: Send::Form(
+                    r#"{"channel":"required: a channel id from alignmentChannel.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
+                ),
+                offered: alignment_channel_shown,
+            },
+            Write {
+                name: "external-sharing",
+                router: crate::media::router,
+                method: Method::PUT,
+                path: "/api/v1/admin/organizations/{org}/media/external-sharing",
+                send: Send::Form(r#"{"enabled":"required: true or false"}"#),
+                offered: external_sharing_managed,
+            },
+        ],
         withhold: &[],
         hidden: None,
         reach: Reach::WholeOrganization,
@@ -479,7 +746,20 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/admin/organizations/{org}/github",
         fields: &[],
         also: &[],
-        writes: &[],
+        // A connection that reaches the page reaches every project the account's
+        // repositories link to, so it may disconnect the account.
+        writes: &[Write {
+            name: "disconnect",
+            router: crate::github::router,
+            method: Method::DELETE,
+            path: "/api/v1/admin/organizations/{org}/github/installations/{installation}",
+            send: Send::Choice {
+                form: r#"{"installation":"required: the id of one account in installations, as the person confirmed it. Disconnecting it removes its repositories from every project that uses them"}"#,
+                name: "installation",
+                ids: github_accounts,
+            },
+            offered: github_accounts_shown,
+        }],
         withhold: &["/githubWaitingAuthorizations"],
         hidden: None,
         reach: Reach::WholeOrganization,
@@ -508,8 +788,10 @@ pub(super) const PAGES: &[Page] = &[
         also: &[],
         writes: &[Write {
             name: "retry",
+            router: crate::dependency_preparations::router,
+            method: Method::POST,
             path: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations/retry",
-            body: None,
+            send: Send::Fixed(None),
             offered: dependencies_retry,
         }],
         withhold: &["/preparations/*/status/logTail"],
@@ -534,7 +816,16 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: &[Write {
+            name: "save",
+            router: crate::delivery_settings::router,
+            method: Method::PUT,
+            path: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
+            send: Send::Form(
+                r#"{"docker":"optional: automatic, always or off (dockerModes)","size":"optional: a value from sizes, when chooseSize","largestSize":"optional: a value from sizes, not smaller than size","previewLinks":"optional: true or false, when previewLinks.offered. Send at least one; the others keep their value"}"#,
+            ),
+            offered: delivery_shown,
+        }],
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -579,7 +870,17 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
             fields: &[],
         }],
-        writes: &[],
+        // GitHub repositories are chosen through `update source/repositories`.
+        writes: &[Write {
+            name: "our-git",
+            router: crate::source::router,
+            method: Method::PUT,
+            path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection",
+            send: Send::Form(
+                r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
+            ),
+            offered: our_git_selectable,
+        }],
         withhold: &[
             "/github/githubWaitingAuthorizations",
             "/github/installations",
@@ -620,7 +921,49 @@ pub(super) const PAGES: &[Page] = &[
                 fields: &[],
             },
         ],
-        writes: &[],
+        // A credential is revoked through `update signals/credentials/<credentialId>/revocation`,
+        // which takes a key, and one is created only in Studio, where its token is shown once.
+        writes: &[
+            Write {
+                name: "handoff-on",
+                router: crate::signal_discovery::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                send: Send::Shown {
+                    request: "{}",
+                    shown: handoff_running_as,
+                },
+                offered: handoff_turn_on,
+            },
+            Write {
+                name: "handoff-off",
+                router: crate::signal_discovery::router,
+                method: Method::DELETE,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                send: Send::Fixed(None),
+                offered: handoff_turn_off,
+            },
+            Write {
+                name: "start-work",
+                router: crate::signal_discovery::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff/start-work",
+                send: Send::Form(
+                    r#"{"on":"required: true or false; true needs a repository selected in Source"}"#,
+                ),
+                offered: handoff_start_work,
+            },
+            Write {
+                name: "github",
+                router: crate::signal_discovery::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/github",
+                send: Send::Form(
+                    r#"{"repositoryId":"required: a repositoryId from repositories; a paused one can only be switched off","enabled":"required: true or false","routes":"required: that repository's whole routes object as the read shows it, with the changes the person chose"}"#,
+                ),
+                offered: github_intake,
+            },
+        ],
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -650,7 +993,39 @@ pub(super) const PAGES: &[Page] = &[
             "lastReview",
         ],
         also: &[],
-        writes: &[],
+        writes: &[
+            Write {
+                name: "dreaming",
+                router: crate::knowledge_files::router,
+                method: Method::PUT,
+                path: "/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true",
+                send: Send::Form(
+                    r#"{"enabled":"required: true or false","comparisons":"required: the comparisons the read shows; this switch keeps the stored number"}"#,
+                ),
+                offered: knowledge_changeable,
+            },
+            Write {
+                name: "comparisons",
+                router: crate::knowledge_files::router,
+                method: Method::PUT,
+                path: "/api/v1/projects/{project}/knowledge/maintenance",
+                send: Send::Form(
+                    r#"{"enabled":"required: the enabled the read shows","comparisons":"required: 1 to 12 per review"}"#,
+                ),
+                offered: knowledge_comparisons,
+            },
+            Write {
+                name: "run",
+                router: crate::knowledge_files::router,
+                method: Method::POST,
+                path: "/api/v1/projects/{project}/knowledge/maintenance/run",
+                send: Send::Shown {
+                    request: "{}",
+                    shown: knowledge_last_review,
+                },
+                offered: knowledge_run,
+            },
+        ],
         withhold: &["/activeRun/id", "/activeRun/deferredReason"],
         hidden: None,
         reach: Reach::Grant,
@@ -789,6 +1164,91 @@ pub(super) const PAGES: &[Page] = &[
         link: Link::Tab(SettingsPage::PersonalInference, "models"),
     },
     Page {
+        key: "source",
+        scope: Scope::Personal,
+        label: "My source connections",
+        search_words: &[
+            "github",
+            "git",
+            "my github",
+            "github account",
+            "link github",
+            "git connections",
+            "git tokens",
+            "personal source",
+        ],
+        who: Who::Anyone,
+        router: crate::github::router,
+        read: "/api/v1/github/account",
+        fields: &[],
+        also: &[Also {
+            name: "gitConnections",
+            router: crate::agent_access::router,
+            read: "/api/v1/git-connections",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &["/githubWaitingAuthorizations"],
+        hidden: Some(live_git_connections),
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::PersonalSource),
+    },
+    Page {
+        key: "agents/connections",
+        scope: Scope::Personal,
+        label: "Agent connections",
+        search_words: &[
+            "agents",
+            "my agents",
+            "connected clients",
+            "agent project reach",
+            "last used",
+        ],
+        who: Who::Anyone,
+        router: crate::agent_access::router,
+        read: "/api/v1/agent-connections",
+        fields: &[
+            "connections",
+            "mcpUrl",
+            "connectGuideUrl",
+            "browserOnlyOrgIds",
+            "oauthClients",
+            "levels",
+        ],
+        also: &[],
+        writes: &[],
+        withhold: &["/connections/*/id"],
+        hidden: None,
+        reach: Reach::Covered(covered_agent_connections),
+        link: Link::Page(SettingsPage::PersonalAgents),
+    },
+    Page {
+        key: "alerts",
+        scope: Scope::Instance,
+        label: "Alerts",
+        search_words: &[
+            "alerts",
+            "telemetry alerts",
+            "alert destinations",
+            "webhooks",
+            "notify",
+        ],
+        who: Who::Anyone,
+        router: crate::alerts::router,
+        read: "/api/v1/alerts",
+        fields: &["items", "agents", "projects", "destinations"],
+        also: &[],
+        writes: &[],
+        withhold: &[
+            "/items/*/lastDeliveryError",
+            "/items/*/agentId",
+            "/agents/*/id",
+        ],
+        hidden: None,
+        reach: Reach::Covered(covered_alerts),
+        link: Link::Page(SettingsPage::InstanceAlerts),
+    },
+    Page {
         key: "build-providers",
         scope: Scope::Instance,
         label: "Build providers",
@@ -908,12 +1368,27 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/system/updates",
         fields: &[],
         also: &[],
-        writes: &[Write {
-            name: "check",
-            path: "/api/v1/system/updates",
-            body: Some(r#"{"action":"check"}"#),
-            offered: updates_check,
-        }],
+        writes: &[
+            Write {
+                name: "check",
+                router: crate::system_updates::router,
+                method: Method::POST,
+                path: "/api/v1/system/updates",
+                send: Send::Fixed(Some(r#"{"action":"check"}"#)),
+                offered: updates_check,
+            },
+            Write {
+                name: "install",
+                router: crate::system_updates::router,
+                method: Method::POST,
+                path: "/api/v1/system/updates",
+                send: Send::Shown {
+                    request: r#"{"action":"install"}"#,
+                    shown: updates_available,
+                },
+                offered: updates_install,
+            },
+        ],
         withhold: &["/status/error"],
         hidden: None,
         reach: Reach::Grant,
@@ -1010,33 +1485,62 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
     if let Some(hidden) = page.hidden {
         hidden(&mut value);
     }
+    if let Reach::Covered(narrow) = page.reach {
+        let grant = grant(caller)?;
+        let covered = studio_identity::agent_access::covered_projects(state, grant)
+            .await?
+            .into_iter()
+            .map(|project| project.id)
+            .collect();
+        narrow(&mut value, grant.org_id, &covered);
+    }
     withhold_secrets(&mut value);
-    let changes: Vec<_> = page
+    let offered: Vec<_> = page
         .writes
         .iter()
         .filter(|write| (write.offered)(&value))
-        .map(|write| format!("{}/{}", page.key, write.name))
         .collect();
-    if !changes.is_empty() {
-        entry["changes"] = json!(changes);
+    if !offered.is_empty() {
+        let key = |write: &Write| format!("{}/{}", page.key, write.name);
+        entry["changes"] = json!(offered.iter().map(|write| key(write)).collect::<Vec<_>>());
+        let forms: serde_json::Map<_, _> = offered
+            .iter()
+            .filter_map(|write| match write.send {
+                Send::Form(form) => Some((key(write), serde_json::from_str(form).ok()?)),
+                Send::Shown { shown, .. } => Some((key(write), shown(&value))),
+                Send::Choice { form, .. } => Some((key(write), serde_json::from_str(form).ok()?)),
+                Send::Fixed(_) => None,
+            })
+            .collect();
+        if !forms.is_empty() {
+            entry["forms"] = Value::Object(forms);
+        }
     }
     entry["value"] = value;
     Ok(entry)
 }
 
-/// `None` when `key` names no change of a page in the caller's scope.
+/// `None` when `key` names no change of a page in the caller's scope. A page change saves
+/// as the page does, so a precondition it would ignore is refused instead.
 pub(super) async fn update(
     state: &AppState,
     caller: Caller<'_>,
     key: &str,
     value: Option<&str>,
+    expected: Option<&str>,
 ) -> Option<AppResult<Value>> {
     let (page, write) = find_write(caller, key)?;
+    if expected.is_some() {
+        return Some(Err(AppError::Invalid(
+            "A page change takes no expectedValue: it saves as the page does, and the last save wins."
+                .into(),
+        )));
+    }
     Some(change(state, caller, key, page, write, value).await)
 }
 
 /// The page's own write, as the person's button sends it: the route decides, exactly as it
-/// does when the person presses the button again.
+/// does when the person presses the button again. It answers with the page as it now reads.
 async fn change(
     state: &AppState,
     caller: Caller<'_>,
@@ -1045,24 +1549,62 @@ async fn change(
     write: &Write,
     value: Option<&str>,
 ) -> AppResult<Value> {
-    if value.is_some() {
-        return Err(AppError::Invalid("This change takes no value.".into()));
-    }
+    let body = match (&write.send, value) {
+        (Send::Fixed(body), None) => body.map(str::to_owned),
+        (Send::Fixed(_), Some(_)) => {
+            return Err(AppError::Invalid("This change takes no value.".into()));
+        }
+        (Send::Form(_) | Send::Shown { .. } | Send::Choice { .. }, Some(form))
+            if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) =>
+        {
+            Some(form.to_owned())
+        }
+        (Send::Form(_), _) => {
+            return Err(AppError::Invalid(
+                "Send the page's form as a JSON object, shaped as the read's forms show.".into(),
+            ));
+        }
+        (Send::Shown { .. }, _) => {
+            return Err(AppError::Invalid(
+                "Send back what the read's forms show for this change, as the person confirmed it."
+                    .into(),
+            ));
+        }
+        (Send::Choice { .. }, _) => {
+            return Err(AppError::Invalid(
+                "Send the id of the item the person chose, as the read's forms show.".into(),
+            ));
+        }
+    };
     let grant = grant(caller)?;
     if !reaches(state, grant, page).await? {
         return Err(AppError::Forbidden);
     }
-    let (status, mut answer) = call(
+    let mut path = write.path.to_owned();
+    let body = match write.send {
+        Send::Shown { request, shown } => {
+            let confirmed = body.as_deref().unwrap_or_default();
+            Some(still_shown(state, caller, page, write, request, shown, confirmed).await?)
+        }
+        Send::Choice { name, ids, .. } => {
+            let chosen = chosen_id(name, body.as_deref().unwrap_or_default())?;
+            still_chosen(state, caller, page, write, ids, &chosen).await?;
+            path = path.replace(&format!("{{{name}}}"), &path_segment(&chosen)?);
+            None
+        }
+        _ => body,
+    };
+    let (status, refused) = call(
         state,
         caller,
-        page.router,
-        Method::POST,
-        write.path,
-        write.body,
+        write.router,
+        write.method.clone(),
+        &path,
+        body.as_deref(),
     )
     .await?;
     if !status.is_success() {
-        return Err(match refusal(status, &answer) {
+        return Err(match refusal(status, &refused) {
             AppError::Unauthorized => AppError::ReauthenticationRequired,
             error => error,
         });
@@ -1080,8 +1622,115 @@ async fn change(
     {
         tracing::error!(%error, setting = key, "Settings page change applied but not audited");
     }
-    withhold_secrets(&mut answer);
+    // The route's own answer can carry more than the page shows, so the change answers with
+    // the page as it reads now, through the same filters as a read.
+    let answer = match read(state, caller, page).await {
+        Ok(entry) => entry.get("value").cloned().unwrap_or(Value::Null),
+        Err(error) => {
+            tracing::warn!(%error, setting = key, "Settings page changed but not read back");
+            Value::Null
+        }
+    };
     Ok(json!({"key": key, "changed": true, "answer": answer}))
+}
+
+/// The page as the agent reads it now, while it still offers `write`.
+async fn offered_now(
+    state: &AppState,
+    caller: Caller<'_>,
+    page: &Page,
+    write: &Write,
+) -> AppResult<Value> {
+    // A read hides a page the person can't open; a change on it is refused, as before.
+    let entry = read(state, caller, page)
+        .await
+        .map_err(|error| match error {
+            AppError::NotFound => AppError::Forbidden,
+            error => error,
+        })?;
+    let value = entry.get("value").cloned().unwrap_or(Value::Null);
+    if value.is_null() || !(write.offered)(&value) {
+        return Err(AppError::Conflict(
+            "The page doesn't offer this change now. Read the page again.".into(),
+        ));
+    }
+    Ok(value)
+}
+
+/// The id in a choice's form, which holds that one field.
+fn chosen_id(name: &str, form: &str) -> AppResult<Value> {
+    match serde_json::from_str::<Value>(form) {
+        Ok(Value::Object(form)) if form.len() == 1 && form.contains_key(name) => {
+            Ok(form[name].clone())
+        }
+        _ => Err(AppError::Invalid(format!(
+            "Send only {name}: the id of the item the person chose."
+        ))),
+    }
+}
+
+/// Whether the page still shows the button beside the chosen item.
+async fn still_chosen(
+    state: &AppState,
+    caller: Caller<'_>,
+    page: &Page,
+    write: &Write,
+    ids: fn(&Value) -> Vec<Value>,
+    chosen: &Value,
+) -> AppResult<()> {
+    let read = offered_now(state, caller, page, write).await?;
+    if ids(&read).contains(chosen) {
+        Ok(())
+    } else {
+        Err(AppError::Conflict(
+            "The page doesn't show that item now. Read it again and confirm with the person."
+                .into(),
+        ))
+    }
+}
+
+/// A chosen item's id as one path segment: a number, or letters, digits and `-`.
+fn path_segment(id: &Value) -> AppResult<String> {
+    let segment = match id {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        _ => String::new(),
+    };
+    if segment.is_empty()
+        || !segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "a page's choice has no usable id"
+        )));
+    }
+    Ok(segment)
+}
+
+/// The request a shown button sends, built from the page as the person sees it now.
+async fn still_shown(
+    state: &AppState,
+    caller: Caller<'_>,
+    page: &Page,
+    write: &Write,
+    request: &str,
+    shown: fn(&Value) -> Value,
+    confirmed: &str,
+) -> AppResult<String> {
+    let read = offered_now(state, caller, page, write).await?;
+    let now = shown(&read);
+    if serde_json::from_str::<Value>(confirmed).ok().as_ref() != Some(&now) {
+        return Err(AppError::Conflict(
+            "The page shows something else now. Read it again and confirm with the person.".into(),
+        ));
+    }
+    let mut request: Value = serde_json::from_str(request)
+        .map_err(|error| AppError::Internal(anyhow::anyhow!(error)))?;
+    if let (Some(request), Value::Object(now)) = (request.as_object_mut(), now) {
+        request.extend(now);
+    }
+    Ok(request.to_string())
 }
 
 /// Whether the person can open the page, without changing anything: the route's own answer
@@ -1160,7 +1809,7 @@ fn needs_person(entry: &mut Value, reason: &str) {
 /// the page still shows their names and history.
 async fn reaches(state: &AppState, grant: &Grant, page: &Page) -> AppResult<bool> {
     match page.reach {
-        Reach::Grant => Ok(true),
+        Reach::Grant | Reach::Covered(_) => Ok(true),
         Reach::WholeOrganization => Ok(sqlx::query_scalar(
             "SELECT NOT EXISTS(SELECT 1 FROM projects p WHERE p.org_id=$2 AND NOT agent_connection_covers($1,p.id))",
         )
@@ -1213,6 +1862,13 @@ fn refusal(status: StatusCode, body: &Value) -> AppError {
             AppError::ReauthenticationRequired
         }
         StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => AppError::Forbidden,
+        // A body the route can't parse is refused before its handler runs, with no sentence.
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY if message.is_empty() => {
+            AppError::Invalid(
+                "The form doesn't match this change. Read the page again and follow its forms."
+                    .into(),
+            )
+        }
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => AppError::Invalid(message),
         StatusCode::CONFLICT => AppError::Conflict(message),
         StatusCode::TOO_MANY_REQUESTS => AppError::TooMany(message),
@@ -1337,6 +1993,33 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_puts_only_a_plain_id_in_the_path() {
+        assert_eq!(
+            chosen_id("installation", r#"{"installation":81}"#).unwrap(),
+            json!(81)
+        );
+        for form in [
+            r#"{"installation":81,"account":"acme"}"#,
+            "{}",
+            "[81]",
+            "81",
+        ] {
+            assert!(chosen_id("installation", form).is_err(), "{form}");
+        }
+        assert_eq!(path_segment(&json!(81)).unwrap(), "81");
+        assert_eq!(path_segment(&json!("a1-b2")).unwrap(), "a1-b2");
+        for id in [
+            json!("81/../82"),
+            json!("81%2F"),
+            json!(""),
+            json!(null),
+            json!([81]),
+        ] {
+            assert!(path_segment(&id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
     fn page_keys_and_changes_are_distinct() {
         let mut keys = std::collections::BTreeSet::new();
         for page in PAGES {
@@ -1346,7 +2029,16 @@ mod tests {
                 page.key
             );
             for write in page.writes {
+                assert!(
+                    !write.name.contains('/'),
+                    "{}/{} can't be found by its key",
+                    page.key,
+                    write.name
+                );
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
+                if let Send::Form(form) | Send::Choice { form, .. } = write.send {
+                    assert!(serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()));
+                }
             }
             assert!(page.read.starts_with("/api/v1/"));
         }

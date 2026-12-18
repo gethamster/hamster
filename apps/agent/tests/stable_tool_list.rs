@@ -32,6 +32,7 @@ fn studio() -> system_identity::Principal {
 struct Peer {
     capabilities: Vec<String>,
     contexts: usize,
+    policy: i64,
     executed: Vec<String>,
     knowledge: Vec<Value>,
 }
@@ -41,7 +42,20 @@ async fn operation(peer: SharedPeer, Json(body): Json<Value>) -> Json<Value> {
     let mut peer = peer.lock().unwrap();
     let capability = body["capability"].as_str().unwrap().to_owned();
     if capability == "knowledge.read" {
-        return Json(json!({"revision":"prefix-proof", "files":peer.knowledge, "next":null}));
+        use base64::Engine;
+        let args = &body["arguments"];
+        if let Some(ids) = args.get("visible") {
+            return Json(json!({"visible":ids}));
+        }
+        let mut files = Vec::new();
+        if args["changes"]["version"].is_null() {
+            for file in &peer.knowledge {
+                files.push(json!({"id":file["id"],"path":file["path"],"offset":0,"complete":true,"data":base64::engine::general_purpose::STANDARD.encode(file["content"].as_str().unwrap())}));
+            }
+        }
+        return Json(
+            json!({"version":1,"revision":"prefix-proof", "files":files,"gone":[], "next":null}),
+        );
     }
     if capability != "context" {
         peer.executed.push(capability);
@@ -51,7 +65,7 @@ async fn operation(peer: SharedPeer, Json(body): Json<Value>) -> Json<Value> {
     Json(json!({
         "organizationId":ORG, "actorId":ACTOR, "initiatingActorId":ACTOR,
         "conversationId":CONVERSATION, "audience":[ACTOR], "projectId":ORG,
-        "resourceId":null, "policyRevision":1,
+        "resourceId":null, "policyRevision":peer.policy,"projectFiles":1,
         "externalGrantId":null, "capabilities":peer.capabilities,
     }))
 }
@@ -153,6 +167,8 @@ impl ToolContext for Call {
 
 #[tokio::test(flavor = "current_thread")]
 async fn chief_tools_keep_definitions_enforce_grants_and_filter_knowledge_search() {
+    let state = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("SYSTEM_AGENT_STATE_DIR", state.path()) };
     let peer: SharedPeer = Arc::new(Mutex::new(Peer {
         capabilities: [
             "workspace.orient",
@@ -163,6 +179,7 @@ async fn chief_tools_keep_definitions_enforce_grants_and_filter_knowledge_search
         .map(str::to_owned)
         .to_vec(),
         contexts: 0,
+        policy: 1,
         executed: vec![],
         knowledge: vec![],
     }));
@@ -276,13 +293,18 @@ async fn knowledge_search_filters_prefix_in_execute(peer: &SharedPeer, auth: &Se
     };
     {
         let mut peer = peer.lock().unwrap();
-        peer.capabilities = vec!["knowledge.read".into()];
+        peer.capabilities = vec![
+            "knowledge.read".into(),
+            "knowledge.publish".into(),
+            "knowledge.draft".into(),
+        ];
         peer.knowledge = vec![
             file("decisions/routing.md", "Match this route"),
             file("notes/routing.md", "Match this route too"),
             file("decisions/unrelated.md", "Other content"),
         ];
     }
+    let sandbox = Arc::new(KnowledgeSandbox::default());
     let call = Call {
         session: SessionInfo {
             id: SESSION.into(),
@@ -297,7 +319,7 @@ async fn knowledge_search_filters_prefix_in_execute(peer: &SharedPeer, auth: &Se
             parent: None,
         },
         abort: Default::default(),
-        sandbox: Some(Arc::new(KnowledgeSandbox::default())),
+        sandbox: Some(sandbox.clone()),
     };
     let client = system_agent::client::StudioClient::from_session(auth, SESSION).unwrap();
     for (prefix, expected) in [
@@ -320,6 +342,82 @@ async fn knowledge_search_filters_prefix_in_execute(peer: &SharedPeer, auth: &Se
             .collect();
         assert_eq!(actual, expected, "prefix={prefix:?}");
     }
+    assert!(
+        sandbox
+            .0
+            .lock()
+            .unwrap()
+            .keys()
+            .all(|p| !p.starts_with("/workspace/knowledge/"))
+    );
+    let id = peer.lock().unwrap().knowledge[0]["id"].clone();
+    let execute = |args| {
+        system_agent::knowledge_files::execute(
+            client.clone(),
+            &call,
+            serde_json::from_value(args).unwrap(),
+        )
+    };
+    let glob = execute(json!({"action":"glob","query":"**/routing.md"}))
+        .await
+        .unwrap();
+    assert_eq!(glob["matches"].as_array().unwrap().len(), 2);
+    let grep = execute(json!({"action":"grep","query":"^Match.*too$"}))
+        .await
+        .unwrap();
+    assert_eq!(grep["matches"][0]["path"], "notes/routing.md");
+    // Same published revision. Only the access policy changed. Neither an old
+    // path nor a search result can reveal the hidden document. Restoring access
+    // must make it searchable again without anyone editing the file.
+    let hidden = {
+        let mut p = peer.lock().unwrap();
+        p.policy += 1;
+        p.knowledge.remove(0)
+    };
+    assert!(
+        execute(json!({"action":"read","paths":[id]}))
+            .await
+            .is_err()
+    );
+    let find = json!({"action":"search","query":"route","prefix":"decisions/"});
+    assert_eq!(execute(find.clone()).await.unwrap()["matches"], json!([]));
+    {
+        let mut p = peer.lock().unwrap();
+        p.policy += 1;
+        p.knowledge.push(hidden);
+    }
+    assert_eq!(execute(find).await.unwrap()["matches"][0]["id"], id);
+    assert_eq!(
+        execute(json!({"action":"read","paths":[id]}))
+            .await
+            .unwrap()["files"][0]["content"],
+        "Match this route"
+    );
+    execute(
+        json!({"action":"edit","path":"decisions/routing.md","id":id,"content":"Private revision"}),
+    )
+    .await
+    .unwrap();
+    let read = execute(json!({"action":"read","paths":[id]}))
+        .await
+        .unwrap();
+    assert_eq!(read["files"][0]["content"], "Private revision");
+    let matches = execute(json!({"action":"search","query":"route"}))
+        .await
+        .unwrap();
+    assert_eq!(matches["matches"].as_array().unwrap().len(), 1);
+    execute(json!({"action":"delete","id":id})).await.unwrap();
+    assert!(
+        execute(json!({"action":"read","paths":[id]}))
+            .await
+            .is_err()
+    );
+    let page = execute(json!({"action":"list","limit":1})).await.unwrap();
+    assert_eq!(page["next"], "decisions/unrelated.md");
+    let next = execute(json!({"action":"list","after":page["next"]}))
+        .await
+        .unwrap();
+    assert_eq!(next["files"][0]["path"], "notes/routing.md");
 }
 
 #[derive(Default)]

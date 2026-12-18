@@ -16,6 +16,7 @@ export type VerdictCheck = {
   reportOnly?: boolean;
   output?: string;
   missingToolchain?: string;
+  refreshFailure?: string;
   unavailable?: boolean;
   verdictMode?: 'report' | 'enforce';
   checkedAt?: string;

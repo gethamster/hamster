@@ -13,7 +13,7 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
 const painted = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-const submitted = [], approvals = [], imports = [], rejections = [];
+const submitted = [], approvals = [], imports = [], rejections = [], refreshes = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
 const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[{name:'Verdict',state:'failed',reportOnly:true,output:'unique failing log tail',verdictId:7,evidenceLinks:['/api/raw#/checks/0/evidence/0'],evidence:[{id:12,observation:{result:'failed',output_tail:'unique failing log tail'}}]},{name:'Latency',state:'passed',reportOnly:true,verdictId:8,verdictSource:'chief_request',verdictRevision:'4d1c950c-05aa-441a-a2e7-401ef43b2579',verdictFreeze:'scope-freeze:'+'e'.repeat(64),verdictScope:'e'.repeat(64),contractHash:'sha256:'+'f'.repeat(64),evidence:[{id:13,observation:{result:'pass',measurement:{baseline_ms:100,candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}},{id:15,observation:{result:'pass',measurement:{candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}}]},{name:'Controls',state:'pending',reportOnly:true,verdictId:9,evidence:[{id:14,observation:{result:'skip',reason_code:'evidence_unavailable',note:'The check could not obtain required evidence.'}}]}],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
 let change = {...available, id:'submission:stale', state:'pending', headSha:'c'.repeat(40), canReview:false,
@@ -35,6 +35,11 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source'
 await page.route('**/projects/project-1/releases', route => reply(route, {available:false,configuration:null,builds:[]}));
 await page.route('**/releases/changes**', route => {
   const path = decodeURIComponent(new URL(route.request().url()).pathname);
+  if (path.endsWith('/verdict-refresh')) {
+    refreshes.push(route.request().postDataJSON());
+    assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
+    return reply(route, {queued:true,headSha:change.headSha});
+  }
   if (path.endsWith('/review')) {
     submitted.push(route.request().postDataJSON());
     assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
@@ -202,10 +207,10 @@ try {
   await panel.getByRole('button',{name:'Try again'}).click();
   assert.equal(requests.length,0);
   await panel.getByRole('button',{name:'Get fresh evidence'}).click();
-  await panel.getByText('Fresh evidence requested on the thread.').waitFor();
-  assert.equal(requests.length,1);
-  assert.equal(requests[0].action,'message');
-  assert.ok(requests[0].payload.text.includes(available.headSha));
+  await panel.getByText('Verdict check requested.').waitFor();
+  if (process.env.REFRESH_PROGRESS_SCREENSHOT) await page.screenshot({path:process.env.REFRESH_PROGRESS_SCREENSHOT, animations:'disabled'});
+  assert.equal(requests.length,0);
+  assert.deepEqual(refreshes, [{headSha:available.headSha}]);
   assert.equal(approvals.length,approvalCount);
   // Links from chat focus the cited obligation. They may prepare a request, never send it.
   const evidenceLink = query => `${base}tests/managed-releases.html?tab=evidence&${query}#releases?project=project-1&change=submission%3Aunknown`;
@@ -216,19 +221,19 @@ try {
   const citation = panel.getByRole('link',{name:'Comes from a decision: Response time budget'});
   assert.ok((await citation.getAttribute('href')).includes(pinned.source.id));
   await panel.getByText('Contract digest',{exact:true}).waitFor();
-  assert.equal(requests.length,1);
+  assert.equal(requests.length,0);
   await panel.getByRole('button',{name:'Get fresh evidence'}).click();
   await panel.getByText('Fresh evidence requested on the thread.').waitFor();
-  assert.equal(requests.length,2);
-  assert.ok(requests[1].payload.text.includes('Latency'));
+  assert.equal(requests.length,1);
+  assert.ok(requests[0].payload.text.includes('Latency'));
   await page.goto(evidenceLink('action=revise_contract'));
   await panel.getByLabel('What should Chief change?').fill('Check the offline export too.');
-  assert.equal(requests.length,2);
+  assert.equal(requests.length,1);
   await panel.getByRole('button',{name:'Request revision'}).click();
   await panel.getByText('Contract revision requested on the thread.').waitFor();
-  assert.equal(requests.length,3);
-  assert.ok(requests[2].payload.text.includes('offline export'));
-  assert.ok(requests[2].payload.text.includes(available.headSha));
+  assert.equal(requests.length,2);
+  assert.ok(requests[1].payload.text.includes('offline export'));
+  assert.ok(requests[1].payload.text.includes(available.headSha));
   // A running repair requires confirmation. Cancelling leaves both the outcome and the head alone.
   change = {...change, checks:[{...available.checks[0],fixing:true},pinned]};
   await page.goto(evidenceLink('repair'));
@@ -248,7 +253,7 @@ try {
   await panel.getByText('Old test').waitFor();
   assert.equal(await panel.getByRole('button',{name:'Open evidence'}).count(),0);
   await panel.getByRole('button',{name:'Cancel'}).click();
-  assert.equal(requests.length,3);
+  assert.equal(requests.length,2);
   // A merge alone never asserts that Chief opened a thread.
   change = {...change,state:'merged',canApprove:false,checks:[available.checks[0]]};
   await page.goto(evidenceLink('no-handoff'));

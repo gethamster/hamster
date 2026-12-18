@@ -32,6 +32,7 @@ pub mod our_git_child;
 pub mod our_git_listener;
 pub mod platform_telemetry;
 pub mod project_cutover;
+mod project_file_cursor;
 pub mod provider_models;
 pub mod providers;
 pub mod proxy_child;
@@ -48,6 +49,8 @@ mod telemetry_http;
 pub mod telemetry_investigation;
 pub(crate) mod tenant_activity;
 pub mod variables;
+#[cfg(test)]
+mod verdict_test_postgres;
 pub mod vocabulary;
 pub mod web_research;
 pub mod webhooks;

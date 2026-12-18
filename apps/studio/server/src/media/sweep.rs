@@ -76,6 +76,7 @@ pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
     .fetch_all(&mut *tx)
     .await?;
     if !expired.is_empty() {
+        super::layout::changed(&mut tx, &expired).await?;
         // An unfinished upload's attachments go with it, removed in its uploader's name.
         sqlx::query("UPDATE media_attachments a SET removed_at=now(),removed_by=m.uploader_id FROM media m WHERE m.id=a.media_id AND a.media_id=ANY($1) AND a.removed_at IS NULL")
             .bind(&expired)
