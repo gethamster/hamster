@@ -159,6 +159,36 @@ fn github_intake(read: &Value) -> bool {
             .is_some_and(|repositories| !repositories.is_empty())
 }
 
+/// Use provider and Disconnect, as each Inference connections page shows them.
+const INFERENCE_CONNECTION_WRITES: &[Write] = &[
+    Write {
+        name: "use",
+        router: crate::providers::router,
+        method: Method::POST,
+        path: "/api/v1/providers/{connection}",
+        send: Send::Choice {
+            form: r#"{"connection":"required: the id of a connection the person chose to use","revision":"required: that connection's revision as the read shows it"}"#,
+            name: "connection",
+            ids: inference_selectable,
+            request: Some(r#"{"action":"select"}"#),
+        },
+        offered: inference_select_offered,
+    },
+    Write {
+        name: "disconnect",
+        router: crate::providers::router,
+        method: Method::POST,
+        path: "/api/v1/providers/{connection}",
+        send: Send::Choice {
+            form: r#"{"connection":"required: the id of the connection the person confirmed disconnecting; this can't be undone","revision":"required: that connection's revision as the read shows it"}"#,
+            name: "connection",
+            ids: inference_revocable,
+            request: Some(r#"{"action":"revoke"}"#),
+        },
+        offered: inference_revoke_offered,
+    },
+];
+
 /// Use provider shows beside each active connection the person manages that isn't in use.
 fn inference_selectable(read: &Value) -> Vec<Value> {
     inference_connection_ids(read, |connection| {
@@ -1135,34 +1165,7 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/provider-library",
             fields: &["providers"],
         }],
-        writes: &[
-            Write {
-                name: "use",
-                router: crate::providers::router,
-                method: Method::POST,
-                path: "/api/v1/providers/{connection}",
-                send: Send::Choice {
-                    form: r#"{"connection":"required: the id of a connection the person chose to use","revision":"required: that connection's revision as the read shows it"}"#,
-                    name: "connection",
-                    ids: inference_selectable,
-                    request: Some(r#"{"action":"select"}"#),
-                },
-                offered: inference_select_offered,
-            },
-            Write {
-                name: "disconnect",
-                router: crate::providers::router,
-                method: Method::POST,
-                path: "/api/v1/providers/{connection}",
-                send: Send::Choice {
-                    form: r#"{"connection":"required: the id of the connection the person confirmed disconnecting; this can't be undone","revision":"required: that connection's revision as the read shows it"}"#,
-                    name: "connection",
-                    ids: inference_revocable,
-                    request: Some(r#"{"action":"revoke"}"#),
-                },
-                offered: inference_revoke_offered,
-            },
-        ],
+        writes: INFERENCE_CONNECTION_WRITES,
         withhold: &[],
         hidden: Some(instance_inference_connections),
         reach: Reach::Grant,
@@ -1214,34 +1217,7 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/provider-library",
             fields: &["providers"],
         }],
-        writes: &[
-            Write {
-                name: "use",
-                router: crate::providers::router,
-                method: Method::POST,
-                path: "/api/v1/providers/{connection}",
-                send: Send::Choice {
-                    form: r#"{"connection":"required: the id of a connection the person chose to use","revision":"required: that connection's revision as the read shows it"}"#,
-                    name: "connection",
-                    ids: inference_selectable,
-                    request: Some(r#"{"action":"select"}"#),
-                },
-                offered: inference_select_offered,
-            },
-            Write {
-                name: "disconnect",
-                router: crate::providers::router,
-                method: Method::POST,
-                path: "/api/v1/providers/{connection}",
-                send: Send::Choice {
-                    form: r#"{"connection":"required: the id of the connection the person confirmed disconnecting; this can't be undone","revision":"required: that connection's revision as the read shows it"}"#,
-                    name: "connection",
-                    ids: inference_revocable,
-                    request: Some(r#"{"action":"revoke"}"#),
-                },
-                offered: inference_revoke_offered,
-            },
-        ],
+        writes: INFERENCE_CONNECTION_WRITES,
         withhold: &[],
         hidden: Some(personal_inference_connections),
         reach: Reach::Grant,
@@ -1715,12 +1691,15 @@ async fn change(
             path = path.replace(&format!("{{{name}}}"), &path_segment(&chosen)?);
             match request {
                 Some(request) => {
-                    let mut request: Value = serde_json::from_str(request)
-                        .map_err(|error| AppError::Internal(anyhow::anyhow!(error)))?;
-                    if let Some(request) = request.as_object_mut() {
-                        request.extend(rest);
-                    }
-                    Some(request.to_string())
+                    let Ok(Value::Object(fixed)) = serde_json::from_str::<Value>(request) else {
+                        return Err(AppError::Internal(anyhow::anyhow!(
+                            "{} sends no object",
+                            write.name
+                        )));
+                    };
+                    let mut request = rest;
+                    request.extend(fixed);
+                    Some(Value::Object(request).to_string())
                 }
                 None => None,
             }
@@ -1801,7 +1780,7 @@ fn names_a_field(form: &str, body: &str) -> bool {
     body.keys().any(|field| form.contains_key(field))
 }
 
-/// The id in a choice's form, which holds that one field.
+/// The id in a choice's form, and the form's other fields the body sent.
 fn chosen_id(
     form: &str,
     name: &str,

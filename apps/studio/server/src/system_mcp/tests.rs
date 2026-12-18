@@ -5808,6 +5808,16 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
             let refused = connection.call("update", &format!("{key}/use"), Some(&form.to_string())).await?;
             assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
         }
+        // Without installation administrator the instance page offers neither change, and
+        // it never reaches a personal connection.
+        for (connection_id, revision) in [(ids["Instance Codex"].0, 0), (spare, revision)] {
+            for change in ["use", "disconnect"] {
+                let form = json!({"connection": connection_id, "revision": revision}).to_string();
+                let refused = connection.call("update", &format!("settings/instance/inference/connections/{change}"), Some(&form)).await?;
+                assert_eq!(refused["error"]["code"], "conflict", "instance {change}: {refused}");
+            }
+        }
+        assert_eq!(row(ids["Instance Codex"].0).await?.0, "active");
         let stale = connection.call("update", &format!("{key}/use"), Some(&json!({"connection": spare, "revision": revision + 1}).to_string())).await?;
         assert_eq!(stale["error"]["code"], "conflict", "the route checks the revision: {stale}");
         assert_eq!(row(spare).await?, ("active".to_owned(), false, revision));
