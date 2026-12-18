@@ -103,6 +103,29 @@ fn build_network_choices(read: &mut Value) {
     }
 }
 
+/// Instance Inference lists the instance's inference connections. The page also lists the
+/// person's older organization connections from every organization they belong to, which a
+/// connection bound to one organization does not see.
+fn instance_inference_connections(read: &mut Value) {
+    inference_connections(read, "instance");
+}
+
+/// Personal Inference lists the person's own inference connections.
+fn personal_inference_connections(read: &mut Value) {
+    inference_connections(read, "personal");
+}
+
+fn inference_connections(read: &mut Value, scope: &str) {
+    if let Some(connections) = read["connections"].as_array_mut() {
+        connections.retain(|connection| {
+            connection["scope"] == scope
+                && connection["capability"]
+                    .as_str()
+                    .is_none_or(|capability| capability == "inference")
+        });
+    }
+}
+
 /// While the service doesn't answer, the page lists no caches.
 fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
@@ -134,6 +157,8 @@ enum Who {
     Route,
     /// The page belongs to the installation's administrators, as its handler checks.
     InstallationAdministrator,
+    /// Every signed-in person opens the page, and its read writes, so search never runs it.
+    Anyone,
     /// The read route reaches outside Studio, so the same action its handler checks on the
     /// organization decides.
     OrganizationAction(&'static str),
@@ -449,6 +474,110 @@ pub(super) const PAGES: &[Page] = &[
         link: Link::Project(ProjectSettingsPage::Dependencies),
     },
     Page {
+        key: "inference/connections",
+        scope: Scope::Instance,
+        label: "Instance inference connections",
+        search_words: &[
+            "inference",
+            "inference connections",
+            "model providers",
+            "api keys",
+            "subscriptions",
+        ],
+        who: Who::Anyone,
+        router: crate::providers::router,
+        read: "/api/v1/providers",
+        fields: &["connections", "canManageInstance"],
+        also: &[Also {
+            name: "library",
+            router: crate::providers::router,
+            read: "/api/v1/provider-library",
+            fields: &["providers"],
+        }],
+        writes: &[],
+        withhold: &[],
+        hidden: Some(instance_inference_connections),
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::InstanceInference),
+    },
+    Page {
+        key: "inference/models",
+        scope: Scope::Instance,
+        label: "Instance inference models",
+        search_words: &[
+            "inference",
+            "models",
+            "model",
+            "default model",
+            "model defaults",
+            "reasoning",
+            "coding agent",
+            "decisions model",
+        ],
+        who: Who::Anyone,
+        router: crate::provider_models::router,
+        read: "/api/v1/models/settings",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &["/administrators"],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::InstanceInference),
+    },
+    Page {
+        key: "inference/connections",
+        scope: Scope::Personal,
+        label: "Personal inference connections",
+        search_words: &[
+            "inference",
+            "inference connections",
+            "model providers",
+            "api keys",
+            "subscriptions",
+        ],
+        who: Who::Anyone,
+        router: crate::providers::router,
+        read: "/api/v1/providers",
+        fields: &["connections", "canManageInstance"],
+        also: &[Also {
+            name: "library",
+            router: crate::providers::router,
+            read: "/api/v1/provider-library",
+            fields: &["providers"],
+        }],
+        writes: &[],
+        withhold: &[],
+        hidden: Some(personal_inference_connections),
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::PersonalInference),
+    },
+    Page {
+        key: "inference/models",
+        scope: Scope::Personal,
+        label: "Personal inference models",
+        search_words: &[
+            "inference",
+            "models",
+            "model",
+            "default model",
+            "model defaults",
+            "reasoning",
+            "coding agent",
+            "decisions model",
+        ],
+        who: Who::Anyone,
+        router: crate::provider_models::router,
+        read: "/api/v1/models/settings",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &["/administrators"],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::PersonalInference),
+    },
+    Page {
         key: "build-providers",
         scope: Scope::Instance,
         label: "Build providers",
@@ -762,6 +891,7 @@ async fn opens(state: &AppState, caller: Caller<'_>, page: &Page) -> AppResult<b
         Who::InstallationAdministrator => {
             crate::auth::identity::installation_administrator(&state.pool, grant.actor_id).await
         }
+        Who::Anyone => Ok(true),
         Who::OrganizationAction(action) => match state
             .authz
             .check(grant.actor_id, grant.org_id, grant.org_id, action)

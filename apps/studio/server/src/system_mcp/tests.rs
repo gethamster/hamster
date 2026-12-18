@@ -5645,6 +5645,83 @@ async fn postgres_instance_build_network_and_secret_settings_show_their_pages() 
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_INFERENCE_SETTINGS_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "system_mcp::tests::postgres_inference_settings_show_each_scope_of_the_inference_pages", "--ignored", "--nocapture"])
+            .env(CHILD, "1").env("RUST_MIN_STACK", "33554432")
+            .env("STUDIO_SANDBOX_ACCESS_TENANT", "inference-fixture")
+            .status()?;
+        anyhow::ensure!(status.success(), "Inference settings fixture failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_inference_settings", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("inference-browser-fixture".into());
+        let owner = member(&state, "Inference owner").await?;
+        let elsewhere = member(&state, "Other organization owner").await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true) ON CONFLICT DO NOTHING")
+            .bind(elsewhere.org_id).bind(owner.actor_id).execute(&pool).await?;
+        for (scope, label, org) in [
+            ("instance", "Instance Codex", None),
+            ("personal", "Personal Codex", None),
+            ("organization", "Own organization Codex", Some(owner.org_id)),
+            ("organization", "Other organization Codex", Some(elsewhere.org_id)),
+        ] {
+            let id = uuid::Uuid::new_v4();
+            let name = id.simple().to_string();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,org_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'inference-fixture','codex','oauth','codex',$2,$3,$4,$5,$6,$7,$8,'active',true)")
+                .bind(id).bind(scope).bind((scope == "personal").then_some(owner.actor_id)).bind(org).bind(owner.actor_id).bind(label)
+                .bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+        }
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let app = crate::router(state.clone());
+        let mut page = std::collections::BTreeMap::new();
+        for path in ["/api/v1/providers", "/api/v1/provider-library", "/api/v1/models/settings"] {
+            let (status, read) = browser_get(&app, path, &cookie).await?;
+            assert_eq!(status.as_u16(), 200, "{path}: {read}");
+            page.insert(path, read);
+        }
+        let listed = |scope: &str| -> Vec<Value> {
+            page["/api/v1/providers"]["connections"].as_array().unwrap().iter().filter(|connection| connection["scope"] == scope).cloned().collect()
+        };
+        assert_eq!(listed("organization").len(), 2, "{}", page["/api/v1/providers"]);
+        let connection = WebSearchAgent::new(&state, &owner);
+        let viewer = WebSearchAgent::new(&state, &viewer(&state, &owner, "Inference viewer").await?);
+        for scope in ["instance", "personal"] {
+            for (query, key) in [("model%20providers", "inference/connections"), ("default%20model", "inference/models")] {
+                for agent in [&connection, &viewer] {
+                    let found = agent.call("search", &format!("settings/{scope}?q={query}"), None).await?;
+                    assert_eq!(found["items"][0]["key"], key, "{scope} {query}: {found}");
+                    assert!(found["items"][0].get("value").is_none(), "{found}");
+                }
+            }
+            let url = if scope == "instance" { crate::system_mcp::links::SettingsPage::InstanceInference } else { crate::system_mcp::links::SettingsPage::PersonalInference };
+            let connections = connection.call("read", &format!("settings/{scope}/inference/connections"), None).await?;
+            assert_eq!(connections["state"], "readable", "{connections}");
+            assert_eq!(connections["url"], url.url(state.config.origin()));
+            assert!(connections.get("changes").is_none(), "{connections}");
+            assert_eq!(connections["value"]["connections"], json!(listed(scope)), "{connections}");
+            assert_eq!(connections["value"]["connections"].as_array().map(Vec::len), Some(1));
+            assert_eq!(connections["value"]["canManageInstance"], page["/api/v1/providers"]["canManageInstance"]);
+            assert_eq!(connections["value"]["library"]["providers"], page["/api/v1/provider-library"]["providers"]);
+            assert!(!connections.to_string().contains("organization Codex"), "{connections}");
+            let models = connection.call("read", &format!("settings/{scope}/inference/models"), None).await?;
+            assert_eq!(models["state"], "readable", "{models}");
+            let mut shown = page["/api/v1/models/settings"].clone();
+            shown.as_object_mut().unwrap().remove("administrators");
+            assert_eq!(models["value"], shown, "{models}");
+        }
+        assert!(page["/api/v1/models/settings"].get("administrators").is_some(), "{}", page["/api/v1/models/settings"]);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
 async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyhow::Result<()> {
     const CHILD: &str = "STUDIO_INSTANCE_UPDATES_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
