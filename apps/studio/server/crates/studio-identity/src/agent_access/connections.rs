@@ -737,7 +737,11 @@ mod tests {
                 .collect();
             assert_eq!(clients, ["claude"]);
             let slack = ids.iter().find(|(client, _)| client == "slack").unwrap().1;
+            let revision = || sqlx::query_scalar::<_, i64>("SELECT auth_revision FROM organizations WHERE id=$1")
+                .bind(org).fetch_one(&pool);
+            let before = revision().await?;
             revoke(State(state), user, Path(slack)).await?;
+            assert!(revision().await? > before);
             let ended: bool = sqlx::query_scalar(
                 "SELECT revoked_at IS NOT NULL AND token_hash IS NULL FROM agent_connections WHERE id=$1",
             )

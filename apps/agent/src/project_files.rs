@@ -13,6 +13,9 @@ use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{ops::ControlFlow, path::PathBuf, time::Duration};
 use uuid::Uuid;
 
+const ACCESS_CHANGED: &str =
+    "Access changed. Send your request again in a new message so Chief can check your access.";
+
 pub(crate) struct Project {
     root: PathBuf,
     db: SqliteConnection,
@@ -79,6 +82,8 @@ impl Project {
                 SELECT c.*,coalesce(g.slot,c.audience) AS slot FROM cursors c LEFT JOIN generations g USING(audience,kind);
             CREATE TABLE IF NOT EXISTS discard(slot TEXT,kind TEXT,deadline INTEGER,PRIMARY KEY(slot,kind));
             CREATE INDEX IF NOT EXISTS discard_at ON discard(deadline);
+            CREATE TABLE IF NOT EXISTS writing(owner TEXT,hash TEXT,deadline INTEGER,PRIMARY KEY(owner,hash));
+            CREATE INDEX IF NOT EXISTS writing_at ON writing(deadline);
             CREATE TABLE IF NOT EXISTS retired(hash TEXT PRIMARY KEY);
             CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(text, tokenize='trigram', content='',contentless_delete=1);
             CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON entries BEGIN
@@ -111,6 +116,7 @@ impl Project {
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM retired)
             OR EXISTS(SELECT 1 FROM cursors WHERE used<unixepoch()-604800)
+            OR EXISTS(SELECT 1 FROM writing WHERE deadline<=unixepoch())
             OR EXISTS(SELECT 1 FROM discard WHERE deadline<=unixepoch())",
         )
         .fetch_one(&mut self.db)
@@ -125,11 +131,27 @@ impl Project {
         tx.commit().await?;
         loop {
             let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+            // An interrupted filesystem write has no committed entry to fire
+            // the forget trigger. Requeue the durable intent in bounded batches.
+            let expired: Vec<String> = sqlx::query_scalar(
+                "DELETE FROM writing WHERE rowid IN
+                 (SELECT rowid FROM writing WHERE deadline<=unixepoch() LIMIT 128) RETURNING hash",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            for hash in &expired {
+                sqlx::query("INSERT OR IGNORE INTO retired VALUES(?)")
+                    .bind(hash)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             let stale: Option<(String, String)> =
                 sqlx::query_as("SELECT slot,kind FROM discard WHERE deadline<=unixepoch() LIMIT 1")
                     .fetch_optional(&mut *tx)
                     .await?;
             if let Some((slot, kind)) = &stale {
+                // Every delete fires forget, even if another connection already
+                // drained the queue while this slot still referenced the file.
                 let removed = sqlx::query(
                     "DELETE FROM entries WHERE rowid IN
                     (SELECT rowid FROM entries WHERE audience=? AND kind=? LIMIT 128)",
@@ -151,8 +173,12 @@ impl Project {
                 "SELECT hash, NOT EXISTS(SELECT 1 FROM entries WHERE hash=retired.hash) FROM retired LIMIT 128"
             ).fetch_all(&mut *tx).await?;
             for (hash, unused) in &retired {
-                if *unused {
-                    let path = self.root.join("published").join(format!("{hash}.md"));
+                for suffix in if *unused {
+                    &["part", "md"][..]
+                } else {
+                    &["part"][..]
+                } {
+                    let path = self.root.join("published").join(format!("{hash}.{suffix}"));
                     if let Err(e) = tokio::fs::remove_file(path).await
                         && e.kind() != std::io::ErrorKind::NotFound
                     {
@@ -165,17 +191,15 @@ impl Project {
                     .await?;
             }
             tx.commit().await?;
-            if stale.is_none() && retired.len() < 128 {
+            if stale.is_none() && expired.len() < 128 && retired.len() < 128 {
                 break;
             }
             tokio::task::yield_now().await;
         }
-        let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
-            .fetch_one(&mut self.db)
+        // PASSIVE never waits for readers or takes the exclusive writer lock.
+        sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
+            .execute(&mut self.db)
             .await?;
-        if busy != 0 {
-            tracing::warn!("A reader delayed the project cache checkpoint");
-        }
         Ok(())
     }
 
@@ -245,7 +269,7 @@ impl Project {
                 page["policyRevision"]
                     .as_i64()
                     .is_none_or(|v| v == self.policy),
-                "Access changed during the refresh. Try again."
+                ACCESS_CHANGED
             );
             let version = page[if media { "until" } else { "version" }]
                 .as_i64()
@@ -355,6 +379,7 @@ impl Project {
             .fetch_one(&mut self.db)
             .await?;
             let Some(end) = end else { break };
+            let intent = self.reserve(kind, start, end).await?;
             let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
             let clock = std::time::Instant::now();
             let lease=sqlx::query("UPDATE discard SET deadline=unixepoch()+3600 WHERE slot=? AND kind=? AND deadline>unixepoch()")
@@ -363,7 +388,7 @@ impl Project {
                 lease.rows_affected() == 1,
                 "This refresh expired. Try again."
             );
-            Self::insert(&mut tx, &self.root, &slot, kind, start, end).await?;
+            Self::insert(&mut tx, &self.root, &slot, kind, start, end, intent).await?;
             tx.commit().await?;
             longest = longest.max(clock.elapsed());
             start = end;
@@ -379,6 +404,24 @@ impl Project {
         Ok(slot)
     }
 
+    // Commit BEFORE touching the filesystem. The writer consumes the reservation
+    // in the same transaction as its entries. Rollback restores it for cleanup.
+    async fn reserve(
+        &mut self,
+        kind: &str,
+        start: i64,
+        end: i64,
+    ) -> anyhow::Result<Option<(String, u64)>> {
+        if kind != "knowledge" {
+            return Ok(None);
+        }
+        let owner = Uuid::new_v4().to_string();
+        let rows=sqlx::query("INSERT OR IGNORE INTO writing
+            SELECT ?,hash,unixepoch()+3600 FROM updates WHERE rowid>? AND rowid<=? AND id IS NOT NULL")
+            .bind(&owner).bind(start).bind(end).execute(&mut self.db).await?.rows_affected();
+        Ok(Some((owner, rows)))
+    }
+
     async fn insert(
         db: &mut SqliteConnection,
         root: &std::path::Path,
@@ -386,8 +429,17 @@ impl Project {
         kind: &str,
         start: i64,
         end: i64,
+        intent: Option<(String, u64)>,
     ) -> anyhow::Result<()> {
-        if kind == "knowledge" {
+        if let Some((owner, count)) = intent {
+            let claimed = sqlx::query("DELETE FROM writing WHERE owner=?")
+                .bind(owner)
+                .execute(&mut *db)
+                .await?;
+            ensure!(
+                claimed.rows_affected() == count,
+                "This refresh expired. Try again."
+            );
             let mut files = sqlx::query_as::<_, (String, String)>(
                 "SELECT hash,body FROM updates WHERE rowid>? AND rowid<=? AND id IS NOT NULL",
             )
@@ -397,9 +449,11 @@ impl Project {
             while let Some((hash, text)) = files.try_next().await? {
                 let dest = root.join("published").join(format!("{hash}.md"));
                 if !tokio::fs::try_exists(&dest).await? {
-                    let temp = tempfile::NamedTempFile::new_in(root.join("published"))?;
-                    tokio::fs::write(temp.path(), &text).await?;
-                    temp.persist(dest)?;
+                    // Only one local writer can hold the fence. A deterministic
+                    // temporary name also lets cleanup remove interrupted writes.
+                    let temp = dest.with_extension("part");
+                    tokio::fs::write(&temp, &text).await?;
+                    tokio::fs::rename(temp, dest).await?;
                 }
             }
         }
@@ -437,17 +491,15 @@ impl Project {
     ) -> anyhow::Result<bool> {
         ensure!(
             prev.is_none_or(|(policy, _)| policy <= self.policy),
-            "Access changed. Try again."
+            ACCESS_CHANGED
         );
-        if kind == "knowledge" && prev != Some((self.policy, version)) {
-            sqlx::query(
-                "INSERT OR IGNORE INTO retired SELECT hash FROM updates WHERE hash IS NOT NULL",
-            )
-            .execute(&mut self.db)
-            .await?;
-        }
         let built = if prev.is_none_or(|(policy, _)| policy != self.policy) {
             Some(self.build_generation(kind).await?)
+        } else {
+            None
+        };
+        let intent = if built.is_none() && prev != Some((self.policy, version)) {
+            self.reserve(kind, 0, i64::MAX).await?
         } else {
             None
         };
@@ -505,7 +557,7 @@ impl Project {
             let (_, _, slot) = active.context("Refresh the project files and try again.")?;
             sqlx::query("DELETE FROM entries WHERE audience=? AND kind=? AND id IN (SELECT key FROM updates WHERE id IS NULL)").bind(&slot).bind(kind).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM entries WHERE audience=? AND kind=? AND key IN (SELECT key FROM updates)").bind(&slot).bind(kind).execute(&mut *tx).await?;
-            Self::insert(&mut tx, &self.root, &slot, kind, 0, i64::MAX).await?;
+            Self::insert(&mut tx, &self.root, &slot, kind, 0, i64::MAX, intent).await?;
         }
         sqlx::query("INSERT OR REPLACE INTO cursors VALUES(?,?,?,?,unixepoch())")
             .bind(&self.audience)
@@ -679,6 +731,71 @@ mod tests {
                 .await?;
             assert_eq!(count, 1, "{table}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switch_and_interrupted_builds_remove_only_unreferenced_files() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ctx = context();
+        let mut writer = Project::at(dir.path().into(), &ctx).await?;
+        let mut reader = Project::at(dir.path().into(), &ctx).await?;
+        let published = reader.root.join("published");
+        let count = || std::fs::read_dir(&published).unwrap().count();
+        sqlx::query("INSERT INTO updates VALUES('old','a','old.md','old','old content')")
+            .execute(&mut writer.db)
+            .await?;
+        assert!(writer.apply("knowledge", None, 1).await?);
+        writer.policy += 1;
+        sqlx::query("DELETE FROM updates; INSERT INTO updates VALUES('new','b','new.md','new','new content')")
+            .execute(&mut writer.db).await?;
+        assert!(writer.apply("knowledge", Some((1, 1)), 1).await?);
+        assert_eq!(count(), 2);
+        // A reader pinning an older WAL snapshot must not stall cleanup.
+        let mut snapshot = reader.db.begin().await?;
+        sqlx::query("SELECT * FROM entries")
+            .fetch_all(&mut *snapshot)
+            .await?;
+        tokio::time::timeout(Duration::from_secs(2), writer.cleanup()).await??;
+        snapshot.commit().await?;
+        assert_eq!(count(), 1);
+        sqlx::query("DELETE FROM updates; INSERT INTO updates VALUES('dup','c','dup.md','new','new content'),('lost','d','lost.md','lost','abandoned')")
+            .execute(&mut writer.db).await?;
+        let _slot = writer.build_generation("knowledge").await?;
+        sqlx::query("INSERT INTO retired VALUES('lost')")
+            .execute(&mut reader.db)
+            .await?;
+        reader.cleanup().await?;
+        assert_eq!(count(), 2);
+        sqlx::query("UPDATE discard SET deadline=0")
+            .execute(&mut writer.db)
+            .await?;
+        reader.cleanup().await?;
+        assert_eq!(count(), 1);
+        // Simulate death after rename but before committing the entry.
+        let intent = writer.reserve("knowledge", 0, i64::MAX).await?;
+        let mut tx = writer.db.begin_with("BEGIN IMMEDIATE").await?;
+        Project::insert(
+            &mut tx,
+            &writer.root,
+            "crash",
+            "knowledge",
+            0,
+            i64::MAX,
+            intent,
+        )
+        .await?;
+        tx.rollback().await?;
+        assert_eq!(count(), 2);
+        sqlx::query("UPDATE writing SET deadline=0")
+            .execute(&mut writer.db)
+            .await?;
+        reader.cleanup().await?;
+        assert_eq!(count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(published.join("new.md"))?,
+            "new content"
+        );
         Ok(())
     }
 
@@ -874,8 +991,16 @@ mod tests {
             .mount(&server)
             .await;
         let changed = second.sync(&client, "media").await.unwrap_err();
-        assert!(changed.to_string().contains("Access changed"));
-        assert_eq!(second.cursor("media").await?, Some((1, 2)));
+        assert_eq!(changed.to_string(), ACCESS_CHANGED);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let mut next_ctx = ctx.clone();
+        next_ctx.policy_revision += 1;
+        next_ctx.audience.pop();
+        let mut next_turn = Project::at(dir.path().into(), &next_ctx).await?;
+        assert_eq!(next_turn.audience, second.audience);
+        next_turn.sync(&client, "media").await?;
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        assert_eq!(next_turn.cursor("media").await?, Some((2, 3)));
 
         // A busy writer must wait for the local transaction rather than
         // discarding the feed. No network request is made under the lock.
@@ -902,6 +1027,14 @@ mod tests {
         restricted.cleanup().await?;
         assert!(second.hits("media", None, "", "", 20).await?.is_empty());
         assert_eq!(restricted.hits("media", None, "", "", 20).await?, first);
+        sqlx::query("UPDATE cursors SET used=0 WHERE audience=?")
+            .bind(&restricted.audience)
+            .execute(&mut restricted.db)
+            .await?;
+        let start = std::time::Instant::now();
+        restricted.cleanup().await?;
+        println!("20000 media cleanup: {:?}", start.elapsed());
+        assert!(restricted.hits("media", None, "", "", 20).await?.is_empty());
         Ok(())
     }
 }

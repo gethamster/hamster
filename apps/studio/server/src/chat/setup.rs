@@ -400,7 +400,7 @@ async fn disconnect(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Ends the links still on `installs` and the agent connections they made. Returns how many.
+/// Ends links and their connections. Both callers log the number of links ended.
 async fn end_links(tx: &mut sqlx::PgConnection, installs: &[Uuid]) -> AppResult<u64> {
     let changed: Vec<Uuid> = sqlx::query_scalar(
         "WITH ended AS (UPDATE chat_links SET revoked_at=now() WHERE install_id=ANY($1) AND revoked_at IS NULL RETURNING connection_id,install_id),

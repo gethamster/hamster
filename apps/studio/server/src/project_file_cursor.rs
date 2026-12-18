@@ -21,11 +21,22 @@ pub(crate) async fn policy(state: &AppState, org: Uuid) -> AppResult<i64> {
 // Stable across replicas, restarts and service credential changes. Only the
 // transient, opaque position uses this key. Reads still require live access.
 async fn paging_key(state: &AppState) -> AppResult<String> {
-    Ok(
-        sqlx::query_scalar("SELECT seal_key FROM project_file_paging WHERE singleton")
-            .fetch_one(&state.pool)
-            .await?,
+    // No process cache. Rotate by updating seal_key in Studio Postgres. An
+    // in-flight cursor then asks for a fresh search, with no restart needed.
+    const READ: &str = "SELECT seal_key FROM project_file_paging WHERE singleton";
+    if let Some(key) = sqlx::query_scalar(READ).fetch_optional(&state.pool).await? {
+        return Ok(key);
+    }
+    // A schema-only install or restore may have no row. A separate SELECT
+    // after the insert sees the committed winner even on competing replicas.
+    sqlx::query(
+        "INSERT INTO project_file_paging(singleton,seal_key)
+         VALUES(true,gen_random_uuid()::text || gen_random_uuid()::text)
+         ON CONFLICT(singleton) DO NOTHING",
     )
+    .execute(&state.pool)
+    .await?;
+    Ok(sqlx::query_scalar(READ).fetch_one(&state.pool).await?)
 }
 
 pub(crate) async fn seal(
