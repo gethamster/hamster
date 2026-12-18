@@ -157,6 +157,8 @@ pub(crate) async fn source_kind(
 ///   no stored health signal, so it counts as ready and a failure surfaces at checkout.
 /// - GitHub: a repository counts only while its installation row exists (an uninstall cascades to
 ///   the project's repository rows), and with none, whether the organization has an installation.
+///
+/// It refuses only when no chosen source can build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuildSource {
     Ready,
@@ -169,12 +171,16 @@ pub(crate) async fn build_source(
     org: Uuid,
     project: Uuid,
 ) -> AppResult<BuildSource> {
-    let (our_git, our_git_inactive, github, github_connected): (bool, bool, bool, bool) =
+    // An Our Git connection is broken when its library is `our-git` and it is not active in this
+    // organization; a chosen repository with any other connection counts as buildable.
+    let (our_git_ready, our_git_broken, github, github_connected): (bool, bool, bool, bool) =
         sqlx::query_as(
-            "SELECT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected),
-                    EXISTS(SELECT 1 FROM our_git_repositories r JOIN provider_connections c ON c.id=r.id
-                     WHERE r.project_id=$1 AND r.selected AND c.library_id='our-git'
-                       AND (c.state<>'active' OR c.org_id IS DISTINCT FROM $2)),
+            "WITH chosen AS (
+                SELECT r.id, EXISTS(SELECT 1 FROM provider_connections c WHERE c.id=r.id
+                    AND c.library_id='our-git' AND (c.state<>'active' OR c.org_id IS DISTINCT FROM $2)) AS broken
+                FROM our_git_repositories r WHERE r.project_id=$1 AND r.selected)
+             SELECT EXISTS(SELECT 1 FROM chosen WHERE NOT broken),
+                    EXISTS(SELECT 1 FROM chosen WHERE broken),
                     EXISTS(SELECT 1 FROM project_repositories r
                      JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id
                      WHERE r.project_id=$1 AND r.org_id=$2),
@@ -184,10 +190,12 @@ pub(crate) async fn build_source(
         .bind(org)
         .fetch_one(pool)
         .await?;
-    Ok(if our_git_inactive {
-        BuildSource::OurGitInactive
-    } else if our_git || github {
+    // Refuse only when no chosen source can build; a checkout failure of the others reaches the
+    // person as the delivery's own question.
+    Ok(if our_git_ready || github {
         BuildSource::Ready
+    } else if our_git_broken {
+        BuildSource::OurGitInactive
     } else {
         BuildSource::NoRepository { github_connected }
     })
@@ -1630,13 +1638,18 @@ mod tests {
                 Ok(id)
             }
             /// A chosen Our Git repository row on a connection of `library` in `state`.
-            async fn choose(pool: &sqlx::PgPool, org: Uuid, owner: Uuid, library: &str, state: &str) -> anyhow::Result<Uuid> {
-                let (id, project) = (Uuid::new_v4(), project(pool, org).await?);
+            async fn add(pool: &sqlx::PgPool, org: Uuid, owner: Uuid, project: Uuid, library: &str, state: &str) -> anyhow::Result<()> {
+                let id = Uuid::new_v4();
                 sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture',$5,'token',$4,'organization',$2,$3,'Build fixture',$1::text,'fixture','{}',$6)")
                     .bind(id).bind(org).bind(owner).bind(format!("build-{id}")).bind(library).bind(state)
                     .execute(pool).await?;
-                sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'acme/web','main',true)")
+                sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'acme/' || $1::text,'main',true)")
                     .bind(id).bind(project).execute(pool).await?;
+                Ok(())
+            }
+            async fn choose(pool: &sqlx::PgPool, org: Uuid, owner: Uuid, library: &str, state: &str) -> anyhow::Result<Uuid> {
+                let project = project(pool, org).await?;
+                add(pool, org, owner, project, library, state).await?;
                 Ok(project)
             }
             let shared = &pool;
@@ -1651,6 +1664,10 @@ mod tests {
             assert_eq!(check(active).await?, BuildSource::Ready);
             let broken = choose(&pool, org, owner, "our-git", "error").await?;
             assert_eq!(check(broken).await?, BuildSource::OurGitInactive);
+            // A broken connection refuses only when no other chosen source can build.
+            let mixed = choose(&pool, org, owner, "our-git", "error").await?;
+            add(&pool, org, owner, mixed, "our-git", "active").await?;
+            assert_eq!(check(mixed).await?, BuildSource::Ready);
 
             // Neither GitHub nor Our Git: no stored health signal, so the build goes ahead.
             let other = choose(&pool, org, owner, "gitea", "error").await?;
@@ -1663,9 +1680,14 @@ mod tests {
             sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,42,7,'acme/web','main')")
                 .bind(empty).bind(org).execute(&pool).await?;
             assert_eq!(check(empty).await?, BuildSource::Ready);
+            // A working GitHub repository builds beside a broken Our Git connection.
+            sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,42,8,'acme/api','main')")
+                .bind(broken).bind(org).execute(&pool).await?;
+            assert_eq!(check(broken).await?, BuildSource::Ready);
             // An uninstall removes the repository rows with it: GitHub reads as not connected.
             sqlx::query("DELETE FROM github_installations WHERE org_id=$1").bind(org).execute(&pool).await?;
             assert_eq!(check(empty).await?, BuildSource::NoRepository { github_connected: false });
+            assert_eq!(check(broken).await?, BuildSource::OurGitInactive);
             Ok(())
         })
         .await

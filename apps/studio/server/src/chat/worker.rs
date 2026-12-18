@@ -6354,7 +6354,7 @@ impl Ask {
             if updated {
                 clear_working_status_for_transition(install, &self.conversation, &thread, to).await;
                 if let Some(media) = media {
-                    share_nudges(state, install, &self.conversation, &thread, media).await;
+                    share_nudges(state, install, &self.conversation, media).await;
                 }
             }
             if updated && matches!(to, "answered" | "failed" | "waiting") {
@@ -6366,14 +6366,13 @@ impl Ask {
     }
 }
 
-/// After a reply with prototypes posts where some people cannot open them, sends the person who
-/// asked one direct message per prototype with its `Share externally` button. The ask leaves
+/// After a reply with prototypes posts where some people cannot open them, sends each prototype's
+/// creator (the only member who may share it) one direct message with its `Share externally` button. The ask leaves
 /// `posting` once, so this runs once. It never holds up or fails the reply.
 async fn share_nudges(
     state: &AppState,
     install: &Install,
     conversation: &str,
-    thread: &str,
     media: &super::media::Section,
 ) {
     let nudged: Vec<_> = media
@@ -6387,24 +6386,15 @@ async fn share_nudges(
     {
         return;
     }
-    let asker: Option<String> = match sqlx::query_scalar(
-        "SELECT l.external_user_id FROM chat_asks a JOIN chat_links l ON l.id=a.link_id \
-         WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3",
-    )
-    .bind(install.id)
-    .bind(conversation)
-    .bind(thread)
-    .fetch_optional(&state.pool)
-    .await
-    {
-        Ok(asker) => asker,
-        Err(error) => {
-            tracing::warn!(%error, install = %install.id, "share link nudge skipped: asker unknown");
-            return;
-        }
-    };
-    let Some(asker) = asker else { return };
     for proto in nudged {
+        let creator = match super::media::prototype_creator(&state.pool, install.id, proto.media_id).await {
+            Ok(Some(creator)) => creator,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(%error, install = %install.id, media = %proto.media_id, "share link nudge skipped: creator unknown");
+                continue;
+            }
+        };
         let text = super::media::share_nudge_text(&proto.caption);
         let blocks = vec![
             serde_json::json!({"type":"section","text":{"type":"mrkdwn","text":text}}),
@@ -6417,7 +6407,7 @@ async fn share_nudges(
             )]}),
         ];
         if let Err(error) =
-            super::slack::api::post_blocks(&install.token, &asker, None, &text, blocks).await
+            super::slack::api::post_blocks(&install.token, &creator, None, &text, blocks).await
         {
             tracing::warn!(%error, install = %install.id, media = %proto.media_id, "share link nudge not sent");
         }

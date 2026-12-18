@@ -165,7 +165,7 @@ enum CloudBlock {
     /// The prototype's thread already holds a delivery, which a thread holds at most one of.
     Running(Uuid),
     /// The project's code cannot be checked out, for `gap`. `can_connect` is whether this member
-    /// may change the project's Source settings (Merge Git), so the copy names who acts.
+    /// holds [`SourceGap::right`], so the copy names who acts.
     Source { gap: SourceGap, can_connect: bool },
     /// Neither the member's coding subscription nor the hosted model is available.
     Model,
@@ -174,13 +174,32 @@ enum CloudBlock {
 /// What the project's stored Source rows show is missing for a cloud build
 /// (`source::readiness::build_source`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SourceGap {
+pub(super) enum SourceGap {
     /// No repository is chosen, and the organization has a GitHub installation or none is needed.
     NoRepository,
     /// No repository is chosen, and GitHub is not connected to the organization.
     GitHubNotConnected,
     /// An Our Git repository is chosen, but its connection is not active.
     OurGitInactive,
+}
+
+impl SourceGap {
+    /// The right that fixes the gap: Merge Git chooses a repository in the project's Source
+    /// settings; installing GitHub (`github::flows`) and connecting Our Git with a token
+    /// (`source::our_git::enroll`) need Manage organization.
+    pub(super) fn right(self) -> &'static str {
+        match self {
+            Self::NoRepository => "git_merge",
+            Self::GitHubNotConnected | Self::OurGitInactive => "manage_org",
+        }
+    }
+
+    fn who_fixes(self) -> &'static str {
+        match self.right() {
+            "git_merge" => "a project admin",
+            _ => "an organization admin",
+        }
+    }
 }
 
 impl CloudBlock {
@@ -228,7 +247,8 @@ impl CloudBlock {
                     format!("{why} {} in project Source settings.", link(admin_step, &settings))
                 } else {
                     format!(
-                        "{why} Ask a project admin to {member_step} in {}.",
+                        "{why} Ask {} to {member_step} in {}.",
+                        gap.who_fixes(),
                         link("project Source settings", &settings)
                     )
                 }

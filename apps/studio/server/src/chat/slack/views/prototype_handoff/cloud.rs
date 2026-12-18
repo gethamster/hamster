@@ -59,10 +59,15 @@ pub(super) async fn blocker(
         BuildSource::OurGitInactive => Some(SourceGap::OurGitInactive),
     };
     if let Some(gap) = gap {
-        return Ok(Some(CloudBlock::Source {
-            gap,
-            can_connect: rights.allows("git_merge"),
-        }));
+        let can_connect = match gap.right() {
+            "git_merge" => rights.allows("git_merge"),
+            right => state
+                .authz
+                .permissions(grant.actor_id, org, org, &[right])
+                .await?
+                .allows(right),
+        };
+        return Ok(Some(CloudBlock::Source { gap, can_connect }));
     }
     let mut readiness = json!({});
     crate::source::readiness::with_subscription(&state.pool, org, grant.actor_id, &mut readiness)
@@ -153,8 +158,16 @@ pub(in crate::chat::slack::views) async fn submit_cloud(
     let (thread_id, reused_existing) = match existing_id {
         Some(thread_id) => (thread_id, true),
         None => {
-            attach_to_new_thread(state, grant, org_id, project_id, &item, &display_title, event_id)
-                .await?
+            attach_to_new_thread(
+                state,
+                grant,
+                org_id,
+                project_id,
+                &item,
+                &display_title,
+                event_id,
+            )
+            .await?
         }
     };
 
@@ -293,7 +306,10 @@ mod tests {
         for message in &messages {
             assert!(!message.contains("<http"), "{message}");
             assert!(!message.contains('|'), "{message}");
-            assert!(!message.lines().any(|l| l.trim_start().starts_with('>')), "{message}");
+            assert!(
+                !message.lines().any(|l| l.trim_start().starts_with('>')),
+                "{message}"
+            );
         }
         assert!(messages[1].contains(&format!("[Open its thread in Hamster]({url})")));
         assert!(messages[2].contains("[Connect a repository](https://hamster.example.com/"));
@@ -321,32 +337,71 @@ mod tests {
         let origin = "https://hamster.example.com";
         let settings = crate::source::readiness::settings_url(origin, project);
         for (gap, admin, member) in [
-            (SourceGap::NoRepository, "Connect a repository", "Ask a project admin to connect one"),
+            (
+                SourceGap::NoRepository,
+                "Connect a repository",
+                "Ask a project admin to connect one",
+            ),
             (
                 SourceGap::GitHubNotConnected,
                 "Connect GitHub and choose a repository",
-                "Ask a project admin to connect a repository",
+                "Ask an organization admin to connect a repository",
             ),
-            (SourceGap::OurGitInactive, "Reconnect it", "Ask a project admin to reconnect it"),
+            (
+                SourceGap::OurGitInactive,
+                "Reconnect it",
+                "Ask an organization admin to reconnect it",
+            ),
         ] {
-            let text = CloudBlock::Source { gap, can_connect: true }.text(origin, project);
+            let text = CloudBlock::Source {
+                gap,
+                can_connect: true,
+            }
+            .text(origin, project);
             assert!(text.contains(&format!("<{settings}|{admin}>")), "{text}");
             assert!(!text.contains("Ask a project admin"), "{text}");
-            let text = CloudBlock::Source { gap, can_connect: false }.text(origin, project);
+            let text = CloudBlock::Source {
+                gap,
+                can_connect: false,
+            }
+            .text(origin, project);
             assert!(text.contains(member), "{text}");
-            assert!(text.contains(&format!("<{settings}|project Source settings>")), "{text}");
+            assert!(
+                !text.contains("Connect GitHub"),
+                "only an organization admin installs GitHub: {text}"
+            );
+            assert!(
+                text.contains(&format!("<{settings}|project Source settings>")),
+                "{text}"
+            );
         }
-        let inactive = CloudBlock::Source { gap: SourceGap::OurGitInactive, can_connect: true };
-        assert!(inactive.text(origin, project).contains("Our Git connection is not active"));
+        assert_eq!(SourceGap::NoRepository.right(), "git_merge");
+        assert_eq!(SourceGap::GitHubNotConnected.right(), "manage_org");
+        assert_eq!(SourceGap::OurGitInactive.right(), "manage_org");
+        let inactive = CloudBlock::Source {
+            gap: SourceGap::OurGitInactive,
+            can_connect: true,
+        };
+        assert!(
+            inactive
+                .text(origin, project)
+                .contains("Our Git connection is not active")
+        );
     }
 
     #[test]
     fn cloud_brief_points_at_the_mounted_html_not_a_system_mcp_read() {
         let media = Uuid::new_v4();
         let brief = cloud_brief("Pricing Simulator", media, Some("  Use Tailwind tokens. "));
-        assert!(brief.contains(&format!("`/sandbox/media/items/{media}.html`")), "{brief}");
+        assert!(
+            brief.contains(&format!("`/sandbox/media/items/{media}.html`")),
+            "{brief}"
+        );
         assert!(!brief.contains("read media/"), "{brief}");
-        assert!(brief.ends_with("Note from member:\nUse Tailwind tokens."), "{brief}");
+        assert!(
+            brief.ends_with("Note from member:\nUse Tailwind tokens."),
+            "{brief}"
+        );
         assert!(!cloud_brief("Pricing", media, Some("  ")).contains("Note from member"));
     }
 }

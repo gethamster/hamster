@@ -561,10 +561,28 @@ pub(crate) async fn share_link_hint(state: &AppState, grant: &Grant) -> AppResul
 pub(crate) fn share_nudge_text(caption: &str) -> String {
     let caption = caption.split_whitespace().collect::<Vec<_>>().join(" ");
     format!(
-        "Some people where you asked can't open “{}” without a {} account. A share link lets them open it for 7 days.",
+        "Some people where your prototype “{}” was posted can't open it without a {} account. A share link lets them open it for 7 days.",
         super::slack::escaped(&caption),
         studio_core::PRODUCT_NAME
     )
+}
+
+/// The Slack user, in `install`, who created prototype `media`: only its creator may share it
+/// (`share_link::create`), so only they get the share nudge, as the `Build prototype` modal
+/// offers sharing only to them.
+pub(crate) async fn prototype_creator(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    media: Uuid,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT l.external_user_id FROM media m JOIN chat_links l ON l.actor_id=m.uploader_id \
+         WHERE m.id=$2 AND l.install_id=$1 AND l.revoked_at IS NULL",
+    )
+    .bind(install)
+    .bind(media)
+    .fetch_optional(pool)
+    .await
 }
 
 /// Escapes the characters Markdown reads as formatting or links.
@@ -935,5 +953,31 @@ mod tests {
         // Unrelated prose mentioning "Interactive prototype" in a sentence is preserved.
         let prose = "Interactive prototype feedback from the team:\n• Keep the rail narrow";
         assert_eq!(super::strip_echoed_prototype_section(prose), prose);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_only_the_prototype_creator_gets_the_share_nudge() -> anyhow::Result<()> {
+        use crate::system_mcp::events::tests as events;
+        studio_db::test_util::isolated("chat_share_nudge_creator", |pool| async move {
+            let state = events::state_for(pool.clone()).await?;
+            let (creator, asker) = (events::member(&state, "Dana").await?, events::member(&state, "Ana").await?);
+            let (install, media) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','Acme','UBOT','token-ref',5,$3)")
+                .bind(install).bind(creator.org_id).bind(creator.project_id).execute(&pool).await?;
+            for (user, grant) in [("UDANA", &creator), ("UANA", &asker)] {
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+                    .bind(Uuid::new_v4()).bind(install).bind(user).bind(grant.actor_id).bind(grant.id).execute(&pool).await?;
+            }
+            sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,expires_at) VALUES($1,$2,$3,$4,'html','text/html',10,repeat('a',64),'Pricing',now()+interval '1 hour')")
+                .bind(media).bind(creator.org_id).bind(creator.project_id).bind(creator.actor_id).execute(&pool).await?;
+            // The asker is not the creator: the creator gets the nudge.
+            assert_eq!(super::prototype_creator(&pool, install, media).await?.as_deref(), Some("UDANA"));
+            // A creator with no active Slack link here gets none.
+            sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE external_user_id='UDANA'").execute(&pool).await?;
+            assert_eq!(super::prototype_creator(&pool, install, media).await?, None);
+            Ok(())
+        })
+        .await
     }
 }
