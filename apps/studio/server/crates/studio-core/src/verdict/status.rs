@@ -22,6 +22,30 @@ fn kind(check: &Value) -> &'static str {
     }
 }
 
+// Special run states take precedence. Otherwise use the stored judgment; row
+// states remain independent and can include an optional failure on acceptance.
+fn overall_kind(check: &Value) -> &'static str {
+    let state = kind(check);
+    if !matches!(state, "passed" | "failed" | "fixing" | "needs_evidence") {
+        return state;
+    }
+    match check["decision"].as_str() {
+        Some("accept") if matches!(state, "failed" | "fixing") && check["mandatory"] != false => {
+            "error"
+        }
+        Some("accept") => "passed",
+        Some("reject") => {
+            if state == "fixing" {
+                "fixing"
+            } else {
+                "failed"
+            }
+        }
+        Some("gather_evidence") => "needs_evidence",
+        _ => state,
+    }
+}
+
 fn value(check: &Value, status: &str) -> Value {
     let observations = || {
         check["evidence"]
@@ -94,6 +118,11 @@ fn summary(verdict: &str, counts: &Value, running: &Value, installed: bool) -> S
             }
             s
         }
+        "passed" if failed > 0 || needs > 0 || passed < n => {
+            format!(
+                "Verdict accepted. {passed} of {n} {noun} passed; {failed} failed and {needs} need evidence."
+            )
+        }
         "passed" if n == 1 => "1 obligation passed.".into(),
         "passed" => format!("All {n} obligations passed."),
         "running" => format!(
@@ -109,7 +138,7 @@ fn summary(verdict: &str, counts: &Value, running: &Value, installed: bool) -> S
         "error" => "The Verdict run stopped with an error before a verdict came back.".into(),
         "unavailable" if installed => "The Verdict service is unavailable.".into(),
         "unavailable" => "Verdict isn't installed on this instance.".into(),
-        _ => "Chief hasn't checked this change yet.".into(),
+        _ => "No trusted result is stored for this revision.".into(),
     }
 }
 
@@ -132,11 +161,16 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
         "not_run",
         "passed",
     ];
-    checks.sort_by_key(|c| order.iter().position(|k| *k == kind(c)));
+    checks.sort_by_key(|c| {
+        (
+            order.iter().position(|k| *k == overall_kind(c)),
+            order.iter().position(|k| *k == kind(c)),
+        )
+    });
     let first = *checks.first()?;
     let merged = change["state"] == "merged";
     let enforce = first["verdictMode"] == "enforce";
-    let verdict = match kind(first) {
+    let verdict = match overall_kind(first) {
         "fixing" | "failed" if merged && !enforce => "merged_with_failures",
         "fixing" => "failed",
         other => other,
@@ -156,15 +190,36 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
         "error" | "unavailable" | "not_run" | "out_of_date" | "needs_evidence"
     );
     let editable = can_request && !retry && !matches!(verdict, "running" | "no_contract");
-    if can_request && retry {
+    if can_request && retry && change["retryEligible"] == true {
         actions.push("try_again".to_owned());
     }
     let mut locked = false;
     let mut chief = false;
-    for check in &checks {
-        let Some(id) = check["name"].as_str() else {
+    let historical = first["previousObligations"]
+        .as_array()
+        .filter(|rows| !rows.is_empty());
+    let rows_to_show: Vec<&Value> = historical
+        .map(|rows| rows.iter().collect())
+        .unwrap_or_else(|| checks.clone());
+    for check in &rows_to_show {
+        let Some(name_id) = check["name"].as_str() else {
             continue;
         };
+        let id = check["requirementId"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                check["contractHash"]
+                    .as_str()
+                    .or_else(|| check["verdictScope"].as_str())
+                    .map(|contract| {
+                        super::requirement_id(
+                            contract,
+                            check["verdictRevision"].as_str().unwrap_or(contract),
+                            name_id,
+                        )
+                    })
+            });
         let state = kind(check);
         if counts.get(state).is_none()
             || (check["verdictId"].is_null()
@@ -176,11 +231,14 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
         locked |= check["contractHash"].is_string() || check["verdictFreeze"].is_string();
         chief |= check["verdictFreeze"].is_string() && check["verdictSource"] == "chief_request";
         counts[state] = json!(counts[state].as_u64().unwrap_or(0) + 1);
-        let name = check["displayName"].as_str().unwrap_or(id);
+        let name = check["displayName"].as_str().unwrap_or(name_id);
         if state == "running" && running.is_null() {
             running = json!({"id":id,"name":name});
         }
-        if editable && state == "passed" {
+        if editable
+            && state == "passed"
+            && let Some(id) = &id
+        {
             actions.push(format!("request_evidence:{id}"));
         }
         let result = match state {
@@ -190,13 +248,13 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
             _ => None,
         };
         rows.push(json!({"id":id,"name":name,"status":state,"result":result,"claim":check["explanation"],"value":value(check,state),
-            "source":check["source"],"evidence_url":check["evidenceUrl"]}));
+            "source":check["source"],"evidence_url":check["evidenceUrl"],"mandatory":check["mandatory"],"resultKind":check["resultKind"]}));
     }
     if editable && locked {
         actions.push("revise_contract".into());
     }
     let fixing = counts["fixing"].as_u64().unwrap_or(0);
-    let next = if fixing > 0 {
+    let next = if fixing > 0 && verdict == "failed" {
         Some("chief_sent_back")
     } else if verdict == "failed" {
         Some("needs_you")
@@ -217,10 +275,52 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
     } else {
         &Value::Null
     };
+    let inconsistent = matches!(kind(first), "failed" | "fixing")
+        && first["decision"] == "accept"
+        && first["mandatory"] != false;
+    let message = if inconsistent {
+        "The accepted Verdict conflicts with a failed requirement.".to_owned()
+    } else {
+        first["refreshFailure"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if verdict == "not_run" {
+                    let reason = &first["coverageReason"];
+                    let detail = if reason.is_null() {
+                        ""
+                    } else if reason["runsSeen"] == 0 {
+                        "No run is recorded for this result."
+                    } else if reason["reasons"]["missing_checkout"].as_u64().unwrap_or(0) > 0 {
+                        "A checkout path is missing."
+                    } else if reason["reasons"]["different_checkout"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        > 0
+                    {
+                        "Recorded runs use a different checkout."
+                    } else if reason["reasons"]["missing_revision"].as_u64().unwrap_or(0) > 0 {
+                        "A recorded run has no checkout revision."
+                    } else if reason["reasons"]["unclean_tree"].as_u64().unwrap_or(0) > 0 {
+                        "A recorded run used an unclean tree."
+                    } else if reason["reasons"]["different_command"].as_u64().unwrap_or(0) > 0 {
+                        "Recorded runs use another command form."
+                    } else {
+                        "Recorded runs do not match this checkout or a clean tree."
+                    };
+                    format!("No trusted result is stored for this revision. {detail}")
+                        .trim_end()
+                        .to_owned()
+                } else {
+                    summary(verdict, &counts, &running, installed)
+                }
+            })
+    };
     Some(
-        json!({"scope":scope,"verdict":verdict,"summary":first["refreshFailure"].as_str().map(str::to_owned).unwrap_or_else(||summary(verdict,&counts,&running,installed)),"next":next,"counts":counts,"running":running,
-        "contract":{"written_by":chief.then_some("chief"),"locked":locked},
-        "obligations":rows,"screenshots":change["screenshots"].as_array().cloned().unwrap_or_default(),
+        json!({"scope":scope,"verdict":verdict,"summary":message,"next":next,"counts":counts,"running":running,
+        "coverageReason":first["coverageReason"],
+        "contract":{"written_by":chief.then_some("chief"),"locked":locked,"historical":historical.is_some()},
+        "obligations":rows,"previous_result":first["previousDecision"],"screenshots":change["screenshots"].as_array().cloned().unwrap_or_default(),
         "run":{"commit":commit,"current_commit":change["headSha"],"ran_at":first["checkedAt"],"out_of_date":verdict=="out_of_date"},
         "mode":{"setting":if enforce{"enforce"}else{"report_only"},"settings_url":change["verdictSettingsUrl"]},
         "merge":merge,"actions":actions}),
@@ -300,6 +400,31 @@ mod tests {
             let s=status(&json!({"checks":[{"name":"check","reportOnly":true,"state":"passed","contractHash":"a","verdictStatus":input,"verdictMode":"enforce"}]}),"release").unwrap();
             assert_eq!(s["verdict"], expected);
             assert_eq!(s["merge"]["allowed"], false);
+        }
+    }
+    #[test]
+    fn accepted_failed_requirement_without_optional_flag_is_a_data_error() {
+        for mandatory in [Value::Null, json!(true), json!(false)] {
+            for fixing in [false, true] {
+                let check = json!({"name":"check", "reportOnly":true, "state":"failed", "fixing":fixing,
+                    "contractHash":"a", "verdictMode":"enforce", "decision":"accept", "mandatory":mandatory});
+                let result = status(&json!({"checks":[check]}), "release").unwrap();
+                assert_eq!(
+                    result["verdict"],
+                    if mandatory == false {
+                        "passed"
+                    } else {
+                        "error"
+                    }
+                );
+                assert_eq!(result["merge"]["allowed"], mandatory == false);
+                if mandatory != false {
+                    assert_eq!(
+                        result["summary"],
+                        "The accepted Verdict conflicts with a failed requirement."
+                    );
+                }
+            }
         }
     }
 }

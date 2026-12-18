@@ -12,8 +12,8 @@ export function canRequest(change: ReleaseChange) {
 }
 
 /** A deep link can only open this prompt. Only a confirmation sends a request. */
-export function VerdictRequest({ change, project, kind, obligation, close }: {
-  change: ReleaseChange; project: string; kind: VerdictRequestKind; obligation?: string; close: () => void;
+export function VerdictRequest({ change, project, kind, obligation, requirementId, close }: {
+  change: ReleaseChange; project: string; kind: VerdictRequestKind; obligation?: string; requirementId?: string; close: () => void;
 }) {
   const [step, setStep] = useState<'confirm' | 'sending' | 'sent'>('confirm');
   const [revision, setRevision] = useState('');
@@ -27,7 +27,7 @@ export function VerdictRequest({ change, project, kind, obligation, close }: {
     const target = `${change.headSha} of ${change.repository}`;
     const text = revise
       ? `Ask Chief to propose a new contract revision for ${target}. Keep the frozen contract intact. Requested change: ${revision.trim()}`
-      : `Please run Verdict again on the clean revision ${target} against the current contract and record fresh evidence${obligation ? ' for obligation ' + JSON.stringify(obligation) : ''}. Do not edit, approve or merge the change.`;
+      : `Please run Verdict again on the clean revision ${target} against the current contract and record fresh evidence${obligation ? ' for obligation ' + JSON.stringify(obligation) : ''}${requirementId ? ' (requirementId: ' + JSON.stringify(requirementId) + ')' : ''}. Do not edit, approve or merge the change.`;
     try {
       if (kind === 'refresh') {
         const org = apiSession()?.projects.find(item => item.id === project)?.orgId;
