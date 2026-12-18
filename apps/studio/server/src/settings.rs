@@ -40,17 +40,6 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
         .iter()
         .chain(crate::web_research::settings::definitions())
         .chain([&crate::variables::rows::VARIABLES])
-        .chain(test_definitions())
-}
-
-#[cfg(test)]
-fn test_definitions() -> &'static [Definition] {
-    tests::DEFINITIONS
-}
-
-#[cfg(not(test))]
-fn test_definitions() -> &'static [Definition] {
-    &[]
 }
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
@@ -369,7 +358,6 @@ fn form(kind: ValueKind, value: Option<InputValue>) -> AppResult<studio_identity
                             .len()
                             == values.len()
                 }
-                (ValueKind::Boolean, InputValue::Boolean(_)) => true,
                 _ => false,
             };
             if !valid {
