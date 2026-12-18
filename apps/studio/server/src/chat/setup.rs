@@ -1131,4 +1131,60 @@ mod tests {
         })
         .await
     }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_channel_save_keeps_the_live_sync_feed() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_list_feed_kept", |pool| async move {
+            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let owner = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Owner',$2)")
+                .bind(owner)
+                .bind(format!("{owner}@example.test"))
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            let mut projects = Vec::new();
+            for slug in ["p1", "p2"] {
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(slug)
+                    .bind(format!("{slug}-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                projects.push(project);
+            }
+            let install = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT','token-ref',8,'C9')")
+                .bind(install)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            let feed = || {
+                sqlx::query_scalar::<_, Option<Uuid>>(
+                    "SELECT thread_list_connection FROM chat_installs WHERE id=$1",
+                )
+                .bind(install)
+                .fetch_one(&pool)
+            };
+            // A feed an older release homed in the second project (its install project).
+            crate::chat::thread_list::ensure_list_feed(&state, install, owner, Some(projects[1]))
+                .await?;
+            let before = feed().await?.expect("the feed starts");
+            // A later channel save asks for no project: the live feed is kept, not rebuilt in
+            // the first project.
+            crate::chat::thread_list::ensure_list_feed(&state, install, owner, None).await?;
+            assert_eq!(feed().await?, Some(before));
+            Ok(())
+        })
+        .await
+    }
 }

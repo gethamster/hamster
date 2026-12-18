@@ -5683,7 +5683,16 @@ pub(crate) async fn ensure_list_feed(
     else {
         return Ok(());
     };
-    let home_project = match project {
+    // No project asked for: a live feed keeps its own home project, so a channel save by
+    // any admin does not rebuild it under them. A Slack install has no project of its own.
+    let existing = match (project, list_connection(&state.pool, install_id).await?) {
+        (None, Some(connection)) => crate::agent_access::home_grant(state, connection)
+            .await
+            .ok()
+            .map(|grant| grant.project_id),
+        _ => None,
+    };
+    let home_project = match project.or(existing) {
         Some(project) => Some(project),
         None => {
             let candidates: Vec<Uuid> = sqlx::query_scalar(

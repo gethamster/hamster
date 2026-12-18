@@ -21,7 +21,6 @@ export const loadChat = <Setup,>(org: string, provider: ChatProvider, signal?: A
 export const connectChat = <Setup,>(org: string, provider: ChatProvider, credentials: Record<string, string>) =>
   request<ChatSettings<Setup>>(settingsPath(org, provider), { method: 'PUT', body: JSON.stringify(credentials) });
 export const disconnectChat = (org: string, provider: ChatProvider) => request<void>(settingsPath(org, provider), { method: 'DELETE' });
-/** The project asks from this provider's app run in. */
 
 /** Minutes the bot stays quiet in a channel after an unprompted post, 0 to 1440 (0 is off). Mentions and direct messages still get answers. */
 export const saveChatCooldown = (org: string, cooldownMinutes: number) =>
