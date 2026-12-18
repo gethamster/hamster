@@ -3477,7 +3477,7 @@ Summary:
     #[test]
     fn escaped_brackets_in_media_caption_still_convert_to_clickable_slack_link() {
         let input = "\
-**Interactive prototypes** (sign in to Hamster to open):
+**Interactive prototypes**:
 • [Thread \\[original\\] layout: 3-column view](https://s.example/api/v1/media/11111111-1111-1111-1111-111111111111)";
         let mrkdwn = gfm_to_slack_mrkdwn(input);
         assert!(

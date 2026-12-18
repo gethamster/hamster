@@ -229,8 +229,8 @@ pub async fn installation_admin_on(
         AdministratorCheck::Write => format!("{SQL} FOR SHARE OF a,e,u").into(),
     };
     let session = match administrator {
-        Administrator::Browser(session) => Some(session),
-        Administrator::Agent => None,
+        Administrator::Browser(session) if !session.is_nil() => Some(session),
+        Administrator::Browser(_) | Administrator::Agent => None,
     };
     let identity: Option<Uuid> = sqlx::query_scalar(&sql)
         .bind(actor)

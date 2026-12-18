@@ -76,6 +76,14 @@ pub(crate) const ADMISSION_REASONS: &[&str] = &[
     "model_request_too_large",
 ];
 
+/// The agent's own reasons for the person, which no Studio answers with: a hosted call still
+/// rate limited when its wait is used up (`model_rate_limit::exhausted`). With
+/// [`ADMISSION_REASONS`] they are exactly the codes of the web app's refusal map.
+pub(crate) const AGENT_REASONS: &[&str] = &[
+    crate::model_rate_limit::PROVIDER_RATE_LIMITED_REASON,
+    crate::model_rate_limit::TEAM_MODEL_CALLS_FULL_REASON,
+];
+
 /// The only call the built-in coding session makes to Studio: a model call's reservation.
 pub(crate) const CODING_CAPABILITIES: &[&str] = &["budget.reserve"];
 
@@ -1247,7 +1255,8 @@ mod capability_result_tests {
         .unwrap()
     }
 
-    /// The agent passes on exactly the codes the web app has a sentence for, and exactly the
+    /// The agent passes on exactly the codes the web app has a sentence for (Studio's admission
+    /// reasons and its own rate-limit reasons), and exactly the
     /// earlier sentences it lists (`apps/studio/web/src/model-refusals.json`, which Studio's
     /// tests check against its own table).
     #[test]
@@ -1260,7 +1269,7 @@ mod capability_result_tests {
             .map(String::as_str)
             .collect();
         codes.sort_unstable();
-        let mut listed = super::ADMISSION_REASONS.to_vec();
+        let mut listed = [super::ADMISSION_REASONS, super::AGENT_REASONS].concat();
         listed.sort_unstable();
         assert_eq!(codes, listed);
         assert_eq!(

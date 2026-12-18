@@ -262,10 +262,85 @@ def require_unique_ports(catalog):
                     f"duplicate listening port {port}: {owners[port]} and {name}")
 
 
+# What each Mac artifact is in System's interface declaration (contracts/interfaces.json).
+# The Mac `agent` artifact runs the owner on the host; the agent Studio calls (Chief) is
+# the `sandbox-agent` the owner delivers into the team workspace, so on a Mac it is the
+# agent-harness provider and the studio-agent-api consumer. It is published as its own
+# component, which the track-wide interface check does not read as the agent.
+INTERFACE_ROLES = {"studio": "studio", "sandbox-agent": "agent"}
+INTERFACES = "contracts/interfaces.json"
+
+
+def interfaces_at(repository, commit):
+    """The interface declaration at COMMIT, or None when the commit predates it (level 1)."""
+    present = subprocess.run(["git", "-C", str(repository), "cat-file", "-e", commit + "^{commit}"],
+                             capture_output=True)
+    require(present.returncode == 0, f"{repository} lacks commit {commit}; fetch it to check interfaces")
+    shown = subprocess.run(["git", "-C", str(repository), "show", f"{commit}:{INTERFACES}"],
+                           capture_output=True, text=True)
+    return json.loads(shown.stdout)["interfaces"] if shown.returncode == 0 else None
+
+
+def interface_mismatches(declarations):
+    """Each consumer whose level is outside its provider's range, named by Mac artifact.
+
+    DECLARATIONS maps an artifact to (commit, interfaces or None). The rules are the
+    track-wide check's: a commit before the declaration serves and speaks level 1, and a
+    commit whose declaration omits an interface neither serves nor calls it."""
+    roles = {INTERFACE_ROLES[name]: (name, commit, declared) for name, (commit, declared) in declarations.items()}
+    found = []
+    for interface in sorted({name for _, _, declared in roles.values() for name in (declared or {})}):
+        providers = {declared[interface]["provider"] for _, _, declared in roles.values()
+                     if declared and interface in declared}
+        provider = next(iter(providers))
+        if len(providers) != 1 or provider not in roles:
+            continue
+        provider_name, provider_commit, offered = roles[provider]
+        serves = {"min": 1, "max": 1} if offered is None else (offered.get(interface) or {}).get("serves")
+        for role, (name, commit, spoken) in sorted(roles.items()):
+            if role == provider:
+                continue
+            if spoken is None:
+                speaks = 1
+            elif role in (spoken.get(interface) or {}).get("consumers", {}):
+                speaks = spoken[interface]["consumers"][role]["speaks"]
+            else:
+                continue
+            if serves is not None and serves["min"] <= speaks <= serves["max"]:
+                continue
+            offer = f"serves {serves['min']} to {serves['max']}" if serves else "does not serve it"
+            found.append(f"{name} {commit[:12]} speaks {interface} level {speaks}, "
+                         f"{provider_name} {provider_commit[:12]} {offer}")
+    return found
+
+
+def require_compatible_chief(release, previous):
+    """Refuse a Mac catalog whose Studio and delivered Chief agent cannot talk to each other.
+
+    Studio and the sandbox agent are published separately. A Studio that moved past the
+    levels a stale sandbox agent serves installs cleanly and then answers every Chief
+    message with a refused request, so the catalog must not be signed. PREVIOUS is the
+    baseline update payload; components this release does not change keep its commits."""
+    declarations = {}
+    for name in INTERFACE_ROLES:
+        if name in release.components:
+            commit, repository = release.source(name), release.repository_of(name)
+        elif name in previous["artifacts"]:
+            commit, repository = previous["artifacts"][name].get("source_commit"), release.repository
+        else:
+            return  # A catalog without Chief's sandbox agent has nothing to pair.
+        require(COMMIT.fullmatch(commit or "") is not None, f"{name} has no source commit to check interfaces")
+        declarations[name] = (commit, interfaces_at(repository, commit))
+    found = interface_mismatches(declarations)
+    require(not found, "Studio and the Mac sandbox agent cannot talk to each other; publish a sandbox agent "
+            "that serves this Studio first: " + "; ".join(found))
+
+
 def assemble(release):
     """Mac catalog assembly with the local sandbox overlay, then unsigned update metadata."""
     base = release.path("baseline", "mac")
     current = read_json(base / "catalog.json")
+    require_compatible_chief(release, signed_payload((base / "manifest.json").read_bytes()))
     services = current["profile"]["services"]
     # The overlay adds the sandbox services once and keeps them; it also adds Chief's
     # pieces (sandbox owner, knowledge store, model policy) to a catalog without them.

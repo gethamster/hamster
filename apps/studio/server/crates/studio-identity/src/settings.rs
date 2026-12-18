@@ -83,6 +83,16 @@ impl Caller<'_> {
         }
         Ok(())
     }
+
+    /// The agent's person, for a call to a Settings page's own route, once the connection
+    /// is re-read. A browser caller has no agent person.
+    pub async fn person(self, state: &AppState) -> AppResult<crate::auth::AgentPerson> {
+        let Authority::Agent(grant) = self.authority else {
+            return Err(AppError::Forbidden);
+        };
+        self.recheck(state).await?;
+        Ok(crate::auth::AgentPerson::of(grant.actor_id))
+    }
 }
 
 type Operation<'a, T> = Pin<Box<dyn Future<Output = AppResult<T>> + Send + 'a>>;

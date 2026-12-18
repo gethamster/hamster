@@ -180,12 +180,21 @@ pub(crate) fn bearer<'a>(headers: &'a HeaderMap, key: &str) -> Result<&'a str, S
 pub(crate) async fn throttle(
     tenant: &Tenant,
 ) -> Result<tokio::sync::OwnedSemaphorePermit, StatusCode> {
+    // Each refusal is logged, so a 429 from this share is told apart from the provider's
+    // (`provider_error status=429`) in an incident.
     let capacity = tenant
         .limits
         .capacity
         .clone()
         .try_acquire_owned()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        .map_err(|_| {
+            tracing::warn!(
+                tenant = %tenant.binding.id,
+                limit = "concurrent",
+                "team model share is full; call refused"
+            );
+            StatusCode::TOO_MANY_REQUESTS
+        })?;
     let now = tokio::time::Instant::now();
     let mut rate = tenant.limits.rate.lock().await;
     let recent: Vec<_> = rate
@@ -194,6 +203,11 @@ pub(crate) async fn throttle(
         .filter(|at| now.duration_since(*at) < std::time::Duration::from_secs(60))
         .collect();
     if recent.len() >= 60 {
+        tracing::warn!(
+            tenant = %tenant.binding.id,
+            limit = "per_minute",
+            "team model share is full; call refused"
+        );
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     *rate = recent.into_iter().chain(std::iter::once(now)).collect();
@@ -542,15 +556,16 @@ async fn admit(
         // broker cannot relay or measure: its outcome is unknown and it is never replayed.
         let answered_success = response.status().is_success();
         let status = response.status().as_u16();
-        let wait = crate::upstream::retry_after(response.headers(), SystemTime::now());
+        let wait = crate::upstream::provider_wait(response.headers(), SystemTime::now());
+        let limit_headers = crate::upstream::RateLimitHeaders::read(response.headers());
         let rate_limited = crate::upstream::rate_limited(status, wait);
-        let provider_code = if answered_success {
+        let (provider_code, upstream) = if answered_success {
             drop(response);
-            None
+            (None, crate::upstream::ErrorBody::default())
         } else {
-            let body = crate::upstream::error_body(response).await;
-            timing.response_id(body.id);
-            body.code
+            let mut body = crate::upstream::error_body(response).await;
+            timing.response_id(body.id.take());
+            (body.code.take(), body)
         };
         if answered_success {
             timing.failure("unknown", "invalid_stream");
@@ -576,13 +591,28 @@ async fn admit(
                 "provider_error"
             },
         );
-        // The provider's own words stay out of the log; its error code and the
-        // generation id (in the `model_call` line) let its support find the call.
+        // The provider's own words stay out of the log, except a rate limit's short,
+        // sanitized message, which says whose limit was hit (OpenRouter's new-account limit
+        // among them). Its error code and the generation id (in the `model_call` line) let
+        // its support find the call.
+        let upstream_message = if rate_limited {
+            upstream.message.as_deref().unwrap_or("-")
+        } else {
+            "-"
+        };
         tracing::warn!(
             call_id = %lease.call_id,
             provider = %lease.provider,
             status,
             provider_code = provider_code.as_deref().unwrap_or(""),
+            provider_name = upstream.provider_name.as_deref().unwrap_or(""),
+            // Not `message`: that name is the event's own text in `tracing`.
+            upstream_message,
+            new_account_limit = rate_limited && upstream.new_account_limit(),
+            retry_after = %limit_headers.retry_after,
+            ratelimit_limit = %limit_headers.limit,
+            ratelimit_remaining = %limit_headers.remaining,
+            ratelimit_reset = %limit_headers.reset,
             trace_id = %timing.trace_id(),
             "provider_error"
         );
