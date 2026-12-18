@@ -312,8 +312,8 @@ const UNIT_WRITES: &[Write] = &[Write {
     whole_organization: false,
 }];
 
-/// Add group, as the Groups page shows it, and Remove beside each person in a group. Adding a
-/// person gives access and isn't here.
+/// Add group, as the Groups page shows it, and Add person and Remove beside each person in a
+/// group.
 const GROUP_WRITES: &[Write] = &[
     Write {
         name: "add",
@@ -361,7 +361,7 @@ const GROUP_MEMBER_ADD: Write = Write {
         fits: not_in_group,
     },
     offered: has_group,
-    own: Some(|_, fields, own| (fields.get("userId") == Some(own)).then_some(OWN_ACCESS)),
+    own: Some(|_, fields, own| same_person(fields.get("userId"), own).then_some(OWN_ACCESS)),
     whole_organization: true,
 };
 
@@ -373,8 +373,11 @@ fn not_in_group(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
     let (Some(group), Some(user)) = (fields.get("group"), fields.get("userId")) else {
         return false;
     };
+    let canonical = user
+        .as_str()
+        .is_some_and(|text| Uuid::parse_str(text).is_ok_and(|id| id.to_string() == text));
     ids_in(read, "groups").contains(group)
-        && user.is_string()
+        && canonical
         && !group_members(read, group).any(|member| member["id"] == *user)
 }
 
@@ -389,7 +392,7 @@ const GROUP_MEMBER_REMOVE: Write = Write {
         fits: in_group,
     },
     offered: group_has_members,
-    own: Some(|_, fields, own| (fields.get("userId") == Some(own)).then_some(OWN_ACCESS)),
+    own: Some(|_, fields, own| same_person(fields.get("userId"), own).then_some(OWN_ACCESS)),
     whole_organization: true,
 };
 
@@ -430,7 +433,7 @@ const PEOPLE_WRITES: &[Write] = &[
             request: Some(r#"{"active":false}"#),
         },
         offered: has_active_member,
-        own: Some(|_, fields, own| (fields.get("member") == Some(own)).then_some(OWN_ACCESS)),
+        own: Some(|_, fields, own| same_person(fields.get("member"), own).then_some(OWN_ACCESS)),
         whole_organization: false,
     },
     Write {
@@ -445,7 +448,7 @@ const PEOPLE_WRITES: &[Write] = &[
             request: Some(r#"{"active":true}"#),
         },
         offered: has_suspended_member,
-        own: Some(|_, fields, own| (fields.get("member") == Some(own)).then_some(OWN_ACCESS)),
+        own: Some(|_, fields, own| same_person(fields.get("member"), own).then_some(OWN_ACCESS)),
         whole_organization: false,
     },
     Write {
@@ -459,7 +462,7 @@ const PEOPLE_WRITES: &[Write] = &[
             fits: workspace_role_fits,
         },
         offered: has_role_holder,
-        own: Some(|_, fields, own| (fields.get("subjectId") == Some(own)).then_some(OWN_ACCESS)),
+        own: Some(|_, fields, own| same_person(fields.get("subjectId"), own).then_some(OWN_ACCESS)),
         whole_organization: false,
     },
     Write {
@@ -475,7 +478,7 @@ const PEOPLE_WRITES: &[Write] = &[
         },
         offered: has_workspace_role_set_here,
         own: Some(|read, fields, own| {
-            (workspace_role_holder(read, fields).as_ref() == Some(own)).then_some(OWN_ACCESS)
+            same_person(workspace_role_holder(read, fields).as_ref(), own).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
     },
@@ -490,7 +493,7 @@ const PEOPLE_WRITES: &[Write] = &[
             fits: project_role_fits,
         },
         offered: has_role_holder,
-        own: Some(|_, fields, own| (fields.get("subjectId") == Some(own)).then_some(OWN_ACCESS)),
+        own: Some(|_, fields, own| same_person(fields.get("subjectId"), own).then_some(OWN_ACCESS)),
         whole_organization: false,
     },
     Write {
@@ -506,11 +509,18 @@ const PEOPLE_WRITES: &[Write] = &[
         },
         offered: has_project_role,
         own: Some(|read, fields, own| {
-            (project_role_holder(read, fields).as_ref() == Some(own)).then_some(OWN_ACCESS)
+            same_person(project_role_holder(read, fields).as_ref(), own).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
     },
 ];
+
+/// Set project role's picker names each project and nothing else about it.
+fn project_names(read: &mut Value) {
+    for project in read["projects"].as_array_mut().into_iter().flatten() {
+        *project = json!({"id": project["id"], "name": project["name"]});
+    }
+}
 
 fn suspended_members(read: &Value) -> Vec<Value> {
     read["members"]
@@ -689,7 +699,7 @@ const ACCESS_WRITES: &[Write] = &[
         offered: can_share,
         own: Some(|_, fields, own| {
             (fields.get("subjectType") == Some(&json!("user"))
-                && fields.get("subjectId") == Some(own))
+                && same_person(fields.get("subjectId"), own))
             .then_some(OWN_ACCESS)
         }),
         whole_organization: false,
@@ -744,7 +754,7 @@ const ACCESS_WRITES: &[Write] = &[
         },
         offered: has_revocable_grant,
         own: Some(|read, fields, own| {
-            (grant_person(read, fields).as_ref() == Some(own)).then_some(OWN_ACCESS)
+            same_person(grant_person(read, fields).as_ref(), own).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
     },
@@ -794,7 +804,16 @@ fn share_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
     let terms = if role["tier"].is_number() {
         effect == Some("allow") && delegable == Some(false)
     } else {
-        matches!(effect, Some("allow" | "deny")) && delegable.is_some()
+        matches!(effect, Some("allow" | "deny"))
+            && delegable.is_some()
+            && !project_grants(read).any(|grant| {
+                grant["depth"] == 0
+                    && grant["source"] == "explicit"
+                    && Some(&grant["subject_type"]) == fields.get("subjectType")
+                    && Some(&grant["subject_id"]) == fields.get("subjectId")
+                    && grant["role_id"] == role["id"]
+                    && grant["effect"].as_str() == effect
+            })
     };
     let expiry = fields
         .get("expiresAt")
@@ -810,7 +829,12 @@ fn private_without_own_access(
     own: &Value,
 ) -> Option<&'static str> {
     let keeps = project_grants(read).any(|grant| {
-        grant["depth"] == 0
+        let live = grant["expires_at"]
+            .as_str()
+            .map_or(grant["expires_at"].is_null(), |at| {
+                chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|at| at > chrono::Utc::now())
+            });
+        live && grant["depth"] == 0
             && grant["subject_type"] == "user"
             && grant["subject_id"] == *own
             && grant["effect"] == "allow"
@@ -1465,7 +1489,7 @@ pub(super) const PAGES: &[Page] = &[
         }],
         writes: PEOPLE_WRITES,
         withhold: &["/identity/users/*/issuer", "/identity/users/*/subject"],
-        hidden: None,
+        hidden: Some(project_names),
         reach: Reach::WholeOrganization,
         link: Link::Page(SettingsPage::OrganizationPeople),
     },
@@ -2818,6 +2842,13 @@ fn not_own(
 }
 
 const OWN_ACCESS: &str = "This would change your own access. Make that change yourself in Studio.";
+
+/// Whether a sent id names the connection's own person, however the id is written.
+fn same_person(sent: Option<&Value>, own: &Value) -> bool {
+    let person = |id: &Value| id.as_str().and_then(|text| Uuid::parse_str(text).ok());
+    sent.and_then(person)
+        .is_some_and(|sent| Some(sent) == person(own))
+}
 
 /// The page as it reads now, while it still shows the button beside the chosen item.
 async fn still_chosen(

@@ -7101,6 +7101,7 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
         let active = |user: uuid::Uuid| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, bool>("SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).fetch_one(&pool).await?) } };
         let in_group = |user: uuid::Uuid| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM authz_group_members WHERE group_id=$1 AND user_id=$2)").bind(group).bind(user).fetch_one(&pool).await?) } };
         let people = connection.call("read", "settings/organization/people", None).await?;
+        assert_eq!(people["value"]["projects"], json!([{"id": project, "name": "Events"}]), "{people}");
         assert_eq!(people["changes"], json!(["people/suspend", "people/set-workspace-role", "people/set-project-role", "people/remove-project-role"]), "{people}");
         let access = connection.call("read", "settings/project/access", None).await?;
         assert_eq!(access["changes"], json!(["access/share", "access/inheritance", "access/move", "access/revoke"]), "{access}");
@@ -7169,6 +7170,8 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
             assert!(refused.to_string().contains("This would change your own access."), "{refused}");
         }
         assert_eq!(role_grants(owner.actor_id, org, contributor).await? + role_grants(owner.actor_id, project, read_only).await?, 0);
+        let shouted = change("settings/organization/groups/add-member", json!({"group": group, "userId": owner.actor_id.to_string().to_uppercase()})).await?;
+        assert!(shouted.get("error").is_some(), "an id written differently is still the person: {shouted}");
         assert!(!in_group(owner.actor_id).await?);
         sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)").bind(org).bind(group).bind(owner.actor_id).execute(&pool).await?;
         for (key, form) in [
@@ -7196,6 +7199,8 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
         assert!(in_group(other.actor_id).await?);
         let shared = change("settings/project/access/share", json!({"subjectType": "user", "subjectId": other.actor_id, "roleId": role, "effect": "deny", "delegable": false, "expiresAt": null})).await?;
         assert_eq!(shared["changed"], true, "{shared}");
+        let repeated = change("settings/project/access/share", json!({"subjectType": "user", "subjectId": other.actor_id, "roleId": role, "effect": "deny", "delegable": false, "expiresAt": null})).await?;
+        assert_eq!(repeated["error"]["code"], "conflict", "the page shows that grant already: {repeated}");
         let group_shared = change("settings/project/access/share", json!({"subjectType": "group", "subjectId": group, "roleId": role, "effect": "allow", "delegable": false, "expiresAt": null})).await?;
         assert_eq!(group_shared["changed"], true, "a group the person belongs to is ordinary work: {group_shared}");
         let explicit = |subject: uuid::Uuid| { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_id=$3 AND role_id=$4").bind(org).bind(project).bind(subject).bind(role).fetch_one(&pool).await?) } };
@@ -7208,6 +7213,11 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
         let refused = change("settings/project/access/inheritance", json!({"private": true})).await?;
         assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
         assert!(refused.to_string().contains("Making this private would remove your own access to it."), "{refused}");
+        assert!(!private().await?);
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source,expires_at) VALUES($1,$2,$3,'user',$4,$5,'allow','explicit',now()-interval '1 hour')")
+            .bind(uuid::Uuid::new_v4()).bind(org).bind(project).bind(owner.actor_id).bind(admin_tier).execute(&pool).await?;
+        let expired = change("settings/project/access/inheritance", json!({"private": true})).await?;
+        assert_eq!(expired["error"]["code"], "invalid_input", "an expired grant keeps nothing: {expired}");
         assert!(!private().await?);
         assert_eq!(change("settings/project/access/inheritance", json!({"private": false})).await?["error"]["code"], "conflict", "it already inherits");
         give(owner.actor_id, admin_tier, "role").await?;
