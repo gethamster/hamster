@@ -870,42 +870,6 @@ pub(crate) fn extract_reply_link_ids(result: &Value, origin: &str) -> ReplyLinkI
     ids
 }
 
-fn contains_whole_word_case_insensitive(haystack_lower: &str, needle_lower: &str) -> bool {
-    if needle_lower.len() < 2 {
-        return false;
-    }
-    for (at, _) in haystack_lower.match_indices(needle_lower) {
-        let before_ok = haystack_lower[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !c.is_alphanumeric());
-        let after_ok = haystack_lower[at + needle_lower.len()..]
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_alphanumeric());
-        if before_ok && after_ok {
-            return true;
-        }
-    }
-    false
-}
-
-/// Returns the subset of `candidates` whose names appear as whole words (case-insensitive) in
-/// `text`. Callers must pass only projects already cited in the conversation so ordinary English
-/// words cannot trigger false positives against unrelated organization projects.
-pub(crate) fn mentioned_projects(text: &str, candidates: &[(Uuid, String)]) -> Vec<(Uuid, String)> {
-    let lower = text.to_lowercase();
-    candidates
-        .iter()
-        .filter(|(_, name)| {
-            let trimmed = name.trim();
-            !trimmed.is_empty()
-                && contains_whole_word_case_insensitive(&lower, &trimmed.to_lowercase())
-        })
-        .cloned()
-        .collect()
-}
-
 /// Record IDs in the results of the tool calls Chief made in this turn. Studio also records a
 /// source for each record its recall reads before the model call (memory, knowledge search,
 /// vocabulary, guidance), so a recorded source alone does not mean the reply used it.
@@ -938,9 +902,8 @@ async fn turn_tool_reads(
 /// 1. Unions current-turn `intelligence_context_sources` (`observed_at >= turn_started_at`) that a
 ///    tool call of this turn returned ([`turn_tool_reads`]) with projects of any Studio threads,
 ///    knowledge docs, or projects linked in `result`.
-/// 2. When both are empty (e.g. a zero-tool-call follow-up summarizing an earlier turn), checks
-///    earlier `intelligence_context_sources` on the same `conversation_id` and labels the ones
-///    the reply names. A reply that names none (small talk) gets no footer.
+/// A reply that only names a project, with no tool read or link in this turn (small talk,
+/// "thanks!"), gets no footer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn cited_project_cue_for_reply(
     state: &AppState,
@@ -1008,29 +971,6 @@ pub(crate) async fn cited_project_cue_for_reply(
         for id in linked_project_ids {
             push_readable(id, &mut cited);
         }
-    }
-
-    if cited.is_empty() {
-        let earlier_ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT DISTINCT r.project_id \
-             FROM intelligence_context_sources s \
-             JOIN resources r ON r.id = s.source_id \
-             WHERE s.org_id = $1 \
-               AND r.org_id = $1 \
-               AND r.project_id IS NOT NULL \
-               AND s.conversation_id = $2",
-        )
-        .bind(org_id)
-        .bind(conversation_id)
-        .fetch_all(&state.pool)
-        .await?;
-        let mut earlier: Vec<(Uuid, String)> = Vec::new();
-        for id in earlier_ids {
-            push_readable(id, &mut earlier);
-        }
-        // Only a reply that names the earlier projects reuses them ("thanks!" names none).
-        let reply_text = result["result"]["text"].as_str().unwrap_or_default();
-        cited = mentioned_projects(reply_text, &earlier);
     }
 
     let multi_project = cited.len() > 1;
@@ -1915,46 +1855,15 @@ mod tests {
                 ProjectCue::default(),
                 "thanks must not show a footer"
             );
-
-            // 8. cited_project_cue_for_reply on a zero-tool-call follow-up summarizing both Platform
-            //    and System (observed_at < followup_start) must NOT fall back to "Project: System".
-            let followup_start = thanks_start + chrono::Duration::seconds(30);
-            let table_reply = json!({
-                "result": {
-                    "text": "| Project | Item |\n|---|---|\n| Platform | API cleanup |\n| System | Slack DM polish |"
-                }
-            });
-            let followup_cue = cited_project_cue_for_reply(
-                &state,
-                member,
-                org,
-                conv_id,
-                system,
-                followup_start,
-                &table_reply,
-                "https://foundry.tryhamster.com",
-            )
-            .await?;
+            // Live Slack: Chief's "thanks!" reply named the project ("...in the System project")
+            // with no tool call. Naming a project is not using its data. No footer.
             assert_eq!(
-                followup_cue,
-                ProjectCue {
-                    label: Some("Projects: System, Platform".into()),
-                    multi_project: true,
-                }
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, thanks_start, &reply("You're welcome! Let me know when you want to add threads in the System project."), origin).await?,
+                ProjectCue::default(),
+                "a thanks reply that names the project must not show a footer"
             );
-            // A small-talk follow-up in the same conversation names no project: no footer.
-            let thanks_cue = cited_project_cue_for_reply(
-                &state,
-                member,
-                org,
-                conv_id,
-                system,
-                followup_start,
-                &json!({"result": {"text": "Anytime!"}}),
-                "https://foundry.tryhamster.com",
-            )
-            .await?;
-            assert_eq!(thanks_cue, ProjectCue::default());
+
+            let followup_start = thanks_start + chrono::Duration::seconds(30);
 
             // Follow-up linking resources in both Platform and System resolves both projects
             // directly from the reply links even with zero new tool calls.
@@ -2017,7 +1926,7 @@ mod tests {
     }
 
     #[test]
-    fn reply_link_extraction_and_project_mentions_are_precise() {
+    fn reply_link_extraction_is_precise() {
         let (t1, doc1, proj1, other) = (
             Uuid::new_v4(),
             Uuid::new_v4(),
@@ -2036,17 +1945,5 @@ mod tests {
         let ids = extract_reply_link_ids(&res, "https://s.example/");
         assert_eq!(ids.resources, vec![t1, doc1]);
         assert_eq!(ids.projects, vec![proj1]);
-
-        let (sys_id, plat_id) = (Uuid::new_v4(), Uuid::new_v4());
-        let candidates = vec![
-            (sys_id, "System".to_owned()),
-            (plat_id, "Platform".to_owned()),
-        ];
-        // Whole-word match only: "ecosystem" does not match "System".
-        assert!(mentioned_projects("Our ecosystem works great.", &candidates).is_empty());
-        assert_eq!(
-            mentioned_projects("| Platform | A |\n| System | B |", &candidates),
-            candidates
-        );
     }
 }
