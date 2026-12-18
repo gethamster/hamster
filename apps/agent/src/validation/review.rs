@@ -92,13 +92,21 @@ async fn execute_review(
     }
     let receipt = scope::receipt(status).map_err(|_| "freeze")?;
     let (root, workspace) = crate::coding::sandbox_dirs();
-    scope::snapshot(&root, status, &receipt["environment"]).map_err(|_| "freeze")?;
     let command = scope::command(status, &[], Some(format!("verdict-refresh:{attempt}")))
         .map_err(|_| "freeze")?;
     let directory = command.directory.as_deref().ok_or("checkout")?;
     // An uncertain earlier attempt is never run a second time. Only a fully
     // recorded local result can be replayed to Studio under the same attempt.
-    require_recorded_replay(&root, &command.operation_id, replay)?;
+    if replay {
+        let prior = replay_record(&root, &command, head)?;
+        let binding = crate::minion::binding()
+            .map_err(|_| "unavailable")?
+            .ok_or("unavailable")?;
+        let mut report = serde_json::to_value(prior).map_err(|_| "unavailable")?;
+        report["generation"] = json!(binding.generation);
+        return Ok(report);
+    }
+    scope::snapshot(&root, status, &receipt["environment"]).map_err(|_| "freeze")?;
     prepare_checkout(directory, head)
         .await
         .map_err(|_| "checkout")?;
@@ -131,6 +139,30 @@ fn require_recorded_replay(root: &Path, operation: &str, replay: bool) -> Result
         return Err("interrupted");
     }
     Ok(())
+}
+
+/// Reuse a complete record only when it names this command and clean head. This
+/// path never invokes Git or the validation command.
+fn replay_record(root: &Path, command: &Run, head: &str) -> Result<Record, &'static str> {
+    require_recorded_replay(root, &command.operation_id, true)?;
+    let prior = load(root, &command.operation_id)
+        .map_err(|_| "unavailable")?
+        .ok_or("interrupted")?;
+    let key = command
+        .directory
+        .as_deref()
+        .ok_or("unavailable")?
+        .display()
+        .to_string();
+    let revision = prior.revisions.get(&key).ok_or("unavailable")?;
+    if prior.command != command.command
+        || prior.environment["workingDirectory"] != key
+        || revision.dirty
+        || !revision.commit.eq_ignore_ascii_case(head)
+    {
+        return Err("unavailable");
+    }
+    Ok(prior)
 }
 
 /// Only one worker in the sandbox may claim or execute at a time, including if
@@ -256,7 +288,7 @@ mod tests {
                 "-c".into(),
                 format!("touch {}", sentinel.display()),
             ],
-            directory: None,
+            directory: Some(workspace.path().to_owned()),
             frozen_contract_path: None,
         };
         let record = Record {
@@ -264,7 +296,14 @@ mod tests {
             command: input.command.clone(),
             exit_code: Some(0),
             missing_toolchain: None,
-            revisions: BTreeMap::new(),
+            revisions: BTreeMap::from([(
+                workspace.path().display().to_string(),
+                Revision {
+                    commit: "abc".into(),
+                    tree: "tree".into(),
+                    dirty: false,
+                },
+            )]),
             environment: json!({"workingDirectory":workspace.path()}),
             verdict_payload: None,
             output_tail: "recorded".into(),
@@ -272,7 +311,13 @@ mod tests {
             finished_at: 2,
         };
         store(root.path(), &record).unwrap();
-        require_recorded_replay(root.path(), &input.operation_id, true).unwrap();
+        assert_eq!(
+            replay_record(root.path(), &input, "abc")
+                .unwrap()
+                .output_tail,
+            "recorded"
+        );
+        assert!(replay_record(root.path(), &input, "different").is_err());
         let replay = run_with_scope(
             root.path(),
             workspace.path(),
