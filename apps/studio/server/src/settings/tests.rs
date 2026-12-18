@@ -15,44 +15,6 @@ fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
-/// Settings defined only in tests: an organization entry that reveals the organization it
-/// resolved, readable by that organization's managers, to prove how the scope binds.
-pub(crate) const DEFINITIONS: &[Definition] = &[Definition {
-    key: "probe/organization",
-    scope: studio_identity::settings::Scope::Organization,
-    page: "probe",
-    label: "Organization probe",
-    search_words: &["organization probe"],
-    entries: Entries::One {
-        kind: ValueKind::Text { max_chars: None },
-        visibility: studio_identity::settings::Visibility::Hidden,
-        resolve: |state, caller| Box::pin(organization_probe(state, caller)),
-        change: None,
-    },
-}];
-
-async fn organization_probe(state: &AppState, caller: Caller<'_>) -> AppResult<Resolution> {
-    let Target::Organization(org) = caller.target else {
-        return Ok(Resolution::Refused);
-    };
-    if let Authority::Agent(grant) = caller.authority
-        && grant.org_id != org
-    {
-        return Ok(Resolution::Refused);
-    }
-    match state
-        .authz
-        .check(caller.actor(), org, org, "manage_org")
-        .await
-    {
-        Ok(()) => Ok(Resolution::Readable {
-            value: SafeValue::Text(org.to_string()),
-        }),
-        Err(AppError::Forbidden | AppError::NotFound) => Ok(Resolution::Refused),
-        Err(error) => Err(error),
-    }
-}
-
 struct SettingFixture {
     key: &'static str,
     expected: Option<&'static str>,
