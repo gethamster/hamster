@@ -338,9 +338,9 @@ pub(crate) async fn clear_last_media_group(
     Ok(())
 }
 
-/// Records a natively uploaded Slack video file (`files.completeUploadExternal`) so detaching
-/// or deleting the media item in Hamster can call `files.delete`.
-pub(crate) async fn record_mirrored_video(
+/// Records a natively uploaded Slack file (`files.completeUploadExternal`) so detaching or
+/// deleting the media item in Hamster can call `files.delete`.
+pub(crate) async fn record_mirrored_file(
     pool: &PgPool,
     install: Uuid,
     resource: Uuid,
@@ -371,7 +371,8 @@ pub(crate) async fn record_mirrored_video(
     Ok(())
 }
 
-/// Records a standalone fallback Slack message for a video that could not be uploaded natively.
+/// Test seed: a video's link-only Slack message as earlier releases recorded it.
+#[cfg(test)]
 pub(crate) async fn record_mirrored_fallback_video(
     pool: &PgPool,
     install: Uuid,
@@ -3471,24 +3472,19 @@ async fn show_in_list_with_cache(
                 return Ok(());
             }
         }
-        let writes_files = super::slack::writes_files(install.app_version);
-        // Videos upload under the same rule as this channel's images: the sync channel was
-        // checked private and internal above, and every member already sees its images.
-        let can_upload_videos = writes_files && !videos.is_empty();
-        let can_upload_images = writes_files
+        // Videos never go into Slack as files: Slack keeps each one in the workspace's storage,
+        // tens of MB apiece. A video posts as its caption and a link to the thread page, where
+        // it plays.
+        other.push_str(&video_fallback_links(&public, thread_id, &videos));
+        let can_upload_images = super::slack::writes_files(install.app_version)
             && !images.is_empty()
             && everyone_reads_thread(state, install, list_channel, thread_id).await;
-        if !videos.is_empty() && !can_upload_videos {
-            other.push_str(&video_fallback_links(&public, &videos));
-            videos.clear();
-        }
         // Member links are minted on the instance origin. Slack fetches and shows the public host.
         for image in &mut images {
             image.url = for_slack(&public, &image.url);
         }
         let other = slack_member_urls(&public, &other);
-        let Some(mut reply) =
-            build_activity_reply_with_videos(event, &public, project_id, images, videos, &other)
+        let Some(mut reply) = build_activity_reply(event, &public, project_id, images, &other)
         else {
             return Ok(());
         };
@@ -3859,119 +3855,6 @@ async fn show_in_list_with_cache(
                         .await?;
                     }
                 }
-                if !reply.videos.is_empty() {
-                    let mut failed_videos = Vec::new();
-                    for video in &reply.videos {
-                        if !is_media_active_on_thread(&state.pool, thread_id, video.id).await? {
-                            continue;
-                        }
-                        match upload_video_to_thread(
-                            state,
-                            install,
-                            list_channel,
-                            &parent_ts,
-                            &public,
-                            &reply.actor_name,
-                            video,
-                        )
-                        .await
-                        {
-                            Ok(slack_file_id) => {
-                                persist_or_cleanup_uploaded_video(
-                                    state,
-                                    install,
-                                    thread_id,
-                                    video.id,
-                                    list_channel,
-                                    &slack_file_id,
-                                )
-                                .await?;
-                            }
-                            Err(error) if posting_problem(&error.to_string()).is_some() => {
-                                tracing::warn!(%error, "thread list stopped posting");
-                                return Ok(());
-                            }
-                            Err(error) => {
-                                tracing::warn!(
-                                    %error,
-                                    media = %video.id,
-                                    "thread list video upload failed; falling back to link"
-                                );
-                                failed_videos.push(video.clone());
-                            }
-                        }
-                    }
-                    if !failed_videos.is_empty() {
-                        let links = video_fallback_links(&public, &failed_videos);
-                        let fallback = if reply.video_only {
-                            reply_text(&reply.fallback_text, &links)
-                        } else {
-                            let actor = fit_slack(&slack_safe(reply.actor_name.trim()), 120);
-                            let actor = if actor.is_empty() {
-                                "Someone"
-                            } else {
-                                actor.as_str()
-                            };
-                            let header = if failed_videos.len() == 1 {
-                                format!("{actor} shared a video")
-                            } else {
-                                format!("{actor} shared {} videos", failed_videos.len())
-                            };
-                            reply_text(&header, &links)
-                        };
-                        let send_fallback = post_reply(
-                            install,
-                            list_channel,
-                            &parent_ts,
-                            &fallback,
-                            &fallback,
-                            &[],
-                        )
-                        .await;
-                        let fallback_ts = match send_fallback {
-                            Ok(ts) => ts,
-                            Err(error) => {
-                                if super::slack::api::lost_thread(&error) {
-                                    parent_ts = fresh_parent(
-                                        state,
-                                        install,
-                                        list_channel,
-                                        thread_id,
-                                        card,
-                                        &hash,
-                                    )
-                                    .await?;
-                                    post_reply(
-                                        install,
-                                        list_channel,
-                                        &parent_ts,
-                                        &fallback,
-                                        &fallback,
-                                        &[],
-                                    )
-                                    .await?
-                                } else if posting_problem(&error.to_string()).is_some() {
-                                    tracing::warn!(%error, "thread list stopped posting");
-                                    return Ok(());
-                                } else {
-                                    return Err(error);
-                                }
-                            }
-                        };
-                        for failed_video in &failed_videos {
-                            record_mirrored_fallback_video(
-                                &state.pool,
-                                install.id,
-                                thread_id,
-                                failed_video.id,
-                                list_channel,
-                                &fallback_ts,
-                                true,
-                            )
-                            .await?;
-                        }
-                    }
-                }
                 clear_last_media_group(&state.pool, install.id, thread_id).await?;
                 active_media_group = None;
             }
@@ -4047,82 +3930,16 @@ fn is_video_only_upload(
     }
 }
 
-/// Builds a Slack-safe filename with the video's extension (`.mp4` or `.webm`) so Slack enables
-/// its native inline video player.
-fn video_filename(caption: &str, id: Uuid, extension: &str) -> String {
-    let first_line = caption.lines().next().unwrap_or("").trim();
-    let stem = first_line
-        .strip_suffix(&format!(".{extension}"))
-        .or_else(|| first_line.strip_suffix(&format!(".{}", extension.to_ascii_uppercase())))
-        .unwrap_or(first_line);
-    let mut slug = String::with_capacity(48);
-    let mut last_dash = false;
-    for ch in stem.chars() {
-        if slug.len() >= 48 {
-            break;
-        }
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            last_dash = false;
-        } else if !last_dash && !slug.is_empty() {
-            slug.push('-');
-            last_dash = true;
-        }
-    }
-    let slug = slug.trim_matches('-');
-    if slug.is_empty() {
-        let short = &id.simple().to_string()[..8];
-        format!("video-{short}.{extension}")
-    } else {
-        format!("{slug}.{extension}")
-    }
-}
-
-/// Single-line title for Slack's `files.completeUploadExternal` payload.
-fn video_title(caption: &str) -> String {
-    let line: String = caption
-        .lines()
-        .next()
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(200)
-        .collect();
-    let line = line.trim();
-    if line.is_empty() {
-        "Video".to_owned()
-    } else {
-        line.to_owned()
-    }
-}
-
-/// Slack mrkdwn `initial_comment` for a natively uploaded thread video: attribution, caption,
-/// and permanent Hamster sign-in link fallback.
-fn video_initial_comment(origin: &str, actor_name: &str, id: Uuid, caption: &str) -> String {
-    let actor = fit_slack(&mrkdwn_escape_text(actor_name.trim()), 120);
-    let actor = if actor.is_empty() {
-        "Someone"
-    } else {
-        actor.as_str()
-    };
-    let caption_line = caption.lines().next().unwrap_or("").trim();
-    let header = if caption_line.is_empty() {
-        format!("{actor} shared a video")
-    } else {
-        let safe_caption = fit_slack(&mrkdwn_escape_text(caption_line), 200);
-        format!("{actor} shared a video: “{safe_caption}”")
-    };
-    let url = format!("{}/api/v1/media/{id}", origin.trim_end_matches('/'));
-    format!("{header}\n<{url}|Open in {}>", studio_core::PRODUCT_NAME)
-}
-
-/// Sign-in link lines for videos that could not be uploaded natively (identical to v8 fallback).
-pub(crate) fn video_fallback_links(origin: &str, videos: &[VideoRef]) -> String {
+/// Link lines for videos, which never go into Slack as files: each opens the thread page,
+/// where the video plays after sign-in.
+pub(crate) fn video_fallback_links(origin: &str, thread_id: Uuid, videos: &[VideoRef]) -> String {
+    let url = thread_url_for_origin(origin, thread_id);
     let mut out = String::new();
     for video in videos {
         let label = video.caption.trim();
         let label = if label.is_empty() { "Video" } else { label };
-        out.push_str(&studio_media_line(origin, &video.id.to_string(), label));
+        out.push('\n');
+        out.push_str(&slack_media_link(&url, label, "Video"));
     }
     out
 }
@@ -4196,10 +4013,10 @@ async fn is_media_active_on_thread(
     .await?)
 }
 
-/// Records an uploaded Slack video file in `slack_thread_list_media`, cleaning up the Slack file
+/// Records a natively uploaded Slack image file in `slack_thread_list_media`, cleaning up the Slack file
 /// best-effort if the DB insert fails or if `media::detach` committed concurrently while the
 /// upload was in flight.
-async fn persist_or_cleanup_uploaded_video(
+async fn persist_or_cleanup_uploaded_file(
     state: &AppState,
     install: &super::Install,
     thread_id: Uuid,
@@ -4207,7 +4024,7 @@ async fn persist_or_cleanup_uploaded_video(
     list_channel: &str,
     slack_file_id: &str,
 ) -> AppResult<()> {
-    if let Err(db_err) = record_mirrored_video(
+    if let Err(db_err) = record_mirrored_file(
         &state.pool,
         install.id,
         thread_id,
@@ -4247,46 +4064,6 @@ async fn persist_or_cleanup_uploaded_video(
         }
     }
     Ok(())
-}
-
-/// Streams a ready thread video from object storage directly into the Slack thread via
-/// `files.getUploadURLExternal` + external upload POST + `files.completeUploadExternal`.
-/// Returns Slack's `file_id`.
-async fn upload_video_to_thread(
-    state: &AppState,
-    install: &super::Install,
-    channel: &str,
-    parent_ts: &str,
-    public_origin: &str,
-    actor_name: &str,
-    video: &VideoRef,
-) -> AppResult<String> {
-    let item = crate::media::item(state, video.id).await?;
-    if item.state != crate::media::State::Ready || item.kind != crate::media::Kind::Video {
-        return Err(AppError::NotFound);
-    }
-    let streamed = crate::media::stream_original(&item).await?;
-    if streamed.size == 0 {
-        return Err(AppError::Unavailable("Video file is empty.".into()));
-    }
-    let caption = if video.caption.trim().is_empty() {
-        item.caption.as_str()
-    } else {
-        video.caption.as_str()
-    };
-    let filename = video_filename(caption, video.id, streamed.media_type.extension());
-    let title = video_title(caption);
-    let initial_comment = video_initial_comment(public_origin, actor_name, video.id, caption);
-    let upload = super::slack::api::ExternalUpload {
-        channel_id: channel,
-        thread_ts: parent_ts,
-        filename: &filename,
-        title: &title,
-        content_type: streamed.media_type.as_str(),
-        length: streamed.size,
-        initial_comment: &initial_comment,
-    };
-    super::slack::api::upload_external_file(&install.token, &upload, streamed.stream).await
 }
 
 /// Safe per-message file batch size for `files.completeUploadExternal`.
@@ -4540,7 +4317,7 @@ async fn upload_images_to_thread(
         match final_res {
             Ok(()) => {
                 for item in chunk {
-                    persist_or_cleanup_uploaded_video(
+                    persist_or_cleanup_uploaded_file(
                         state,
                         install,
                         thread_id,
@@ -5468,7 +5245,7 @@ fn activity_media_from_payload(
 fn activity_media_from_payload_with_videos(
     origin: &str,
     data: &Value,
-    upload_videos: bool,
+    video_refs: bool,
 ) -> (Vec<super::media::Image>, Vec<VideoRef>, String, Vec<String>) {
     let (images, mut other) = timeline_media(data);
     let mut videos = Vec::new();
@@ -5500,7 +5277,7 @@ fn activity_media_from_payload_with_videos(
                 if studio_ids.iter().any(|kept: &String| kept == id) {
                     continue;
                 }
-                if upload_videos
+                if video_refs
                     && item["kind"] == "video"
                     && let Ok(uuid) = Uuid::parse_str(id)
                 {
@@ -5524,17 +5301,16 @@ fn activity_media_from_payload_with_videos(
     (images, videos, other, studio_ids)
 }
 
-/// Inline images, native-uploadable videos (when `files:write` is available), and other-file
-/// links for one timeline entry.
+/// Inline images, videos (each posted as a link to its thread page), and other-file links for
+/// one timeline entry.
 pub(crate) async fn activity_images(
     state: &AppState,
     install: &super::Install,
     data: &Value,
 ) -> (Vec<super::media::Image>, Vec<VideoRef>, String) {
     let origin = super::public_origin(state);
-    let upload_videos = super::slack::writes_files(install.app_version);
     let (mut images, mut videos, mut other, mut studio_ids) =
-        activity_media_from_payload_with_videos(&origin, data, upload_videos);
+        activity_media_from_payload_with_videos(&origin, data, true);
     let ids: Vec<Uuid> = unexpanded_media_ids(data)
         .iter()
         .filter_map(|id| Uuid::parse_str(id).ok())
@@ -5607,7 +5383,7 @@ pub(crate) async fn activity_images(
                 url,
                 caption: caption.to_owned(),
             });
-        } else if kind == "video" && upload_videos {
+        } else if kind == "video" {
             let id_str = id.to_string();
             if !studio_ids.iter().any(|kept| kept == &id_str) {
                 studio_ids.push(id_str);
@@ -10170,38 +9946,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn video_filename_and_initial_comment_use_hamster_copy_and_safe_extension() {
-        let id = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
-        assert_eq!(
-            video_filename("Demo recording", id, "mp4"),
-            "demo-recording.mp4"
-        );
-        assert_eq!(video_filename("clip.webm", id, "webm"), "clip.webm");
-        assert_eq!(video_filename("   ", id, "mp4"), "video-22222222.mp4");
-        assert_eq!(
-            video_title("  Saving settings  \nsecond line"),
-            "Saving settings"
-        );
-        assert_eq!(video_title(""), "Video");
-
-        let comment = video_initial_comment(
-            "https://foundry.tryhamster.com/",
-            "Edwin Chow",
-            id,
-            "Demo <@channel>",
-        );
-        assert!(comment.contains("Edwin Chow shared a video:"));
-        assert!(comment.contains("Open in Hamster>"), "{comment}");
-        assert!(!comment.contains("Studio"), "{comment}");
-        assert!(!comment.contains("Supabuild"), "{comment}");
-        assert!(comment.contains("/api/v1/media/22222222-2222-2222-2222-222222222222"));
-        assert!(
-            comment.contains("&lt;"),
-            "must escape angle brackets: {comment}"
-        );
-    }
-
-    #[test]
     fn video_mirroring_gates_on_manifest_v9_and_preserves_v8_link_fallback() {
         let origin = "https://foundry.tryhamster.com";
         let video_id = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
@@ -10240,7 +9984,7 @@ pub(crate) mod tests {
         assert!(!v8_reply.video_only);
         assert!(v8_reply.videos.is_empty());
 
-        // v9 install (`writes_files(9) == true`): video is queued for native external upload.
+        // With video refs on, the parser returns the video, which posts as a thread-page link.
         assert!(super::super::slack::writes_files(9));
         let (v9_images, v9_videos, v9_other, _) =
             activity_media_from_payload_with_videos(origin, &event["data"], true);
@@ -10260,9 +10004,13 @@ pub(crate) mod tests {
         assert_eq!(v9_reply.videos.len(), 1);
         assert_eq!(v9_reply.actor_name, "Edwin Chow");
 
-        // Fallback link formatting for failed v9 uploads matches v8 sign-in links.
-        let fallback_links = video_fallback_links(origin, &v9_reply.videos);
-        assert_eq!(fallback_links, v8_other);
+        // A failed v9 upload links the thread page, where the video shows, not a file route.
+        let thread_id = Uuid::parse_str("33333333-3333-3333-3333-333333333333").unwrap();
+        let fallback_links = video_fallback_links(origin, thread_id, &v9_reply.videos);
+        assert_eq!(
+            fallback_links,
+            format!("\n<{origin}/threads/{thread_id}|Demo clip>")
+        );
     }
 
     #[test]
@@ -11585,7 +11333,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
 
                 // 1. Uploaded video -> files.delete + row removed.
                 let vid_ok = Uuid::new_v4();
-                record_mirrored_video(&pool, install_id, thread_id, vid_ok, "CCLN", "FVID_OK")
+                record_mirrored_file(&pool, install_id, thread_id, vid_ok, "CCLN", "FVID_OK")
                     .await?;
                 cleanup_mirrored_media(&state, thread_id, vid_ok).await;
                 {
@@ -11605,7 +11353,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 // 2. Idempotent file_not_found -> treated as already cleaned up.
                 calls.lock().unwrap().clear();
                 let vid_gone = Uuid::new_v4();
-                record_mirrored_video(
+                record_mirrored_file(
                     &pool,
                     install_id,
                     thread_id,
@@ -11788,7 +11536,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     .bind(owner)
                     .execute(&pool)
                     .await?;
-                record_mirrored_video(
+                record_mirrored_file(
                     &pool,
                     install_id,
                     thread_id,
@@ -11936,7 +11684,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn slack_thread_list_postgres_video_upload_four_part_check_and_orphan_guard()
+    async fn slack_thread_list_postgres_image_upload_four_part_check_and_orphan_guard()
     -> anyhow::Result<()> {
         use axum::{Json, Router, body::Bytes, http::Uri};
         use std::sync::{Arc, Mutex};
@@ -12154,7 +11902,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     managed: true,
                 };
                 let vid_fk = Uuid::new_v4();
-                let err = persist_or_cleanup_uploaded_video(
+                let err = persist_or_cleanup_uploaded_file(
                     &state,
                     &bogus_install,
                     thread_id,
@@ -12193,7 +11941,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     .bind(owner)
                     .execute(&pool)
                     .await?;
-                persist_or_cleanup_uploaded_video(
+                persist_or_cleanup_uploaded_file(
                     &state,
                     &install,
                     thread_id,
@@ -12237,7 +11985,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     .bind(owner)
                     .execute(&pool)
                     .await?;
-                persist_or_cleanup_uploaded_video(
+                persist_or_cleanup_uploaded_file(
                     &state,
                     &install,
                     thread_id,
@@ -14725,6 +14473,115 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     );
                 }
 
+                // 2b. Videos never go into Slack as files. The video's own media event posts its
+                //     caption and a link to the thread page; the comment that shows the same
+                //     video, and a replay, post no second link (Foundry showed videos twice).
+                let video = Uuid::new_v4();
+                let object = storage
+                    .put(&format!("media/{org}/{project}/{video}"), b"mp4-once".to_vec())
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+                     VALUES($1,$2,$3,$4,'video','video/mp4',8,$5,'Once',$6,'ready',now())",
+                )
+                .bind(video)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .bind(object.sha256())
+                .bind(serde_json::to_value(&object)?)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+                     VALUES($1,$2,'thread',$3,'upload',$4)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(video)
+                .bind(thread_id.to_string())
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                let video_event = |entry: &str, change: &str| {
+                    let mut data = json!({
+                        "entryId": entry,
+                        "threadId": thread_id.to_string(),
+                        "change": change,
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "media": [{
+                            "id": video.to_string(),
+                            "kind": "video",
+                            "caption": "Once",
+                            "access": true,
+                            "url": format!("http://localhost/m/{video}/original/999/sigv")
+                        }]
+                    });
+                    if change == "comment" {
+                        data["body"] = json!("Walkthrough attached");
+                        data["line"] = json!("Edwin Chow commented on the thread with a video");
+                        data["mediaIds"] = json!([video.to_string()]);
+                    } else {
+                        data["line"] = json!("Edwin Chow added a video to the thread: “Once”");
+                    }
+                    json!({ "eventId": format!("evt-{entry}"), "name": "thread.activity", "data": data })
+                };
+                calls.lock().unwrap().clear();
+                bin_uploads.lock().unwrap().clear();
+                for event in [
+                    video_event("once-media", "media"),
+                    video_event("once-comment", "comment"),
+                    video_event("once-comment", "comment"),
+                ] {
+                    show_in_list(
+                        &state,
+                        &install_v9,
+                        "C_SYNC",
+                        thread_id,
+                        Some(project),
+                        "Native images",
+                        "building",
+                        &thread_link,
+                        &parent_card,
+                        &event,
+                    )
+                    .await?;
+                }
+                {
+                    let log = calls.lock().unwrap();
+                    assert!(
+                        !log.iter().any(|(m, _)| m.starts_with("files.")),
+                        "a video never uploads: {log:?}"
+                    );
+                    let page_link = format!("/threads/{thread_id}|Once>");
+                    let links = log
+                        .iter()
+                        .filter(|(m, f)| {
+                            m == "chat.postMessage"
+                                && f.get("text").is_some_and(|t| t.contains(&page_link))
+                        })
+                        .count();
+                    assert_eq!(links, 1, "one link to the thread page: {log:?}");
+                    assert!(
+                        !log.iter().any(|(_, f)| f
+                            .values()
+                            .any(|v| v.contains(&format!("/api/v1/media/{video}")))),
+                        "no link to the download route: {log:?}"
+                    );
+                    assert!(
+                        log.iter().any(|(m, f)| m == "chat.postMessage"
+                            && f.get("text").is_some_and(|t| t.contains("Walkthrough attached"))),
+                        "the comment's words still post: {log:?}"
+                    );
+                }
+                assert!(bin_uploads.lock().unwrap().is_empty());
+                let tracked: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_media WHERE media_id=$1",
+                )
+                .bind(video)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(tracked, 0, "a link leaves no Slack file to track");
+
                 // 3. Fallback when files:write is absent (manifest v8): uses signed image_url blocks.
                 calls.lock().unwrap().clear();
                 let install_v8 = Install {
@@ -14882,8 +14739,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     assert_eq!(blocks[1]["type"], "image");
                 }
 
-                // 5. A channel person without a Hamster link: the video still uploads natively
-                //    (same rule as the channel's images), while the image keeps its image_url block.
+                // 5. A channel person without a Hamster link: the video posts as a link to the
+                //    thread page, and the image keeps its image_url block.
                 calls.lock().unwrap().clear();
                 bin_uploads.lock().unwrap().clear();
                 fail_upload_server_err.store(false, Ordering::SeqCst);
@@ -14966,23 +14823,16 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 .await?;
                 {
                     let log = calls.lock().unwrap();
-                    let get_urls: Vec<_> = log
-                        .iter()
-                        .filter(|(m, _)| m == "files.getUploadURLExternal")
-                        .collect();
-                    assert_eq!(get_urls.len(), 1, "only the video uploads: {log:?}");
                     assert!(
-                        get_urls[0].1.get("filename").is_some_and(|f| f.ends_with(".mp4")),
-                        "video upload keeps its .mp4 name: {get_urls:?}"
+                        !log.iter().any(|(m, _)| m.starts_with("files.")),
+                        "nothing uploads: {log:?}"
                     );
-                    let complete = log
-                        .iter()
-                        .find(|(m, _)| m == "files.completeUploadExternal")
-                        .expect("video must complete its native upload");
-                    let files_json: Value = serde_json::from_str(
-                        complete.1.get("files").map(String::as_str).unwrap_or("[]"),
-                    )?;
-                    assert_eq!(files_json[0]["title"], "Walkthrough");
+                    assert!(
+                        log.iter().any(|(m, f)| m == "chat.postMessage"
+                            && f.get("text").is_some_and(|t| t
+                                .contains(&format!("/threads/{thread_id}|Walkthrough>")))),
+                        "the video links its thread page: {log:?}"
+                    );
                     let image_post = log
                         .iter()
                         .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
@@ -14993,18 +14843,14 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         "image block expected: {blocks}"
                     );
                 }
-                {
-                    let bins = bin_uploads.lock().unwrap();
-                    assert_eq!(bins.len(), 1);
-                    assert_eq!(bins[0].2, b"mp4-1");
-                }
+                assert!(bin_uploads.lock().unwrap().is_empty());
                 let tracked_video: i64 = sqlx::query_scalar(
                     "SELECT count(*) FROM slack_thread_list_media WHERE media_id=$1",
                 )
                 .bind(v1)
                 .fetch_one(&pool)
                 .await?;
-                assert_eq!(tracked_video, 1, "uploaded video is tracked for cleanup");
+                assert_eq!(tracked_video, 0, "a link leaves no Slack file to track");
 
                 Ok(())
             }
