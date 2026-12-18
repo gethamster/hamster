@@ -56,6 +56,11 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         {
             Failure::Budget
         }
+        // The provider or the team's broker share still limits calls after the relay's own
+        // wait: a throttle, which the session waits out like any other.
+        ModelError::AdmissionRefused {
+            reason, message, ..
+        } if crate::client::AGENT_REASONS.contains(&reason.as_str()) => Failure::Transient(message),
         ModelError::AdmissionRefused { reason, .. } if reason == "model_request_too_large" => {
             Failure::TooLarge
         }

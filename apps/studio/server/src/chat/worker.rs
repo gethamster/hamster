@@ -2537,6 +2537,7 @@ pub(super) async fn route_chief_turn(
             let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,started_at,slack_stream_ts) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id).bind(turn_started).bind(&stream)
                 .execute(&state.pool).await?.rows_affected();
+            record_ask_origin(state, install, message, invocation).await?;
             if added == 1 {
                 wake_answers();
                 join(
@@ -2616,6 +2617,7 @@ pub(super) async fn route_chief_turn(
             sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=$7,slack_stream_ts=$8,slack_stream_attached=false,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id).bind(turn_started).bind(&stream)
                 .execute(&state.pool).await?;
+            record_ask_origin(state, install, message, invocation).await?;
             wake_answers();
             working?;
             Ok(true)
@@ -3018,6 +3020,24 @@ async fn audience_moved_with_turn(
     Ok(kept.as_ref() != Some(&(now.readers, now.external, now.fallback)))
 }
 
+/// Records the Slack conversation and thread the ask `invocation` came from, so the other
+/// linked members there may open it in Hamster (`conversations::readers`).
+async fn record_ask_origin(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    invocation: Uuid,
+) -> AppResult<()> {
+    crate::integrations::conversations::readers::record_origin(
+        &state.pool,
+        install,
+        &message.conversation,
+        &message.thread,
+        invocation,
+    )
+    .await
+}
+
 async fn join(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -3128,6 +3148,7 @@ pub(crate) async fn carry_on(
     .bind(event_id)
     .fetch_one(&state.pool)
     .await?;
+    record_ask_origin(state, install, message, invocation).await?;
     let ask_state: String = ask.get("state");
     if matches!(ask_state.as_str(), "working" | "posting") {
         return Ok(false);

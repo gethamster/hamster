@@ -1000,6 +1000,26 @@ pub(crate) struct Install {
     pub managed: bool,
 }
 
+/// Whether `conversation` is a direct message with the app: only its one person reads it.
+pub(crate) fn is_direct_conversation(install: &Install, conversation: &str) -> bool {
+    install.provider.private_conversation(conversation)
+}
+
+/// Whether `user` is a member of `conversation` now, or `None` when it has more than `max`
+/// members and was not listed.
+pub(crate) async fn is_conversation_member(
+    install: &Install,
+    conversation: &str,
+    user: &str,
+    max: usize,
+) -> AppResult<Option<bool>> {
+    Ok(install
+        .provider
+        .closed_private_members(install, conversation, max)
+        .await?
+        .map(|members| members.iter().any(|member| member == user)))
+}
+
 pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Install>> {
     let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id,coalesce(app_version,0)::bigint AS app_version,app_id IS NOT NULL AS managed FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
         .bind(id)

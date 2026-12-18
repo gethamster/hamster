@@ -25,6 +25,14 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     // Host-side provider lifecycle for delivery sandboxes and team workspaces.
     match arguments.first().map(String::as_str) {
+        Some("check-p384-session") => {
+            if let Err(error) = system_agent::conversation_auth::check_p384_session() {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+            println!("P-384 Studio session verified");
+            return;
+        }
         Some("source-credential" | "source-restore") => {
             let result = if arguments[0] == "source-credential" {
                 system_agent::source_checkout::credential(&arguments[1..])

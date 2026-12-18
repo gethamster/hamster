@@ -58,8 +58,9 @@ pub(super) enum Status {
     Working(String),
     /// The answer is streaming: no status.
     Clear,
-    /// The session is processing, so Slack shows Stop.
-    Processing,
+    /// The session is processing, so Slack shows Stop; without agent sessions the reply (this
+    /// stream) carries its own Stop button.
+    Processing(String),
 }
 
 /// Sends the reply's status changes to Slack in order, on their own task.
@@ -90,8 +91,8 @@ impl Statuses {
                         }
                     }
                     Status::Clear => clear_working_status(&install, &conversation, &thread).await,
-                    Status::Processing => {
-                        session(&install, &conversation, &thread, "processing").await;
+                    Status::Processing(stream) => {
+                        controls(&install, &conversation, &thread, &stream).await;
                     }
                 }
             }
