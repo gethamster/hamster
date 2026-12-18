@@ -6720,7 +6720,12 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
                 listed.fetch_add(1, Ordering::SeqCst);
                 async { axum::Json(json!({"ok": true, "channels": [{"id": "C1", "name": "agents-list", "is_private": true, "is_member": true}]})) }
             }
-        }));
+        }))
+        .route("/conversations.info", axum::routing::post(|body: String| async move {
+            let public = body.contains("C2");
+            axum::Json(json!({"ok": true, "channel": {"id": if public { "C2" } else { "C1" }, "is_private": !public, "is_member": true}}))
+        }))
+        .fallback(|| async { axum::Json(json!({"ok": true, "ts": "1.0", "channel": "C1"})) });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move { let _ = axum::serve(listener, slack).await; });
@@ -6754,7 +6759,9 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
 
         let agents = connection.call("read", "settings/organization/agents", None).await?;
         assert_eq!(agents["state"], "readable", "{agents}");
-        assert!(agents.get("changes").is_none(), "{agents}");
+        assert_eq!(agents["changes"], json!(["agents/thread-list", "agents/alignment-channel", "agents/external-sharing"]), "{agents}");
+        assert_eq!(agents["forms"]["agents/external-sharing"], json!({"enabled": "required: true or false"}));
+        assert!(agents["forms"]["agents/thread-list"]["channel"].is_string(), "{agents}");
         let mut value = agents["value"].clone();
         let object = value.as_object_mut().unwrap();
         assert_eq!(object.remove("threadList").unwrap(), page["threadList"]);
@@ -6770,16 +6777,80 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         assert!(!agents.to_string().contains(TOKEN) && !agents.to_string().contains(&reference), "{agents}");
         assert_eq!(agents["url"], format!("{}/#settings/organization-agents?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
 
+        // Each change runs the page's own save as the person; the browser then reads what it saved.
+        let browser = |path: &'static str| {
+            let (app, cookie, org) = (app.clone(), cookie.clone(), org.clone());
+            async move { anyhow::Ok(browser_get(&app, &format!("{org}{path}"), &cookie).await?.1) }
+        };
+        let sharing = connection.call("update", "settings/organization/agents/external-sharing", Some(r#"{"enabled":false}"#)).await?;
+        assert_eq!(sharing["changed"], true, "{sharing}");
+        assert_eq!(browser("/media/external-sharing").await?["enabled"], false);
+        for (body, why) in [(None, "no form"), (Some("off"), "not JSON"), (Some("[false]"), "not an object"), (Some(r#"{"enabled":"no"}"#), "the route's own check")] {
+            let refused = connection.call("update", "settings/organization/agents/external-sharing", body).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{why}: {refused}");
+            assert!(!refused["error"]["message"].as_str().unwrap_or_default().is_empty(), "{why}: {refused}");
+        }
+        assert_eq!(browser("/media/external-sharing").await?["enabled"], false);
+        let preconditioned = connection.call("update", "settings/organization/agents/external-sharing?expectedValue=false", Some(r#"{"enabled":true}"#)).await?;
+        assert_eq!(preconditioned["error"]["code"], "invalid_input", "{preconditioned}");
+        assert_eq!(browser("/media/external-sharing").await?["enabled"], false);
+        // The list feed falls back to the oldest project when the app has none chosen.
+        sqlx::query("UPDATE chat_installs SET project_id=NULL WHERE id=$1").bind(install).execute(&pool).await?;
+        let listed = connection.call("update", "settings/organization/agents/thread-list", Some(r#"{"channel":"C1"}"#)).await?;
+        assert_eq!(listed["changed"], true, "{listed}");
+        assert_eq!(browser("/chat/slack/thread-list").await?["channel"], "C1");
+        let public = connection.call("update", "settings/organization/agents/thread-list", Some(r#"{"channel":"C2"}"#)).await?;
+        assert_eq!(public["error"]["code"], "invalid_input", "{public}");
+        // A form that leaves out the channel or misnames a field changes nothing.
+        for form in ["{}", r#"{"projectChannels":[]}"#, r#"{"channel":"C1","projectChannel":[]}"#] {
+            for change in ["thread-list", "alignment-channel"] {
+                let refused = connection.call("update", &format!("settings/organization/agents/{change}"), Some(form)).await?;
+                assert_eq!(refused["error"]["code"], "invalid_input", "{change} {form}: {refused}");
+                assert!(!refused["error"]["message"].as_str().unwrap_or_default().is_empty(), "{refused}");
+            }
+        }
+        assert_eq!(browser("/chat/slack/thread-list").await?["channel"], "C1");
+        // A project entry copied from the read, notices and all, saves as the page saves it.
+        let project = format!(r#"{{"channel":"C1","projectChannels":[{{"projectId":"{}","mode":"channel","channel":"C1","unlinked":0,"problem":null}}]}}"#, owner.project_id);
+        let routed = connection.call("update", "settings/organization/agents/thread-list", Some(&project)).await?;
+        assert_eq!(routed["changed"], true, "{routed}");
+        let kept = connection.call("update", "settings/organization/agents/thread-list", Some(r#"{"channel":"C1"}"#)).await?;
+        assert_eq!(kept["answer"]["projectChannels"][0]["projectId"], json!(owner.project_id), "{kept}");
+        let read = browser("/chat/slack/thread-list").await?;
+        assert_eq!((read["projectChannels"][0]["mode"].clone(), read["projectChannels"][0]["channel"].clone()), (json!("channel"), json!("C1")), "{read}");
+        let cleared = connection.call("update", "settings/organization/agents/thread-list", Some(r#"{"channel":"C1","projectChannels":[]}"#)).await?;
+        assert_eq!(cleared["answer"]["projectChannels"], json!([]), "{cleared}");
+        let aligned = connection.call("update", "settings/organization/agents/alignment-channel", Some(r#"{"channel":"C1"}"#)).await?;
+        assert_eq!(aligned["changed"], true, "{aligned}");
+        assert_eq!(browser("/chat/slack/alignment-channel").await?["channel"], "C1");
+        let audited: Vec<(String,)> = sqlx::query_as("SELECT data->>'setting' FROM audit_events WHERE action='agent.operation' AND actor_id=$1 AND (data->>'succeeded')::bool AND data->>'setting' LIKE 'agents/%' ORDER BY created_at")
+            .bind(owner.actor_id).fetch_all(&pool).await?;
+        assert_eq!(audited, [("agents/external-sharing".into(),), ("agents/thread-list".into(),), ("agents/thread-list".into(),), ("agents/thread-list".into(),), ("agents/thread-list".into(),), ("agents/alignment-channel".into(),)]);
+
         let plain = WebSearchAgent::new(&state, &viewer(&state, &owner, "Agents viewer").await?);
         assert_eq!(plain.call("search", "settings/organization?q=slack", None).await?["items"], json!([]));
         assert_eq!(plain.call("read", "settings/organization/agents", None).await?["error"]["code"], "not_found");
+        for (change, form) in [("external-sharing", r#"{"enabled":true}"#), ("thread-list", r#"{"channel":null}"#), ("alignment-channel", r#"{"channel":null}"#)] {
+            let refused = plain.call("update", &format!("settings/organization/agents/{change}"), Some(form)).await?;
+            assert_eq!(refused["error"]["code"], "forbidden", "{change}: {refused}");
+        }
+        assert_eq!(browser("/media/external-sharing").await?["enabled"], false);
+        assert_eq!(browser("/chat/slack/thread-list").await?["channel"], "C1");
+        assert_eq!(browser("/chat/slack/alignment-channel").await?["channel"], "C1");
 
-        // Channel choices name each project, so a connection reaching only some gets the link.
+        // Channel choices name each project, so a connection reaching only some gets the link
+        // and changes nothing.
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Uncovered agents project','uncovered-agents')")
             .bind(uuid::Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
         let narrow = connection.call("read", "settings/organization/agents", None).await?;
         assert_eq!(narrow["state"], "needs_person", "{narrow}");
         assert!(narrow.get("value").is_none() && !narrow.to_string().contains("agents-list"), "{narrow}");
+        for (change, form) in [("external-sharing", r#"{"enabled":true}"#), ("thread-list", r#"{"channel":null}"#), ("alignment-channel", r#"{"channel":null}"#)] {
+            let refused = connection.call("update", &format!("settings/organization/agents/{change}"), Some(form)).await?;
+            assert_eq!(refused["error"]["code"], "forbidden", "{change}: {refused}");
+        }
+        assert_eq!(browser("/media/external-sharing").await?["enabled"], false);
+        assert_eq!(browser("/chat/slack/thread-list").await?["channel"], "C1");
         sqlx::query("DELETE FROM projects WHERE slug='uncovered-agents'").execute(&pool).await?;
 
         // With no app installed the page shows only its setup and sharing, and so does the entry.
@@ -6790,6 +6861,7 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         assert_eq!(bare["value"]["threadList"], Value::Null);
         assert_eq!(bare["value"]["alignmentChannel"], Value::Null);
         assert_eq!(bare["value"]["externalSharing"]["canManage"], true);
+        assert_eq!(bare["changes"], json!(["agents/external-sharing"]), "{bare}");
         Ok(())
     }).await
 }
