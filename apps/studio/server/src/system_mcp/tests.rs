@@ -6336,7 +6336,10 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             let entry = connection.call("read", &format!("settings/project/{key}"), None).await?;
             assert_eq!(entry["state"], "readable", "{entry}");
             assert_eq!(entry["url"], link.url(state.config.origin(), project));
-            let changes = if key == "delivery/general" { json!(["delivery/general/save"]) } else { Value::Null };
+            let changes = match key {
+                "delivery/general" => json!(["delivery/general/save"]),
+                _ => Value::Null,
+            };
             assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
             assert_eq!(&entry["value"], shown, "{key}");
             let hits = reader_connection.call("search", &format!("settings/project?q={query}"), None).await?;
@@ -6375,6 +6378,39 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         let (status, picker) = browser_get(&app, &format!("{admin}/github"), &merger_cookie).await?;
         assert_eq!(status.as_u16(), 200, "{picker}");
         assert!(picker["repositories"].to_string().contains(ELSEWHERE), "{picker}");
+
+        // Built-in Git's picker selects among the project's own repositories.
+        unsafe { std::env::set_var("STUDIO_OUR_GIT_URL", "http://127.0.0.1:1/git/") };
+        let mut ours = Vec::new();
+        for name in ["fixture/alpha", "fixture/beta"] {
+            let repository = uuid::Uuid::new_v4();
+            let key = repository.simple().to_string();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'project-pages-fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,'{}','active')")
+                .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner.actor_id)
+                .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,$3,'main',false)")
+                .bind(repository).bind(project).bind(name).execute(&pool).await?;
+            ours.push(repository);
+        }
+        let entry = connection.call("read", "settings/project/source", None).await?;
+        assert_eq!(entry["changes"], json!(["source/our-git"]), "{entry}");
+        let selected = || async {
+            anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM our_git_repositories WHERE project_id=$1 AND selected ORDER BY full_name")
+                .bind(project).fetch_all(&pool).await?)
+        };
+        let added = connection.call("update", "settings/project/source/our-git", Some(&json!({"repositoryId": ours[0]}).to_string())).await?;
+        assert_eq!(added["changed"], true, "{added}");
+        assert_eq!(selected().await?, vec![ours[0]]);
+        let replaced = connection.call("update", "settings/project/source/our-git", Some(&json!({"repositoryIds": [ours[1]]}).to_string())).await?;
+        assert_eq!(replaced["changed"], true, "{replaced}");
+        assert_eq!(selected().await?, vec![ours[1]]);
+        for form in [json!({"repositoryId": uuid::Uuid::new_v4()}), json!({"repositoryIds": [ours[0]], "colour": "red"}), json!({})] {
+            let refused = connection.call("update", "settings/project/source/our-git", Some(&form.to_string())).await?;
+            assert!(refused.get("error").is_some(), "{form}: {refused}");
+        }
+        let refused = reader_connection.call("update", "settings/project/source/our-git", Some(&json!({"repositoryIds": []}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        assert_eq!(selected().await?, vec![ours[1]]);
         Ok(())
     }).await
 }
@@ -7120,6 +7156,40 @@ async fn postgres_organization_source_settings_run_the_github_overview_route() -
         shown.as_object_mut().unwrap().remove("githubWaitingAuthorizations");
         assert_eq!(entry["value"], shown);
         assert!(browser.get("githubWaitingAuthorizations").is_some());
+        assert!(entry.get("changes").is_none(), "no account is connected: {entry}");
+
+        // Disconnect shows beside each account; the agent sends back the one the person chose.
+        for (installation, account) in [(81_i64, "acme"), (82, "beta")] {
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,$2,$3,'Organization')")
+                .bind(owner.org_id).bind(installation).bind(account).execute(&pool).await?;
+        }
+        let entry = connection.call("read", key, None).await?;
+        assert!(entry.get("changes").is_none(), "the page shows no Disconnect without a working GitHub App: {entry}");
+        let github = std::sync::Arc::new(crate::github::app::GitHubApp::fixture("http://127.0.0.1:9"));
+        let _github = crate::github::app::install_test_app(github);
+        let entry = connection.call("read", key, None).await?;
+        assert_eq!(entry["changes"], json!(["source/disconnect"]), "{entry}");
+        assert!(entry["forms"]["source/disconnect"]["installation"].is_string(), "{entry}");
+        let acme = json!({"installation": 81});
+        let connected = || async {
+            anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT installation_id FROM github_installations WHERE org_id=$1 ORDER BY installation_id")
+                .bind(owner.org_id).fetch_all(&pool).await?)
+        };
+        for form in [json!({"installation": 99}), json!({"installation": "81/../82"}), json!({"installation": "81"})] {
+            let refused = connection.call("update", &format!("{key}/disconnect"), Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{form}: {refused}");
+        }
+        for form in [None, Some(r#"{"installation":81,"account":"acme"}"#), Some("{}")] {
+            let refused = connection.call("update", &format!("{key}/disconnect"), form).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form:?}: {refused}");
+        }
+        assert_eq!(connected().await?, vec![81, 82]);
+        let gone = connection.call("update", &format!("{key}/disconnect"), Some(&acme.to_string())).await?;
+        assert_eq!(gone["changed"], true, "{gone}");
+        assert_eq!(gone["answer"]["installations"].as_array().map(Vec::len), Some(1), "{gone}");
+        assert_eq!(connected().await?, vec![82]);
+        let again = connection.call("update", &format!("{key}/disconnect"), Some(&acme.to_string())).await?;
+        assert_eq!(again["error"]["code"], "conflict", "a retry disconnects nothing more: {again}");
 
         let viewer = viewer(&state, &owner, "Source viewer").await?;
         let viewer_cookie = smoke_browser_session(&state, viewer.actor_id).await?;
@@ -7138,6 +7208,13 @@ async fn postgres_organization_source_settings_run_the_github_overview_route() -
         let narrow = connection.call("read", key, None).await?;
         assert_eq!(narrow["state"], "needs_person", "{narrow}");
         assert!(!narrow.to_string().contains("Sibling source project"), "{narrow}");
+        // A connection that no longer covers every project can't disconnect an account.
+        let beta = json!({"installation": 82}).to_string();
+        let refused = connection.call("update", &format!("{key}/disconnect"), Some(&beta)).await?;
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        let refused = reader.call("update", &format!("{key}/disconnect"), Some(&beta)).await?;
+        assert!(refused.get("error").is_some(), "{refused}");
+        assert_eq!(connected().await?, vec![82]);
         Ok(())
     })
     .await
