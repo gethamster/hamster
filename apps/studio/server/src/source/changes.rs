@@ -23,6 +23,8 @@ pub(crate) mod cache;
 pub(crate) mod external;
 mod github;
 mod verdict_list;
+#[allow(dead_code)] // Wired to the review worker in the next implementation step.
+pub(crate) mod verdict_refresh;
 mod verdict_sources;
 pub(crate) mod verdict_usage;
 pub(crate) use github::thread_merge as github_thread_merge;
@@ -833,7 +835,12 @@ pub(crate) async fn project_verdict_mode(
 
 /// Project a recorded verdict only when it ran in this checkout at this exact clean head.
 /// Validation records hold an output tail, not a complete transcript.
-fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>) -> Value {
+pub(crate) fn verdict_check(
+    runs: &[Value],
+    checkout: &str,
+    head: &str,
+    scope: Option<&str>,
+) -> Value {
     let mut check = json!({"name":"oss-verdict", "state":"pending", "reportOnly":true});
     // Newest first. An old result is useful for explaining staleness but must
     // never supply the obligations or evidence of the current change.
@@ -874,7 +881,8 @@ fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>
             || (task
                 && (scope.is_none()
                     || env["verdictScope"].as_str() != scope
-                    || !env["verdictFreeze"].is_string()
+                    || env["verdictFreeze"].as_str()
+                        != scope.map(|pin| format!("scope-freeze:{pin}")).as_deref()
                     || env["verdictTrusted"] != true));
         if task && !untrusted {
             for key in [
@@ -992,7 +1000,15 @@ async fn attach_verdict(
         .partition(|r| r["command"][2] == "--contract");
     let checkout = checkout.unwrap_or("");
     // Keep repository failures visible alongside the task's obligations.
-    let task = verdict_check(&tasks, checkout, &change.head_sha, scope);
+    let mut task = verdict_check(&tasks, checkout, &change.head_sha, scope);
+    if let Ok(ChangeId::Submission(submission)) = ChangeId::parse(&change.id) {
+        let job: Option<(Option<String>,)> = sqlx::query_as("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1 AND desired_head=$2 AND freeze_id=$3")
+            .bind(submission).bind(&change.head_sha).bind(format!("scope-freeze:{}", scope.unwrap_or_default()))
+            .fetch_optional(&state.pool).await?;
+        if let Some((failure,)) = job {
+            verdict_refresh::apply_job(&mut task, failure.as_deref());
+        }
+    }
     let suite = verdict_check(&suites, checkout, &change.head_sha, scope);
     let has_task = task.get("verdictStatus").is_some();
     if !has_task && bound["verdictContract"]["obligations"].is_array() && !checkout.is_empty() {
@@ -1378,6 +1394,56 @@ pub(super) async fn review(
     let result = review_as(&state, user.user_id, org, project, &id, input).await;
     cache::invalidate_project(project);
     result.map(Json)
+}
+
+/// Request checks on the current review head without restarting the coding session.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RefreshInput {
+    head_sha: String,
+}
+
+pub(super) async fn refresh_verdict(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, raw_id)): Path<(Uuid, Uuid, String)>,
+    Json(input): Json<RefreshInput>,
+) -> AppResult<Json<Value>> {
+    let change = ChangeId::parse(&raw_id)?;
+    let access = require_change(&state, user.user_id, org, project, &change).await?;
+    if access.archived {
+        return Err(AppError::Forbidden);
+    }
+    let ChangeId::Submission(submission) = change else {
+        return Err(AppError::Conflict(
+            "Only a pending review can be checked again.".into(),
+        ));
+    };
+    let mut tx = state.pool.begin().await?;
+    let row: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT thread_id,head_sha,state FROM source_submissions WHERE id=$1 AND project_id=$2 FOR UPDATE",
+    ).bind(submission).bind(project).fetch_optional(&mut *tx).await?;
+    let (thread, head, status) = row.ok_or(AppError::NotFound)?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, thread, "execute")
+        .await?;
+    if status != "pending" {
+        return Err(AppError::Conflict(
+            "This change is no longer in review.".into(),
+        ));
+    }
+    if head != input.head_sha {
+        return Err(AppError::Conflict(
+            "The change has a newer revision. Refresh and try again.".into(),
+        ));
+    }
+    if !verdict_refresh::queue_current(&mut tx, submission, true).await? {
+        tx.commit().await?;
+        return Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into()));
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"headSha":head,"queued":true})))
 }
 
 /// Review one change at its exact revision as `actor`. A live thread change is submitted
@@ -2778,6 +2844,39 @@ mod verdict_tests {
         assert_eq!(stale["previousObligations"][0]["displayName"], "One test");
         assert!(!stale.to_string().contains("sensitive"));
         assert!(read("other")["previousObligations"].is_null());
+    }
+
+    #[test]
+    fn verdict_refresh_modes_head_contract() {
+        let mut run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--contract","/sandbox/knowledge/scope.md"],
+            "exitCode":0,"environment":{"workingDirectory":"/sandbox/repos/repo","verdictPayload":{"verdicts":[{"decision":"accept"}]},
+              "verdictMode":"enforce","verdictTrusted":true,"verdictScope":"pin","verdictFreeze":"scope-freeze:pin"},
+            "revisions":{"/sandbox/repos/repo":{"commit":"head","dirty":false}}});
+        let read = |r: &Value, head: &str, pin: &str| {
+            verdict_check(std::slice::from_ref(r), "repo", head, Some(pin))
+        };
+        assert_eq!(parse_verdict_mode(None), "off");
+        let mut check = read(&run, "head", "pin");
+        assert_eq!(check["state"], "passed");
+        check["verdictMode"] = json!("enforce");
+        let projected = |check: &Value| {
+            studio_core::verdict::status(
+                &json!({"threadId":"t","state":"pending","headSha":"head","checks":[check]}),
+                "release",
+            )
+            .unwrap()
+        };
+        assert_eq!(projected(&check)["merge"]["allowed"], true);
+        let mut stale = read(&run, "new-head", "pin");
+        stale["verdictMode"] = json!("enforce");
+        assert_eq!(projected(&stale)["merge"]["allowed"], false);
+        stale["verdictMode"] = json!("report");
+        assert_eq!(projected(&stale)["merge"]["allowed"], true);
+        run["environment"]["verdictFreeze"] = json!("scope-freeze:other");
+        assert_eq!(read(&run, "head", "pin")["verdictStatus"], "stale_contract");
+        run["environment"]["verdictFreeze"] = json!("scope-freeze:pin");
+        run["revisions"]["/sandbox/repos/repo"]["dirty"] = json!(true);
+        assert_ne!(read(&run, "head", "pin")["state"], "passed");
     }
 
     #[test]

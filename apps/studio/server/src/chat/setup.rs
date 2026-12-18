@@ -303,12 +303,32 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(app.as_ref().map(|a| a.version).unwrap_or(0))
     .execute(&mut *tx)
     .await?;
-    // A same-workspace app update keeps the thread list. Another workspace starts without one.
+    // A same-workspace app update keeps the thread list and the alignment channel. Another
+    // workspace starts without them.
     sqlx::query(
-        "UPDATE chat_installs AS fresh SET thread_list_channel=kept.thread_list_channel, thread_list_connection=kept.thread_list_connection, updated_at=now() FROM chat_installs AS kept WHERE fresh.id=$1 AND kept.id=ANY($2) AND kept.workspace_id=$3",
+        "UPDATE chat_installs AS fresh SET thread_list_channel=kept.thread_list_channel, thread_list_connection=kept.thread_list_connection, alignment_channel=kept.alignment_channel, updated_at=now() FROM chat_installs AS kept WHERE fresh.id=$1 AND kept.id=ANY($2) AND kept.workspace_id=$3",
     )
     .bind(install)
     .bind(&earlier)
+    .bind(&connected.workspace_id)
+    .execute(&mut *tx)
+    .await?;
+    // Channel intros already posted in this workspace stay posted, also after a disconnect and a
+    // reconnect, so choosing the channel again does not post its intro again. A channel chosen
+    // before intros were recorded counts as posted.
+    sqlx::query(
+        "WITH earlier AS (SELECT * FROM chat_installs WHERE org_id=$2 AND provider=$3 AND workspace_id=$4 AND id<>$1), \
+         posted(e) AS ( \
+           SELECT unnest(channel_intros) FROM earlier \
+           UNION SELECT 'alignment:' || alignment_channel FROM earlier WHERE alignment_channel IS NOT NULL \
+           UNION SELECT 'list:' || thread_list_channel FROM earlier WHERE thread_list_channel IS NOT NULL \
+           UNION SELECT 'alignment:' || channel_id FROM slack_alignment_project_channels WHERE install_id IN (SELECT id FROM earlier) AND channel_id IS NOT NULL \
+           UNION SELECT 'list:' || channel_id FROM slack_thread_list_project_channels WHERE install_id IN (SELECT id FROM earlier) AND channel_id IS NOT NULL) \
+         UPDATE chat_installs SET channel_intros=(SELECT array_agg(e ORDER BY e) FROM posted) WHERE id=$1",
+    )
+    .bind(install)
+    .bind(org)
+    .bind(provider.as_str())
     .bind(&connected.workspace_id)
     .execute(&mut *tx)
     .await?;
@@ -339,6 +359,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         "slack_thread_list_rows",
         "slack_thread_list_events",
         "slack_thread_list_project_channels",
+        "slack_alignment_project_channels",
     ] {
         sqlx::query(&format!(
             "UPDATE {table} SET install_id=$1 WHERE install_id IN (SELECT id FROM chat_installs WHERE id=ANY($2) AND workspace_id=$3)"
@@ -764,6 +785,88 @@ mod tests {
             card(other.install).execute(&pool).await?;
             swap_workspace(&pool, other.org, "T-new").await?;
             assert_eq!(installed_on(pool.clone()).await?, vec![other.install]);
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_channel_intros_post_once_per_workspace_channel() -> anyhow::Result<()> {
+        use crate::chat::alignment::ALIGNMENT_INTRO;
+        use thread_list::{LIST_INTRO, claim_channel_intro};
+        studio_db::test_util::isolated("chat_swap_channel_intros", |pool| async move {
+            let same = listed(&pool, "T1").await?;
+            sqlx::query("UPDATE chat_installs SET alignment_channel='C7' WHERE id=$1")
+                .bind(same.install)
+                .execute(&pool)
+                .await?;
+            let project: Uuid =
+                sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1")
+                    .bind(same.org)
+                    .fetch_one(&pool)
+                    .await?;
+            sqlx::query("INSERT INTO slack_alignment_project_channels(install_id,project_id,channel_id) VALUES($1,$2,'C8')")
+                .bind(same.install)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+
+            // The first choice of each channel posts; choosing it again does not.
+            assert!(claim_channel_intro(&pool, same.install, ALIGNMENT_INTRO, "C7").await?);
+            assert!(!claim_channel_intro(&pool, same.install, ALIGNMENT_INTRO, "C7").await?);
+            // The two intros are separate: the alignment intro still posts in the sync channel.
+            assert!(claim_channel_intro(&pool, same.install, ALIGNMENT_INTRO, "C9").await?);
+            // The sync channel C9 and the override C8 were chosen with no recorded intro, as
+            // before intros were recorded: the update below counts them as posted.
+
+            // An app update keeps the alignment channel, its overrides and the posted intros.
+            let updated = swap_workspace(&pool, same.org, "T1").await?;
+            let kept: Option<String> =
+                sqlx::query_scalar("SELECT alignment_channel FROM chat_installs WHERE id=$1")
+                    .bind(updated)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(kept.as_deref(), Some("C7"));
+            let overrides: Vec<String> = sqlx::query_scalar(
+                "SELECT channel_id FROM slack_alignment_project_channels WHERE install_id=$1",
+            )
+            .bind(updated)
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(overrides, vec!["C8".to_string()]);
+            assert!(!claim_channel_intro(&pool, updated, ALIGNMENT_INTRO, "C7").await?);
+            assert!(!claim_channel_intro(&pool, updated, LIST_INTRO, "C9").await?);
+            assert!(!claim_channel_intro(&pool, updated, ALIGNMENT_INTRO, "C8").await?);
+            // A new channel still posts its intro once.
+            assert!(claim_channel_intro(&pool, updated, ALIGNMENT_INTRO, "C5").await?);
+            assert!(!claim_channel_intro(&pool, updated, ALIGNMENT_INTRO, "C5").await?);
+
+            // A disconnect and a reconnect to the same workspace keep the posted intros.
+            sqlx::query("UPDATE chat_installs SET revoked_at=now() WHERE id=$1")
+                .bind(updated)
+                .execute(&pool)
+                .await?;
+            let reconnected = swap_workspace(&pool, same.org, "T1").await?;
+            for (kind, channel) in [
+                (ALIGNMENT_INTRO, "C5"),
+                (ALIGNMENT_INTRO, "C7"),
+                (ALIGNMENT_INTRO, "C8"),
+                (ALIGNMENT_INTRO, "C9"),
+                (LIST_INTRO, "C9"),
+            ] {
+                assert!(!claim_channel_intro(&pool, reconnected, kind, channel).await?);
+            }
+
+            // A replaced install cannot claim an intro any more.
+            assert!(!claim_channel_intro(&pool, same.install, ALIGNMENT_INTRO, "C6").await?);
+            // Another organization on the same workspace keeps its own intros.
+            let other_org = listed(&pool, "T1").await?;
+            assert!(claim_channel_intro(&pool, other_org.install, ALIGNMENT_INTRO, "C7").await?);
+
+            // Another workspace starts with no posted intros.
+            let moved = swap_workspace(&pool, same.org, "T-new").await?;
+            assert!(claim_channel_intro(&pool, moved, ALIGNMENT_INTRO, "C7").await?);
             Ok(())
         })
         .await

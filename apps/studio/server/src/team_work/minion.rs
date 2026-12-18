@@ -609,7 +609,7 @@ const ASKED: &str = "SELECT 1 FROM team_delivery_suspensions s WHERE s.thread_id
 /// `USE_WINDOW`, and the deferral under `HOLD_CEILING`.
 fn in_use() -> String {
     format!(
-        "(COALESCE(e.last_preview_at>now()-interval '{USE_WINDOW}',false) AND (e.preview_hold_started_at IS NULL OR e.preview_hold_started_at>now()-interval '{HOLD_CEILING}'))"
+        "((COALESCE(e.last_preview_at>now()-interval '{USE_WINDOW}',false) AND (e.preview_hold_started_at IS NULL OR e.preview_hold_started_at>now()-interval '{HOLD_CEILING}')) OR EXISTS(SELECT 1 FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=e.thread_id AND s.state='pending' AND j.failure IS NULL AND j.updated_at>now()-interval '35 minutes'))"
     )
 }
 /// Thread environment `e` holds an asked suspension for a member's preview use.
@@ -1549,12 +1549,14 @@ async fn replacement_continuation(
 /// `capacity::admit` holds back a `run` the tenant's sandbox budget has no room for.
 /// A stopped thread's environment is retired in any phase: nothing will run there; so
 /// is one Studio asked to retire for retained capacity (`retire_reason`, set by
-/// `capacity::admit`), and a completed one whose retention ended. An archived
-/// project's environment only stops, keeping its disk (`delivery_archive`).
+/// `capacity::admit`), and a completed one whose retention ended. While a frozen
+/// review is pending, keep its suspended sandbox so checks can reuse the original
+/// freeze. Capacity retirement or a lost sandbox can still make it unavailable.
+/// An archived project's environment only stops, keeping its disk (`delivery_archive`).
 /// Callers join the thread's project as `p`.
 pub(super) fn want() -> String {
     format!(
-        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
+        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND e.wake_requested_at IS NULL AND NOT (e.phase='suspended' AND (COALESCE({},false) OR EXISTS(SELECT 1 FROM source_submissions s JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') JOIN team_validation_runs f ON f.thread_id=s.thread_id AND f.operation_id='scope-freeze:' || (w.scope_binding->'scope'->>'contentSha256') AND f.command->>0='/sandbox/.system-agent/bin/oss-verdict' AND f.command->>1='freeze' AND f.exit_code=0 AND f.environment->'verdictTrusted'='true'::jsonb WHERE s.thread_id=e.thread_id AND s.state='pending')))) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
         super::preview::RETAINED
     )
 }
@@ -1652,6 +1654,90 @@ mod given_up_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated TEST_DATABASE_URL"]
+    async fn postgres_frozen_review_retains_only_its_pending_sandbox() -> anyhow::Result<()> {
+        let schema = studio_db::test_util::TestSchema::empty("verdict_retention", 2).await?;
+        let pool = schema.pool();
+        sqlx::raw_sql("CREATE TABLE project_variables(project_id uuid,name text,environment text,kind text,value text);
+            CREATE TABLE source_submissions(thread_id uuid,project_id uuid,state text);
+            CREATE TABLE team_validation_runs(thread_id uuid,operation_id text,command jsonb,exit_code int,environment jsonb);
+            CREATE TABLE env(thread_id uuid,phase text,sandbox_id text,wake_requested_at timestamptz,retire_reason text,last_preview_at timestamptz);
+            CREATE TABLE team_work(thread_id uuid,org_id uuid,grant_id uuid,state text,scope_binding jsonb);
+            CREATE TABLE project(archived_at timestamptz);
+            CREATE TABLE resources(org_id uuid,parent_id uuid,kind text,data jsonb,created_at timestamptz);
+            CREATE TABLE team_delivery_bindings(thread_id uuid,preview_ports int[]);
+            CREATE TABLE agent_connections(id uuid,actor_id uuid,revoked_at timestamptz,expires_at timestamptz,client_id text,token_hash text);
+            CREATE TABLE users(id uuid,active bool);")
+            .execute(&pool).await?;
+        let (thread, project) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO env(thread_id,phase,sandbox_id) VALUES($1,'suspended','fixture')")
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO team_work(thread_id,state,scope_binding) VALUES($1,'completed',$2)",
+        )
+        .bind(thread)
+        .bind(json!({"scope":{"contentSha256":"pin"}}))
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO project VALUES(NULL)")
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO source_submissions VALUES($1,$2,'pending')")
+            .bind(thread)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO project_variables VALUES($1,'VERDICT_MODE','','variable','report')",
+        )
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO team_validation_runs VALUES($1,'scope-freeze:pin',$2,0,$3)")
+            .bind(thread)
+            .bind(json!(["/sandbox/.system-agent/bin/oss-verdict", "freeze"]))
+            .bind(json!({"verdictTrusted":true}))
+            .execute(&pool)
+            .await?;
+        let query = format!(
+            "SELECT {} FROM env e JOIN team_work w USING(thread_id) CROSS JOIN project p",
+            want()
+        );
+        let desired = || sqlx::query_scalar::<_, String>(&query).fetch_one(&pool);
+        assert_eq!(desired().await?, "stop");
+        sqlx::query("UPDATE env SET wake_requested_at=now()")
+            .execute(&pool)
+            .await?;
+        assert_eq!(desired().await?, "run");
+        sqlx::query("UPDATE env SET wake_requested_at=NULL")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE source_submissions SET state='merged'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(desired().await?, "retire");
+        sqlx::query("UPDATE source_submissions SET state='pending'")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE project_variables SET value='off'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(desired().await?, "retire");
+        sqlx::query("UPDATE project_variables SET value='report'")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE env SET retire_reason='capacity'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(desired().await?, "retire");
+        pool.close().await;
+        schema.drop().await?;
+        Ok(())
+    }
     #[test]
     fn derived_keys_are_binding_scoped_and_hide_the_service_secret() {
         let secret = "s".repeat(64);

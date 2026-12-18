@@ -37,11 +37,7 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
     crate::auth::identity_admin::SETTINGS
         .iter()
         .chain(crate::web_research::settings::definitions())
-        .chain([
-            &crate::variables::rows::VARIABLES,
-            &PERSONAL_AGENTS,
-            &crate::knowledge_files::DREAMING_SETTING,
-        ])
+        .chain([&crate::variables::rows::VARIABLES, &PERSONAL_AGENTS])
         .chain(test_definitions())
 }
 

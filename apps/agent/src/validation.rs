@@ -6,6 +6,7 @@
 //! running anything, so it surfaces before completion instead of being described
 //! as a pass. Studio accepts a completion only when it cites passing records.
 use crate::client::StudioClient;
+pub mod review;
 pub(crate) mod scope;
 use anyhow::{Context, bail, ensure};
 use schemars::JsonSchema;

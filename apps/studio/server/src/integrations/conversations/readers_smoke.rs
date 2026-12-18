@@ -213,6 +213,20 @@ async fn postgres_slack_thread_members_open_chief_conversations_and_chief_adds_r
         assert_eq!(starter.projection()["access"], "owner");
         let read = open(reader, from_slack).await?;
         assert_eq!(read.projection()["access"], "read", "a thread member opens it");
+        // The reader's page shows the starter's messages under the starter's name.
+        let page = super::stored_history(&f.state, reader, from_slack).await?;
+        let starter_name = page["starterName"].as_str().unwrap_or_default().to_owned();
+        assert!(!starter_name.is_empty(), "{page}");
+        assert!(
+            page["speakers"]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|n| n == starter_name.as_str())),
+            "{page}"
+        );
+        assert!(
+            super::stored_history(&f.state, f.starter, from_slack).await?["starterName"].is_null(),
+            "the starter reads their own messages as theirs"
+        );
         assert!(
             matches!(
                 super::authorized(&f.state, reader, from_slack, "comment").await,

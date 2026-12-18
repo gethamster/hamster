@@ -105,6 +105,67 @@ export function agentDeliveryError(events, actorId) {
   return "";
 }
 
+/** How a rate-limit sentence names the model when its reader has only the failed event. */
+const SELECTED_MODEL = "the selected model";
+const MODEL_ID = /^[A-Za-z0-9._:/@-]{1,120}$/;
+
+/** A model reference without its outer router (`openrouter/particle-ai/particle-1` is
+ * `particle-ai/particle-1`): the model id a reply shows under it. */
+export function modelId(reference) {
+  return reference.includes("/") ? reference.slice(reference.indexOf("/") + 1) : reference;
+}
+
+/** The model the failed turn last asked, as its `step.started` recorded it with its outer router.
+ * The agent writes the event, so only a plain model reference is ever read. */
+function turnModel(events, before, turnId) {
+  for (let index = before - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event?.type !== "step.started" || (turnId !== undefined && event.data?.turnId !== turnId)) continue;
+    const reference = typeof event.data?.modelId === "string" ? event.data.modelId : "";
+    const model = modelId(reference);
+    return model && model !== "dynamic" && MODEL_ID.test(reference) ? reference : undefined;
+  }
+  return undefined;
+}
+
+/** A turn's failure, its rate limit naming the model the turn asked by its id; `model` is that
+ * model's reference, for a reader that looks up its display name (`namedModel`). */
+function failureOfTurn(events, index) {
+  const failure = turnFailure(events[index]);
+  if (failure?.code !== "model_provider_rate_limited") return failure;
+  const model = turnModel(events, index, events[index].data?.turnId);
+  return model ? { ...failure, reason: failure.reason.replace(SELECTED_MODEL, modelId(model)), model } : failure;
+}
+
+/** `sentence` with the model's id replaced by `name`, the display name Settings shows for it,
+ * without the provider's part (`Anthropic: Claude Sonnet 4.6` is `Claude Sonnet 4.6`). A name
+ * that is not one short plain line leaves the id. */
+export function namedModel(sentence, reference, name) {
+  if (typeof name !== "string" || !reference) return sentence;
+  const shown = (name.includes(": ") ? name.slice(name.indexOf(": ") + 2) : name).trim();
+  if (!shown || [...shown].length > 80 || /[\u0000-\u001f\u007f<>`*_[\]]/.test(shown)) return sentence;
+  return sentence.replace(modelId(reference), shown);
+}
+
+/** The words of a rate limit's sentence that link to the model choice in Settings. */
+export const SETTINGS_LINK_TEXT = "choose another model in Settings";
+/** The model choice a member's link opens; an administrator's opens the instance's (Studio
+ * answers which with the model's name). */
+export const PERSONAL_MODELS = "#settings/personal-inference?tab=models";
+
+/** A failure sentence in parts, each a plain `text` or a link with its `href`: a rate limit's
+ * Settings step links to `href`, the person's model choice. */
+export function failureParts(sentence, href = PERSONAL_MODELS) {
+  const link = sentence.includes(SETTINGS_LINK_TEXT) ? { text: SETTINGS_LINK_TEXT, href } : undefined;
+  if (!link) return [{ text: sentence }];
+  const at = sentence.indexOf(link.text);
+  return [
+    { text: sentence.slice(0, at) },
+    { text: link.text, href: link.href },
+    { text: sentence.slice(at + link.text.length) },
+  ].filter(part => part.text);
+}
+
 /** The failure a list of events ends on: the last `turn.failed`, or the last `session.failed`
  * when the turn recorded none. A later turn boundary makes an earlier failure stale. */
 export function latestTurnFailure(events) {
@@ -112,7 +173,7 @@ export function latestTurnFailure(events) {
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index];
     if (["turn.started", "turn.completed", "turn.cancelled", "session.completed"].includes(event.type)) break;
-    if (event.type === "turn.failed") return turnFailure(event);
+    if (event.type === "turn.failed") return failureOfTurn(events, index);
     if (event.type === "session.failed") {
       const failure = turnFailure(event);
       if (failure?.code === "session_effect_outcome_unknown") return failure;

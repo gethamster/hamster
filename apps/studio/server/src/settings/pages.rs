@@ -20,6 +20,7 @@ use studio_identity::{
     settings::{Authority, Caller, Scope, Target},
 };
 use tower::ServiceExt;
+use uuid::Uuid;
 
 pub(super) struct Page {
     pub(super) key: &'static str,
@@ -103,6 +104,74 @@ fn build_network_choices(read: &mut Value) {
     }
 }
 
+/// Instance Inference lists the instance's inference connections. The page also lists the
+/// person's older organization connections from every organization they belong to, which a
+/// connection bound to one organization does not see.
+fn instance_inference_connections(read: &mut Value) {
+    inference_connections(read, "instance");
+}
+
+/// Personal Inference lists the person's own inference connections.
+fn personal_inference_connections(read: &mut Value) {
+    inference_connections(read, "personal");
+}
+
+/// The instance Models tab shows the instance's providers, defaults and reasoning, and the
+/// Decisions choice; the person's own choices and coding agent are the Personal tab's.
+fn instance_inference_models(read: &mut Value) {
+    for list in ["connections", "unusable", "defaults", "reasoning"] {
+        keep_scope(&mut read[list], "instance");
+    }
+    if let Some(settings) = read.as_object_mut() {
+        settings.remove("codingAgent");
+    }
+    keep_scope_key(&mut read["reasoningOptions"], "instance");
+}
+
+/// The personal Models tab shows the person's choices over the instance's providers and
+/// defaults, which they inherit, and their coding agent. The Decisions choice and the instance's
+/// reasoning are the instance tab's.
+fn personal_inference_models(read: &mut Value) {
+    if let Some(settings) = read.as_object_mut() {
+        settings.remove("decisions");
+    }
+    if let Some(defaults) = read["defaults"].as_array_mut() {
+        defaults.retain(|default| default["role"] != "decisions");
+    }
+    keep_scope(&mut read["reasoning"], "personal");
+    keep_scope_key(&mut read["reasoningOptions"], "personal");
+}
+
+fn keep_scope(items: &mut Value, scope: &str) {
+    if let Some(items) = items.as_array_mut() {
+        items.retain(|item| item["scope"] == scope);
+    }
+}
+
+fn keep_scope_key(options: &mut Value, scope: &str) {
+    if let Some(options) = options.as_object_mut() {
+        options.retain(|key, _| key == scope);
+    }
+}
+
+fn inference_connections(read: &mut Value, scope: &str) {
+    if let Some(connections) = read["connections"].as_array_mut() {
+        connections.retain(|connection| {
+            connection["scope"] == scope
+                && connection["capability"]
+                    .as_str()
+                    .is_none_or(|capability| capability == "inference")
+        });
+    }
+}
+
+/// Personal Source lists the person's Git connections that aren't revoked.
+fn live_git_connections(read: &mut Value) {
+    if let Some(connections) = read["gitConnections"]["connections"].as_array_mut() {
+        connections.retain(|connection| connection["status"] != "revoked");
+    }
+}
+
 /// While the service doesn't answer, the page lists no caches.
 fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
@@ -134,9 +203,15 @@ enum Who {
     Route,
     /// The page belongs to the installation's administrators, as its handler checks.
     InstallationAdministrator,
+    /// Every signed-in person opens the page, and its read writes or reaches outside Studio, so
+    /// search never runs it.
+    Anyone,
     /// The read route reaches outside Studio, so the same action its handler checks on the
     /// organization decides.
     OrganizationAction(&'static str),
+    /// The project page shows for this action on the project, as the Settings nav decides,
+    /// and its reads write, reach outside Studio, or check less than the page does.
+    ProjectAction(&'static str),
 }
 
 enum Reach {
@@ -149,6 +224,8 @@ enum Reach {
 
 enum Link {
     Page(SettingsPage),
+    /// One tab of a page, as `?tab=` opens it.
+    Tab(SettingsPage, &'static str),
     Project(ProjectSettingsPage),
 }
 
@@ -447,6 +524,307 @@ pub(super) const PAGES: &[Page] = &[
         hidden: Some(dependencies_unavailable),
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Dependencies),
+    },
+    Page {
+        key: "delivery/general",
+        scope: Scope::Project,
+        label: "Delivery",
+        search_words: &[
+            "delivery",
+            "delivery sandbox",
+            "sandbox size",
+            "docker",
+            "preview links",
+            "largest size",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::delivery_settings::router,
+        read: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Delivery),
+    },
+    Page {
+        key: "build",
+        scope: Scope::Project,
+        label: "Project build",
+        search_words: &["build", "build provider", "build connection", "dagger"],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::providers::infrastructure::router,
+        read: "/api/v1/organizations/{org}/projects/{project}/build-connection",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Build),
+    },
+    Page {
+        key: "source",
+        scope: Scope::Project,
+        label: "Project source",
+        search_words: &[
+            "source",
+            "repository",
+            "repositories",
+            "github",
+            "our git",
+            "base branch",
+            "export",
+        ],
+        who: Who::ProjectAction("git_merge"),
+        router: crate::source::router,
+        read: "/api/v1/admin/organizations/{org}/projects/{project}/source",
+        fields: &[],
+        also: &[Also {
+            name: "github",
+            router: crate::github::router,
+            read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &[
+            "/github/githubWaitingAuthorizations",
+            "/github/installations",
+            "/github/repositories",
+        ],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Source),
+    },
+    Page {
+        key: "telemetry",
+        scope: Scope::Project,
+        label: "Telemetry",
+        search_words: &[
+            "telemetry",
+            "signals",
+            "ingest",
+            "telemetry credentials",
+            "otel",
+            "handoff",
+            "github issues",
+        ],
+        who: Who::ProjectAction("read"),
+        router: crate::signal_discovery::router,
+        read: "/api/v1/organizations/{org}/projects/{project}/telemetry/github",
+        fields: &[],
+        also: &[
+            Also {
+                name: "credentials",
+                router: crate::telemetry::router,
+                read: "/api/v1/organizations/{org}/projects/{project}/telemetry?view=credentials",
+                fields: &[],
+            },
+            Also {
+                name: "handoff",
+                router: crate::signal_discovery::router,
+                read: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                fields: &[],
+            },
+        ],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Telemetry),
+    },
+    Page {
+        key: "knowledge",
+        scope: Scope::Project,
+        label: "Knowledge dreaming",
+        search_words: &[
+            "knowledge",
+            "dreaming",
+            "knowledge maintenance",
+            "comparisons",
+            "manual review",
+            "background review",
+        ],
+        who: Who::ProjectAction("manage_access"),
+        router: crate::knowledge_files::router,
+        read: "/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true",
+        fields: &[
+            "enabled",
+            "comparisons",
+            "canChange",
+            "activeRun",
+            "cooldownUntil",
+            "lastReview",
+        ],
+        also: &[],
+        writes: &[],
+        withhold: &["/activeRun/id", "/activeRun/deferredReason"],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Knowledge),
+    },
+    Page {
+        key: "access",
+        scope: Scope::Project,
+        label: "Project access",
+        search_words: &[
+            "access",
+            "project access",
+            "grants",
+            "who has access",
+            "private project",
+            "inheritance",
+        ],
+        who: Who::ProjectAction("manage_access"),
+        router: crate::authz::router,
+        read: "/api/v1/admin/organizations/{org}/projects/{project}/access-options",
+        fields: &[],
+        also: &[Also {
+            name: "access",
+            router: crate::authz::router,
+            read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Project(ProjectSettingsPage::Access),
+    },
+    Page {
+        key: "inference/connections",
+        scope: Scope::Instance,
+        label: "Instance inference connections",
+        search_words: &[
+            "inference",
+            "inference connections",
+            "model providers",
+            "api keys",
+            "subscriptions",
+        ],
+        who: Who::Anyone,
+        router: crate::providers::router,
+        read: "/api/v1/providers",
+        fields: &["connections", "canManageInstance"],
+        also: &[Also {
+            name: "library",
+            router: crate::providers::router,
+            read: "/api/v1/provider-library",
+            fields: &["providers"],
+        }],
+        writes: &[],
+        withhold: &[],
+        hidden: Some(instance_inference_connections),
+        reach: Reach::Grant,
+        link: Link::Tab(SettingsPage::InstanceInference, "connections"),
+    },
+    Page {
+        key: "inference/models",
+        scope: Scope::Instance,
+        label: "Instance inference models",
+        search_words: &[
+            "inference",
+            "models",
+            "model",
+            "default model",
+            "model defaults",
+            "reasoning",
+            "coding agent",
+            "decisions model",
+        ],
+        who: Who::Anyone,
+        router: crate::provider_models::router,
+        read: "/api/v1/models/settings",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &["/administrators"],
+        hidden: Some(instance_inference_models),
+        reach: Reach::Grant,
+        link: Link::Tab(SettingsPage::InstanceInference, "models"),
+    },
+    Page {
+        key: "inference/connections",
+        scope: Scope::Personal,
+        label: "Personal inference connections",
+        search_words: &[
+            "inference",
+            "inference connections",
+            "model providers",
+            "api keys",
+            "subscriptions",
+        ],
+        who: Who::Anyone,
+        router: crate::providers::router,
+        read: "/api/v1/providers",
+        fields: &["connections", "canManageInstance"],
+        also: &[Also {
+            name: "library",
+            router: crate::providers::router,
+            read: "/api/v1/provider-library",
+            fields: &["providers"],
+        }],
+        writes: &[],
+        withhold: &[],
+        hidden: Some(personal_inference_connections),
+        reach: Reach::Grant,
+        link: Link::Tab(SettingsPage::PersonalInference, "connections"),
+    },
+    Page {
+        key: "inference/models",
+        scope: Scope::Personal,
+        label: "Personal inference models",
+        search_words: &[
+            "inference",
+            "models",
+            "model",
+            "default model",
+            "model defaults",
+            "reasoning",
+            "coding agent",
+            "decisions model",
+        ],
+        who: Who::Anyone,
+        router: crate::provider_models::router,
+        read: "/api/v1/models/settings",
+        fields: &[],
+        also: &[],
+        writes: &[],
+        withhold: &["/administrators"],
+        hidden: Some(personal_inference_models),
+        reach: Reach::Grant,
+        link: Link::Tab(SettingsPage::PersonalInference, "models"),
+    },
+    Page {
+        key: "source",
+        scope: Scope::Personal,
+        label: "My source connections",
+        search_words: &[
+            "github",
+            "git",
+            "my github",
+            "github account",
+            "link github",
+            "git connections",
+            "git tokens",
+            "personal source",
+        ],
+        who: Who::Anyone,
+        router: crate::github::router,
+        read: "/api/v1/github/account",
+        fields: &[],
+        also: &[Also {
+            name: "gitConnections",
+            router: crate::agent_access::router,
+            read: "/api/v1/git-connections",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &["/githubWaitingAuthorizations"],
+        hidden: Some(live_git_connections),
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::PersonalSource),
     },
     Page {
         key: "build-providers",
@@ -762,15 +1140,29 @@ async fn opens(state: &AppState, caller: Caller<'_>, page: &Page) -> AppResult<b
         Who::InstallationAdministrator => {
             crate::auth::identity::installation_administrator(&state.pool, grant.actor_id).await
         }
-        Who::OrganizationAction(action) => match state
-            .authz
-            .check(grant.actor_id, grant.org_id, grant.org_id, action)
-            .await
-        {
-            Ok(()) => Ok(true),
-            Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
-            Err(error) => Err(error),
-        },
+        Who::Anyone => Ok(true),
+        Who::OrganizationAction(action) => allows(state, grant, grant.org_id, action).await,
+        Who::ProjectAction(action) => allows(state, grant, project(caller, grant), action).await,
+    }
+}
+
+async fn allows(state: &AppState, grant: &Grant, resource: Uuid, action: &str) -> AppResult<bool> {
+    match state
+        .authz
+        .check(grant.actor_id, grant.org_id, resource, action)
+        .await
+    {
+        Ok(()) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The project a call runs against: the one the caller named, else the connection's own.
+fn project(caller: Caller<'_>, grant: &Grant) -> Uuid {
+    match caller.target {
+        Target::Project(project) => project,
+        _ => grant.project_id,
     }
 }
 
@@ -789,6 +1181,7 @@ fn entry(state: &AppState, caller: Caller<'_>, page: &Page) -> Value {
             page.organization_url(origin, organization)
         }
         (Link::Page(page), _) => page.url(origin),
+        (Link::Tab(page, tab), _) => format!("{}?tab={tab}", page.url(origin)),
         (Link::Project(page), Target::Project(project)) => page.url(origin, project),
         (Link::Project(_), _) => crate::system_mcp::links::settings(origin, None),
     };
@@ -828,10 +1221,7 @@ async fn call(
 ) -> AppResult<(StatusCode, Value)> {
     let person = caller.person(state).await?;
     let grant = grant(caller)?;
-    let project = match caller.target {
-        Target::Project(project) => project,
-        _ => grant.project_id,
-    };
+    let project = project(caller, grant);
     let path = path
         .replace("{org}", &grant.org_id.to_string())
         .replace("{project}", &project.to_string());

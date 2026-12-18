@@ -57,21 +57,7 @@ fn access_reason(access: Access) -> &'static str {
 /// `text` without the parts the person did not write themselves: untrusted-data fences
 /// (Slack channel context, quoted documents), code fences and quoted lines.
 fn own_words(text: &str) -> String {
-    let mut out = String::new();
-    let mut fenced = false;
-    for line in text.lines() {
-        if line.contains("<<<untrusted-data") {
-            fenced = true;
-        }
-        if !fenced {
-            out.push_str(line);
-            out.push('\n');
-        }
-        if line.contains("<<<end-untrusted-data>>>") {
-            fenced = false;
-        }
-    }
-    crate::evidence_support::trusted_text(&out)
+    crate::evidence_support::trusted_text(&super::host_context::without_data(text))
 }
 
 /// Whether the starter's own latest message in conversation `id` names `name`: in full, or

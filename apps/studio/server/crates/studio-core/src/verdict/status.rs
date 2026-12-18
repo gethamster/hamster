@@ -218,7 +218,7 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
         &Value::Null
     };
     Some(
-        json!({"scope":scope,"verdict":verdict,"summary":summary(verdict,&counts,&running,installed),"next":next,"counts":counts,"running":running,
+        json!({"scope":scope,"verdict":verdict,"summary":first["refreshFailure"].as_str().map(str::to_owned).unwrap_or_else(||summary(verdict,&counts,&running,installed)),"next":next,"counts":counts,"running":running,
         "contract":{"written_by":chief.then_some("chief"),"locked":locked},
         "obligations":rows,"screenshots":change["screenshots"].as_array().cloned().unwrap_or_default(),
         "run":{"commit":commit,"current_commit":change["headSha"],"ran_at":first["checkedAt"],"out_of_date":verdict=="out_of_date"},

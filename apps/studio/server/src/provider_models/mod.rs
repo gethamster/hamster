@@ -2,6 +2,7 @@
 pub(crate) mod budgets;
 pub(crate) mod catalog;
 mod credential_source;
+pub(crate) mod rate_limit_hint;
 pub(crate) mod credentials;
 pub(crate) mod decisions;
 pub(crate) mod endpoints;

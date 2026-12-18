@@ -32,6 +32,138 @@ struct Fixture {
     server: tokio::task::JoinHandle<()>,
 }
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_main_update_queues_the_frozen_review() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("verdict_refresh_main", main_update_exercise).await
+}
+
+async fn main_update_exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (thread, head) = fixture.thread("refresh.md").await?;
+    let submission = fixture.submit(thread, &head, "pending").await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Refresh','Refresh fixture')",
+    )
+    .bind(thread)
+    .execute(&pool)
+    .await?;
+    let (conversation, grant) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+            .bind(conversation).bind(fixture.org).bind(fixture.project).bind(thread).bind(fixture.actor).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'refresh-fixture')")
+            .bind(conversation).bind(fixture.org).bind(thread).bind(fixture.project).bind(fixture.actor).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'fixture','Refresh',now()+interval '1 hour')")
+            .bind(grant).bind(fixture.actor).bind(fixture.org).bind(fixture.project).execute(&pool).await?;
+    let pin = "a".repeat(64);
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,scope_binding) VALUES($1,$2,$3,$4,$5,$6,'refresh-start',repeat('a',64),'completed',$7)")
+            .bind(thread).bind(fixture.org).bind(fixture.project).bind(conversation).bind(fixture.actor).bind(grant)
+            .bind(json!({"scope":{"contentSha256":pin},"revision":"original","verdictContract":{}})).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'refresh')")
+            .bind(thread).bind(thread.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO project_variables(project_id,name,kind,value) VALUES($1,'VERDICT_MODE','variable','report')")
+            .bind(fixture.project).execute(&pool).await?;
+    let freeze = format!("scope-freeze:{pin}");
+    sqlx::query("INSERT INTO team_validation_runs(thread_id,operation_id,generation,member_id,command,exit_code,revisions,environment,started_at,finished_at) VALUES($1,$2,1,$3,$4,0,'{}',$5,now(),now())")
+            .bind(thread).bind(&freeze).bind(fixture.actor)
+            .bind(json!(["/sandbox/.system-agent/bin/oss-verdict","freeze"]))
+            .bind(json!({"verdictTrusted":true,"verdictScope":pin,"verdictRevision":"original","workingDirectory":"/sandbox/repos/repo","verdictStoreSha256":"b".repeat(64)})).execute(&pool).await?;
+    change(&fixture.repo, "new-main.md")?;
+    let base = git(&fixture.repo, &["rev-parse", "main"])?;
+    let branch = format!("threads/{thread}");
+    git(&fixture.repo, &["checkout", "-q", &branch])?;
+    git(
+        &fixture.repo,
+        &["merge", "--quiet", "-m", "Merge main", "main"],
+    )?;
+    git(&fixture.repo, &["checkout", "-q", "main"])?;
+    let merged = fixture.head(thread)?;
+    let tree = git(&fixture.repo, &["rev-parse", &format!("{merged}^{{tree}}")])?;
+    let checkout = Checkout::fetch(&fixture.remote, "main", &branch).await?;
+    let result = reconcile::record_pushed(
+        &fixture.state,
+        (fixture.project, thread, fixture.repository),
+        &checkout,
+        (&base, &head),
+        (&merged, &tree),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("record pushed: {e}"))?;
+    assert!(matches!(result, Pushed::Frozen(_)));
+    let queued: (String, String) = sqlx::query_as(
+        "SELECT desired_head,freeze_id FROM verdict_refresh_jobs WHERE submission_id=$1",
+    )
+    .bind(submission)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(queued, (merged.clone(), freeze));
+    // The reviewer's existing Try again action reaches the same queue at the
+    // displayed head. Repeated requests share the already queued target.
+    for _ in 0..2 {
+        let result = super::super::refresh_verdict(
+            axum::extract::State(fixture.state.clone()),
+            crate::auth::CurrentUser {
+                user_id: fixture.actor,
+                session_id: Uuid::new_v4(),
+            },
+            axum::extract::Path((
+                fixture.org,
+                fixture.project,
+                format!("submission:{submission}"),
+            )),
+            axum::Json(super::super::RefreshInput {
+                head_sha: merged.clone(),
+            }),
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("retry request: {error}"))?;
+        assert_eq!(result.0["headSha"], merged);
+    }
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM verdict_refresh_jobs WHERE submission_id=$1")
+            .bind(submission)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(count, 1);
+    let old = super::super::refresh_verdict(
+        axum::extract::State(fixture.state.clone()),
+        crate::auth::CurrentUser {
+            user_id: fixture.actor,
+            session_id: Uuid::new_v4(),
+        },
+        axum::extract::Path((
+            fixture.org,
+            fixture.project,
+            format!("submission:{submission}"),
+        )),
+        axum::Json(super::super::RefreshInput { head_sha: head }),
+    )
+    .await;
+    assert!(old.is_err(), "a retry at an old head must be refused");
+    fixture.server.abort();
+    Ok(())
+}
+
+async fn isolated_main_update() -> anyhow::Result<()> {
+    let server = crate::verdict_test_postgres::Server::start()?;
+    let schema =
+        studio_db::test_util::TestSchema::create_at("verdict_refresh_main", 10, &server.url)
+            .await?;
+    let result = main_update_exercise(schema.pool()).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+#[tokio::test]
+async fn verdict_refresh_finished_delivery_main_update() -> anyhow::Result<()> {
+    isolated_main_update().await
+}
+
+#[tokio::test]
+async fn verdict_refresh_repeated_try_again() -> anyhow::Result<()> {
+    isolated_main_update().await
+}
+
 impl Fixture {
     async fn new(pool: sqlx::PgPool) -> anyhow::Result<Self> {
         unsafe {

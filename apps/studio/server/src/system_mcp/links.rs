@@ -149,9 +149,12 @@ impl SettingsPage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectSettingsPage {
     Source,
+    Delivery,
     Dependencies,
+    Build,
     Knowledge,
     Variables,
+    Telemetry,
     Access,
 }
 
@@ -159,9 +162,12 @@ impl ProjectSettingsPage {
     pub(crate) const fn id(self) -> &'static str {
         match self {
             Self::Source => "source",
+            Self::Delivery => "delivery",
             Self::Dependencies => "dependencies",
+            Self::Build => "build",
             Self::Knowledge => "knowledge",
             Self::Variables => "variables",
+            Self::Telemetry => "telemetry",
             Self::Access => "access",
         }
     }
@@ -1150,6 +1156,9 @@ mod tests {
         for (page, expected_id) in [
             (ProjectSettingsPage::Source, "source"),
             (ProjectSettingsPage::Variables, "variables"),
+            (ProjectSettingsPage::Delivery, "delivery"),
+            (ProjectSettingsPage::Build, "build"),
+            (ProjectSettingsPage::Telemetry, "telemetry"),
             (ProjectSettingsPage::Access, "access"),
         ] {
             assert_eq!(page.id(), expected_id);

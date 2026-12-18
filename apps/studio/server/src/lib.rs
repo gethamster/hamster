@@ -48,6 +48,8 @@ mod telemetry_http;
 pub mod telemetry_investigation;
 pub(crate) mod tenant_activity;
 pub mod variables;
+#[cfg(test)]
+mod verdict_test_postgres;
 pub mod vocabulary;
 pub mod web_research;
 pub mod webhooks;
@@ -346,7 +348,7 @@ fn compression_layer() -> CompressionLayer<CompressibleContentType> {
 }
 
 /// Cache Vite-hashed `/assets/*` bundles immutably for one year and keep HTML
-/// entrypoints (`index.html`, SPA routes) on `no-cache` so clients revalidate.
+/// entrypoints (`index.html`, SPA routes) and missing assets on `no-cache` so clients revalidate.
 async fn web_cache_control(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -370,11 +372,12 @@ async fn web_cache_control(
             axum::http::header::CACHE_CONTROL,
             axum::http::HeaderValue::from_static("public, max-age=31536000, immutable"),
         );
-    } else if response
-        .headers()
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|content_type| content_type.starts_with("text/html"))
+    } else if is_hashed_asset
+        || response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|content_type| content_type.starts_with("text/html"))
     {
         response.headers_mut().insert(
             axum::http::header::CACHE_CONTROL,
@@ -433,6 +436,9 @@ fn web_routes<S: Clone + Send + Sync + 'static>(web_dir: &std::path::Path) -> Ro
         )
         .route_service("/login", index.clone())
         .route_service("/agent-consent", index.clone())
+        // A chunk another release built is not here: answer a plain 404, never the app shell,
+        // so the browser reports a failed module fetch and the web app can recover.
+        .nest_service("/assets", ServeDir::new(web_dir.join("assets")))
         .fallback_service(ServeDir::new(web_dir).not_found_service(index))
         .layer(axum::middleware::from_fn(http::spa_headers))
         .layer(axum::middleware::from_fn(web_cache_control))
@@ -732,6 +738,20 @@ mod web_routes_tests {
             "no-cache",
             "missing asset 404 must never be cached as immutable"
         );
+        // A chunk from another release must fail as a plain 404, not as the app shell:
+        // a browser then reports a failed module fetch instead of a MIME type error.
+        assert!(
+            missing
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_none_or(|value| !value.starts_with("text/html")),
+            "missing asset must not answer with index.html"
+        );
+        let body = axum::body::to_bytes(missing.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        assert!(!body.starts_with(b"<!doctype html>"), "missing asset body");
     }
 
     #[tokio::test]
