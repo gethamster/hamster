@@ -94,9 +94,9 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers; all levels accept session cancellation. L3: turn.failed data.failure. L4: ES384 session proofs bound to tagged P384 keys. L5: compatible endpoint chat/responses selections, brokered when hosted. L6: signed knowledge review with a confined Chief tool catalog.",
+      "summary": "Studio calls /eve/v1/session, /eve/v1/info, /eve/v1/connections with assertion headers; all levels accept cancellation. L3: turn.failed data.failure. L4: ES384 proofs on P384 keys. L5: compatible endpoint selections. L6: signed knowledge review. L7: a call still rate limited after the agent's wait fails with personFacingReason model_provider_rate_limited or team_model_calls_full.",
       "provider": "agent",
-      "serves": {"min": 4, "max": 6},
+      "serves": {"min": 4, "max": 7},
       "consumers": {
         "studio": {"speaks": 6}
       }
@@ -182,9 +182,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio native ops and model auth through L36, incl. project routing and knowledge triggers. L37 isolated Chief knowledge review, L38 knowledge.read page.ifNoneMatch, L39 team.comment milestone, L40 projects.search since and mergedAt, L41 optional readOnly on team.delegate, verdictMode on knowledge.context, scope-bound freeze and judgment receipts, L42 team.source.list choose.",
+      "summary": "Studio native ops and model auth through L36, incl. project routing and knowledge triggers. L37 isolated Chief knowledge review, L38 knowledge.read page.ifNoneMatch, L39 team.comment milestone, L40 projects.search since/mergedAt, L41 team.delegate readOnly, verdictMode, scope freeze, judgment receipts, L42 team.source.list choose, L43 conversation.readers, L44 collaboration.decisions detail, q.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 42},
+      "serves": {"min": 30, "max": 44},
       "consumers": {
         "agent": {"speaks": 40}
       }

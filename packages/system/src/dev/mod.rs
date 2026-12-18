@@ -12,6 +12,7 @@ mod layout;
 mod leftovers;
 mod login;
 mod model_broker;
+mod model_choice;
 mod orphans;
 mod our_git;
 mod preparation;

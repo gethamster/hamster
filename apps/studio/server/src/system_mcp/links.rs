@@ -64,10 +64,19 @@ pub(crate) enum SettingsPage {
     InstanceSource,
     InstanceUpdates,
     InstanceWebSearch,
+    InstanceNetworks,
+    InstanceBuildProviders,
+    InstanceSecrets,
     OrganizationAgents,
     OrganizationPeople,
     OrganizationSource,
     OrganizationUsage,
+    OrganizationUnits,
+    OrganizationProjects,
+    OrganizationGroups,
+    OrganizationRoles,
+    OrganizationActivity,
+    OrganizationSignIn,
 }
 
 impl SettingsPage {
@@ -81,10 +90,19 @@ impl SettingsPage {
             Self::InstanceSource => "#settings/instance-source",
             Self::InstanceUpdates => "#settings/updates",
             Self::InstanceWebSearch => "#settings/web-search",
+            Self::InstanceNetworks => "#settings/networks",
+            Self::InstanceBuildProviders => "#settings/build-providers",
+            Self::InstanceSecrets => "#settings/secrets",
             Self::OrganizationAgents => "#settings/organization-agents",
             Self::OrganizationPeople => "#settings/people",
             Self::OrganizationSource => "#settings/organization-source",
             Self::OrganizationUsage => "#settings/usage",
+            Self::OrganizationUnits => "#settings/units",
+            Self::OrganizationProjects => "#settings/projects",
+            Self::OrganizationGroups => "#settings/groups",
+            Self::OrganizationRoles => "#settings/roles",
+            Self::OrganizationActivity => "#settings/activity",
+            Self::OrganizationSignIn => "#settings/sign-in",
         }
     }
 
@@ -98,10 +116,19 @@ impl SettingsPage {
             Self::InstanceSource => "Settings → Instance → Source",
             Self::InstanceUpdates => "Settings → Instance → Updates",
             Self::InstanceWebSearch => "Settings → Instance → Web search",
+            Self::InstanceNetworks => "Settings → Instance → Networks",
+            Self::InstanceBuildProviders => "Settings → Instance → Build",
+            Self::InstanceSecrets => "Settings → Instance → Secrets",
             Self::OrganizationAgents => "Settings → Organization → Agents",
             Self::OrganizationPeople => "Settings → Organization → People",
             Self::OrganizationSource => "Settings → Organization → Source",
             Self::OrganizationUsage => "Settings → Organization → Usage",
+            Self::OrganizationUnits => "Settings → Organization → Business units",
+            Self::OrganizationProjects => "Settings → Organization → Projects",
+            Self::OrganizationGroups => "Settings → Organization → Groups",
+            Self::OrganizationRoles => "Settings → Organization → Roles",
+            Self::OrganizationActivity => "Settings → Organization → Activity",
+            Self::OrganizationSignIn => "Settings → Organization → Sign-in",
         }
     }
 
@@ -122,9 +149,12 @@ impl SettingsPage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectSettingsPage {
     Source,
+    Delivery,
     Dependencies,
+    Build,
     Knowledge,
     Variables,
+    Telemetry,
     Access,
 }
 
@@ -132,9 +162,12 @@ impl ProjectSettingsPage {
     pub(crate) const fn id(self) -> &'static str {
         match self {
             Self::Source => "source",
+            Self::Delivery => "delivery",
             Self::Dependencies => "dependencies",
+            Self::Build => "build",
             Self::Knowledge => "knowledge",
             Self::Variables => "variables",
+            Self::Telemetry => "telemetry",
             Self::Access => "access",
         }
     }
@@ -1040,6 +1073,21 @@ mod tests {
                 "Settings → Instance → Web search",
             ),
             (
+                SettingsPage::InstanceNetworks,
+                "#settings/networks",
+                "Settings → Instance → Networks",
+            ),
+            (
+                SettingsPage::InstanceBuildProviders,
+                "#settings/build-providers",
+                "Settings → Instance → Build",
+            ),
+            (
+                SettingsPage::InstanceSecrets,
+                "#settings/secrets",
+                "Settings → Instance → Secrets",
+            ),
+            (
                 SettingsPage::OrganizationAgents,
                 "#settings/organization-agents",
                 "Settings → Organization → Agents",
@@ -1058,6 +1106,36 @@ mod tests {
                 SettingsPage::OrganizationUsage,
                 "#settings/usage",
                 "Settings → Organization → Usage",
+            ),
+            (
+                SettingsPage::OrganizationUnits,
+                "#settings/units",
+                "Settings → Organization → Business units",
+            ),
+            (
+                SettingsPage::OrganizationProjects,
+                "#settings/projects",
+                "Settings → Organization → Projects",
+            ),
+            (
+                SettingsPage::OrganizationGroups,
+                "#settings/groups",
+                "Settings → Organization → Groups",
+            ),
+            (
+                SettingsPage::OrganizationRoles,
+                "#settings/roles",
+                "Settings → Organization → Roles",
+            ),
+            (
+                SettingsPage::OrganizationActivity,
+                "#settings/activity",
+                "Settings → Organization → Activity",
+            ),
+            (
+                SettingsPage::OrganizationSignIn,
+                "#settings/sign-in",
+                "Settings → Organization → Sign-in",
             ),
         ];
         for (page, expected_hash, expected_label) in cases {
@@ -1078,6 +1156,9 @@ mod tests {
         for (page, expected_id) in [
             (ProjectSettingsPage::Source, "source"),
             (ProjectSettingsPage::Variables, "variables"),
+            (ProjectSettingsPage::Delivery, "delivery"),
+            (ProjectSettingsPage::Build, "build"),
+            (ProjectSettingsPage::Telemetry, "telemetry"),
             (ProjectSettingsPage::Access, "access"),
         ] {
             assert_eq!(page.id(), expected_id);

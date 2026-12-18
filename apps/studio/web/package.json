@@ -93,7 +93,8 @@
     "test:wave2-swr-prefetch-optimistic": "node tests/wave2-swr-prefetch-optimistic.browser.mjs",
     "test:releases-builds-tracks-caching": "node tests/releases-builds-tracks-caching.browser.mjs",
     "test:settings-loading-unit5": "node tests/settings-loading-unit5.browser.mjs",
-    "test:wave1b-quick-perf": "node tests/wave1b-quick-perf.browser.mjs"
+    "test:wave1b-quick-perf": "node tests/wave1b-quick-perf.browser.mjs",
+    "test:chunk-load-recovery": "node tests/chunk-load-recovery.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

@@ -32,6 +32,10 @@ mod delivery_lock_smoke;
 pub(crate) mod fake_harness;
 pub(crate) mod host_context;
 pub(crate) mod questions;
+pub(crate) mod reader_tool;
+pub(crate) mod readers;
+#[cfg(test)]
+mod readers_smoke;
 pub(crate) mod summary;
 #[cfg(test)]
 mod summary_smoke;
@@ -189,6 +193,9 @@ pub struct Conversation {
     pub dream_run: Option<&'static str>,
     /// Present for minion-placed work: route and sign for its current generation.
     pub minion: Option<crate::team_work::minion::Route>,
+    /// Opened by a member who did not start this Chief conversation ([`readers`]): they may
+    /// read it only.
+    pub reader: bool,
 }
 impl Conversation {
     fn projection(&self) -> Value {
@@ -196,7 +203,7 @@ impl Conversation {
             None => Some("personal"),
             _ => None,
         };
-        json!({"id":self.id,"orgId":self.org,"threadId":self.thread,"projectId":self.project,"scope":scope,"agentSessionId":self.session,"applicationId":self.application_id,"applicationRevision":self.application_revision})
+        json!({"id":self.id,"orgId":self.org,"threadId":self.thread,"projectId":self.project,"scope":scope,"agentSessionId":self.session,"applicationId":self.application_id,"applicationRevision":self.application_revision,"access":if self.reader { "read" } else { "owner" }})
     }
 }
 pub async fn load(
@@ -253,9 +260,20 @@ pub(crate) async fn authorized(
     let org = row.get("org_id");
     let creator: Uuid = row.get("creator_id");
     let thread: Option<Uuid> = row.get("thread_id");
-    // Chief belongs to its user. Team participation belongs to thread conversations.
-    if (thread.is_none() || thread == Some(org)) && creator != actor {
-        return Err(AppError::Forbidden);
+    // Chief belongs to its user. Team participation belongs to thread conversations. One
+    // started in a shared Slack conversation, or shared by its starter, its other members
+    // may read (`readers`); only the starter acts in it.
+    let reader = (thread.is_none() || thread == Some(org)) && creator != actor;
+    if reader {
+        if action != "read" || thread == Some(org) {
+            return Err(AppError::Forbidden);
+        }
+        if readers::access(state, actor, org, id, row.get("project_id"))
+            .await?
+            .is_err()
+        {
+            return Err(AppError::Forbidden);
+        }
     }
     // Shared participation never grants access to the coordinating transcript.
     if let Some(owner) =
@@ -267,7 +285,10 @@ pub(crate) async fn authorized(
     {
         return Err(AppError::Forbidden);
     }
-    state.authz.check(actor, org, id, action).await?;
+    // A reader holds no grant on the private conversation: `readers::access` stood in for it.
+    if !reader {
+        state.authz.check(actor, org, id, action).await?;
+    }
     if thread == Some(org) {
         make_chief_private(state, actor, org, id).await?;
     }
@@ -363,6 +384,7 @@ pub(crate) async fn authorized(
                 .as_deref(),
         ),
         minion: None,
+        reader,
     })
 }
 
@@ -689,6 +711,9 @@ async fn message(
     Json(input): Json<Message>,
 ) -> AppResult<Response> {
     let started = std::time::Instant::now();
+    // A message typed in Hamster makes a Slack-started conversation more than the Slack
+    // conversation: the channel's members no longer open it by being there (`readers`).
+    readers::record_continued_elsewhere(&state.pool, id, user.user_id).await?;
     let result = if admission::requested(&headers) {
         admission::accept(&state, user.user_id, id, &input).await
     } else {
@@ -769,7 +794,34 @@ pub(super) async fn send_with_provenance(
         MessageOrigin::Ordinary("human")
     };
     send_scoped(
-        state, actor, id, operation, text, files, file_ids, provenance, origin,
+        state, actor, id, operation, text, files, file_ids, provenance, origin, None,
+    )
+    .await
+}
+
+/// A chat app's message: as [`send_with_provenance`] for an external agent, with `chat`
+/// (`{"place","speaker"}`) saying where it came from (`host_context::message`).
+pub(crate) async fn send_chat(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    operation: &str,
+    text: &str,
+    files: &[Value],
+    file_ids: &[Uuid],
+    chat: &Value,
+) -> AppResult<Value> {
+    send_scoped(
+        state,
+        actor,
+        id,
+        operation,
+        text,
+        files,
+        file_ids,
+        None,
+        MessageOrigin::Ordinary("external_agent"),
+        Some(chat),
     )
     .await
 }
@@ -793,6 +845,7 @@ pub(crate) async fn send_system(
         &[],
         None,
         MessageOrigin::Ordinary("system"),
+        None,
     )
     .await
 }
@@ -813,6 +866,7 @@ pub(crate) async fn send_team(
         &[],
         None,
         MessageOrigin::Team,
+        None,
     )
     .await
 }
@@ -900,6 +954,7 @@ async fn send_scoped(
     file_ids: &[Uuid],
     provenance: Option<&Value>,
     origin: MessageOrigin,
+    chat: Option<&Value>,
 ) -> AppResult<Value> {
     if !matches!(origin, MessageOrigin::Team) {
         let managed: bool =
@@ -934,6 +989,11 @@ async fn send_scoped(
     let mut payload = json!({"text":text,"sourceKind":source_kind});
     if let Some(provenance) = provenance {
         payload["provenance"] = provenance.clone();
+    }
+    // Where a chat app's message came from, kept beside the words for the send (and a queued
+    // send) to tell the agent as host context.
+    if let Some(chat) = chat {
+        payload["chat"] = chat.clone();
     }
     if !file_ids.is_empty() {
         payload["attachments"] = json!(file_ids);
@@ -1486,10 +1546,23 @@ async fn send_upstream_once(
     } else {
         None
     };
+    let chat: Option<Value> = if chat_client.is_some() {
+        sqlx::query_scalar("SELECT request->'chat' FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4 AND action='agent_message'")
+            .bind(conversation.org)
+            .bind(actor)
+            .bind(operation)
+            .bind(conversation.id)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten()
+    } else {
+        None
+    };
     context.extend(host_context::message(
         source_kind,
         chat_client.as_deref(),
         provenance,
+        chat.as_ref(),
     ));
     let mut body = json!({"message":message});
     if !context.is_empty() {
@@ -1768,6 +1841,28 @@ async fn history_from(
         });
     }
     let page = transcripts::events(&state.pool, id, before).await?;
+    // The stored title, so a reader (who has no list entry for it) sees the same title, and
+    // for a reader the starter's name, whose messages are theirs and not the reader's.
+    let (title, starter): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT c.title,u.name FROM agent_conversations c LEFT JOIN users u ON u.id=c.creator_id WHERE c.id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or_default();
+    projection["title"] = json!(title);
+    if conversation.reader {
+        projection["starterName"] = json!(starter.filter(|n| !n.trim().is_empty()));
+    }
+    // The names a message here may start with (`Name: words`, as a chat app sends a person's
+    // words): its starter and everyone who sent a message, so the page shows each under them.
+    let speakers: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT u.name FROM users u WHERE btrim(u.name)<>'' AND (u.id=(SELECT creator_id FROM agent_conversations WHERE id=$1) OR u.id IN (SELECT b.actor_id FROM backend_operations b WHERE b.resource_id=$1 AND b.action='agent_message'))",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    projection["speakers"] = json!(speakers);
     projection["events"] = json!(page.events);
     projection["pendingMessages"] = json!(admission::pending(state, conversation, actor).await?);
     // Older stored events remain; fetch them with `?before=` (never from the harness).

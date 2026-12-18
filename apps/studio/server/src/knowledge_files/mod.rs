@@ -37,7 +37,6 @@ pub mod revision_lines;
 mod selection;
 pub(crate) mod storage;
 mod studio;
-pub(crate) use studio::DREAMING_SETTING;
 #[cfg(test)]
 mod tests;
 pub mod thread;

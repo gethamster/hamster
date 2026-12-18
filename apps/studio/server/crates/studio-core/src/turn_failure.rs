@@ -58,6 +58,10 @@ pub struct TurnFailure {
     /// The harness's error id for the failure (else the event's id), shown to readers and
     /// logged by Studio and the agent, so an operator can find both log lines.
     pub error_id: Option<String>,
+    /// The model the sentence names, as the turn's `step.started` recorded it with its
+    /// router (`bedrock/us.anthropic.claude-sonnet-4-6`), so a reader that knows the
+    /// model's display name can put it in place of the id ([`TurnFailure::name_model`]).
+    pub model: Option<String>,
 }
 
 impl TurnFailure {
@@ -75,10 +79,44 @@ impl TurnFailure {
         {
             return Some(failure);
         }
-        let failed = |kind: &str| events.iter().rev().find(|e| e["type"] == kind);
-        failed("turn.failed")
-            .or_else(|| failed("session.failed"))
-            .and_then(Self::from_event)
+        let failed = |kind: &str| events.iter().rposition(|e| e["type"] == kind);
+        let at = failed("turn.failed").or_else(|| failed("session.failed"))?;
+        let mut failure = Self::from_event(&events[at])?;
+        if failure.code == ModelRefusal::ModelProviderRateLimited.code()
+            && let Some(reference) = turn_model(&events[..at], &events[at]["data"]["turnId"])
+        {
+            failure.reason = failure
+                .reason
+                .replacen(SELECTED_MODEL, model_id(&reference), 1);
+            failure.model = Some(reference);
+        }
+        Some(failure)
+    }
+
+    /// The provider and model id of the model the sentence names, for a reader that looks up
+    /// its display name: `("bedrock", "us.anthropic.claude-sonnet-4-6")`.
+    pub fn model_reference(&self) -> Option<(&str, &str)> {
+        let reference = self.model.as_deref()?;
+        Some(reference.split_once('/').unwrap_or(("", reference)))
+    }
+
+    /// Names the model by `name`, the display name Settings shows for it, in place of its id.
+    /// The provider's part of a name (`Anthropic: Claude Sonnet 4.6`) is dropped, and a name
+    /// that is not one short plain line leaves the id.
+    pub fn name_model(&mut self, name: &str) {
+        let Some(reference) = self.model.as_deref() else {
+            return;
+        };
+        let name = name.split_once(": ").map_or(name, |(_, name)| name).trim();
+        if name.is_empty()
+            || name.chars().count() > 80
+            || name
+                .chars()
+                .any(|c| c.is_control() || "<>`*_[]".contains(c))
+        {
+            return;
+        }
+        self.reason = self.reason.replacen(model_id(reference), name, 1);
     }
 
     /// The failure one `turn.failed` or `session.failed` event records; `None` for any other
@@ -135,6 +173,35 @@ impl TurnFailure {
     }
 }
 
+/// How a rate-limit sentence names the model when its reader has only the failed event.
+const SELECTED_MODEL: &str = "the selected model";
+
+/// The model the failed turn last asked, as its `step.started` recorded it with its outer
+/// router (`openrouter/particle-ai/particle-1`). `None` when the turn recorded none or the
+/// value is not a plain model id: the agent writes the event, so nothing else is shown.
+fn turn_model(before: &[Value], turn: &Value) -> Option<String> {
+    let step = before.iter().rev().find(|event| {
+        event["type"] == "step.started" && (turn.is_null() || event["data"]["turnId"] == *turn)
+    })?;
+    let reference = step["data"]["modelId"].as_str()?;
+    let model = model_id(reference);
+    (!model.is_empty()
+        && model != "dynamic"
+        && reference.len() <= 160
+        && reference
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:/@-".contains(c)))
+    .then(|| reference.to_owned())
+}
+
+/// A model reference without its outer router (`openrouter/particle-ai/particle-1` is
+/// `particle-ai/particle-1`), the same model id a reply shows under it.
+fn model_id(reference: &str) -> &str {
+    reference
+        .split_once('/')
+        .map_or(reference, |(_, model)| model)
+}
+
 fn failure(code: &str, reason: &str, next: &str, retryable: bool) -> TurnFailure {
     TurnFailure {
         code: code.to_owned(),
@@ -143,6 +210,7 @@ fn failure(code: &str, reason: &str, next: &str, retryable: bool) -> TurnFailure
         retryable,
         effect: None,
         error_id: None,
+        model: None,
     }
 }
 
@@ -187,6 +255,7 @@ fn envelope(envelope: &Value) -> Option<TurnFailure> {
             .filter(|effect| matches!(*effect, "none" | "unknown" | "done"))
             .map(str::to_owned),
         error_id: None,
+        model: None,
     })
 }
 
@@ -287,6 +356,148 @@ mod tests {
         assert_eq!(failure.error_id.as_deref(), Some("01JDXV7Q2R9K"));
         assert!(failure.sentence_with_id().ends_with("(Error 01JDXV7Q2R9K)"));
         assert!(!failure.sentence().contains("broker"));
+    }
+
+    /// Foundry, 17 December 2026 (error 20384375-17d9-4942-819e-a9d0dd8b9db8): OpenRouter
+    /// answered particle-1 with 429 until the agent's wait was used up. An agent before the
+    /// typed reason reported a call that did not start, so the reader was told Hamster failed
+    /// and to ask the operator, not retryable. The agent now passes the reason on, and the
+    /// reader learns the provider is rate limiting and that a later message can succeed.
+    #[test]
+    fn a_rate_limited_call_says_the_provider_is_rate_limiting_and_can_be_retried() {
+        let earlier = TurnFailure::from_event(&turn_failed(json!({
+            "code":"MODEL_CALL_FAILED",
+            "message":"The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.",
+            "details":{"errorId":"20384375-17d9-4942-819e-a9d0dd8b9db8"},
+            "failure":{"success":false,"code":"model_call_not_started",
+                "reason":"The model call did not start.","effect":"none","retryable":false,
+                "next":"Send a message to try again. If it fails again, ask an administrator."}
+        })))
+        .unwrap();
+        assert_eq!(
+            earlier.sentence(),
+            "Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again."
+        );
+        assert!(!earlier.retryable);
+
+        for (reason, sentence) in [
+            (
+                "model_provider_rate_limited",
+                "The model provider is rate limiting the selected model, so the model was not asked. Try again in a few minutes, or choose another model in Settings.",
+            ),
+            (
+                "team_model_calls_full",
+                "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
+            ),
+        ] {
+            let failure = TurnFailure::from_event(&turn_failed(json!({
+                "code":"MODEL_CALL_FAILED",
+                "message":"The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.",
+                // The agent keeps it from the harness's retries; the reader may try again.
+                "details":{"errorId":"20384375-17d9-4942-819e-a9d0dd8b9db8",
+                    "personFacingReason":reason,"retryable":false},
+                "failure":{"success":false,"code":"model_access_refused",
+                    "reason":"The model call was refused.","effect":"none","retryable":false,
+                    "next":"Send a message to continue."}
+            })))
+            .unwrap();
+            assert_eq!(failure.code, reason);
+            assert_eq!(
+                failure.sentence_with_id(),
+                format!("{sentence} (Error 20384375-17d9-4942-819e-a9d0dd8b9db8)")
+            );
+            assert!(failure.retryable, "{reason}");
+            assert!(!failure.sentence().contains("people who run"), "{reason}");
+        }
+    }
+
+    /// Rolling deploy: a Studio that does not know the agent's reason yet (before
+    /// agent-harness level 7) reads the harness's own code for the refusal. It names a
+    /// refused call and to send a message again, never an empty line or "ask the people who
+    /// run this installation". Here an unknown reason stands for the new one.
+    #[test]
+    fn a_reason_studio_does_not_know_yet_reads_as_the_harness_refusal() {
+        let failure = TurnFailure::from_event(&turn_failed(json!({
+            "code":"MODEL_CALL_FAILED",
+            "message":"The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.",
+            "details":{"personFacingReason":"a_reason_this_studio_does_not_know","retryable":false},
+            "failure":{"success":false,"code":"model_access_refused",
+                "reason":"The model call was refused.","effect":"none","retryable":false,
+                "next":"Send a message to continue."}
+        })))
+        .unwrap();
+        assert_eq!(failure.code, "model_access_refused");
+        assert_eq!(
+            failure.sentence(),
+            "Hamster did not permit the model call. Check the model access and its allowance, then send a message to continue."
+        );
+        assert!(!failure.sentence().contains("people who run"));
+    }
+
+    /// A reader with the turn's events names the model the turn asked, as a reply shows it;
+    /// a model id that is not plain, or another turn's step, leaves "the selected model".
+    #[test]
+    fn a_rate_limit_names_the_model_its_turn_asked() {
+        let step = |turn: &str, model: &str| json!({"type":"step.started","data":{"turnId":turn,"stepIndex":0,"modelId":model}});
+        let failed = |reason: &str| {
+            json!({"type":"turn.failed","data":{"turnId":"turn_1","code":"MODEL_CALL_FAILED",
+                "details":{"personFacingReason":reason,"errorId":"e1"}}})
+        };
+        let read = |events: Vec<Value>| TurnFailure::latest(&events).unwrap().sentence();
+        assert_eq!(
+            read(vec![
+                step("turn_1", "openrouter/particle-ai/particle-1"),
+                failed("model_provider_rate_limited")
+            ]),
+            "The model provider is rate limiting particle-ai/particle-1, so the model was not asked. Try again in a few minutes, or choose another model in Settings."
+        );
+        let generic = ModelRefusal::ModelProviderRateLimited.sentence();
+        for events in [
+            vec![failed("model_provider_rate_limited")],
+            vec![
+                step("turn_0", "openrouter/other/model"),
+                failed("model_provider_rate_limited"),
+            ],
+            vec![
+                step("turn_1", "openrouter/<b>x</b>"),
+                failed("model_provider_rate_limited"),
+            ],
+            vec![
+                step("turn_1", "dynamic"),
+                failed("model_provider_rate_limited"),
+            ],
+        ] {
+            assert_eq!(read(events), generic);
+        }
+        assert_eq!(
+            read(vec![
+                step("turn_1", "openrouter/particle-ai/particle-1"),
+                failed("team_model_calls_full")
+            ]),
+            ModelRefusal::TeamModelCallsFull.sentence()
+        );
+
+        // A reader that knows the display name shows it, without the provider's part.
+        let mut named = TurnFailure::latest(&[
+            step("turn_1", "bedrock/us.anthropic.claude-sonnet-4-6"),
+            failed("model_provider_rate_limited"),
+        ])
+        .unwrap();
+        assert_eq!(
+            named.model_reference(),
+            Some(("bedrock", "us.anthropic.claude-sonnet-4-6"))
+        );
+        let by_id = named.clone();
+        named.name_model("Anthropic: Claude Sonnet 4.6");
+        assert_eq!(
+            named.sentence(),
+            "The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or choose another model in Settings."
+        );
+        for odd in ["", "Anthropic: ", "<b>x</b>", &"x".repeat(81)] {
+            let mut kept = by_id.clone();
+            kept.name_model(odd);
+            assert_eq!(kept.sentence(), by_id.sentence(), "{odd}");
+        }
     }
 
     /// Foundry, 16 December 2026: something on the route answered a model call with a bare 403.

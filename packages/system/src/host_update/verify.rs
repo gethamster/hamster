@@ -257,12 +257,13 @@ mod tests {
         let general = include_str!("../../../../distribution/native/release-public-key.pem");
         let standalone =
             include_str!("../../../../distribution/native/standalone-release-public-key.pem");
-        assert!(!trusted_subset(general, standalone).expect("valid release authorities"));
-        assert!(!trusted_subset(standalone, general).expect("valid release authorities"));
-        assert!(
-            !trusted_subset(&format!("{general}{standalone}"), general)
-                .expect("valid mixed authority bundle")
-        );
+        // Each authority has its own key limit. A concatenated bundle can
+        // exceed that limit while each individual authority is valid.
+        let standalone_keys = trusted_keys(standalone).expect("valid Standalone authority");
+        for key in trusted_keys(general).expect("valid general authority") {
+            assert!(!standalone_keys.contains(&key), "shared release authority");
+        }
+        assert_eq!(super::super::portable::PUBLIC_KEY, general);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::integrations::conversations::{
     transcripts::{Live, Read},
 };
 use crate::system_mcp::links;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 use tokio::time::Instant;
 
@@ -92,8 +92,38 @@ fn task(title: &str, status: &str) -> Value {
 /// The block that holds this app's own Stop button; the closing chunk reuses it to replace it.
 const CONTROLS: &str = "chief_live_controls";
 
-/// Streams that carry this app's own Stop button, so `stop` replaces it.
-static STOP_BUTTONS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+/// Streams that carry this app's own Stop button, so `stop` replaces it, oldest first.
+static STOP_BUTTONS: LazyLock<Mutex<VecDeque<String>>> = LazyLock::new(Default::default);
+
+/// Records that `ts` carries a Stop button. At the limit the oldest entry goes, so replies still
+/// in progress keep theirs.
+fn remember_button(ts: &str) {
+    let mut buttons = STOP_BUTTONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    remember_bounded(&mut buttons, ts, STREAM_STATE_MAX_ENTRIES);
+}
+
+fn remember_bounded(buttons: &mut VecDeque<String>, ts: &str, limit: usize) {
+    if buttons.iter().any(|known| known == ts) {
+        return;
+    }
+    if buttons.len() >= limit {
+        buttons.pop_front();
+    }
+    buttons.push_back(ts.to_owned());
+}
+
+/// Whether `ts` carried a Stop button; forgets it.
+fn take_button(ts: &str) -> bool {
+    let mut buttons = STOP_BUTTONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match buttons.iter().position(|known| known == ts) {
+        Some(index) => buttons.remove(index).is_some(),
+        None => false,
+    }
+}
 
 fn stop_button(thread: &str) -> Value {
     json!({"type":"blocks","blocks":[{
@@ -116,15 +146,7 @@ async fn controls(install: &Install, channel: &str, thread: &str, ts: &str) {
     }
     let body = json!({"channel":channel,"ts":ts,"chunks":[stop_button(thread)]});
     match api::post_stream_once(&install.token, "chat.appendStream", body).await {
-        Ok(_) => {
-            let mut buttons = STOP_BUTTONS
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if buttons.len() >= STREAM_STATE_MAX_ENTRIES {
-                buttons.clear();
-            }
-            buttons.insert(ts.to_owned());
-        }
+        Ok(_) => remember_button(ts),
         Err(error) => tracing::warn!(%error, "Slack could not add the Stop button"),
     }
 }
@@ -256,11 +278,7 @@ pub(super) async fn stop(
         // A stream from before a restart: a card shows in either mode.
         None => chunks.push(task(title, status)),
     }
-    let had_button = STOP_BUTTONS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(ts);
-    if had_button {
+    if take_button(ts) {
         // Reusing the block ID replaces the button even when the turn needs input and the next
         // card is a separate message.
         chunks.push(json!({"type":"blocks","blocks":[{
@@ -1558,7 +1576,7 @@ mod tests {
     use axum::{Json, Router};
     use std::sync::{Mutex, atomic::Ordering};
 
-    // Streams no longer carry this button, but messages sent before that still do.
+    // Replies carry this button when Slack has no agent session for the app (manifest 17).
     #[test]
     fn channel_stop_uses_slacks_clicker_and_stream_timestamp() {
         let button = json!({
@@ -1619,6 +1637,17 @@ mod tests {
 
     /// Manifest 17 turned Agents & AI Apps off, so Slack refuses agent sessions and draws no
     /// Stop. The reply carries the app's own Stop button, and closing replaces it.
+    #[test]
+    fn a_full_stop_button_list_drops_only_the_oldest() {
+        let mut buttons = VecDeque::new();
+        for ts in ["1.1", "1.2", "1.3", "1.2"] {
+            remember_bounded(&mut buttons, ts, 3);
+        }
+        assert_eq!(buttons, ["1.1", "1.2", "1.3"]);
+        remember_bounded(&mut buttons, "1.4", 3);
+        assert_eq!(buttons, ["1.2", "1.3", "1.4"]);
+    }
+
     #[tokio::test]
     async fn without_agent_sessions_the_reply_carries_its_own_stop() {
         use super::super::working_reply_tests::{test_slack_install, with_mock_slack_api};
@@ -1640,7 +1669,7 @@ mod tests {
                 };
                 log.lock().unwrap().push((path.clone(), fields));
                 if path == "/agents.sessions.setStatus" {
-                    Json(json!({"ok":false,"error":"missing_scope"}))
+                    Json(json!({"ok":false,"error":"not_authorized"}))
                 } else {
                     Json(json!({"ok":true}))
                 }
@@ -2237,12 +2266,41 @@ mod tests {
                 && f["chunks"].contains("error")));
             log.clear();
         }
+        check_stale_stop_after_restart(&state, &install, &calls).await?;
         check_terminal_edits(&state, &install, &calls).await?;
         check_channel_stream(&state, &install, member.link, &calls).await?;
         check_older_app(&state, install, &old_message, &calls).await?;
         harness.run_until_cancelled.store(false, Ordering::SeqCst);
         check_warmup(&state, member.project, member.install).await?;
         check_startup_retries(&state, member.project, &calls).await
+    }
+
+    /// A Stop left on a finished reply, clicked after Studio restarted, is ignored without a word
+    /// to Slack: the click reads only the stored turn, which is no longer working.
+    async fn check_stale_stop_after_restart(
+        state: &AppState,
+        install: &Install,
+        calls: &Calls,
+    ) -> anyhow::Result<()> {
+        STOP_BUTTONS.lock().unwrap().clear();
+        STREAM_STATE.lock().unwrap().clear();
+        let click = json!({
+            "type":"block_actions","user":{"id":"U_MEMBER"},"team":{"id":"T_TEST"},
+            "channel":{"id":"D_TEST"},"message":{"ts":"1700.2"},"actions":[{
+                "type":"button","action_id":crate::chat::slack::STOP_ANSWER_ACTION_ID,
+                "text":{"type":"plain_text","text":"Stop"},"value":"1701.1","action_ts":"1702.1"
+            }]
+        });
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &click.to_string())
+            .finish();
+        let (_, envelope) = crate::chat::slack::action(body.as_bytes()).unwrap();
+        assert_eq!(
+            event(state, install, &envelope).await?,
+            Some(EventOutcome::Ignored)
+        );
+        assert!(calls.lock().unwrap().is_empty());
+        Ok(())
     }
 
     // The workspace is still waking after check_warmup. Each failed start
@@ -2343,18 +2401,38 @@ mod tests {
         };
         let long = format!("First part {} last part", "x".repeat(4526));
         assert_eq!(long.len(), 4547);
-        ask.post_once_with(
-            state,
-            install,
-            "working",
-            "answered",
-            &long,
-            Some(&media),
-            Some(&action),
-            None,
-            None,
-        )
-        .await?;
+        let posted_in = ask
+            .post_once_with(
+                state,
+                install,
+                "working",
+                "answered",
+                &long,
+                Some(&media),
+                Some(&action),
+                None,
+                None,
+            )
+            .await?;
+        assert_eq!(posted_in.as_deref(), Some("1700.1"));
+        // A second claim of the same completed answer (a wake-up re-armed the ask while the
+        // first claim worked) posts nothing, and says so, so its reply card stays unposted.
+        let calls_before = calls.lock().unwrap().len();
+        let again = ask
+            .post_once_with(
+                state,
+                install,
+                "working",
+                "answered",
+                &long,
+                Some(&media),
+                Some(&action),
+                None,
+                None,
+            )
+            .await?;
+        assert_eq!(again, None);
+        assert_eq!(calls.lock().unwrap().len(), calls_before);
         {
             let mut log = calls.lock().unwrap();
             let first = &log.iter().find(|(m, _)| m == "/chat.update").unwrap().1;
@@ -2391,7 +2469,7 @@ mod tests {
         .execute(pool)
         .await?;
         let proto_media = crate::chat::media::Section {
-            text: "\n\n**Interactive prototypes** (sign in to Hamster to open):\n• [Thread page layout](https://example.org/api/v1/media/11111111-1111-1111-1111-111111111111)".into(),
+            text: "\n\n**Interactive prototypes**:\n• [Thread page layout](https://example.org/api/v1/media/11111111-1111-1111-1111-111111111111)".into(),
             images: Vec::new(),
             share_prototypes: Vec::new(),
         };

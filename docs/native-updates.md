@@ -302,6 +302,15 @@ own executable), but a Mac package cannot, so the Mac catalog gains a
 from `apps/agent/scripts/native_package.py` run for `linux/arm64`. The Mac
 `assemble` step refuses to compose without that payload when the catalog lacks it.
 
+That sandbox agent is the agent Studio calls for Chief, but it is published as its
+own component, apart from Studio and the Mac `agent`. Its Releases recipe,
+`.dagger/sandbox-agent-darwin.json`, builds it from the agent's own source paths
+and SDK input on `linux/arm64`, so every agent change rebuilds it. `assemble` also
+reads `contracts/interfaces.json` at the Studio and sandbox agent commits the
+catalog would pair and refuses it when either speaks a level the other does not
+serve. A Studio that signs a newer session proof than a stale sandbox agent
+accepts would otherwise install and refuse every Chief message.
+
 `scripts/portable-native-release.py` assembles the same schema-1 release payload
 used by the shared engine. It retains the complete native catalog and its
 recorded source identities. It does not build binaries, qualify a runtime,

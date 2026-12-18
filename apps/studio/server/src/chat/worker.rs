@@ -2488,6 +2488,7 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
+                chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
@@ -2516,7 +2517,7 @@ pub(super) async fn route_chief_turn(
                 message.in_thread,
                 &message.text,
             );
-            let mut args = json!({"idempotencyKey": key, "message": text});
+            let mut args = json!({"idempotencyKey": key, "message": text, "chat": chat});
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
             }
@@ -2537,6 +2538,7 @@ pub(super) async fn route_chief_turn(
             let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,started_at,slack_stream_ts) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id).bind(turn_started).bind(&stream)
                 .execute(&state.pool).await?.rows_affected();
+            record_ask_origin(state, install, message, invocation).await?;
             if added == 1 {
                 wake_answers();
                 join(
@@ -2567,6 +2569,7 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
+                chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
@@ -2595,7 +2598,7 @@ pub(super) async fn route_chief_turn(
                 message.in_thread,
                 &message.text,
             );
-            let mut args = json!({"idempotencyKey": key, "message": text});
+            let mut args = json!({"idempotencyKey": key, "message": text, "chat": chat});
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
             }
@@ -2616,6 +2619,7 @@ pub(super) async fn route_chief_turn(
             sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=$7,slack_stream_ts=$8,slack_stream_attached=false,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
                 .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id).bind(turn_started).bind(&stream)
                 .execute(&state.pool).await?;
+            record_ask_origin(state, install, message, invocation).await?;
             wake_answers();
             working?;
             Ok(true)
@@ -2640,7 +2644,12 @@ pub(super) async fn route_chief_turn(
 
 enum PreparedChief {
     NoteSent,
-    Send { text: String, media_ids: Vec<Uuid> },
+    Send {
+        text: String,
+        media_ids: Vec<Uuid>,
+        /// Where the message came from and who sent it (`addressee::origin`).
+        chat: Value,
+    },
 }
 
 /// Prepares a Slack message (and any attached files) for Chief: downloads and stores Slack files
@@ -2824,7 +2833,12 @@ async fn prepare_chief_message(
             text.push_str(&attachments);
         }
     }
-    Ok(PreparedChief::Send { text, media_ids })
+    let chat = super::addressee::origin(state, install, &effective, grant.project_id).await;
+    Ok(PreparedChief::Send {
+        text,
+        media_ids,
+        chat,
+    })
 }
 
 /// Looks up the Hamster thread bound to `(install, conversation, thread)` if any (either as a
@@ -3018,6 +3032,24 @@ async fn audience_moved_with_turn(
     Ok(kept.as_ref() != Some(&(now.readers, now.external, now.fallback)))
 }
 
+/// Records the Slack conversation and thread the ask `invocation` came from, so the other
+/// linked members there may open it in Hamster (`conversations::readers`).
+async fn record_ask_origin(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    invocation: Uuid,
+) -> AppResult<()> {
+    crate::integrations::conversations::readers::record_origin(
+        &state.pool,
+        install,
+        &message.conversation,
+        &message.thread,
+        invocation,
+    )
+    .await
+}
+
 async fn join(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -3051,12 +3083,15 @@ async fn continue_ask(
     event_id: &str,
     shown_status: bool,
 ) -> AppResult<bool> {
-    let PreparedChief::Send { text, media_ids } =
-        prepare_chief_message(state, install, message, grant, event_id, Some(earlier)).await?
+    let PreparedChief::Send {
+        text,
+        media_ids,
+        chat,
+    } = prepare_chief_message(state, install, message, grant, event_id, Some(earlier)).await?
     else {
         return Ok(false);
     };
-    let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier});
+    let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier, "chat": chat});
     if !media_ids.is_empty() {
         args["mediaIds"] = json!(media_ids);
     }
@@ -3128,6 +3163,7 @@ pub(crate) async fn carry_on(
     .bind(event_id)
     .fetch_one(&state.pool)
     .await?;
+    record_ask_origin(state, install, message, invocation).await?;
     let ask_state: String = ask.get("state");
     if matches!(ask_state.as_str(), "working" | "posting") {
         return Ok(false);
@@ -3865,6 +3901,7 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
         Some(next) => next,
         None => "Replying again will not help until that is fixed.",
     };
+    let reason = settings_link(reason, &failure["settings"]);
     let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
     if !next.is_empty() {
         text.push(' ');
@@ -3874,6 +3911,24 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
         text.push_str(&format!(" Error `{id}`."));
     }
     text
+}
+
+/// `reason` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
+/// carries one (`settings`, a rate limit's way to choose another model). A label the reason
+/// does not hold, or a URL that is not a plain web address, leaves the reason as it is.
+fn settings_link(reason: &str, settings: &Value) -> String {
+    let (Some(label), Some(url)) = (settings["label"].as_str(), settings["url"].as_str()) else {
+        return reason.to_owned();
+    };
+    let plain = |text: &str| !text.contains(['<', '>', '|', '\n']);
+    if !reason.contains(label)
+        || !plain(label)
+        || !plain(url)
+        || !(url.starts_with("https://") || url.starts_with("http://"))
+    {
+        return reason.to_owned();
+    }
+    reason.replacen(label, &format!("<{url}|{label}>"), 1)
 }
 
 /// The ask's original linked account, while its explicit delegation remains live. Never
@@ -4100,21 +4155,27 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             } else {
                 action.as_ref()
             };
-            ask.post_once_with(
-                state,
-                &install,
-                ask.state,
-                "answered",
-                &text,
-                Some(&media),
-                reply_action,
-                project_cue.label.as_deref(),
-                Some(super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
-            )
-            .await?;
+            let posted_in = ask
+                .post_once_with(
+                    state,
+                    &install,
+                    ask.state,
+                    "answered",
+                    &text,
+                    Some(&media),
+                    reply_action,
+                    project_cue.label.as_deref(),
+                    Some(super::feedback::FeedbackTarget::ChiefAnswer(invocation)),
+                )
+                .await?;
             // Post the interactive repository picker or native Chief reply card as its own
             // follow-up card in the same thread so inline button updates modify only the card
-            // and never wipe Chief's reply or feedback buttons.
+            // and never wipe Chief's reply or feedback buttons. A wake-up can re-arm the ask
+            // while this claim is still working, so the same completed answer may be read by
+            // two or three claims at once: only the claim that posted the answer posts its card.
+            let Some(reply_thread) = posted_in else {
+                return Ok(true);
+            };
             if let Some(picker) = picker {
                 let blocks = super::card_render::source_picker_blocks(&picker);
                 let fallback_text = format!(
@@ -4124,7 +4185,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 if let Err(error) = super::slack::api::post_in_thread(
                     &install.token,
                     &ask.conversation,
-                    &ask.thread,
+                    &reply_thread,
                     &fallback_text,
                     blocks,
                 )
@@ -4136,7 +4197,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 if let Err(error) = super::slack::api::post_in_thread(
                     &install.token,
                     &ask.conversation,
-                    &ask.thread,
+                    &reply_thread,
                     &fallback_text,
                     blocks,
                 )
@@ -6103,11 +6164,17 @@ impl Ask {
     ) -> AppResult<()> {
         self.post_once_with(state, install, from, to, text, None, None, None, None)
             .await
+            .map(drop)
     }
 
     /// [`Ask::post_once`] with the authorized media section, an optional primary URL
     /// `action` button (e.g. GitHub Source setup), an optional subtle `project_cue` footer
     /// in multi-project organizations, and optional quiet `feedback_buttons`.
+    ///
+    /// Returns the Slack thread the answer went into, or `None` when this call did not post:
+    /// another claim of the same ask owns (or already finished) the post, or the thread was
+    /// lost. Anything that follows the answer posts only on `Some`, so a re-armed ask
+    /// processed twice still puts each follow-up card in Slack once.
     #[allow(clippy::too_many_arguments)]
     async fn post_once_with(
         &self,
@@ -6120,7 +6187,7 @@ impl Ask {
         action: Option<&super::slack::AskActionButton>,
         project_cue: Option<&str>,
         feedback: Option<super::feedback::FeedbackTarget>,
-    ) -> AppResult<()> {
+    ) -> AppResult<Option<String>> {
         let owned: Option<(Option<String>, Uuid)> = sqlx::query_as(
             "UPDATE chat_asks SET state='posting',updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4 AND last_event_id=$5 RETURNING slack_stream_ts,invocation_id"
         ).bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(&self.event_id).fetch_optional(&state.pool).await?;
@@ -6232,7 +6299,7 @@ impl Ask {
                             if !moved {
                                 self.set(state, "posting", "failed").await?;
                                 clear_working_status(install, &self.conversation, &thread).await;
-                                return Ok(());
+                                return Ok(None);
                             }
                             thread = new_ts;
                             if let Err(error) = post_ask(
@@ -6265,7 +6332,7 @@ impl Ask {
                         Ok(None) => {
                             self.set(state, "posting", "failed").await?;
                             clear_working_status(install, &self.conversation, &thread).await;
-                            return Ok(());
+                            return Ok(None);
                         }
                         Err(error) => {
                             self.set(state, "posting", from).await?;
@@ -6311,8 +6378,9 @@ impl Ask {
             if updated && matches!(to, "answered" | "failed" | "waiting") {
                 release_deferred_busy(&state.pool, self.install, &self.conversation, &thread).await;
             }
+            return Ok(Some(thread));
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -6589,6 +6657,31 @@ pub(in crate::chat) mod tests {
             "Hamster could not finish this ask. Chief stopped before it could confirm the result of an operation. Ask the people who run this Hamster installation to check the interrupted operation before continuing. Error `interrupted-operation`."
         );
         assert!(!text.contains("Reply in this thread"));
+    }
+
+    /// A rate-limited ask's Slack reply names the model and draws its Settings step as a
+    /// Slack link to the model choice; a full team share has no link.
+    #[test]
+    fn a_rate_limited_ask_links_to_the_model_choice_in_slack() {
+        let error = serde_json::json!({"failure":{
+            "code":"model_provider_rate_limited",
+            "reason":"The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or choose another model in Settings.",
+            "next":"","retryable":true,"errorId":"e1",
+            "settings":{"label":"choose another model in Settings",
+                "url":"https://studio.example/#settings/personal-inference?tab=models"}}});
+        let text = super::failed_ask(&error, false);
+        println!("Slack rate limit reply: {text}");
+        assert_eq!(
+            text,
+            "Hamster could not finish this ask. The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or <https://studio.example/#settings/personal-inference?tab=models|choose another model in Settings>. Reply in this thread to continue it. Error `e1`."
+        );
+        let mut odd = error.clone();
+        odd["failure"]["settings"]["url"] = serde_json::json!("javascript:x");
+        assert!(!super::failed_ask(&odd, false).contains("<"));
+        let team = serde_json::json!({"failure":{"code":"team_model_calls_full",
+            "reason":"The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
+            "next":"","retryable":true}});
+        assert!(!super::failed_ask(&team, false).contains("<"));
     }
 
     #[test]
@@ -7502,7 +7595,7 @@ pub(in crate::chat) mod tests {
                     name: "mention-crop.png".into(),
                 }],
             };
-            let super::PreparedChief::Send { text, media_ids } =
+            let super::PreparedChief::Send { text, media_ids, .. } =
                 super::prepare_chief_message(&state, &install, &top_level, &grant, "EvTop1", None)
                     .await?
             else {
@@ -7516,7 +7609,7 @@ pub(in crate::chat) mod tests {
                 "1 mention image + 1 deduped lookback image (FMENTION1 duplicate skipped)"
             );
             assert!(text.contains("UNTRUSTED RECENT CHANNEL CONTEXT"));
-            assert!(text.contains("<<<untrusted-data source=\"UNTRUSTED RECENT CHANNEL CONTEXT\">>>"));
+            assert!(text.contains(&format!("<<<untrusted-data source=\"{}\">>>", crate::chat::channel_context::CONTEXT_LABEL)));
             assert!(text.contains("Alice: Checkout just started returning 502 after deploy #42"));
             assert!(text.contains("Mallory External (not linked):"));
             assert!(text.contains("[attachments: 502-error.png, dup-of-mention.png]"));
@@ -7536,6 +7629,7 @@ pub(in crate::chat) mod tests {
             let super::PreparedChief::Send {
                 text: reply_text,
                 media_ids: reply_media,
+                ..
             } = super::prepare_chief_message(
                 &state,
                 &install,
@@ -7776,7 +7870,7 @@ pub(in crate::chat) mod tests {
                 //     makes exactly 1 conversations.replies call, 1 files.info call, 1 download.
                 let expected_shot1_id =
                     super::lookback_media_id(install.id, project, grant.actor_id, "FSHOT1");
-                let super::PreparedChief::Send { text, media_ids } =
+                let super::PreparedChief::Send { text, media_ids, .. } =
                     super::prepare_chief_message(&state, &install, &mention, &grant, "Ev1", None)
                         .await?
                 else {
@@ -8125,7 +8219,7 @@ pub(in crate::chat) mod tests {
                     name: "sample-config.json".into(),
                 }],
             };
-            let super::PreparedChief::Send { text, media_ids } =
+            let super::PreparedChief::Send { text, media_ids, .. } =
                 super::prepare_chief_message(&state, &install, &json_dm, &grant, "EvJson1", None)
                     .await?
             else {
@@ -8149,7 +8243,7 @@ pub(in crate::chat) mod tests {
                 }],
                 ..json_dm.clone()
             };
-            let super::PreparedChief::Send { text: pdf_text, media_ids: pdf_media } =
+            let super::PreparedChief::Send { text: pdf_text, media_ids: pdf_media, .. } =
                 super::prepare_chief_message(&state, &install, &pdf_dm, &grant, "EvPdf1", None)
                     .await?
             else {

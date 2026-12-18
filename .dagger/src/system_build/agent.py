@@ -2,7 +2,7 @@
 import json
 import dagger
 from dagger import dag
-from . import hosted_agent
+from . import hosted_agent, mac_sandbox
 from .services import BUILD, BUILD_TOOLCHAIN, guarded
 
 RUNTIME = 'debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251'
@@ -54,6 +54,29 @@ def release(source, source_inputs, source_identity, platform, variables, artifac
         sibling = output(source, source_inputs, source_identity, platform, aws, artifact_inputs)
         files = files.with_file(hosted_agent.ARCHIVE, package_image(sibling, platform).as_tarball())
     return files
+
+
+def sandbox_bundle(source, source_inputs, source_identity, variables, artifact_inputs=None):
+    """The Mac `sandbox-agent` payload: the Linux arm64 sandbox agent of one Agent build.
+
+    A Mac owner delivers a Linux agent into its sandboxes, which its own Mac package cannot
+    carry. Its `sandbox/agent.json` and `agent.tar.gz` are the bundle directory
+    scripts/native-local-darwin-build.py takes as the sandbox agent's --upstream-source,
+    so the Mac sandbox agent is built from the same commit and SDK as the agent."""
+    model = mac_sandbox.local_model(variables)
+    built = output(source, source_inputs, source_identity, 'linux/arm64', variables, artifact_inputs)
+    return (built.with_exec(['sh', '-ec',
+                             'mkdir /bundle && tar -xzf /output/*.tar.gz -C /bundle --strip-components=2 '
+                             '--wildcards "*/sandbox/agent.json" "*/sandbox/agent.tar.gz" '
+                             '&& test "$(ls /bundle | tr "\\n" " ")" = "agent.json agent.tar.gz "'])
+            # Probe the binary in the retained inner archive, not the host agent.
+            # A stale executable must not pass by ignoring an unfamiliar argument.
+            .with_new_file('/expected-model.env', model)
+            .with_exec(['sh', '-ec', 'mkdir /probe && tar -xzf /bundle/agent.tar.gz -C /probe bin/system-agent model.env '
+                        '&& cmp /expected-model.env /probe/model.env '
+                        '&& reply=$(/probe/bin/system-agent check-p384-session) '
+                        '&& test "$reply" = "P-384 Studio session verified" && echo "$reply"'])
+            .directory('/bundle'))
 
 
 def package_image(built, platform):

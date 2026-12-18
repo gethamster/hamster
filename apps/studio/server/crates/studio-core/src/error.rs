@@ -219,6 +219,15 @@ model_refusals! {
     /// none is named.
     ModelRequestTooLarge: "model_request_too_large", false,
         "This message and the conversation before it are too large for one model call.";
+    /// The agent's own reason, never Studio's answer: the model provider still rate limited
+    /// the call after the agent waited it out (`model_rate_limit::exhausted`). A later
+    /// message can succeed without anyone changing anything.
+    ModelProviderRateLimited: "model_provider_rate_limited", true,
+        "The model provider is rate limiting the selected model, so the model was not asked. Try again in a few minutes, or choose another model in Settings.";
+    /// The agent's own reason: the team's share of the model broker still turned the call
+    /// away after the agent waited it out.
+    TeamModelCallsFull: "team_model_calls_full", true,
+        "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.";
 }
 
 impl std::fmt::Display for ModelRefusal {
