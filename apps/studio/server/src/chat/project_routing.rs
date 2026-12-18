@@ -978,11 +978,18 @@ async fn turn_tool_reads(
             crate::intelligence::sources::references(&result["output"], &mut ids);
             let mut projects = std::collections::BTreeSet::new();
             project_refs(&result["output"], &mut projects);
-            if let Some(input) = result["callId"].as_str().and_then(|call| inputs.get(call)) {
+            let input = result["callId"]
+                .as_str()
+                .and_then(|call| inputs.get(call))
+                .copied();
+            if let Some(input) = input {
                 project_refs(input, &mut projects);
             }
+            // Listing the projects themselves reads no project's data.
+            let lists_projects = tool == "context"
+                && input.is_some_and(|input| input["kind"] == "projects");
             ToolRead {
-                project_read: PROJECT_READ_TOOLS.contains(&tool),
+                project_read: PROJECT_READ_TOOLS.contains(&tool) && !lists_projects,
                 cross_project: CROSS_PROJECT_TOOLS.contains(&tool),
                 ids: ids.into_iter().collect(),
                 projects: projects.into_iter().collect(),
@@ -1031,6 +1038,7 @@ pub(crate) async fn cited_project_cue_for_reply(
     let tool_reads = turn_tool_reads(&state.pool, conversation_id, turn_started_at).await?;
     let read_ids: Vec<Uuid> = tool_reads
         .iter()
+        .filter(|read| read.project_read)
         .flat_map(|read| read.ids.iter().copied())
         .collect();
     let current: Vec<(Uuid, Uuid)> = sqlx::query_as(
@@ -2027,6 +2035,32 @@ mod tests {
                 cited_project_cue_for_reply(&state, member, org, conv_id, system, search_start, &reply("Nothing matches."), origin).await?,
                 ProjectCue::default(),
                 "a cross-project search with no hits must not show the project footer"
+            );
+            // Live Slack: "what repositories does Knowledge have?" Chief listed the organization's
+            // projects (naming Control, which recall recorded) and then read Knowledge. Listing
+            // projects reads no project's data: only Knowledge is labelled.
+            let list_start = turn_start - chrono::Duration::seconds(20);
+            observe(system, list_start + chrono::Duration::seconds(1)).await?;
+            tool_result(
+                "organization_list",
+                json!({"items": [{"id": system, "kind": "project", "projectId": system}, {"id": platform, "kind": "project", "projectId": platform}]}),
+                list_start + chrono::Duration::seconds(2),
+            )
+            .await?;
+            event(
+                json!({"type": "actions.requested", "data": {"actions": [{"kind": "tool-call", "callId": "call-projects", "toolName": "context", "input": {"kind": "projects"}}]}}),
+                list_start + chrono::Duration::seconds(3),
+            )
+            .await?;
+            event(
+                json!({"type": "action.result", "data": {"result": {"kind": "tool-result", "callId": "call-projects", "toolName": "context", "output": [{"projectId": system}, {"projectId": platform}]}}}),
+                list_start + chrono::Duration::seconds(4),
+            )
+            .await?;
+            assert_eq!(
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, list_start, &reply("You have System and Platform."), origin).await?,
+                ProjectCue::default(),
+                "listing projects must not show a project footer"
             );
 
             // Small talk: the recall before the model call recorded a home-project source in
