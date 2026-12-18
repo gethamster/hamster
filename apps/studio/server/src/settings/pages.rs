@@ -165,6 +165,13 @@ fn inference_connections(read: &mut Value, scope: &str) {
     }
 }
 
+/// Personal Source lists the person's Git connections that aren't revoked.
+fn live_git_connections(read: &mut Value) {
+    if let Some(connections) = read["gitConnections"]["connections"].as_array_mut() {
+        connections.retain(|connection| connection["status"] != "revoked");
+    }
+}
+
 /// While the service doesn't answer, the page lists no caches.
 fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
@@ -794,6 +801,8 @@ pub(super) const PAGES: &[Page] = &[
         scope: Scope::Personal,
         label: "My source connections",
         search_words: &[
+            "github",
+            "git",
             "my github",
             "github account",
             "link github",
@@ -813,7 +822,7 @@ pub(super) const PAGES: &[Page] = &[
         }],
         writes: &[],
         withhold: &["/githubWaitingAuthorizations"],
-        hidden: None,
+        hidden: Some(live_git_connections),
         reach: Reach::Grant,
         link: Link::Page(SettingsPage::PersonalSource),
     },
