@@ -5920,30 +5920,23 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
         let entry = client.call("read", key, None).await?;
         assert!(!entry.to_string().contains("Sibling only project"));
         assert!(browser.to_string().contains("Sibling only project"));
-        assert_eq!(entry["validValues"], json!({"type":"records","fields":[
-            {"name":"name","kind":{"type":"text"}},
-            {"name":"addedAt","kind":{"type":"text"}},
-            {"name":"lastUsedAt","kind":{"type":"text"}},
-            {"name":"status","kind":{"type":"text"}},
-            {"name":"projects","kind":{"type":"texts"}}
-        ]}));
-        assert_eq!(entry["state"], "needs_person");
+        assert_eq!(entry["state"], "readable", "{entry}");
         assert_eq!(entry["url"], format!("{}/#settings/agents", state.config.origin().trim_end_matches('/')));
-        let rows = entry["value"].as_array().unwrap();
+        let rows = entry["value"]["connections"].as_array().unwrap();
         assert_eq!(rows.len(), 2, "{entry}");
         let browser_rows = browser["connections"].as_array().unwrap();
+        assert!(browser_rows.iter().any(|r| r["label"] == "Revoked sibling") && browser_rows.iter().any(|r| r["label"] == "Different organization"), "{browser}");
         for row in rows {
-            let shown = browser_rows.iter().find(|r| r["label"] == row["name"]).unwrap();
-            let added = chrono::DateTime::parse_from_rfc3339(shown["createdAt"].as_str().unwrap())?;
-            let last_used = shown["lastUsedAt"].as_str().map(chrono::DateTime::parse_from_rfc3339).transpose()?;
-            let projects = if row["name"] == "Events" { json!(["Events", "Extra project"]) } else { json!(["Events"]) };
-            assert_eq!(*row, json!({"name": shown["label"], "addedAt": added.to_rfc3339(),
-                "lastUsedAt": last_used.map(|time| time.to_rfc3339()), "status": shown["status"], "projects": projects}));
+            let mut shown = browser_rows.iter().find(|r| r["label"] == row["label"]).unwrap().clone();
+            shown.as_object_mut().unwrap().remove("id");
+            let covered = |project: &Value| ["Events", "Extra project"].contains(&project["name"].as_str().unwrap_or_default());
+            shown["alsoProjects"].as_array_mut().unwrap().retain(covered);
+            assert_eq!(*row, shown);
         }
-        assert!(rows.iter().any(|r| r["name"] == "Visible sibling"));
+        assert!(rows.iter().any(|r| r["label"] == "Visible sibling"));
         assert!(!entry.to_string().contains(&caller.id.to_string()));
         let update = client.call("update", &format!("{key}?expectedValue=old"), Some("rename")).await?;
-        assert_eq!(update["error"]["code"], "forbidden");
+        assert_eq!(update["error"]["code"], "not_found", "the page offers agents no change: {update}");
         let removal = client.call("update", &format!("{key}/removal?expectedValue=1"), None).await?;
         assert_eq!(removal["error"]["code"], "not_found");
         assert_eq!(client.call("read", key, None).await?["value"], entry["value"]);
@@ -6263,6 +6256,134 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         let (status, picker) = browser_get(&app, &format!("{admin}/github"), &merger_cookie).await?;
         assert_eq!(status.as_u16(), 200, "{picker}");
         assert!(picker["repositories"].to_string().contains(ELSEWHERE), "{picker}");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_COVERED_SETTINGS_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let identity = tempfile::NamedTempFile::new()?;
+        std::fs::write(identity.path(), json!({"issuer":"https://identity.example","subject":"studio","audience":"studio","client_id":"studio","client_secret_file":"/tmp/unused","introspection_client_id":"studio","introspection_client_secret_file":"/tmp/unused","scopes":["openid"]}).to_string())?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "system_mcp::tests::postgres_alerts_and_agents_settings_keep_to_the_connections_coverage", "--ignored", "--nocapture"])
+            .env(CHILD, "1").env("RUST_MIN_STACK", "33554432")
+            .env("SYSTEM_SERVICE_IDENTITY_FILE", identity.path())
+            .env("STUDIO_HARNESS_URL", "http://127.0.0.1:1")
+            .env("STUDIO_SIGNALS_URL", "http://127.0.0.1:1")
+            .env("STUDIO_HARNESS_SERVICE_SECRET", "isolated-studio-test-secret-for-column-sealing")
+            .status()?;
+        anyhow::ensure!(status.success(), "Covered settings fixture failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_covered_settings", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("covered-settings-fixture".into());
+        // The person works in two organizations. In the first, their whole-organization
+        // connection covers both projects, and a narrow one covers only the home project.
+        let whole = member(&state, "Covered person").await?;
+        let (first, home) = (whole.org_id, whole.project_id);
+        let second = state.authz.bootstrap_org(whole.actor_id).await?;
+        let project = |org: uuid::Uuid, name: &'static str, backend: &'static str| {
+            let pool = pool.clone();
+            let actor = whole.actor_id;
+            async move {
+                let id = uuid::Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,$3,$4,'tenant',$5)")
+                    .bind(id).bind(org).bind(name).bind(backend).bind(backend).execute(&pool).await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                    .bind(id).bind(org).bind(actor).execute(&pool).await?;
+                anyhow::Ok(id)
+            }
+        };
+        sqlx::query("UPDATE projects SET backend_tenant_id='tenant',backend_project_id='backend-home' WHERE id=$1").bind(home).execute(&pool).await?;
+        let uncovered = project(first, "Uncovered project", "backend-uncovered").await?;
+        let elsewhere = project(second, "Second organization project", "backend-elsewhere").await?;
+        unsafe {
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({
+                "backend-home": {"organizationId": first, "tenantId": "tenant", "signalsToken": "fixture-signals"},
+                "backend-uncovered": {"organizationId": first, "tenantId": "tenant", "signalsToken": "fixture-signals"},
+                "backend-elsewhere": {"organizationId": second, "tenantId": "tenant", "signalsToken": "fixture-signals"},
+            }).to_string());
+        }
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+            .bind(whole.id).bind(first).bind(uncovered).execute(&pool).await?;
+        let narrow = Grant { id: uuid::Uuid::new_v4(), ..whole.clone() };
+        let abroad = uuid::Uuid::new_v4();
+        for (id, org, project, label) in [(narrow.id, first, home, "Narrow agent"), (abroad, second, elsewhere, "Second organization agent")] {
+            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at,last_used_at) VALUES($1,$2,$3,$4,'other',$5,$6,now()+interval '1 hour',now())")
+                .bind(id).bind(whole.actor_id).bind(org).bind(project).bind(label).bind(format!("fixture hash {label}")).execute(&pool).await?;
+        }
+        for (n, connection, project) in [(1, whole.id, home), (2, narrow.id, home), (3, abroad, elsewhere)] {
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret) VALUES($1,$2,'thread.activity','studio',$3,'https://hooks.example/alert','whsec_fixture')")
+                .bind(format!("sub_0000000000000000000000000000c{n:03}")).bind(connection).bind(json!({"project": project.to_string()})).execute(&pool).await?;
+        }
+        let mut destinations = std::collections::BTreeMap::new();
+        for name in ["Home pager", "Billing pager", "Unused pager"] {
+            let id = uuid::Uuid::new_v4();
+            sqlx::query("INSERT INTO alert_destinations(id,actor_id,name,url,headers,signing_secret,request_hash) VALUES($1,$2,$3,'https://pager.example/hook','{}',$4,'fixture')")
+                .bind(id).bind(whole.actor_id).bind(name).bind(format!("whsec_{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [5u8; 32]))).execute(&pool).await?;
+            destinations.insert(name, id);
+        }
+        studio_core::column_seal::backfill(&pool, None).await?;
+        for (org, project, name) in [(first, home, "Home alert"), (first, uncovered, "Uncovered alert"), (second, elsewhere, "Second organization alert")] {
+            let destination = match name {
+                "Home alert" => json!(destinations["Home pager"]),
+                "Second organization alert" => json!(destinations["Billing pager"]),
+                _ => json!(null),
+            };
+            let definition = json!({"name": name, "projectId": project, "destinationId": destination, "environment": "production", "service": "api", "kind": "log_count", "threshold": 1.0, "windowSeconds": 300, "durationSeconds": 0, "enabled": true});
+            sqlx::query("INSERT INTO telemetry_alerts(id,actor_id,org_id,project_id,definition,enabled,last_delivery_error) VALUES($1,$2,$3,$4,$5,true,'fixture delivery diagnostics')")
+                .bind(uuid::Uuid::new_v4()).bind(whole.actor_id).bind(org).bind(project).bind(definition).execute(&pool).await?;
+        }
+
+        let app = crate::router(state.clone());
+        let cookie = smoke_browser_session(&state, whole.actor_id).await?;
+        let (status, alerts) = browser_get(&app, "/api/v1/alerts", &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{alerts}");
+        let (status, agents) = browser_get(&app, "/api/v1/agent-connections", &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{agents}");
+        let (alerts_page, agents_page) = (alerts.to_string(), agents.to_string());
+        for shown in ["Uncovered alert", "Second organization alert", "Second organization project", "Uncovered project", "fixture delivery diagnostics", "Billing pager", "Unused pager", "Home pager"] {
+            assert!(alerts_page.contains(shown), "the Alerts page shows {shown}: {alerts}");
+        }
+        assert!(alerts_page.contains(&abroad.to_string()), "{alerts}");
+        for shown in ["Second organization agent", "Second organization project", "Uncovered project"] {
+            assert!(agents_page.contains(shown), "the Agents page shows {shown}: {agents}");
+        }
+        assert!(agents_page.contains(&second.to_string()), "{agents}");
+
+        assert!(alerts_page.contains(&whole.id.to_string()), "{alerts}");
+        let elsewhere_names = ["Second organization alert", "Second organization project", "Second organization agent", "fixture delivery diagnostics", "Billing pager", "Unused pager"];
+        for (grant, covered) in [(&whole, true), (&narrow, false)] {
+            let connection = WebSearchAgent::new(&state, grant);
+            let found = connection.call("search", "settings/instance?q=alerts", None).await?;
+            assert_eq!(found["items"][0]["key"], "alerts", "{found}");
+            let alerts = connection.call("read", "settings/instance/alerts", None).await?;
+            assert_eq!(alerts["state"], "readable", "{alerts}");
+            let agents = connection.call("read", "settings/personal/agents/connections", None).await?;
+            assert_eq!(agents["state"], "readable", "{agents}");
+            for answer in [&alerts, &agents] {
+                let text = answer.to_string();
+                for hidden in elsewhere_names {
+                    assert!(!text.contains(hidden), "{hidden} reached an agent: {answer}");
+                }
+                assert!(!text.contains(&second.to_string()) && !text.contains(&abroad.to_string()), "{answer}");
+                assert_eq!(text.contains("Uncovered"), covered, "{answer}");
+            }
+            assert!(alerts.to_string().contains("Home alert"), "{alerts}");
+            let shown: Vec<_> = alerts["value"]["destinations"].as_array().unwrap().iter().map(|destination| destination["name"].clone()).collect();
+            assert_eq!(shown, vec![json!("Home pager")], "{alerts}");
+            assert!(!alerts.to_string().contains(&whole.id.to_string()) && !alerts.to_string().contains(&narrow.id.to_string()), "connection ids stay out: {alerts}");
+            let names: Vec<_> = alerts["value"]["items"].as_array().unwrap().iter().map(|alert| alert["name"].clone()).collect();
+            assert_eq!(names, if covered { vec![json!("Home alert"), json!("Uncovered alert")] } else { vec![json!("Home alert")] });
+            let labels: Vec<_> = agents["value"]["connections"].as_array().unwrap().iter().map(|connection| connection["label"].clone()).collect();
+            assert!(labels.contains(&json!("Narrow agent")), "{agents}");
+        }
         Ok(())
     }).await
 }
