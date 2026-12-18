@@ -5860,7 +5860,7 @@ enum ProjectChannelMode {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ProjectChannelInput {
     project_id: Uuid,
     mode: ProjectChannelMode,

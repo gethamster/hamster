@@ -72,7 +72,9 @@ enum Send {
     /// A button: one fixed request, and the agent sends no value.
     Fixed(Option<&'static str>),
     /// A form: the agent sends the JSON object the page's form sends, shaped as this shows.
-    /// The route checks it exactly as it checks the page's own save.
+    /// The route checks it exactly as it checks the page's own save, and as there, the last
+    /// save wins. The route runs in-process, outside the HTTP stack's per-address limit and
+    /// with no browser session, so a route that needs either can't be a form.
     Form(&'static str),
 }
 
@@ -552,7 +554,7 @@ pub(super) const PAGES: &[Page] = &[
                 method: Method::PUT,
                 path: "/api/v1/admin/organizations/{org}/chat/slack/thread-list",
                 send: Send::Form(
-                    r#"{"channel":"an id from threadList.options, or null to turn the list off","projectChannels":"optional, and when sent the whole list replaces every project's channel: [{\"projectId\":\"…\",\"mode\":\"default|channel|off\",\"channel\":\"an id, for channel\"}]"}"#,
+                    r#"{"channel":"required: a channel id from threadList.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
                 ),
                 offered: thread_list_shown,
             },
@@ -562,7 +564,7 @@ pub(super) const PAGES: &[Page] = &[
                 method: Method::PUT,
                 path: "/api/v1/admin/organizations/{org}/chat/slack/alignment-channel",
                 send: Send::Form(
-                    r#"{"channel":"an id from alignmentChannel.options, or null to turn it off","projectChannels":"optional, and when sent the whole list replaces every project's channel: [{\"projectId\":\"…\",\"mode\":\"default|channel|off\",\"channel\":\"an id, for channel\"}]"}"#,
+                    r#"{"channel":"required: a channel id from alignmentChannel.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
                 ),
                 offered: alignment_channel_shown,
             },
@@ -571,7 +573,7 @@ pub(super) const PAGES: &[Page] = &[
                 router: crate::media::router,
                 method: Method::PUT,
                 path: "/api/v1/admin/organizations/{org}/media/external-sharing",
-                send: Send::Form(r#"{"enabled":"true or false"}"#),
+                send: Send::Form(r#"{"enabled":"required: true or false"}"#),
                 offered: external_sharing_managed,
             },
         ],
@@ -1268,14 +1270,22 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
     Ok(entry)
 }
 
-/// `None` when `key` names no change of a page in the caller's scope.
+/// `None` when `key` names no change of a page in the caller's scope. A page change saves
+/// as the page does, so a precondition it would ignore is refused instead.
 pub(super) async fn update(
     state: &AppState,
     caller: Caller<'_>,
     key: &str,
     value: Option<&str>,
+    expected: Option<&str>,
 ) -> Option<AppResult<Value>> {
     let (page, write) = find_write(caller, key)?;
+    if expected.is_some() {
+        return Some(Err(AppError::Invalid(
+            "A page change takes no expectedValue: it saves as the page does, and the last save wins."
+                .into(),
+        )));
+    }
     Some(change(state, caller, key, page, write, value).await)
 }
 
