@@ -168,11 +168,12 @@ fn not_own(grant: &Grant, member: Uuid) -> AppResult<()> {
     }
 }
 
-/// Why a connection limited to some projects is refused People and organization-wide grants.
+/// Why a connection limited to some projects is refused People's changes and organization-wide
+/// grants.
 pub const NARROW: &str = "This connection doesn't cover every project in the organization, so this stays with the person in Studio.";
 
-/// People and its changes span the organization, so only a connection covering every project
-/// may use them, as Settings > People asks.
+/// People's changes span the organization, so only a connection covering every project may
+/// make them, as Settings > People asks.
 async fn whole_organization(state: &AppState, grant: &Grant) -> AppResult<()> {
     if crate::settings::covers_organization(state, grant).await? {
         Ok(())
