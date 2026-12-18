@@ -5740,7 +5740,15 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
             let connections = connection.call("read", &format!("settings/{scope}/inference/connections"), None).await?;
             assert_eq!(connections["state"], "readable", "{connections}");
             assert_eq!(connections["url"], format!("{}?tab=connections", url.url(state.config.origin())));
-            assert!(connections.get("changes").is_none(), "{connections}");
+            let managed: Vec<Value> = listed(scope).into_iter().filter(|connection| connection["canManage"] == true).collect();
+            let mut changes = Vec::new();
+            if managed.iter().any(|connection| connection["state"] == "active" && connection["selected"] == false) {
+                changes.push(format!("inference/connections/use"));
+            }
+            if !managed.is_empty() {
+                changes.push(format!("inference/connections/disconnect"));
+            }
+            assert_eq!(connections.get("changes").cloned().unwrap_or(Value::Null), if changes.is_empty() { Value::Null } else { json!(changes) }, "{connections}");
             assert_eq!(connections["value"]["connections"], json!(listed(scope)), "{connections}");
             assert_eq!(connections["value"]["canManageInstance"], page["/api/v1/providers"]["canManageInstance"]);
             assert_eq!(connections["value"]["library"]["providers"], page["/api/v1/provider-library"]["providers"]);
@@ -5775,6 +5783,58 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
                 assert!(!text.contains(KEY) && ids.values().all(|(_, reference)| !text.contains(reference.as_str())), "{text}");
             }
         }
+
+        // Use provider and Disconnect act on a connection the page shows beside them, at the
+        // revision the person saw.
+        let spare = uuid::Uuid::new_v4();
+        let name = spare.simple().to_string();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'inference-fixture','codex','oauth','codex','personal',$2,$2,'Spare personal Codex',$3,$4,'active',false)")
+            .bind(spare).bind(owner.actor_id).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+        let pool_ref = &pool;
+        let row = |id: uuid::Uuid| async move {
+            anyhow::Ok(sqlx::query_as::<_, (String, bool, i64)>("SELECT state,selected,revision FROM provider_connections WHERE id=$1").bind(id).fetch_one(pool_ref).await?)
+        };
+        let key = "settings/personal/inference/connections";
+        let entry = connection.call("read", key, None).await?;
+        assert!(entry["changes"].as_array().is_some_and(|changes| changes.contains(&json!("inference/connections/use"))), "{entry}");
+        assert!(entry["forms"]["inference/connections/use"]["revision"].is_string(), "{entry}");
+        let (_, _, revision) = row(spare).await?;
+        let theirs = ids["Viewer personal Codex"].0;
+        for form in [json!({"connection": theirs, "revision": 0}), json!({"connection": ids["Personal Codex"].0, "revision": 0})] {
+            let refused = connection.call("update", &format!("{key}/use"), Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "not shown beside Use provider: {form}: {refused}");
+        }
+        for form in [json!({"connection": spare, "revision": revision, "action": "revoke"}), json!({"revision": revision})] {
+            let refused = connection.call("update", &format!("{key}/use"), Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
+        }
+        // Without installation administrator the instance page offers neither change, and
+        // it never reaches a personal connection.
+        for (connection_id, revision) in [(ids["Instance Codex"].0, 0), (spare, revision)] {
+            for change in ["use", "disconnect"] {
+                let form = json!({"connection": connection_id, "revision": revision}).to_string();
+                let refused = connection.call("update", &format!("settings/instance/inference/connections/{change}"), Some(&form)).await?;
+                assert_eq!(refused["error"]["code"], "conflict", "instance {change}: {refused}");
+            }
+        }
+        assert_eq!(row(ids["Instance Codex"].0).await?.0, "active");
+        let stale = connection.call("update", &format!("{key}/use"), Some(&json!({"connection": spare, "revision": revision + 1}).to_string())).await?;
+        assert_eq!(stale["error"]["code"], "conflict", "the route checks the revision: {stale}");
+        assert_eq!(row(spare).await?, ("active".to_owned(), false, revision));
+        let used = connection.call("update", &format!("{key}/use"), Some(&json!({"connection": spare, "revision": revision}).to_string())).await?;
+        assert_eq!(used["changed"], true, "{used}");
+        assert!(row(spare).await?.1 && !row(ids["Personal Codex"].0).await?.1, "the spare is now the one in use");
+        let refused = viewer_agent.call("update", "settings/personal/inference/connections/disconnect", Some(&json!({"connection": spare, "revision": row(spare).await?.2}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "another person's connection isn't on their page: {refused}");
+        let (_, _, revision) = row(spare).await?;
+        // With no sandbox service here, the route starts the disconnect and says it can't
+        // finish it yet; the page then shows it pending, with Retry disconnect.
+        let pending = connection.call("update", &format!("{key}/disconnect"), Some(&json!({"connection": spare, "revision": revision}).to_string())).await?;
+        assert_eq!(pending["error"]["code"], "unavailable", "{pending}");
+        assert_eq!(row(spare).await?.0, "revoking");
+        let entry = connection.call("read", key, None).await?;
+        assert!(entry["value"]["connections"].as_array().unwrap().iter().any(|connection| connection["id"] == json!(spare) && connection["state"] == "revoking"), "{entry}");
+        assert!(!entry.to_string().contains(KEY) && !pending.to_string().contains(KEY), "{entry}");
         Ok(())
     }).await
 }

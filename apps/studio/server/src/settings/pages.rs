@@ -92,6 +92,9 @@ enum Send {
         form: &'static str,
         name: &'static str,
         ids: fn(&Value) -> Vec<Value>,
+        /// The body the button sends, with the form's other fields, such as the revision the
+        /// person saw, added to it.
+        request: Option<&'static str>,
     },
 }
 
@@ -154,6 +157,66 @@ fn github_intake(read: &Value) -> bool {
         && read["repositories"]
             .as_array()
             .is_some_and(|repositories| !repositories.is_empty())
+}
+
+/// Use provider and Disconnect, as each Inference connections page shows them.
+const INFERENCE_CONNECTION_WRITES: &[Write] = &[
+    Write {
+        name: "use",
+        router: crate::providers::router,
+        method: Method::POST,
+        path: "/api/v1/providers/{connection}",
+        send: Send::Choice {
+            form: r#"{"connection":"required: the id of a connection the person chose to use","revision":"required: that connection's revision as the read shows it"}"#,
+            name: "connection",
+            ids: inference_selectable,
+            request: Some(r#"{"action":"select"}"#),
+        },
+        offered: inference_select_offered,
+    },
+    Write {
+        name: "disconnect",
+        router: crate::providers::router,
+        method: Method::POST,
+        path: "/api/v1/providers/{connection}",
+        send: Send::Choice {
+            form: r#"{"connection":"required: the id of the connection the person confirmed disconnecting; this can't be undone","revision":"required: that connection's revision as the read shows it"}"#,
+            name: "connection",
+            ids: inference_revocable,
+            request: Some(r#"{"action":"revoke"}"#),
+        },
+        offered: inference_revoke_offered,
+    },
+];
+
+/// Use provider shows beside each active connection the person manages that isn't in use.
+fn inference_selectable(read: &Value) -> Vec<Value> {
+    inference_connection_ids(read, |connection| {
+        connection["state"] == "active" && connection["selected"] == false
+    })
+}
+
+/// Disconnect, or Retry disconnect, shows beside each connection the person manages.
+fn inference_revocable(read: &Value) -> Vec<Value> {
+    inference_connection_ids(read, |_| true)
+}
+
+fn inference_connection_ids(read: &Value, shown: fn(&Value) -> bool) -> Vec<Value> {
+    read["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|connection| connection["canManage"] == true && shown(connection))
+        .map(|connection| connection["id"].clone())
+        .collect()
+}
+
+fn inference_select_offered(read: &Value) -> bool {
+    !inference_selectable(read).is_empty()
+}
+
+fn inference_revoke_offered(read: &Value) -> bool {
+    !inference_revocable(read).is_empty()
 }
 
 /// The thread list section shows once the organization's Slack app is installed.
@@ -769,6 +832,7 @@ pub(super) const PAGES: &[Page] = &[
                 form: r#"{"installation":"required: the id of one account in installations, as the person confirmed it. Disconnecting it removes its repositories from every project that uses them"}"#,
                 name: "installation",
                 ids: github_accounts,
+                request: None,
             },
             offered: github_accounts_shown,
         }],
@@ -1101,7 +1165,7 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/provider-library",
             fields: &["providers"],
         }],
-        writes: &[],
+        writes: INFERENCE_CONNECTION_WRITES,
         withhold: &[],
         hidden: Some(instance_inference_connections),
         reach: Reach::Grant,
@@ -1153,7 +1217,7 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/provider-library",
             fields: &["providers"],
         }],
-        writes: &[],
+        writes: INFERENCE_CONNECTION_WRITES,
         withhold: &[],
         hidden: Some(personal_inference_connections),
         reach: Reach::Grant,
@@ -1616,11 +1680,29 @@ async fn change(
             let confirmed = body.as_deref().unwrap_or_default();
             Some(still_shown(state, caller, page, write, request, shown, confirmed).await?)
         }
-        Send::Choice { name, ids, .. } => {
-            let chosen = chosen_id(name, body.as_deref().unwrap_or_default())?;
+        Send::Choice {
+            form,
+            name,
+            ids,
+            request,
+        } => {
+            let (chosen, rest) = chosen_id(form, name, body.as_deref().unwrap_or_default())?;
             still_chosen(state, caller, page, write, ids, &chosen).await?;
             path = path.replace(&format!("{{{name}}}"), &path_segment(&chosen)?);
-            None
+            match request {
+                Some(request) => {
+                    let Ok(Value::Object(fixed)) = serde_json::from_str::<Value>(request) else {
+                        return Err(AppError::Internal(anyhow::anyhow!(
+                            "{} sends no object",
+                            write.name
+                        )));
+                    };
+                    let mut request = rest;
+                    request.extend(fixed);
+                    Some(Value::Object(request).to_string())
+                }
+                None => None,
+            }
         }
         _ => body,
     };
@@ -1698,14 +1780,25 @@ fn names_a_field(form: &str, body: &str) -> bool {
     body.keys().any(|field| form.contains_key(field))
 }
 
-/// The id in a choice's form, which holds that one field.
-fn chosen_id(name: &str, form: &str) -> AppResult<Value> {
-    match serde_json::from_str::<Value>(form) {
-        Ok(Value::Object(form)) if form.len() == 1 && form.contains_key(name) => {
-            Ok(form[name].clone())
+/// The id in a choice's form, and the form's other fields the body sent.
+fn chosen_id(
+    form: &str,
+    name: &str,
+    body: &str,
+) -> AppResult<(Value, serde_json::Map<String, Value>)> {
+    let fields = match serde_json::from_str::<Value>(form) {
+        Ok(Value::Object(fields)) => fields,
+        _ => serde_json::Map::new(),
+    };
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::Object(mut body))
+            if body.contains_key(name) && body.keys().all(|key| fields.contains_key(key)) =>
+        {
+            let chosen = body.remove(name).unwrap_or_default();
+            Ok((chosen, body))
         }
         _ => Err(AppError::Invalid(format!(
-            "Send only {name}: the id of the item the person chose."
+            "Send {name}, the id of the item the person chose, with only the fields the read's forms show."
         ))),
     }
 }
@@ -2048,18 +2141,37 @@ mod tests {
 
     #[test]
     fn a_choice_puts_only_a_plain_id_in_the_path() {
+        let only = r#"{"installation":"the id"}"#;
         assert_eq!(
-            chosen_id("installation", r#"{"installation":81}"#).unwrap(),
+            chosen_id(only, "installation", r#"{"installation":81}"#)
+                .unwrap()
+                .0,
             json!(81)
         );
-        for form in [
+        for body in [
             r#"{"installation":81,"account":"acme"}"#,
             "{}",
             "[81]",
             "81",
         ] {
-            assert!(chosen_id("installation", form).is_err(), "{form}");
+            assert!(chosen_id(only, "installation", body).is_err(), "{body}");
         }
+        let revised = r#"{"connection":"the id","revision":"the revision"}"#;
+        let (chosen, rest) =
+            chosen_id(revised, "connection", r#"{"connection":"a1","revision":3}"#).unwrap();
+        assert_eq!(
+            (chosen, Value::Object(rest)),
+            (json!("a1"), json!({"revision": 3}))
+        );
+        assert!(chosen_id(revised, "connection", r#"{"revision":3}"#).is_err());
+        assert!(
+            chosen_id(
+                revised,
+                "connection",
+                r#"{"connection":"a1","action":"revoke"}"#
+            )
+            .is_err()
+        );
         assert_eq!(path_segment(&json!(81)).unwrap(), "81");
         assert_eq!(path_segment(&json!("a1-b2")).unwrap(), "a1-b2");
         for id in [
