@@ -5622,7 +5622,12 @@ async fn postgres_instance_build_network_and_secret_settings_show_their_pages() 
             let entry = admin.call("read", &format!("settings/instance/{key}"), None).await?;
             assert_eq!(entry["state"], "readable", "{entry}");
             assert_eq!(entry["url"], url.url(state.config.origin()));
-            assert!(entry.get("changes").is_none(), "{entry}");
+            let changes = match key {
+                "build-providers" => json!(["build-providers/capacity", "build-providers/disconnect"]),
+                "networks" => json!(["networks/disconnect"]),
+                _ => Value::Null,
+            };
+            assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
             match key {
                 "build-providers" => {
                     let mut shown = page["/api/v1/infrastructure/builds"].clone();
@@ -5639,6 +5644,49 @@ async fn postgres_instance_build_network_and_secret_settings_show_their_pages() 
                 }
             }
         }
+
+        // Settings and Disconnect act on a connection the page shows beside them, at the
+        // revision the person saw.
+        let connection = |label: &'static str| {
+            let pool = pool.clone();
+            async move { anyhow::Ok(sqlx::query_as::<_, (uuid::Uuid, String, i64, Value)>("SELECT id,state,revision,public_config FROM provider_connections WHERE label=$1").bind(label).fetch_one(&pool).await?) }
+        };
+        let (tailnet, ..) = connection("Fixture tailnet").await?;
+        sqlx::query("UPDATE provider_connections SET public_config=public_config||jsonb_build_object('network',$1::text,'daggerPort',8080) WHERE label='Fixture build Mac'")
+            .bind(tailnet.to_string()).execute(&pool).await?;
+        let (mac, _, revision, _) = connection("Fixture build Mac").await?;
+        let capacity = |revision: i64| json!({"connection": mac, "revision": revision, "concurrency": 4, "platforms": ["linux/amd64", "linux/arm64"]});
+        let refused = outsider.call("update", "settings/instance/build-providers/capacity", Some(&capacity(revision).to_string())).await?;
+        assert!(refused["error"]["code"] == "forbidden" || refused["error"]["code"] == "not_found", "{refused}");
+        let stale = admin.call("update", "settings/instance/build-providers/capacity", Some(&capacity(revision + 1).to_string())).await?;
+        assert_eq!(stale["error"]["code"], "conflict", "{stale}");
+        for form in [json!({"connection": mac, "revision": revision, "concurrency": 4}), {let mut form = capacity(revision); form["sshHostAlias"] = json!("elsewhere"); form}] {
+            let refused = admin.call("update", "settings/instance/build-providers/capacity", Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
+        }
+        assert_eq!(connection("Fixture build Mac").await?.2, revision, "nothing changed");
+        let saved = admin.call("update", "settings/instance/build-providers/capacity", Some(&capacity(revision).to_string())).await?;
+        assert_eq!(saved["changed"], true, "{saved}");
+        let (_, _, revision, config) = connection("Fixture build Mac").await?;
+        assert_eq!(config, json!({"concurrency": 4, "platforms": ["linux/amd64", "linux/arm64"], "sshHostAlias": "build-mac", "network": tailnet.to_string(), "daggerPort": 8080}));
+
+        let (leaving, _, leaving_revision, _) = connection("Leaving tailnet").await?;
+        let refused = admin.call("update", "settings/instance/networks/disconnect", Some(&json!({"connection": leaving, "revision": leaving_revision}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "a disconnect already under way: {refused}");
+        let (_, _, tailnet_revision, _) = connection("Fixture tailnet").await?;
+        let refused = admin.call("update", "settings/instance/build-providers/disconnect", Some(&json!({"connection": tailnet, "revision": tailnet_revision}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        assert!(refused["error"]["message"].as_str().unwrap().starts_with("The page doesn't show that item now"), "the Build providers page refuses its network picker's id itself: {refused}");
+        let stale = admin.call("update", "settings/instance/networks/disconnect", Some(&json!({"connection": tailnet, "revision": tailnet_revision + 1}).to_string())).await?;
+        assert_eq!(stale["error"]["code"], "conflict", "{stale}");
+        assert_eq!(connection("Fixture tailnet").await?.1, "active");
+        let gone = admin.call("update", "settings/instance/networks/disconnect", Some(&json!({"connection": tailnet, "revision": tailnet_revision}).to_string())).await?;
+        assert_eq!(gone["changed"], true, "{gone}");
+        assert_eq!(connection("Fixture tailnet").await?.1, "revoked");
+        let gone = admin.call("update", "settings/instance/build-providers/disconnect", Some(&json!({"connection": mac, "revision": revision}).to_string())).await?;
+        assert_eq!(gone["changed"], true, "{gone}");
+        assert_eq!(connection("Fixture build Mac").await?.1, "revoked");
+        assert!(!gone["answer"]["connections"].to_string().contains(&mac.to_string()), "the page no longer lists it: {gone}");
         Ok(())
     }).await
 }
