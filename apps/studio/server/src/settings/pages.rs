@@ -580,7 +580,11 @@ pub(super) const PAGES: &[Page] = &[
             fields: &[],
         }],
         writes: &[],
-        withhold: &["/github/githubWaitingAuthorizations"],
+        withhold: &[
+            "/github/githubWaitingAuthorizations",
+            "/github/installations",
+            "/github/repositories",
+        ],
         hidden: None,
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Source),

@@ -6162,6 +6162,27 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         let owner = member(&state, "Project pages owner").await?;
         let (org, project) = (owner.org_id, owner.project_id);
         let reader = viewer(&state, &owner, "Project pages reader").await?;
+        let merger = viewer(&state, &owner, "Project merger").await?;
+        let role = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Project merger',ARRAY['read','git_read','git_write','git_merge'])")
+            .bind(role).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(uuid::Uuid::new_v4()).bind(org).bind(project).bind(merger.actor_id).bind(role).execute(&pool).await?;
+        // The organization's GitHub installation reaches a repository no project links.
+        const ELSEWHERE: &str = "fixture-owner/linked-to-no-project";
+        let github = std::sync::Arc::new(crate::github::app::GitHubApp::fixture("http://127.0.0.1:9"));
+        let _github = crate::github::app::install_test_app(github.clone());
+        sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,71,'fixture-owner','Organization')")
+            .bind(org).execute(&pool).await?;
+        for (person, login) in [(owner.actor_id, "owner"), (merger.actor_id, "merger")] {
+            sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,$3,'{\"71\":[9001]}')")
+                .bind(person).bind(if login == "owner" { 501_i64 } else { 502 }).bind(login).execute(&pool).await?;
+            let (app_api, app_slug) = github.cache_scope();
+            let key = crate::github::cache::RepoCacheKey { app_api, app_slug, org, installation: 71, member: person };
+            crate::github::cache::repositories(key, false, || async {
+                Ok(vec![system_github_authority::Repository { id: 9001, full_name: ELSEWHERE.into(), default_branch: "main".into(), private: true }])
+            }).await?;
+        }
         let app = crate::router(state.clone());
         let cookie = smoke_browser_session(&state, owner.actor_id).await?;
         let page = |path: String| {
@@ -6178,7 +6199,11 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         let mut source = page(format!("{admin}/source")).await?;
         let mut github = page(format!("{admin}/github")).await?;
         assert!(github.get("githubWaitingAuthorizations").is_some(), "{github}");
-        github.as_object_mut().unwrap().remove("githubWaitingAuthorizations");
+        assert!(github["repositories"].to_string().contains(ELSEWHERE), "the picker lists it: {github}");
+        assert_eq!(github["installations"][0]["account"], "fixture-owner", "{github}");
+        for field in ["githubWaitingAuthorizations", "installations", "repositories"] {
+            github.as_object_mut().unwrap().remove(field);
+        }
         source["github"] = github;
         assert!(source.get("exports").is_some(), "an administrator reads export targets: {source}");
         assert_eq!(source["ourGitAvailable"], json!(false), "{source}");
@@ -6225,19 +6250,19 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             }
         }
 
-        let merger = viewer(&state, &owner, "Project merger").await?;
-        let role = uuid::Uuid::new_v4();
-        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Project merger',ARRAY['read','git_read','git_write','git_merge'])")
-            .bind(role).bind(org).execute(&pool).await?;
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
-            .bind(uuid::Uuid::new_v4()).bind(org).bind(project).bind(merger.actor_id).bind(role).execute(&pool).await?;
+        let owner_source = connection.call("read", "settings/project/source", None).await?;
+        assert!(!owner_source.to_string().contains(ELSEWHERE), "{owner_source}");
         let merged = WebSearchAgent::new(&state, &merger).call("read", "settings/project/source", None).await?;
         assert_eq!(merged["state"], "readable", "{merged}");
         assert!(merged["value"].get("exports").is_none(), "export targets stay with administrators: {merged}");
+        assert!(!merged.to_string().contains(ELSEWHERE) && !merged.to_string().contains("fixture-owner"), "{merged}");
         let merger_cookie = smoke_browser_session(&state, merger.actor_id).await?;
         let (status, browser) = browser_get(&app, &format!("{admin}/source"), &merger_cookie).await?;
         assert_eq!(status.as_u16(), 200, "{browser}");
         assert!(browser.get("exports").is_none(), "{browser}");
+        let (status, picker) = browser_get(&app, &format!("{admin}/github"), &merger_cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{picker}");
+        assert!(picker["repositories"].to_string().contains(ELSEWHERE), "{picker}");
         Ok(())
     }).await
 }
