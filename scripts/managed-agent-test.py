@@ -166,6 +166,18 @@ class SandboxAgent(unittest.TestCase):
 class MacSandboxAgentRecipe(unittest.TestCase):
     """The Mac sandbox agent is the agent's own build, so it rebuilds whenever the agent does."""
 
+    def test_mac_workspace_starts_without_a_hosted_model_identity(self):
+        mac = load('mac_sandbox', ROOT / '.dagger/src/system_build/mac_sandbox.py')
+        local = dict(EXECUTION_PROFILE='local', SANDBOX_BACKEND='process', MODEL_PROVIDER='chatgpt',
+                     MODEL_ID='gpt-6.1-sol', CONTEXT_WINDOW_TOKENS='32768')
+        self.assertEqual(mac.local_model(json.dumps(local)),
+                         "SYSTEM_AGENT_MODEL_PROVIDER='chatgpt'\nSYSTEM_AGENT_MODEL_ID='gpt-6.1-sol'\n")
+        for change in (dict(EXECUTION_PROFILE='studio', SANDBOX_BACKEND='openshell', MODEL_PROVIDER='vertex'),
+                       dict(MODEL_PROVIDER='vertex'), dict(MODEL_PROVIDER='bedrock'),
+                       dict(SANDBOX_BACKEND='openshell'), dict(EXECUTION_PROFILE='studio')):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'local model'):
+                mac.local_model(json.dumps(dict(local, **change)))
+
     def test_it_is_built_from_every_source_the_agent_is(self):
         agent = json.loads((ROOT / '.dagger/agent.json').read_text())
         mac = json.loads((ROOT / '.dagger/sandbox-agent-darwin.json').read_text())
