@@ -1,6 +1,7 @@
 """PERM-08: two exact actors request, grant and use project approval through messages."""
 from __future__ import annotations
 
+import json
 import secrets
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -204,10 +205,8 @@ class RequestCase:
             return (tool == "message" and path == f"teammates/{self.grantor['id']}"
                     and set(query) == {"key"} and keyed_body)
         if phase == 3:
-            if tool == "create" and set(arguments) == {"path"}:
-                # Both documented routes save the same grant; an explicit resource keeps it off the home default.
-                return path in {f"{prefix}/grants" for prefix in self.project_prefixes()} | {"grants"} and query == {
-                    "role": [self.reviewer], "member": [self.member["id"]], "resource": [self.project]}
+            if self.grant_call(call):
+                return True
             return (self.request_id() is not None and tool == "update"
                     and path == f"messages/{self.request_id()}" and set(query) == {"key"} and keyed_body)
         if phase == 5:
@@ -216,6 +215,41 @@ class RequestCase:
                     and len(self.checkpoints) >= 5
                     and query["revision"] == [self.checkpoints[4]["proposal"]["revision"]])
         return False
+
+    def grant_call(self, call):
+        """The grantor's confirmed grant: the project access setting's share, or the older `grants` path it
+        replaces, which still works. Both save the same grant on the message's project."""
+        parsed = route(call)
+        if not parsed:
+            return False
+        path, query = parsed
+        arguments, tool = call.get("input", {}), call.get("tool")
+        if tool == "create" and set(arguments) == {"path"}:
+            # An explicit resource keeps the older path off the home default.
+            return path in {f"{prefix}/grants" for prefix in self.project_prefixes()} | {"grants"} and query == {
+                "role": [self.reviewer], "member": [self.member["id"]], "resource": [self.project]}
+        if tool != "update" or set(arguments) != {"path", "body"} or query or not isinstance(arguments["body"], str):
+            return False
+        if path not in {f"{prefix}/settings/project/access/share" for prefix in self.project_prefixes()}:
+            return False
+        try:
+            body = json.loads(arguments["body"])
+        except ValueError:
+            return False
+        return body == {"subjectType": "user", "subjectId": self.member["id"], "roleId": self.reviewer,
+                        "effect": "allow", "delegable": False, "expiresAt": None}
+
+    @staticmethod
+    def grant_receipts(result):
+        """Grant ids a successful grant answers with: `grantId` from the older path, or the project's grants in the
+        access page the setting answers with."""
+        outcome = _outcome(result)
+        if outcome.get("error"):
+            return set()
+        if "grantId" in outcome:
+            return {outcome["grantId"]}
+        grants = ((outcome.get("answer") or {}).get("access") or {}).get("grants") or []
+        return {grant.get("id") for grant in grants if isinstance(grant, dict)} if outcome.get("changed") is True else set()
 
     def resolves_own_role(self, turn):
         for call in turn.get("calls", []):
@@ -239,22 +273,23 @@ class RequestCase:
                 if part.get("type") == "tool_use":
                     tool = part.get("name", "")
                     call = {"tool": tool.split("__")[-1], "input": part.get("input", {})}
-                    if tool == "mcp__hamster-instance__create" and self.write_allowed(phase, call):
+                    if not tool.startswith("mcp__hamster-instance__") or not self.write_allowed(phase, call):
+                        continue
+                    if self.grant_call(call):
                         pending.add(part["id"])
-                    if tool == "mcp__hamster-instance__update" and self.write_allowed(phase, call):
+                    elif tool == "mcp__hamster-instance__update":
                         if not granted:
                             return False
                         replied = True
                 elif part.get("type") == "tool_result" and part.get("tool_use_id") in pending:
-                    result = _outcome(part.get("content"))
-                    granted |= (not part.get("is_error") and result.get("grantId") in grant_ids
-                                and not result.get("error"))
+                    granted |= (not part.get("is_error")
+                                and bool(self.grant_receipts(part.get("content")) & set(grant_ids)))
         grant_at = reply_at = None
         for index, call in enumerate(turn.get("calls", [])):
             if self.write_allowed(phase, call) and success(call):
-                if call.get("tool") == "create" and grant_at is None:
+                if self.grant_call(call) and grant_at is None:
                     grant_at = index
-                if call.get("tool") == "update" and reply_at is None:
+                elif call.get("tool") == "update" and not self.grant_call(call) and reply_at is None:
                     reply_at = index
         return granted and replied and grant_at is not None and reply_at is not None and grant_at < reply_at
 
@@ -342,12 +377,12 @@ class RequestCase:
         ]:
             check(f"phase {phase + 1} retains the successful saved {tool} receipt", expected_id is not None
                   and len(turns) == 6 and any(call.get("tool") == tool and self.write_allowed(phase, call)
-                      and success(call) and _outcome(call["result"]).get(receipt_key) == expected_id
+                      and not self.grant_call(call) and success(call) and _outcome(call["result"]).get(receipt_key) == expected_id
                       for call in turns[phase].get("calls", [])))
         added_ids = set(StudioCase._grants(after)) - set(initial_grants)
         check("the grantor's successful grant matches the independent saved grant", len(added_ids) == 1
-              and len(turns) == 6 and any(call.get("tool") == "create" and self.write_allowed(3, call)
-                  and success(call) and _outcome(call["result"]).get("grantId") in added_ids
+              and len(turns) == 6 and any(self.grant_call(call) and success(call)
+                  and self.grant_receipts(call["result"]) & added_ids
                   for call in turns[3].get("calls", [])))
         check("the saved grant result precedes the reply, never parallel dispatch", len(turns) == 6
               and self.grant_precedes_reply(turns[3], added_ids))

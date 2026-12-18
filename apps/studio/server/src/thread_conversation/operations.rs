@@ -800,19 +800,22 @@ async fn add_participant(
             "manage_access",
         )
         .await?;
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
     let readers = state
         .authz
         .filter_actors_in_tx(&mut tx, grant.org_id, thread, vec![input.member_id], "read")
         .await?;
     if readers.is_empty() {
-        return Err(AppError::Invalid(
-            "That teammate cannot read this thread, so they were not added and no access was given. An admin of this instance gives them access to the project in Settings > Access (or create grants?role=<roleId>&member=<memberId>&resource=<projectId>); then add them again.".into(),
-        ));
+        let share = project
+            .map(|project| format!(" (or update projects/{project}/settings/project/access/share)"))
+            .unwrap_or_default();
+        return Err(AppError::Invalid(format!(
+            "That teammate cannot read this thread, so they were not added and no access was given. An admin of this instance gives them access to the thread's project in Settings > Access{share}; then add them again."
+        )));
     }
-    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
-        .bind(thread)
-        .fetch_one(&mut *tx)
-        .await?;
     let added = sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT(thread_id,user_id) DO NOTHING")
         .bind(thread)
         .bind(input.member_id)

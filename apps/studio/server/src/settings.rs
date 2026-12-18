@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 mod pages;
 
+pub(crate) use pages::{OWN_ACCESS, covers_organization};
+
 pub(crate) const SEARCH: &str = "settings.search";
 pub(crate) const READ: &str = "settings.read";
 pub(crate) const UPDATE: &str = "settings.update";
@@ -82,6 +84,8 @@ pub async fn search(
 ) -> AppResult<Vec<serde_json::Value>> {
     caller.recheck(state).await?;
     let words: Vec<_> = words(query).collect();
+    // No words lists every page in the scope the person can open.
+    let every = words.is_empty();
     let mut matches = Vec::new();
     for definition in definitions() {
         if definition.scope != caller.target.scope() {
@@ -89,19 +93,23 @@ pub async fn search(
         }
         let score = score(definition.label, definition.search_words, &words);
         match &definition.entries {
-            Entries::One { .. } if score > 0 => {
+            Entries::One { .. } if score > 0 || every => {
                 if let Some(entry) = definition.entry(state, caller).await? {
                     matches.push((score, serde_json::json!(entry)));
                 }
             }
             Entries::One { .. } => {}
             Entries::Rows(rows) => {
-                for row in (rows.list)(state, caller).await? {
+                let listed = (rows.list)(state, caller).await?;
+                if listed.is_empty() && (score > 0 || every) && (rows.opens)(state, caller).await? {
+                    matches.push((score, empty_rows(state, caller, definition)));
+                }
+                for row in listed {
                     let rank = score
                         + self::words(&row.label)
                             .filter(|word| words.contains(word))
                             .count();
-                    if rank > 0 {
+                    if rank > 0 || every {
                         matches.push((rank, serde_json::json!(row_entry(definition, row)?)));
                     }
                 }
@@ -110,7 +118,7 @@ pub async fn search(
     }
     for page in pages::PAGES {
         let score = score(page.label, page.search_words, &words);
-        if page.scope != caller.target.scope() || score == 0 {
+        if page.scope != caller.target.scope() || (score == 0 && !every) {
             continue;
         }
         if let Some(entry) = pages::found(state, caller, page).await? {
@@ -125,6 +133,13 @@ pub async fn read(state: &AppState, caller: Caller<'_>, key: &str) -> AppResult<
     caller.recheck(state).await?;
     if let Some(page) = pages::find(caller, key) {
         return pages::read(state, caller, page).await;
+    }
+    if let Some(definition) = definitions().find(|definition| {
+        definition.scope == caller.target.scope()
+            && definition.key == key
+            && matches!(definition.entries, Entries::Rows(_))
+    }) {
+        return rows_page(state, caller, definition).await;
     }
     let (definition, row) = definition(caller, key)?;
     let entry = match (&definition.entries, row) {
@@ -240,6 +255,44 @@ fn definition<'a>(
             _ => None,
         })
         .ok_or(AppError::NotFound)
+}
+
+/// A rows page read by its own key: while it has no rows, the entry search finds for it.
+async fn rows_page(
+    state: &AppState,
+    caller: Caller<'_>,
+    definition: &Definition,
+) -> AppResult<serde_json::Value> {
+    let Entries::Rows(rows) = &definition.entries else {
+        return Err(AppError::NotFound);
+    };
+    if (rows.list)(state, caller).await?.is_empty() && (rows.opens)(state, caller).await? {
+        return Ok(empty_rows(state, caller, definition));
+    }
+    Err(AppError::NotFound)
+}
+
+/// A rows page with nothing saved yet, so search still finds it.
+fn empty_rows(state: &AppState, caller: Caller<'_>, definition: &Definition) -> serde_json::Value {
+    let origin = state.config.origin().trim_end_matches('/');
+    let url = match caller.target {
+        Target::Project(project) => {
+            format!("{origin}/#settings/projects/{project}/{}", definition.page)
+        }
+        _ => crate::system_mcp::links::settings(origin, None),
+    };
+    let reason = match &definition.entries {
+        Entries::Rows(rows) => rows.empty,
+        _ => "",
+    };
+    serde_json::json!({
+        "key": definition.key,
+        "scope": definition.scope,
+        "label": definition.label,
+        "state": "needs_person",
+        "reason": reason,
+        "url": url,
+    })
 }
 
 fn row_entry(definition: &Definition, row: Row) -> AppResult<Entry> {
