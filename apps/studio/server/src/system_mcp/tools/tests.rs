@@ -271,8 +271,11 @@ check = "check"
                 change["verdict"]["obligations"][0]["name"],
                 cli_status["obligations"][0]["id"]
             );
-            assert!(change["verdict"]["obligations"][0]["id"]
-                .as_str().is_some_and(|id| id.starts_with("requirement:")));
+            assert!(
+                change["verdict"]["obligations"][0]["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("requirement:"))
+            );
             assert_eq!(
                 change["verdict"]["obligations"][0]["status"],
                 cli_status["obligations"][0]["status"]
