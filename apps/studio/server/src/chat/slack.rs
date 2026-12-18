@@ -2441,7 +2441,7 @@ fn card_context(card: &Value) -> Option<Value> {
     let tag = super::prompts::card_tag(card)
         .map(|tag| format!("*{}*", tag.to_uppercase()))
         .unwrap_or_default();
-    let words = escaped(card["context"].as_str().unwrap_or_default());
+    let words = literal(card["context"].as_str().unwrap_or_default());
     let mut line = [tag.as_str(), words.as_str()]
         .into_iter()
         .filter(|part| !part.is_empty())
@@ -2561,7 +2561,7 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
             .push(json!({"type": "section", "text": {"type": "mrkdwn", "text": lines.join("\n")}}));
     }
     if let Some(source) = words("source") {
-        blocks.push(context(escaped(source)));
+        blocks.push(context(literal(source)));
     }
     blocks
 }
@@ -3011,6 +3011,20 @@ pub(crate) fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+/// [`escaped`] words that also show Slack's formatting characters (`*`, `_`, `~`, `` ` ``)
+/// as typed: a zero-width space on each side stops each one opening or closing a span.
+fn literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in escaped(text).chars() {
+        if matches!(c, '*' | '_' | '~' | '`') {
+            out.extend(['\u{200b}', c, '\u{200b}']);
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Plain-text card summary (full statement + optional quote and `Why:`) for Slack notification
@@ -6200,6 +6214,41 @@ mod tests {
         assert_eq!(click_btn.action_id, CHIEF_CARD_DECISION_ACCEPT_ACTION_ID);
         assert_eq!(click_btn.acted_row, Some(1));
         assert_eq!(click_btn.message_blocks.len(), 2);
+    }
+
+    /// A name or repository with Slack formatting characters reads literally on the card's
+    /// context and source lines: it cannot bold, italicise, strike or code-format itself.
+    #[test]
+    fn card_context_and_source_show_formatting_characters_literally() {
+        let card = json!({"kind": "approval", "title": "Fix login",
+            "context": "*Mallory* _x_ ~y~ `z` <!here> · repo",
+            "source": "*2 files* · _Evidence_"});
+        let blocks = card_top_blocks(&card);
+        let texts: Vec<&str> = blocks
+            .iter()
+            .filter(|block| block["type"] == "context")
+            .map(|block| block["elements"][0]["text"].as_str().unwrap())
+            .collect();
+        let [context, source] = texts[..] else {
+            panic!("{blocks:?}")
+        };
+        assert!(context.starts_with("*CODE CHANGE* "), "{context}");
+        let words = context.trim_start_matches("*CODE CHANGE* ");
+        for line in [words, source] {
+            for mark in ['*', '_', '~', '`'] {
+                for (at, _) in line.match_indices(mark) {
+                    let before = line[..at].chars().next_back();
+                    let after = line[at + 1..].chars().next();
+                    assert_eq!(
+                        (before, after),
+                        (Some('\u{200b}'), Some('\u{200b}')),
+                        "{mark} at {at} in {line:?}"
+                    );
+                }
+            }
+        }
+        assert!(words.contains("&lt;!here&gt;"), "{words}");
+        assert_eq!(unescape(&words.replace('\u{200b}', "")), "*Mallory* _x_ ~y~ `z` <!here> · repo");
     }
 
     #[test]

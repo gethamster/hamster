@@ -1612,9 +1612,13 @@ fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
         merged["card"]["thread"] = existing["card"]["thread"].clone();
     }
     // Keep the stored `card.source` when the incoming one says nothing new: a sparser event
-    // (no size or evidence) never drops what the card already shows.
+    // (no size or evidence) never drops what the card already shows. Evidence belongs to a
+    // head, so a new head never keeps the old line.
     let incoming_source = merged["card"]["source"].as_str().unwrap_or_default();
-    if let Some(existing_source) = existing["card"]["source"]
+    let incoming_head = merged["headSha"].as_str().unwrap_or_default();
+    let same_head = incoming_head.is_empty() || existing["headSha"] == incoming_head;
+    if same_head
+        && let Some(existing_source) = existing["card"]["source"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
         && incoming_source

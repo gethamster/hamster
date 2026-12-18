@@ -6571,6 +6571,15 @@ fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
     rich["card"]["source"] = json!("3 files, +40 −5 · Evidence attached · Merges into main");
     let (kept, _) = merge_approval_detail(&rich, &first.detail);
     assert_eq!(kept["card"]["source"], rich["card"]["source"]);
+
+    // Evidence belongs to a head: a new head never carries the old head's evidence line.
+    let (fresh, changed3) = merge_approval_detail(&rich, &pushed.detail);
+    assert!(changed3);
+    assert_eq!(fresh["card"]["source"], "3 files, +55 −5");
+    let mut same_size = pushed.detail.clone();
+    same_size["card"]["source"] = json!("3 files, +40 −5");
+    let (fresh, _) = merge_approval_detail(&rich, &same_size);
+    assert_eq!(fresh["card"]["source"], "3 files, +40 −5");
 }
 
 #[tokio::test]
