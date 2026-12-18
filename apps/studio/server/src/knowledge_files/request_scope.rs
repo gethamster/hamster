@@ -72,20 +72,26 @@ fn draft(title: &str, message: &str) -> AppResult<String> {
     .map_err(invalid)
 }
 
-/// Publishes the request's scope and returns its file ID once accepted.
-/// Refuses with a conflict naming the proposal when it awaits acceptance.
+/// The request's published scope: its file, path, revision and whether it is accepted.
+pub(crate) struct Published {
+    pub(crate) file: Uuid,
+    pub(crate) path: String,
+    pub(crate) revision: Uuid,
+    pub(crate) accepted: bool,
+    tag: String,
+}
+
+/// Publishes the request's scope as the member's proposal (a replay reuses it) and says
+/// whether it is accepted. Refuses with a conflict when it was rejected or retired.
 /// `key` identifies the request: a delegation's conversation and operation ID, or a
-/// Signals incident's start operation. The acceptance is recorded under `channel`:
-/// `Studio` when a member asked Chief, `System` when a Signals incident starts work with
-/// nobody present.
-pub(crate) async fn accepted(
+/// Signals incident's start operation.
+pub(crate) async fn publish(
     state: &AppState,
     grant: &Grant,
     key: &str,
     title: &str,
     message: &str,
-    channel: Channel,
-) -> AppResult<Uuid> {
+) -> AppResult<Published> {
     let identity = Identity::of(key);
     let path = format!(
         "scopes/{}-{}.md",
@@ -116,36 +122,74 @@ pub(crate) async fn accepted(
         .and_then(|f| okf::parse(&f.2).ok())
         .and_then(|c| c.status);
     match status {
-        Some(Status::Accepted) => return Ok(identity.file),
-        Some(Status::Proposed) => {}
-        other => {
-            return Err(AppError::Conflict(format!(
-                "The scope drafted for this request ({path}, file {}) is {}; start new work with another operationId or an accepted scopeId.",
-                identity.file,
-                other.map_or("missing", Status::as_str)
-            )));
-        }
+        Some(Status::Accepted | Status::Proposed) => Ok(Published {
+            file: identity.file,
+            path,
+            revision: snapshot.revision,
+            accepted: status == Some(Status::Accepted),
+            tag: identity.tag,
+        }),
+        other => Err(AppError::Conflict(format!(
+            "The scope drafted for this request ({path}, file {}) is {}; start new work with another operationId or an accepted scopeId.",
+            identity.file,
+            other.map_or("missing", Status::as_str)
+        ))),
+    }
+}
+
+/// Whether scope `file` in `project` is accepted now.
+pub(crate) async fn is_accepted(state: &AppState, project: Uuid, file: Uuid) -> AppResult<bool> {
+    let snapshot = load_unchecked(state, project, None, &Storage::configured()?).await?;
+    Ok(snapshot
+        .files
+        .iter()
+        .find(|f| f.0 == file)
+        .and_then(|f| okf::parse(&f.2).ok())
+        .and_then(|c| c.status)
+        == Some(Status::Accepted))
+}
+
+/// Publishes the request's scope and returns its file ID once accepted.
+/// Refuses with a conflict naming the proposal when it awaits acceptance.
+/// The acceptance is recorded under `channel`: `Studio` when a member asked Chief, `System`
+/// when a Signals incident starts work with nobody present.
+pub(crate) async fn accepted(
+    state: &AppState,
+    grant: &Grant,
+    key: &str,
+    title: &str,
+    message: &str,
+    channel: Channel,
+) -> AppResult<Uuid> {
+    let Published {
+        file,
+        path,
+        revision,
+        accepted,
+        tag,
+    } = publish(state, grant, key, title, message).await?;
+    if accepted {
+        return Ok(file);
     }
     let Some(member) = member_may(state, grant, "approve").await? else {
         return Err(AppError::Conflict(format!(
-            "Drafted scope {path} (file {}) from this request; it awaits acceptance by someone with approve on this project in Studio. No thread was started. Once it is accepted, delegate again with scopeId {}.",
-            identity.file, identity.file
+            "Drafted scope {path} (file {file}) from this request; it awaits acceptance by someone with approve on this project in Studio. No thread was started. Once it is accepted, delegate again with scopeId {file}."
         )));
     };
     acceptance::decide_approved(
         &member,
         grant,
-        &format!("request-scope-accept:{}", identity.tag),
+        &format!("request-scope-accept:{tag}"),
         Decide {
-            file_id: identity.file,
-            revision: snapshot.revision,
+            file_id: file,
+            revision,
             action: "accept".into(),
             rationale: AUTOMATIC.into(),
         },
         channel,
     )
     .await?;
-    Ok(identity.file)
+    Ok(file)
 }
 
 /// Reject incomplete handoffs before using the member's approval. Verdict itself

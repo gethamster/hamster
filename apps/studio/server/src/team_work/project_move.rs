@@ -11,6 +11,31 @@ fn refused(why: &str) -> AppError {
     }
 }
 
+/// What Chief tells the member who named project `project`, where they may read but not open
+/// threads: the thread stays where it is, and the project's access page names who can help.
+pub(crate) async fn cannot_create(state: &AppState, project: Uuid) -> AppError {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1")
+        .bind(project)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    let name = name.unwrap_or_else(|| "that project".into());
+    let access = crate::system_mcp::links::project_settings(
+        state.config.origin(),
+        project,
+        crate::system_mcp::links::ProjectSettingsPage::Access,
+    );
+    AppError::ConflictWithRecovery {
+        message: format!(
+            "Hamster cannot move this thread to {name}: you cannot open threads in {name}. The thread stays where it is."
+        ),
+        recovery: format!(
+            "Ask an admin of {name} for access on [its access page]({access}), or ask Hamster to build it in the project it is in."
+        ),
+    }
+}
+
 /// What Chief tells the member when the guessed record was closed before they named a project.
 pub(crate) fn closed(state: &AppState, thread: Uuid) -> AppError {
     let url = crate::system_mcp::links::thread(state.config.origin(), &thread.to_string());
@@ -80,14 +105,17 @@ pub(crate) async fn guessed_record(
         return Err(refused("other people already follow it where it is."));
     }
     // Checked while the thread is locked, so the move and the rights agree.
-    for (project, permission) in [(to, "create"), (from, "read")] {
-        match state.authz.check(actor, org, project, permission).await {
-            Ok(()) => {}
-            Err(AppError::Forbidden | AppError::NotFound) => {
-                return Err(refused("you cannot open threads there."));
-            }
-            Err(error) => return Err(error),
+    match state.authz.check(actor, org, to, "create").await {
+        Ok(()) => {}
+        Err(AppError::Forbidden | AppError::NotFound) => return Err(cannot_create(state, to).await),
+        Err(error) => return Err(error),
+    }
+    match state.authz.check(actor, org, from, "read").await {
+        Ok(()) => {}
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            return Err(refused("you can no longer read the project it is in."));
         }
+        Err(error) => return Err(error),
     }
     sqlx::query("UPDATE resources SET project_id=$2, parent_id=CASE WHEN parent_id=$3 THEN $2 ELSE parent_id END WHERE id=$1")
         .bind(thread)

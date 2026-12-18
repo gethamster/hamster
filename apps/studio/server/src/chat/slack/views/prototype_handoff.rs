@@ -217,8 +217,8 @@ impl CloudBlock {
         self.render(origin, project, |label, url| format!("<{url}|{label}>"))
     }
 
-    /// For a direct message, which `api::post` sends as Markdown.
-    fn markdown(self, origin: &str, project: Uuid) -> String {
+    /// For a direct message, which `api::post` sends as Markdown, and a chat reply.
+    pub(crate) fn markdown(self, origin: &str, project: Uuid) -> String {
         self.render(origin, project, |label, url| format!("[{label}]({url})"))
     }
 

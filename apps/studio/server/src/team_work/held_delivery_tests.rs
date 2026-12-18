@@ -19,7 +19,8 @@ fn member_words(prompt: &str) -> String {
 
 /// A loopback decision model that decides by the member's words. "local agent" (or "2" after an
 /// offer) builds elsewhere; "deploy" is risky; "build it in the cloud", "build it there", or a
-/// "1. yes" after an offer shown in the prompt is explicit. The work needs oss-system unless the
+/// "1. yes" after an offer shown in the prompt is explicit, as is "[go]" in the brief, and "[risky]"
+/// in the brief is risky (for a chat with no readable member words). The work needs oss-system unless the
 /// brief says "[unsure]". With `overlap`, the first two gate calls wait for each other, then the
 /// first is held and the second delivers.
 async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task::JoinHandle<()>)> {
@@ -56,8 +57,9 @@ async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task:
                         said.contains("build it in the cloud")
                             || said.contains("build it there")
                             || (offered && said.contains("1. yes"))
+                            || prompt.contains("[go]")
                     }
-                    "risky" => said.contains("deploy"),
+                    "risky" => said.contains("deploy") || prompt.contains("[risky]"),
                     r if r.starts_with('r') && r[1..].parse::<u32>().is_ok() => {
                         !prompt.contains("[unsure]")
                             && instruction.contains("in gethamster/oss-system?")
@@ -392,6 +394,178 @@ async fn order(pool: PgPool, url: String) -> anyhow::Result<()> {
         words.map(|(_, text)| text).as_deref(),
         Some("Newer message.")
     );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_naming_a_project_without_create_refuses_and_stays() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("held_named_no_create", move |pool| {
+        named_without_create(pool, url)
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_blocked_delivery_links_the_page_that_fixes_it() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("held_blocked_fix", move |pool| blocked_fix(pool, url)).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_blocked_reason_is_checked_again_on_the_next_message() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("held_blocked_recheck", move |pool| {
+        blocked_recheck(pool, url)
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_a_chat_without_member_words_decides_again() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("held_no_words", move |pool| without_words(pool, url)).await
+}
+
+/// Denies `actions` on `project` to the member.
+async fn deny(
+    pool: &PgPool,
+    chief: &Member,
+    project: Uuid,
+    actions: &[&str],
+) -> anyhow::Result<Uuid> {
+    let role = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
+        .bind(role)
+        .bind(chief.grant.org_id)
+        .bind(format!("Denied {}", actions.join(" ")))
+        .bind(actions)
+        .execute(pool)
+        .await?;
+    let grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'deny','manual')")
+        .bind(grant).bind(chief.grant.org_id).bind(project).bind(chief.grant.actor_id).bind(role)
+        .execute(pool).await?;
+    Ok(grant)
+}
+
+/// 1. Naming a project the member may read but not open threads in refuses plainly, with that
+/// project's access page, and the guessed record stays where it is.
+async fn named_without_create(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(false).await?;
+    let (state, chief, platform, system) = fixture(&pool, url).await?;
+    deny(&pool, &chief, system, &["create"]).await?;
+    let named = chat(&state, &chief, "review-named").await?;
+    says(&pool, &named, "Fix the stale banner.", 30).await?;
+    let unsure = json!({"title": "Stale banner", "message": "It flickers on load. [unsure]"});
+    let held = delegate(&state, &named, &unsure).await?;
+    assert_eq!(held["delivery"]["reason"], "project_unsure", "{held}");
+    let thread = thread_of(&held);
+    says(
+        &pool,
+        &named,
+        "It is in System, I will fix it in my local agent.",
+        10,
+    )
+    .await?;
+    let mut in_system = unsure.clone();
+    in_system["projectId"] = json!(system);
+    match delegate(&state, &named, &in_system).await {
+        Err(AppError::ConflictWithRecovery { message, recovery }) => {
+            assert!(
+                message.contains("cannot open threads in System"),
+                "{message}"
+            );
+            assert!(
+                recovery.contains(&format!("#settings/projects/{system}/access")),
+                "{recovery}"
+            );
+        }
+        other => panic!("naming a project without create must refuse: {other:?}"),
+    }
+    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(project, platform);
+    server.abort();
+    Ok(())
+}
+
+/// With hosted coding off and no coding subscription of their own, the member has no coding
+/// model, so delivery cannot run.
+fn hosted_coding(on: bool) {
+    // SAFETY: these ignored database tests run alone, one per process.
+    unsafe {
+        std::env::set_var(
+            crate::model_access::coding::SWITCH,
+            if on { "1" } else { "0" },
+        );
+    }
+}
+
+const LOGIN: &str = "The login button overlaps the logo in gethamster/oss-system.";
+
+/// 2. Delivery that cannot run says what fixes it, linked to the page that fixes it.
+async fn blocked_fix(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(false).await?;
+    let (state, chief, _platform, _system) = fixture(&pool, url).await?;
+    hosted_coding(false);
+    let blocked = chat(&state, &chief, "review-blocked").await?;
+    says(&pool, &blocked, "Build it in the cloud.", 30).await?;
+    let ask = json!({"title": "Login button overlaps the logo", "message": LOGIN});
+    let first = delegate(&state, &blocked, &ask).await?;
+    assert_eq!(first["delivery"]["reason"], "blocked_model", "{first}");
+    let fix = first["delivery"]["fix"].as_str().unwrap_or_default();
+    assert!(
+        fix.contains("](http://localhost/#settings/personal-inference)"),
+        "{first}"
+    );
+    server.abort();
+    Ok(())
+}
+
+/// 4. Once fixed, the next message no longer gives the old reason and offers the build again.
+async fn blocked_recheck(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(false).await?;
+    let (state, chief, _platform, _system) = fixture(&pool, url).await?;
+    hosted_coding(false);
+    let blocked = chat(&state, &chief, "review-recheck").await?;
+    says(&pool, &blocked, "Build it in the cloud.", 30).await?;
+    let ask = json!({"title": "Login button overlaps the logo", "message": LOGIN});
+    let first = delegate(&state, &blocked, &ask).await?;
+    assert_eq!(first["delivery"]["reason"], "blocked_model", "{first}");
+    hosted_coding(true);
+    says(&pool, &blocked, "It also happens on Safari.", 10).await?;
+    let later = delegate(&state, &blocked, &ask).await?;
+    assert_eq!(later["threadId"], first["threadId"], "{later}");
+    assert_ne!(later["delivery"]["reason"], "blocked_model", "{later}");
+    assert_eq!(later["delivery"]["offer"], true, "{later}");
+    assert!(later["delivery"].get("fix").is_none(), "{later}");
+    server.abort();
+    Ok(())
+}
+
+/// 3. A chat with no readable member words decides again on each call, so a held record can
+/// still start there.
+async fn without_words(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(false).await?;
+    let (state, chief, _platform, _system) = fixture(&pool, url).await?;
+    let silent = chat(&state, &chief, "review-silent").await?;
+    let risky = json!({"title": "Deploy banner is stale",
+        "message": "The deploy banner is stale in gethamster/oss-system. [risky]"});
+    let held = delegate(&state, &silent, &risky).await?;
+    assert_eq!(held["delivery"]["reason"], "risky", "{held}");
+    let mut go = risky.clone();
+    go["message"] = json!("The deploy banner is stale in gethamster/oss-system. [risky] [go]");
+    let started = delegate(&state, &silent, &go).await?;
+    assert_eq!(started["threadId"], held["threadId"], "{started}");
+    assert_eq!(started["delivery"]["started"], true, "{started}");
     server.abort();
     Ok(())
 }

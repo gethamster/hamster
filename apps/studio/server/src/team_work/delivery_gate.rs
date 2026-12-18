@@ -38,6 +38,9 @@ pub(crate) enum Hold {
     Blocked(&'static str),
     /// Routing could not settle the project; the thread opens in its best guess.
     ProjectUnsure,
+    /// The member may not approve: the plan is drafted on the thread and waits for someone who
+    /// may approve it before the build starts.
+    AwaitingApproval,
 }
 
 impl Hold {
@@ -51,6 +54,7 @@ impl Hold {
             Self::Blocked("source") => "blocked_source",
             Self::Blocked(_) => "blocked_model",
             Self::ProjectUnsure => "project_unsure",
+            Self::AwaitingApproval => "awaiting_approval",
         }
     }
 
@@ -65,6 +69,7 @@ impl Hold {
             "blocked_source" => Self::Blocked("source"),
             "blocked_model" => Self::Blocked("model"),
             "project_unsure" => Self::ProjectUnsure,
+            "awaiting_approval" => Self::AwaitingApproval,
             _ => return None,
         })
     }
@@ -94,6 +99,8 @@ pub(crate) struct Gate {
     pub asked: Option<String>,
     /// This call made a new decision. A replay keeps the stored one.
     pub fresh: bool,
+    /// For a thread delivery cannot run on: what to fix, linked to the page that fixes it.
+    pub fix: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,7 +212,7 @@ pub(crate) fn offer(delivery: &Value) -> Option<String> {
         Hold::Unconfirmed | Hold::Requested => {
             "Hamster could not confirm the member wanted it built"
         }
-        Hold::Blocked(_) => return None,
+        Hold::Blocked(_) | Hold::AwaitingApproval => return None,
     };
     Some(format!(
         "Before the member's latest words, Hamster saved this thread with no work started, because {reason}. Hamster then offered two choices: 1. build it in the cloud; 2. hand it to the member's own local agent."

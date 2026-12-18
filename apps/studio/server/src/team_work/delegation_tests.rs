@@ -397,15 +397,23 @@ pub(super) struct Member {
 }
 
 /// A loopback decision model for these tests: routing needs r0, and the delivery gate reads an
-/// ask to "Record" an idea as built elsewhere and anything else as a plain build ask.
+/// ask to "Record" an idea as built elsewhere, "Start the build now" as an explicit go-ahead, and
+/// anything else as a plain build ask.
 async fn gate_and_route(axum::Json(request): axum::Json<Value>) -> axum::Json<Value> {
-    let record = request["state"]
-        .as_str()
-        .is_some_and(|state| state.contains("Record "));
-    let elsewhere = if record { 1.0 } else { 0.0 };
+    let said = |words: &str| {
+        request["state"]
+            .as_str()
+            .is_some_and(|state| state.contains(words))
+    };
+    let elsewhere = if said("Record ") { 1.0 } else { 0.0 };
+    let explicit = if said("Start the build now") {
+        1.0
+    } else {
+        0.0
+    };
     axum::Json(
         json!({"answers":{"source":{"noul":1.0},"complete":{"noul":1.0},"r0":{"noul":1.0},
-        "elsewhere":{"noul":elsewhere},"explicit":{"noul":0.0},"risky":{"noul":0.0}}}),
+        "elsewhere":{"noul":elsewhere},"explicit":{"noul":explicit},"risky":{"noul":0.0}}}),
     )
 }
 
@@ -854,7 +862,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "{preferred}"
     );
 
-    // A member without approve: the scope stays proposed and no thread starts.
+    // A member without approve: the plan is drafted and waits on a thread for someone who may
+    // approve it; no build starts.
     let threads = |pool: PgPool| async move {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_work")
             .fetch_one(&pool)
@@ -865,11 +874,28 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     // the member says the work is separate, which reaches the scope's acceptance.
     let mut separate = request.clone();
     separate["separate"] = json!(true);
-    let pending = delegate_as(&state, &author, separate.clone()).await;
-    let Err(AppError::Conflict(message)) = pending else {
-        anyhow::bail!("expected a pending-acceptance conflict, got {pending:?}");
-    };
-    assert!(message.contains("awaits acceptance"), "{message}");
+    let pending = delegate_as(&state, &author, separate.clone()).await?;
+    assert_eq!(pending["startDelivery"], false, "{pending}");
+    assert_eq!(
+        pending["delivery"]["reason"], "awaiting_approval",
+        "{pending}"
+    );
+    assert_eq!(pending["delivery"]["started"], false, "{pending}");
+    let note = pending["note"].as_str().unwrap_or_default();
+    let url = pending["studioUrl"].as_str().unwrap_or_default();
+    assert!(note.contains("the build has not started"), "{note}");
+    assert!(
+        note.contains(&format!("[Review the plan]({url})")),
+        "{note}"
+    );
+    assert!(!note.contains("Chief"), "{note}");
+    // The owner may approve, so the reply names them.
+    assert_eq!(
+        pending["delivery"]["approvers"].as_array().map(Vec::len),
+        Some(1),
+        "{pending}"
+    );
+    let waiting: Uuid = serde_json::from_value(pending["threadId"].clone())?;
     assert_eq!(threads(pool.clone()).await?, before);
     let proposed = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
     let drafted = proposed
@@ -877,15 +903,32 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .iter()
         .find(|f| f.1.starts_with("scopes/") && f.0 != scope)
         .expect("proposal published");
-    assert!(message.contains(&drafted.0.to_string()), "{message}");
-    assert!(message.contains(&drafted.1), "{message}");
+    assert_eq!(
+        pending["delivery"]["scopeId"],
+        json!(drafted.0),
+        "{pending}"
+    );
     let status = okf::parse(&drafted.2)
         .map_err(|e| anyhow::anyhow!(e))?
         .status;
     assert_eq!(status, Some(okf::Status::Proposed));
-    // Retrying neither accepts nor duplicates it.
-    let again = delegate_as(&state, &author, separate).await;
-    assert!(matches!(again, Err(AppError::Conflict(_))), "{again:?}");
+    // The plan is on the thread for its decision, waiting on the owner, and the thread says the
+    // build waits; the owner hears of both.
+    let (proposal_to,): (Vec<Uuid>,) = sqlx::query_as("SELECT addressed FROM thread_activity WHERE thread_id=$1 AND kind='proposal' AND subject_id=$2")
+        .bind(waiting).bind(drafted.0.to_string()).fetch_one(&pool).await?;
+    assert_eq!(proposal_to, vec![owner]);
+    let (body, note_to): (String, Vec<Uuid>) = sqlx::query_as(
+        "SELECT body,addressed FROM thread_activity WHERE thread_id=$1 AND kind='comment'",
+    )
+    .bind(waiting)
+    .fetch_one(&pool)
+    .await?;
+    assert!(body.contains("the build has not started"), "{body}");
+    assert_eq!(note_to, vec![owner]);
+    // Retrying neither accepts nor duplicates it, and returns the same thread.
+    let again = delegate_as(&state, &author, separate.clone()).await?;
+    assert_eq!(again["threadId"], pending["threadId"], "{again}");
+    assert_eq!(again["delivery"]["reason"], "awaiting_approval", "{again}");
     let still = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
     assert_eq!(still.revision, proposed.revision);
     assert_eq!(scopes(&still.files), 2);
@@ -904,6 +947,38 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     };
     assert!(message.contains("only its author"), "{message}");
     assert_eq!(threads(pool.clone()).await?, before);
+
+    // Once the owner accepts the plan, the member's go-ahead in the same ask starts the build on
+    // that thread, bound to the accepted plan.
+    knowledge_files::acceptance::decide_as_member(
+        &state,
+        &approver.grant,
+        "accept-drafted-plan",
+        knowledge_files::acceptance::Decide {
+            file_id: drafted.0,
+            revision: still.revision,
+            action: "accept".into(),
+            rationale: "The plan is right.".into(),
+        },
+        knowledge_files::acceptance::Channel::Studio,
+    )
+    .await?;
+    sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'go-ahead','agent_message','go-ahead',$4,'complete')")
+        .bind(org)
+        .bind(author.context.conversation_id)
+        .bind(editor)
+        .bind(json!({"text": "Start the build now.", "sourceKind": "human"}))
+        .execute(&pool)
+        .await?;
+    let built = delegate_as(&state, &author, separate.clone()).await?;
+    assert_eq!(built["threadId"], pending["threadId"], "{built}");
+    assert_eq!(built["delivery"]["started"], true, "{built}");
+    assert_eq!(
+        built["scopeBinding"]["scope"]["fileId"],
+        json!(drafted.0),
+        "{built}"
+    );
+    assert_eq!(threads(pool.clone()).await?, before + 1);
 
     // An approving author publishes their own proposed scope (as Chief writes it, with
     // `type: Scope`), then asks in chat to deliver it: delegating records their

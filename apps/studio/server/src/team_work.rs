@@ -34,6 +34,7 @@ pub async fn keep_status_facts(state: AppState) {
 }
 pub(crate) mod status;
 pub(crate) use completion::pull_request as delivery_pull_request;
+mod approval_wait;
 pub(crate) mod delivery_gate;
 pub(crate) mod preview;
 pub(crate) mod project_move;
@@ -3114,10 +3115,13 @@ pub(crate) async fn delegate(
     // On a record thread, only a newer message from the member decides again. A retry or a
     // re-delivered event of the same message keeps the recorded hold, so a second model
     // sample cannot start work the first one held.
-    let same_ask = before
-        .recorded
-        .as_ref()
-        .is_some_and(|delivery| delivery["asked"].as_str() == asked.as_deref());
+    // Without a typed message to compare (a chat whose words are not readable), every call
+    // decides again: equal absences are not the same ask.
+    let same_ask = asked.is_some()
+        && before
+            .recorded
+            .as_ref()
+            .is_some_and(|delivery| delivery["asked"].as_str() == asked.as_deref());
     let fresh = !before.worked && !same_ask;
     // The thread this chat already opened with no work starts only on an explicit go-ahead
     // (delivery_gate::combine), and the gate sees the offer a short "yes" or "1" answers.
@@ -3201,6 +3205,11 @@ pub(crate) async fn delegate(
                 .await
             {
                 Ok(()) => (routed_state, routed_context, offer, alternates),
+                // A project the member named moves the thread there or nowhere: never to a
+                // project nobody named.
+                Err(AppError::Forbidden | AppError::NotFound) if renamed => {
+                    return Err(project_move::cannot_create(state, project).await);
+                }
                 Err(AppError::Forbidden | AppError::NotFound) => {
                     (state.clone(), context.clone(), false, Vec::new())
                 }
@@ -3220,6 +3229,7 @@ pub(crate) async fn delegate(
         alternates,
         asked,
         fresh,
+        fix: None,
     };
     // `followsFrom` (studio-agent-api L14): the thread this new one follows from, such as a Closed
     // thread whose new work starts here (decision 3b0dca1d). Checked before any thread starts.
@@ -3292,6 +3302,12 @@ pub(crate) async fn delegate(
         &replayed
     } else {
         if renamed && let (Some(thread), Some(project)) = (before.earlier, context.project_id) {
+            let named = args["projectId"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok());
+            if named != Some(project) {
+                return Err(project_move::cannot_create(state, named.unwrap_or(project)).await);
+            }
             project_move::guessed_record(
                 state,
                 context.actor_id,
@@ -3542,19 +3558,35 @@ async fn delegate_thread(
         validate_conversation_media(raw_state, &grant, conversation, &media_ids).await?;
     // Delivery that cannot run for this member now (rights, a repository, a coding model)
     // opens the thread with the reason and the way to fix it, instead of failing or waiting.
-    if start_delivery
-        && let Some(block) = crate::chat::slack::views::prototype_handoff::delivery_blocker(
+    // A thread held for that reason is checked again on each new message, so a reason the
+    // member has since fixed does not stay.
+    let recheck = matches!(gate.hold, Some(delivery_gate::Hold::Blocked(_)));
+    if start_delivery || recheck {
+        match crate::chat::slack::views::prototype_handoff::delivery_blocker(
             state,
             &grant,
             grant.org_id,
             grant.project_id,
         )
         .await?
-    {
-        start_delivery = false;
-        gate.hold = Some(delivery_gate::Hold::Blocked(block.kind()));
-        // Asking to build would fail the same way; the reason says what to fix.
-        gate.offer = false;
+        {
+            Some(block) => {
+                start_delivery = false;
+                gate.hold = Some(delivery_gate::Hold::Blocked(block.kind()));
+                // Asking to build would fail the same way; the reason says what to fix, with a
+                // link to the page that fixes it.
+                gate.offer = false;
+                gate.fix = Some(block.markdown(state.config.origin(), grant.project_id));
+            }
+            // Fixed since: the build is offered again, and starts on the member's go-ahead.
+            None if recheck && !start_delivery => {
+                gate.hold = Some(delivery_gate::Hold::Unconfirmed);
+                gate.fix = None;
+                // The stored reason changes even when this call replays a decision.
+                gate.fresh = true;
+            }
+            None => {}
+        }
     }
     // Extended only when named, so a request without it keeps its earlier fingerprint.
     let mut identity = json!([title, message, scope, references, start_delivery]);
@@ -3646,19 +3678,89 @@ async fn delegate_thread(
     // retry often rewords the request: keyed by the conversation alone, its scope collided
     // with the one the refused attempt published, and every retry was refused as "already
     // used this request with different content". The same request replays the same scope.
+    let key = format!("{conversation}:{op}:{fingerprint}");
+    let require_contract = requires_task_contract(
+        args,
+        crate::source::changes::project_verdict_mode(state, project).await?,
+    );
+    let mut scope = scope;
+    // A member who may not approve gets the plan drafted on the thread, waiting for someone who
+    // may approve it; the build starts once it is accepted and they ask again.
+    if scope.is_none()
+        && crate::knowledge_files::acceptance::member_may(state, &grant, "approve")
+            .await?
+            .is_none()
+    {
+        let earlier = match existing {
+            Some(thread) => approval_wait::drafted_scope(&state.pool, thread).await?,
+            None => None,
+        };
+        let accepted = match earlier {
+            Some(file) => {
+                crate::knowledge_files::request_scope::is_accepted(state, project, file).await?
+            }
+            None => false,
+        };
+        if accepted {
+            scope = earlier;
+        } else {
+            if require_contract && earlier.is_none() {
+                crate::knowledge_files::request_scope::contract_project(message)?;
+            }
+            let published = match earlier {
+                Some(_) => None,
+                None => Some(
+                    crate::knowledge_files::request_scope::publish(
+                        state, &grant, &key, title, message,
+                    )
+                    .await?,
+                ),
+            };
+            // Accepted since this request drafted it (a replay): it starts below.
+            if !published.as_ref().is_some_and(|p| p.accepted) {
+                let thread = match existing {
+                    Some(thread) => thread,
+                    None => {
+                        create_or_existing(state, &grant, conversation, op, title, Some(message))
+                            .await?
+                    }
+                };
+                let attached =
+                    attach_conversation_media(state, &grant, thread, &validated_media).await?;
+                if let Some(published) = &published {
+                    let approvers =
+                        approval_wait::approvers(&state.pool, grant.org_id, project).await;
+                    approval_wait::put_on_thread(state, &grant, thread, published, &approvers)
+                        .await?;
+                }
+                gate.hold = Some(delivery_gate::Hold::AwaitingApproval);
+                gate.offer = false;
+                let mut origin = Origin::new(&gate, args);
+                origin.0["delivery"]["scopeId"] =
+                    json!(earlier.or(published.as_ref().map(|p| p.file)));
+                return record_origin(
+                    state,
+                    &grant,
+                    conversation,
+                    thread,
+                    existing.is_some(),
+                    &attached,
+                    &origin,
+                )
+                .await;
+            }
+        }
+    }
     let (binding, work) = scoped_work(
         state,
         &grant,
-        &format!("{conversation}:{op}:{fingerprint}"),
+        &key,
         title,
         message,
         scope,
         &references,
         Channel::Studio,
-        requires_task_contract(
-            args,
-            crate::source::changes::project_verdict_mode(state, project).await?,
-        ),
+        require_contract,
     )
     .await?;
     // A start refused after the thread exists leaves a thread with no work and no link to this
@@ -4384,14 +4486,15 @@ pub(crate) struct Origin(Value, bool);
 impl Origin {
     fn new(gate: &delivery_gate::Gate, args: &Value) -> Self {
         let reason = gate.hold.unwrap_or(delivery_gate::Hold::Requested).as_str();
-        Self(
-            json!({
-                "delivery": {"reason": reason, "offer": gate.offer, "alternates": gate.alternates,
-                    "asked": gate.asked},
-                "start": {"references": args["references"], "readOnly": args["readOnly"]},
-            }),
-            gate.fresh,
-        )
+        let mut origin = json!({
+            "delivery": {"reason": reason, "offer": gate.offer, "alternates": gate.alternates,
+                "asked": gate.asked},
+            "start": {"references": args["references"], "readOnly": args["readOnly"]},
+        });
+        if let Some(fix) = &gate.fix {
+            origin["delivery"]["fix"] = json!(fix);
+        }
+        Self(origin, gate.fresh)
     }
 }
 
@@ -4450,7 +4553,10 @@ pub(crate) async fn record_delivery(pool: &sqlx::PgPool, thread: Uuid) -> AppRes
 }
 
 /// What Chief tells the person about a record thread. It must never say work is underway.
-const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When they name a project, call this tool again in this ask with that project's projectId; do not close this thread or open another, because this call moves the thread. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent.";
+const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When they name a project, call this tool again in this ask with that project's projectId; do not close this thread or open another, because this call moves the thread. When delivery.fix is present, give it in your reply unchanged, keeping its link. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent.";
+/// What Chief tells a member who may not approve: the plan waits for an approver. The words
+/// follow it, so the reply cannot imply a build started or drop the link.
+const APPROVAL_NOTE: &str = "No build started on this thread, and none starts until someone with approve accepts the plan. Reply to the person with the words below, unchanged, keeping the link. Do not offer to build it in the cloud or hand it to a local agent.";
 /// What Chief tells the person about a delivery it started.
 const DELIVERY_NOTE: &str =
     "Delivery started on this thread in the project named here. Say so in one line with its link.";
@@ -4520,14 +4626,29 @@ async fn receipt(
         receipt["attachedMediaIds"] = json!(attached_media_ids);
     }
     let lead = if receipt["startDelivery"] == true {
-        DELIVERY_NOTE
+        DELIVERY_NOTE.to_owned()
+    } else if receipt["delivery"]["reason"] == delivery_gate::Hold::AwaitingApproval.as_str()
+        && let Some(project) = receipt["project"]["id"]
+            .as_str()
+            .and_then(|id| id.parse::<Uuid>().ok())
+    {
+        let org: Uuid = sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
+        let approvers = approval_wait::approvers(&state.pool, org, project).await;
+        receipt["delivery"]["approvers"] = json!(approvers.names);
+        format!(
+            "{APPROVAL_NOTE}\n\n{}",
+            approval_wait::reply(&approvers.names, approvers.more, &studio_url)
+        )
     } else {
-        RECORD_NOTE
+        RECORD_NOTE.to_owned()
     };
     receipt["note"] = json!(if replayed {
         format!("{REPLAY_NOTE} {lead}")
     } else {
-        lead.to_owned()
+        lead
     });
     Ok(receipt)
 }
