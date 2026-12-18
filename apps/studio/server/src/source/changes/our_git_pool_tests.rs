@@ -73,7 +73,28 @@ async fn postgres_main_update_queues_the_frozen_review() -> anyhow::Result<()> {
         assert!(matches!(result, Pushed::Frozen(_)));
         let queued: (String, String) = sqlx::query_as("SELECT desired_head,freeze_id FROM verdict_refresh_jobs WHERE submission_id=$1")
             .bind(submission).fetch_one(&pool).await?;
-        assert_eq!(queued, (merged, freeze));
+        assert_eq!(queued, (merged.clone(), freeze));
+        // The reviewer's existing Try again action reaches the same queue at the
+        // displayed head. Repeated requests share the already queued target.
+        for _ in 0..2 {
+            let result = super::super::refresh_verdict(
+                axum::extract::State(fixture.state.clone()),
+                crate::auth::CurrentUser { user_id: fixture.actor, session_id: Uuid::new_v4() },
+                axum::extract::Path((fixture.org, fixture.project, format!("submission:{submission}"))),
+                axum::Json(super::super::RefreshInput { head_sha: merged.clone() }),
+            ).await.map_err(|error| anyhow::anyhow!("retry request: {error}"))?;
+            assert_eq!(result.0["headSha"], merged);
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM verdict_refresh_jobs WHERE submission_id=$1")
+            .bind(submission).fetch_one(&pool).await?;
+        assert_eq!(count, 1);
+        let old = super::super::refresh_verdict(
+            axum::extract::State(fixture.state.clone()),
+            crate::auth::CurrentUser { user_id: fixture.actor, session_id: Uuid::new_v4() },
+            axum::extract::Path((fixture.org, fixture.project, format!("submission:{submission}"))),
+            axum::Json(super::super::RefreshInput { head_sha: head }),
+        ).await;
+        assert!(old.is_err(), "a retry at an old head must be refused");
         fixture.server.abort();
         Ok(())
     }).await
