@@ -6338,6 +6338,7 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             assert_eq!(entry["url"], link.url(state.config.origin(), project));
             let changes = match key {
                 "delivery/general" => json!(["delivery/general/save"]),
+                "telemetry" => json!(["telemetry/handoff-on"]),
                 _ => Value::Null,
             };
             assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
@@ -6378,6 +6379,79 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         let (status, picker) = browser_get(&app, &format!("{admin}/github"), &merger_cookie).await?;
         assert_eq!(status.as_u16(), 200, "{picker}");
         assert!(picker["repositories"].to_string().contains(ELSEWHERE), "{picker}");
+
+        // The incident hand-off runs the page's own routes, as the person.
+        let handoff = || async {
+            anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1")
+                .bind(project).fetch_optional(&pool).await?)
+        };
+        let reader_entry = reader_connection.call("read", "settings/project/telemetry", None).await?;
+        assert!(reader_entry.get("changes").is_none(), "a reader sees no switches: {reader_entry}");
+        let nobody = r#"{"runningAs":null}"#;
+        let refused = reader_connection.call("update", "settings/project/telemetry/handoff-on", Some(nobody)).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "the page offers a reader no Turn on: {refused}");
+        assert_eq!(handoff().await?, None);
+        // Turn on names the member the hand-off runs as now, whom it takes over from.
+        let entry = connection.call("read", "settings/project/telemetry", None).await?;
+        assert_eq!(entry["forms"]["telemetry/handoff-on"], json!({"runningAs": null}), "{entry}");
+        let refused = connection.call("update", "settings/project/telemetry/handoff-on", None).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        let on = connection.call("update", "settings/project/telemetry/handoff-on", Some(nobody)).await?;
+        assert_eq!((&on["changed"], &on["answer"]["handoff"]["canStartWork"]), (&json!(true), &json!(true)), "{on}");
+        let held = handoff().await?.expect("the hand-off is on");
+        let client: String = sqlx::query_scalar("SELECT client_id FROM agent_connections WHERE id=$1").bind(held).fetch_one(&pool).await?;
+        assert_eq!(client, "incident-handoff", "it runs on Studio's own connection, not the agent's");
+        // Signals isn't configured here, so the page shows it stopped and offers no Turn on.
+        let entry = connection.call("read", "settings/project/telemetry", None).await?;
+        assert_eq!(entry["value"]["handoff"]["stopped"], "signals", "{entry}");
+        assert_eq!(entry["changes"], json!(["telemetry/handoff-off", "telemetry/start-work"]), "{entry}");
+        let again = connection.call("update", "settings/project/telemetry/handoff-on", Some(nobody)).await?;
+        assert_eq!(again["error"]["code"], "conflict", "it no longer runs as nobody: {again}");
+        assert_eq!(handoff().await?, Some(held));
+        let refused = connection.call("update", "settings/project/telemetry/start-work", Some(r#"{"on":"yes"}"#)).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        let refused = connection.call("update", "settings/project/telemetry/start-work", Some(r#"{"on":true}"#)).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "no repository is selected: {refused}");
+        let refused = reader_connection.call("update", "settings/project/telemetry/handoff-off", None).await?;
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        assert_eq!(handoff().await?, Some(held));
+        let off = connection.call("update", "settings/project/telemetry/handoff-off", None).await?;
+        assert_eq!((&off["changed"], &off["answer"]["handoff"]["on"]), (&json!(true), &json!(false)), "{off}");
+        assert_eq!(handoff().await?, None);
+        let ended: bool = sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM agent_connections WHERE id=$1").bind(held).fetch_one(&pool).await?;
+        assert!(ended, "turning it off ends its connection");
+
+        // GitHub intake saves one repository's switch and routing through the page's route.
+        sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,71,9002,'fixture-owner/intake','main',$3)")
+            .bind(project).bind(org).bind(owner.actor_id).execute(&pool).await?;
+        let entry = connection.call("read", "settings/project/telemetry", None).await?;
+        assert!(entry["changes"].as_array().is_some_and(|changes| changes.contains(&json!("telemetry/github"))), "{entry}");
+        let mut routes = entry["value"]["repositories"][0]["routes"].clone();
+        assert_eq!(entry["value"]["repositories"][0]["repositoryId"], "9002", "{entry}");
+        routes["bugsOnly"] = json!(true);
+        let form = json!({"repositoryId": "9002", "enabled": false, "routes": routes}).to_string();
+        let saved = connection.call("update", "settings/project/telemetry/github", Some(&form)).await?;
+        assert_eq!(saved["changed"], true, "{saved}");
+        assert_eq!(saved["answer"]["repositories"][0]["routes"]["bugsOnly"], true, "{saved}");
+        let stored = || async {
+            anyhow::Ok(sqlx::query_scalar::<_, Value>("SELECT github_intake FROM projects WHERE id=$1").bind(project).fetch_one(&pool).await?)
+        };
+        let before = stored().await?;
+        for form in [json!({"repositoryId": "9002", "enabled": false}), json!({"repositoryId": "9002", "enabled": true, "routes": routes})] {
+            let refused = connection.call("update", "settings/project/telemetry/github", Some(&form.to_string())).await?;
+            assert!(refused.get("error").is_some(), "{form}: {refused}");
+        }
+        let refused = reader_connection.call("update", "settings/project/telemetry/github", Some(&form)).await?;
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        assert_eq!(stored().await?, before);
+        sqlx::query("DELETE FROM project_repositories WHERE project_id=$1").bind(project).execute(&pool).await?;
+        // Once the repository is gone from Source its intake is paused, and can only be switched off.
+        sqlx::query("UPDATE projects SET github_intake=jsonb_set(github_intake,'{9002,enabled}','true') WHERE id=$1").bind(project).execute(&pool).await?;
+        let entry = connection.call("read", "settings/project/telemetry", None).await?;
+        assert_eq!(entry["value"]["repositories"][0]["paused"], true, "{entry}");
+        assert!(entry["changes"].as_array().is_some_and(|changes| changes.contains(&json!("telemetry/github"))), "{entry}");
+        let paused_off = connection.call("update", "settings/project/telemetry/github", Some(&form)).await?;
+        assert_eq!((&paused_off["changed"], &paused_off["answer"]["repositories"]), (&json!(true), &json!([])), "{paused_off}");
 
         // Built-in Git's picker selects among the project's own repositories.
         unsafe { std::env::set_var("STUDIO_OUR_GIT_URL", "http://127.0.0.1:1/git/") };
