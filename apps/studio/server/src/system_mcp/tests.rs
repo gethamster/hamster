@@ -5814,7 +5814,7 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
     let fixture = json!({
         "request_id": null, "phase": "checked", "error": "Internal fixture diagnostics",
         "installed": {"release_id": "installed-1"},
-        "available": {"release_id": "available-2", "no_change": false},
+        "available": {"release_id": "available-2", "catalog_sha256": "ab".repeat(32), "no_change": false},
         "schedule": {"enabled": true, "minute_utc": 195}, "services": [], "updated_at": 1,
         "track": "early-release", "installed_track": "general-release",
     });
@@ -5838,6 +5838,7 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         assert_eq!(outsider.call("search", "settings/instance?q=updates", None).await?["items"], json!([]));
         assert_eq!(outsider.call("read", key, None).await?["error"]["code"], "not_found");
         assert_eq!(outsider.call("update", "settings/instance/updates/check", None).await?["error"]["code"], "forbidden");
+        assert_eq!(outsider.call("update", "settings/instance/updates/install", Some(&json!({"release_id": "available-2", "catalog_sha256": "ab".repeat(32)}).to_string())).await?["error"]["code"], "forbidden");
         assert!(!path.join("request.json").exists());
         for query in ["updates", "release%20track", "update%20policy", "installed%20release", "available%20release", "update%20status", "version", "upgrade", "releases"] {
             let result = admin.call("search", &format!("settings/instance?q={query}"), None).await?;
@@ -5851,7 +5852,10 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         assert_eq!(entry["value"], shown);
         assert!(!entry.to_string().contains("Internal fixture diagnostics"));
         assert_eq!(entry["url"], crate::system_mcp::links::SettingsPage::InstanceUpdates.url(state.config.origin()));
-        assert_eq!(entry["changes"], json!(["updates/check"]));
+        assert_eq!(entry["changes"], json!(["updates/check", "updates/install"]));
+        let release = json!({"release_id": "available-2", "catalog_sha256": "ab".repeat(32)});
+        assert_eq!(entry["forms"]["updates/install"], release, "{entry}");
+        let confirmed = release.to_string();
         let refused = admin.call("update", "settings/instance/updates/automatic", None).await?;
         assert_eq!(refused["error"]["code"], "not_found", "{refused}");
         let valued = admin.call("update", "settings/instance/updates/check", Some("install")).await?;
@@ -5870,6 +5874,57 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         let busy = admin.call("read", key, None).await?;
         assert_eq!(busy["value"]["pending"], request["id"]);
         assert!(busy.get("changes").is_none(), "{busy}");
+        // While a request waits, install is not offered and sends nothing.
+        let held = std::fs::read_to_string(path.join("request.json"))?;
+        let waiting = admin.call("update", "settings/instance/updates/install", Some(&confirmed)).await?;
+        assert_eq!(waiting["error"]["code"], "conflict", "{waiting}");
+        assert_eq!(std::fs::read_to_string(path.join("request.json"))?, held);
+
+        // The updater took the check: install sends the release the page shows, exactly as its button does.
+        std::fs::remove_file(path.join("request.json"))?;
+        let unconfirmed = admin.call("update", "settings/instance/updates/install", None).await?;
+        assert_eq!(unconfirmed["error"]["code"], "invalid_input", "{unconfirmed}");
+        // The person confirmed a release the page no longer shows: nothing is sent.
+        let stale = json!({"release_id": "available-1", "catalog_sha256": "ab".repeat(32)}).to_string();
+        let moved = admin.call("update", "settings/instance/updates/install", Some(&stale)).await?;
+        assert_eq!(moved["error"]["code"], "conflict", "{moved}");
+        assert!(!path.join("request.json").exists());
+        // A newer release is checked after the person confirmed the one they read: still nothing.
+        let read_status = std::fs::read_to_string(path.join("status.json"))?;
+        let mut newer: Value = serde_json::from_str(&read_status)?;
+        newer["available"] = json!({"release_id": "available-3", "catalog_sha256": "cd".repeat(32), "no_change": false});
+        std::fs::write(path.join("status.json"), newer.to_string())?;
+        let overtaken = admin.call("update", "settings/instance/updates/install", Some(&confirmed)).await?;
+        assert_eq!(overtaken["error"]["code"], "conflict", "{overtaken}");
+        assert!(!path.join("request.json").exists());
+        std::fs::write(path.join("status.json"), read_status)?;
+        let installing = admin.call("update", "settings/instance/updates/install", Some(&confirmed)).await?;
+        assert_eq!(installing["changed"], true, "{installing}");
+        let request: Value = serde_json::from_str(&std::fs::read_to_string(path.join("request.json"))?)?;
+        assert_eq!(request["action"], json!({"action": "install", "release_id": "available-2", "catalog_sha256": "ab".repeat(32)}));
+        let pending = std::fs::read_to_string(path.join("request.json"))?;
+        for (change, body) in [("install", Some(confirmed.as_str())), ("check", None)] {
+            let again = admin.call("update", &format!("settings/instance/updates/{change}"), body).await?;
+            assert_eq!(again["error"]["code"], "conflict", "{change}: {again}");
+        }
+        assert_eq!(std::fs::read_to_string(path.join("request.json"))?, pending);
+        let installs: Vec<(bool,)> = sqlx::query_as("SELECT (data->>'succeeded')::bool FROM audit_events WHERE action='agent.operation' AND actor_id=$1 AND data->>'setting'='updates/install' ORDER BY created_at")
+            .bind(admin_grant.actor_id).fetch_all(&pool).await?;
+        assert_eq!(installs, [(false,), (false,), (false,), (false,), (true,), (false,)]);
+
+        // Up to date, or waiting on recovery, the page shows no install button.
+        std::fs::remove_file(path.join("request.json"))?;
+        for (phase, no_change) in [("checked", true), ("recovery_required", false)] {
+            let mut status: Value = serde_json::from_str(&std::fs::read_to_string(path.join("status.json"))?)?;
+            status["phase"] = json!(phase);
+            status["available"]["no_change"] = json!(no_change);
+            std::fs::write(path.join("status.json"), status.to_string())?;
+            let shown = admin.call("read", key, None).await?;
+            assert!(!shown["changes"].to_string().contains("install"), "{phase}: {shown}");
+            let refused = admin.call("update", "settings/instance/updates/install", Some(&confirmed)).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{phase}: {refused}");
+            assert!(!path.join("request.json").exists(), "{phase}");
+        }
         Ok(())
     }).await
 }
