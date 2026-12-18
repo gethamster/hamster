@@ -871,7 +871,8 @@ pub(crate) fn extract_reply_link_ids(result: &Value, origin: &str) -> ReplyLinkI
 }
 
 /// Chief tools that read project data. A result of one of them that names no recorded source
-/// (an empty thread list, knowledge files that are not Studio records) read the turn's project.
+/// (an empty thread list, knowledge files that are not Studio records) read the project its
+/// input or output names, else the turn's project.
 const PROJECT_READ_TOOLS: &[&str] = &[
     "context",
     "knowledge_files",
@@ -889,36 +890,103 @@ const PROJECT_READ_TOOLS: &[&str] = &[
     "goals_get",
 ];
 
-/// IDs in each result of the tool calls Chief made in this turn, and whether the result came
-/// from a project read. Studio also records a source for each record its recall reads before
-/// the model call (memory, knowledge search, vocabulary, guidance), so a recorded source alone
-/// does not mean the reply used it.
+/// Searches every project the conversation can search: with no hits it read no project.
+const CROSS_PROJECT_TOOLS: &[&str] = &["search"];
+
+/// One successful tool result of this turn.
+#[derive(Debug, Default)]
+struct ToolRead {
+    /// The tool reads project data ([`PROJECT_READ_TOOLS`]).
+    project_read: bool,
+    /// The tool spans every project ([`CROSS_PROJECT_TOOLS`]).
+    cross_project: bool,
+    /// Record IDs the result names.
+    ids: Vec<Uuid>,
+    /// Project IDs the call's input or its result names.
+    projects: Vec<Uuid>,
+}
+
+/// Collect every `projectId` and `projectIds` value in `value`.
+fn project_refs(value: &Value, out: &mut std::collections::BTreeSet<Uuid>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| project_refs(item, out)),
+        Value::Object(object) => {
+            for (key, value) in object {
+                match (key.as_str(), value) {
+                    ("projectId", Value::String(id)) => {
+                        out.extend(id.parse::<Uuid>().ok());
+                    }
+                    ("projectIds", Value::Array(ids)) => out.extend(
+                        ids.iter()
+                            .filter_map(|id| id.as_str()?.parse::<Uuid>().ok()),
+                    ),
+                    _ => project_refs(value, out),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a stored `action.result` is a failure, the way the Slack progress card reads it.
+fn tool_result_failed(data: &Value) -> bool {
+    let result = &data["result"];
+    result["isError"] == true
+        || !data["error"].is_null()
+        || data["status"] == "failed"
+        || result["output"].get("error").is_some()
+}
+
+/// The successful results of the tool calls Chief made in this turn. Studio also records a
+/// source for each record its recall reads before the model call (memory, knowledge search,
+/// vocabulary, guidance), so a recorded source alone does not mean the reply used it. A failed
+/// read ("I could not read that") read nothing.
 async fn turn_tool_reads(
     pool: &PgPool,
     conversation_id: Uuid,
     turn_started_at: DateTime<Utc>,
-) -> AppResult<Vec<(bool, Vec<Uuid>)>> {
-    let results: Vec<(Option<String>, Value)> = sqlx::query_as(
-        "SELECT event->'data'->'result'->>'toolName', event->'data'->'result'->'output' \
+) -> AppResult<Vec<ToolRead>> {
+    let events: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT event->>'type', event->'data' \
          FROM conversation_events \
          WHERE conversation_id = $1 \
            AND recorded_at >= $2 \
-           AND event->>'type' = 'action.result' \
-           AND event->'data'->'result' ? 'output'",
+           AND event->>'type' IN ('action.result', 'actions.requested')",
     )
     .bind(conversation_id)
     .bind(turn_started_at)
     .fetch_all(pool)
     .await?;
-    Ok(results
+    let inputs: HashMap<&str, &Value> = events
         .iter()
-        .map(|(tool, output)| {
+        .filter(|(kind, _)| kind == "actions.requested")
+        .filter_map(|(_, data)| data["actions"].as_array())
+        .flatten()
+        .filter_map(|action| Some((action["callId"].as_str()?, &action["input"])))
+        .collect();
+    Ok(events
+        .iter()
+        .filter(|(kind, data)| {
+            kind == "action.result"
+                && data["result"].get("output").is_some()
+                && !tool_result_failed(data)
+        })
+        .map(|(_, data)| {
+            let result = &data["result"];
+            let tool = result["toolName"].as_str().unwrap_or_default();
             let mut ids = std::collections::BTreeSet::new();
-            crate::intelligence::sources::references(output, &mut ids);
-            let project_read = tool
-                .as_deref()
-                .is_some_and(|tool| PROJECT_READ_TOOLS.contains(&tool));
-            (project_read, ids.into_iter().collect())
+            crate::intelligence::sources::references(&result["output"], &mut ids);
+            let mut projects = std::collections::BTreeSet::new();
+            project_refs(&result["output"], &mut projects);
+            if let Some(input) = result["callId"].as_str().and_then(|call| inputs.get(call)) {
+                project_refs(input, &mut projects);
+            }
+            ToolRead {
+                project_read: PROJECT_READ_TOOLS.contains(&tool),
+                cross_project: CROSS_PROJECT_TOOLS.contains(&tool),
+                ids: ids.into_iter().collect(),
+                projects: projects.into_iter().collect(),
+            }
         })
         .collect())
 }
@@ -928,7 +996,9 @@ async fn turn_tool_reads(
 /// 1. Unions current-turn `intelligence_context_sources` (`observed_at >= turn_started_at`) that a
 ///    tool call of this turn returned ([`turn_tool_reads`]) with projects of any Studio threads,
 ///    knowledge docs, or projects linked in `result`. A project read ([`PROJECT_READ_TOOLS`])
-///    whose result names no recorded source counts `home_project_id`, the project the turn ran in.
+///    whose successful result names no recorded source counts the project its input or result
+///    names, else `home_project_id`, the project the turn ran in; a cross-project search counts
+///    none.
 /// A reply that only names a project, with no tool read or link in this turn (small talk,
 /// "thanks!"), gets no footer.
 #[allow(clippy::too_many_arguments)]
@@ -961,7 +1031,7 @@ pub(crate) async fn cited_project_cue_for_reply(
     let tool_reads = turn_tool_reads(&state.pool, conversation_id, turn_started_at).await?;
     let read_ids: Vec<Uuid> = tool_reads
         .iter()
-        .flat_map(|(_, ids)| ids.iter().copied())
+        .flat_map(|read| read.ids.iter().copied())
         .collect();
     let current: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT DISTINCT s.source_id, r.project_id \
@@ -983,11 +1053,19 @@ pub(crate) async fn cited_project_cue_for_reply(
     for (_, project_id) in &current {
         push_readable(*project_id, &mut cited);
     }
-    let reads_turn_project = tool_reads.iter().any(|(project_read, ids)| {
-        *project_read && !ids.iter().any(|id| current.iter().any(|(source, _)| source == id))
-    });
-    if reads_turn_project {
-        push_readable(home_project_id, &mut cited);
+    // A project read that names no recorded source read the project it names, else the
+    // turn's project; a cross-project search with no recorded hit read none.
+    for read in tool_reads.iter().filter(|read| read.project_read) {
+        if read.ids.iter().any(|id| current.iter().any(|(source, _)| source == id)) {
+            continue;
+        }
+        if !read.projects.is_empty() {
+            for id in &read.projects {
+                push_readable(*id, &mut cited);
+            }
+        } else if !read.cross_project {
+            push_readable(home_project_id, &mut cited);
+        }
     }
 
     let link_ids = extract_reply_link_ids(result, origin);
@@ -1893,6 +1971,62 @@ mod tests {
                 cited_project_cue_for_reply(&state, member, org, conv_id, system, web_start, &reply("Example says hi."), origin).await?,
                 ProjectCue::default(),
                 "a web search must not show the project footer"
+            );
+            // Any stored event, for tool calls with inputs and failed results.
+            let event = |event: Value, at: chrono::DateTime<Utc>| {
+                let index = harness_index.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                sqlx::query(
+                    "INSERT INTO conversation_events(conversation_id,generation,harness_index,event,recorded_at) VALUES($1,1,$2,$3,$4)",
+                )
+                .bind(conv_id)
+                .bind(index)
+                .bind(event)
+                .bind(at)
+                .execute(&pool)
+            };
+            // A failed read ("I could not read that") read nothing, in each stored failure shape.
+            let failed_start = turn_start - chrono::Duration::seconds(50);
+            for (n, failure) in [
+                json!({"result": {"toolName": "context", "output": [], "isError": true}}),
+                json!({"result": {"toolName": "knowledge_files", "output": {"error": "forbidden"}}}),
+                json!({"result": {"toolName": "context", "output": []}, "status": "failed"}),
+                json!({"result": {"toolName": "context", "output": []}, "error": {"message": "timed out"}}),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                event(json!({"type": "action.result", "data": failure}), failed_start + chrono::Duration::seconds(n as i64 + 1)).await?;
+            }
+            assert_eq!(
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, failed_start, &reply("I could not read that."), origin).await?,
+                ProjectCue::default(),
+                "a failed read must not show the project footer"
+            );
+            // "What repos does Platform have?": research_list names Platform in its input and
+            // returns no Studio record. The footer names Platform, not the turn's project.
+            let other_start = turn_start - chrono::Duration::seconds(40);
+            event(
+                json!({"type": "actions.requested", "data": {"actions": [{"kind": "tool-call", "callId": "call-platform", "toolName": "research_list", "input": {"projectId": platform}}]}}),
+                other_start + chrono::Duration::seconds(1),
+            )
+            .await?;
+            event(
+                json!({"type": "action.result", "data": {"result": {"kind": "tool-result", "callId": "call-platform", "toolName": "research_list", "output": {"sources": []}}}}),
+                other_start + chrono::Duration::seconds(2),
+            )
+            .await?;
+            assert_eq!(
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, other_start, &reply("Platform has no repositories."), origin).await?,
+                ProjectCue { label: Some("Project: Platform".into()), multi_project: false },
+                "a read of another project names that project"
+            );
+            // A search across every project that found nothing read no project.
+            let search_start = turn_start - chrono::Duration::seconds(30);
+            tool_result("search", json!({"hits": []}), search_start + chrono::Duration::seconds(1)).await?;
+            assert_eq!(
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, search_start, &reply("Nothing matches."), origin).await?,
+                ProjectCue::default(),
+                "a cross-project search with no hits must not show the project footer"
             );
 
             // Small talk: the recall before the model call recorded a home-project source in
