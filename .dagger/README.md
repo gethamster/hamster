@@ -314,8 +314,11 @@ point, so a merged fix reaches Mac installs without a hand-made release.
 
 `sandbox-agent-darwin.json` is the Releases recipe of the Mac `sandbox-agent`
 component: the Linux agent a Mac owner delivers into its team workspace and
-thread sandboxes. Enroll it with `platform: "linux/arm64"` and the same execution
-variables and artifact inputs as the Standalone agent project. Its `source_paths`
+thread sandboxes. Enroll it with `platform: "linux/arm64"`, the local Linux
+agent's execution settings (`local`, `process`, and the same local model) and
+only arm64 artifact inputs. A Mac workspace has no hosted Vertex service account
+or Bedrock broker. The required `p384-session` check verifies the embedded model
+settings and runs the packaged agent's session proof. Its `source_paths`
 and `sdk` source input are the agent recipe's, so a merged agent change builds it
 too. `build-sandbox-agent` builds the Agent package and keeps only its
 `sandbox/agent.json` and `sandbox/agent.tar.gz`; that directory is the
