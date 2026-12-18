@@ -6878,6 +6878,18 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         let refused = reader_connection.call("update", "settings/project/delivery/general/save", Some(r#"{"docker":"always"}"#)).await?;
         assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
         assert_eq!(page(format!("{admin}/delivery-settings")).await?["docker"], "off");
+        // The connection's own project fills the path; a project named in the form never moves the save.
+        let sibling = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery sibling','delivery-sibling')")
+            .bind(sibling).bind(org).execute(&pool).await?;
+        let sibling_delivery = format!("/api/v1/admin/organizations/{org}/projects/{sibling}/delivery-settings");
+        let untouched = page(sibling_delivery.clone()).await?;
+        assert!(untouched.is_object(), "the owner manages the sibling in the browser: {untouched}");
+        let form = json!({"docker": "always", "org": org, "project": sibling}).to_string();
+        let refused = connection.call("update", "settings/project/delivery/general/save", Some(&form)).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        assert_eq!(page(sibling_delivery).await?, untouched);
+        assert_eq!(page(format!("{admin}/delivery-settings")).await?["docker"], "off");
 
         let owner_source = connection.call("read", "settings/project/source", None).await?;
         assert!(!owner_source.to_string().contains(ELSEWHERE), "{owner_source}");

@@ -3047,20 +3047,26 @@ async fn change(
                 ));
             }
             not_own(grant, write, &read, &fields)?;
-            for name in path_names(write.path) {
-                if let Some(id) = fields.remove(name) {
-                    path = path.replace(&format!("{{{name}}}"), &path_segment(&id)?);
+            if whole {
+                for name in
+                    path_names(write.path).filter(|name| !matches!(*name, "org" | "project"))
+                {
+                    if let Some(id) = fields.remove(name) {
+                        path = path.replace(&format!("{{{name}}}"), &path_segment(&id)?);
+                    }
                 }
+                Some(match fixed {
+                    Some(fixed) => {
+                        let fixed = fixed
+                            .replace("{org}", &grant.org_id.to_string())
+                            .replace("{project}", &project(caller, grant).to_string());
+                        with_fixed(write, fields, &fixed)?
+                    }
+                    None => Value::Object(fields).to_string(),
+                })
+            } else {
+                body
             }
-            Some(match fixed {
-                Some(fixed) => {
-                    let fixed = fixed
-                        .replace("{org}", &grant.org_id.to_string())
-                        .replace("{project}", &project(caller, grant).to_string());
-                    with_fixed(write, fields, &fixed)?
-                }
-                None => Value::Object(fields).to_string(),
-            })
         }
         Send::Fixed(_) => {
             offered_now(state, caller, page, write).await?;
@@ -3861,6 +3867,25 @@ mod tests {
                 );
                 if let Send::Form { form, .. } | Send::Choice { form, .. } = write.send {
                     assert!(serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()));
+                }
+                if let Send::Form { form, .. } | Send::Choice { form, .. } = write.send {
+                    let form: Value = serde_json::from_str(form).unwrap();
+                    for scope in ["org", "project"] {
+                        assert!(
+                            form.get(scope).is_none(),
+                            "{}/{} takes {scope} from its form",
+                            page.key,
+                            write.name
+                        );
+                    }
+                }
+                if let Send::Choice { name, .. } = write.send {
+                    assert!(
+                        !matches!(name, "org" | "project"),
+                        "{}/{} chooses {name}",
+                        page.key,
+                        write.name
+                    );
                 }
                 if let Send::Form { form, fixed, .. } = write.send {
                     assert!(fixed.is_none_or(|fixed| {
