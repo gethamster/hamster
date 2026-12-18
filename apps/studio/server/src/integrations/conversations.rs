@@ -36,6 +36,7 @@ pub(crate) mod reader_tool;
 pub(crate) mod readers;
 #[cfg(test)]
 mod readers_smoke;
+mod speaker;
 pub(crate) mod summary;
 #[cfg(test)]
 mod summary_smoke;
@@ -1240,6 +1241,10 @@ async fn send_upstream(
     sending: Sending,
 ) -> AppResult<Value> {
     let Sending { dispatch, wait } = sending;
+    // A participant's turn goes only to an agent that acts on it as them (`speaker`).
+    if conversation.reader {
+        speaker::ensure(&Clients::configured(conversation.org)?, conversation).await?;
+    }
     let mut conversation = conversation.clone();
     let (mut restored, mut rerouted) = (false, false);
     let mut backoff = wait.map(Backoff::start);

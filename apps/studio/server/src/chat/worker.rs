@@ -2575,8 +2575,8 @@ pub(super) async fn route_chief_turn(
     };
     // Another participant spoke last: the thread steers one shared conversation, so their
     // turn continues it and acts with their own permissions (`conversations::readers`).
-    // Only when Hamster refuses them (they cannot open it) does their turn start their own
-    // ask, as below.
+    // Only when Hamster refuses them (they cannot open it, or Chief's running agent is older
+    // than acting as its speaker) does their turn start their own ask, as below.
     if let Some(row) = &ask
         && !row.get::<bool, _>("last_speaker")
         && !widened_or_narrowed
@@ -2595,7 +2595,7 @@ pub(super) async fn route_chief_turn(
         )
         .await
         {
-            Err(error @ (AppError::Forbidden | AppError::NotFound)) => {
+            Err(error @ (AppError::Forbidden | AppError::NotFound | AppError::SpeakerUnsupported)) => {
                 tracing::info!(install = %install.id, ?error, "teammate cannot open the thread's Chief conversation; starting their own ask");
                 // Its own key: the refused turn may have reserved this one in the shared
                 // conversation, and a retried event takes the same path again.
@@ -10211,6 +10211,93 @@ pub(in crate::chat) mod tests {
                 .bind(org).bind(other).fetch_all(&pool).await?;
                 assert_eq!(conversations.len(), 1, "one conversation for the thread: {conversations:?}");
                 assert_eq!(conversations[0].1, 1, "the other member's turn is theirs");
+                // The agent serves the signed speaker: the other member's turn is in the
+                // starter's session and acts as them.
+                let signed = harness.signed.lock().unwrap().clone();
+                assert_eq!(signed[2]["actor_id"], json!(member.actor.to_string()), "{signed:?}");
+                assert_eq!(signed[2]["speaker_id"], json!(other.to_string()), "{signed:?}");
+                assert!(signed[1].get("speaker_id").is_none(), "the starter's own turn has no speaker");
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    /// Mixed versions: Studio speaks the signed speaker, but the Chief workspace still runs an
+    /// agent from before it, which would act on a teammate's turn as the starter. The turn is
+    /// never sent there: in Slack it becomes the teammate's own ask, in their own session,
+    /// and in Hamster it is refused with a plain sentence.
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_an_older_agent_never_runs_a_teammate_turn_as_the_starter() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let api = coalesce_slack_api(posts.clone());
+            super::slack_fixture::with_linked_member("slack_older_agent", api, move |member| async move {
+                let starter = member.actor;
+                let super::slack_fixture::Member { state, pool, harness, org, project, install, .. } = member;
+                harness.older_agent.store(true, std::sync::atomic::Ordering::SeqCst);
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                    .bind(install).bind(project).execute(&pool).await?;
+                let (other, grant) = super::slack_fixture::other_member(&state, org, project).await?;
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OTHER',$3,$4)")
+                    .bind(Uuid::new_v4()).bind(install).bind(other).bind(grant.id).execute(&pool).await?;
+                let mention = |eid: &str, user: &str, ts: &str, thread: Option<&str>, text: &str| {
+                    let mut ev = json!({"type":"app_mention","channel":"C_TEAM","user":user,"text":format!("<@U_BOT> {text}"),"ts":ts});
+                    if let Some(t) = thread {
+                        ev["thread_ts"] = json!(t);
+                    }
+                    json!({"type":"event_callback","team_id":"T_TEST","api_app_id":"A_TEST","event_id":eid,"event_time":1_800_000_000,"event":ev})
+                };
+
+                // The starter's ask runs on the older agent as before.
+                let ev1 = mention("Ev1", "U_MEMBER", "1950.1", None, "Initial ask");
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'Ev1',$2)")
+                    .bind(install).bind(&ev1).execute(&pool).await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state, &harness).await?;
+                let shared: Uuid = sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2")
+                    .bind(org).bind(starter).fetch_one(&pool).await?;
+
+                // The teammate replies in the thread: their turn becomes their own ask.
+                let ev2 = mention("Ev2", "U_OTHER", "1950.2", Some("1950.1"), "Teammate question");
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'Ev2',$2)")
+                    .bind(install).bind(&ev2).execute(&pool).await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state, &harness).await?;
+
+                let messages = harness.messages.lock().unwrap().clone();
+                let signed = harness.signed.lock().unwrap().clone();
+                assert_eq!(messages.len(), signed.len());
+                let teammate: Vec<&serde_json::Value> = messages
+                    .iter()
+                    .zip(&signed)
+                    .filter(|(message, _)| message.to_string().contains("Teammate question"))
+                    .map(|(_, signed)| signed)
+                    .collect();
+                assert_eq!(teammate.len(), 1, "the teammate's turn ran once: {messages:?}");
+                assert_eq!(teammate[0]["actor_id"], json!(other.to_string()), "in the teammate's own session, never the starter's: {signed:?}");
+                assert!(
+                    signed.iter().all(|context| context["actor_id"] != json!(starter.to_string()) || context.get("speaker_id").is_none()),
+                    "no turn in the starter's session carries a speaker: {signed:?}"
+                );
+                let own: Uuid = sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2")
+                    .bind(org).bind(other).fetch_one(&pool).await?;
+                assert_ne!(own, shared);
+
+                // In Hamster, the teammate's message is refused with a plain sentence, and
+                // nothing reaches the agent.
+                let before = harness.messages.lock().unwrap().len();
+                let refused = crate::integrations::conversations::send(&state, other, shared, "hamster-older", "Typed in Hamster").await;
+                let error = refused.expect_err("an older agent never takes a teammate's turn");
+                assert!(matches!(error, crate::error::AppError::SpeakerUnsupported), "{error:?}");
+                assert_eq!(error.answer().1["code"], "starter_only_until_chief_updates");
+                assert_eq!(harness.messages.lock().unwrap().len(), before);
+
+                // The starter steers as before.
+                let sent = crate::integrations::conversations::send(&state, starter, shared, "hamster-starter", "Starter follow-up").await;
+                assert!(sent.is_ok(), "{sent:?}");
+                assert_eq!(harness.messages.lock().unwrap().len(), before + 1);
                 Ok(())
             })
             .await

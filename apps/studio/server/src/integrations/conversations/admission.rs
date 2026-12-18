@@ -496,7 +496,8 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                 AppError::Forbidden
                 | AppError::Unauthorized
                 | AppError::NotFound
-                | AppError::Invalid(_) => "rejected",
+                | AppError::Invalid(_)
+                | AppError::SpeakerUnsupported => "rejected",
                 AppError::Unavailable(_) if !delivery_started && lease.was_pending() => "pending",
                 // A bot is told the ask failed; the browser keeps its saved message.
                 AppError::WorkspaceStartFailed(_) if grant.is_some() && lease.was_pending() => {

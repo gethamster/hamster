@@ -27,6 +27,12 @@ pub(crate) struct Harness {
     pub sessions: Arc<Mutex<HashMap<String, Vec<Value>>>>,
     pub created: Arc<Mutex<Vec<Value>>>,
     pub messages: Arc<Mutex<Vec<Value>>>,
+    /// The signed context of each message in `messages`, in order: whose session it is
+    /// (`actor_id`) and who spoke (`speaker_id`).
+    pub signed: Arc<Mutex<Vec<Value>>>,
+    /// Answer `/version` as an agent from before agent-harness level 8, which reports no
+    /// interface levels and ignores a turn's speaker.
+    pub older_agent: Arc<AtomicBool>,
     /// Sessions that refuse messages as no longer active.
     pub ended: Arc<Mutex<HashSet<String>>>,
     /// Sessions the harness ended and its retention purged: history reads answer 410
@@ -99,6 +105,7 @@ impl Harness {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
         let routes = Router::new()
+            .route("/version", get(version))
             .route("/eve/v1/session", post(prewarm))
             .route("/eve/v1/session/{id}", post(message))
             .route("/eve/v1/session/{id}/cancel", post(cancel))
@@ -112,6 +119,16 @@ impl Harness {
         });
         Ok((url, server))
     }
+}
+
+/// The agent's `/version`: the current agent reports the agent-harness levels it serves.
+async fn version(State(harness): State<Harness>) -> Json<Value> {
+    let interfaces = if harness.older_agent.load(Ordering::SeqCst) {
+        json!({})
+    } else {
+        json!({"agent-harness":{"serves":{"min":4,"max":8}}})
+    };
+    Json(json!({"component":"agent","interfaces":interfaces}))
 }
 
 async fn prewarm(
@@ -180,6 +197,11 @@ async fn message(
         events.push(json!({"type":"message.completed","data":{"message":format!("Echo: {text}"),"turnId":turn}}));
     }
     messages.push(body);
+    harness
+        .signed
+        .lock()
+        .unwrap()
+        .push(claims(&headers).map_or(Value::Null, |claims| claims["context"].clone()));
     if harness.run_until_cancelled.load(Ordering::SeqCst) {
         let agent = harness.clone();
         let id = session.clone();
