@@ -806,12 +806,22 @@ fn approval_item(
         json!([])
     };
     // Who raised it and where it merges, so the card reads as code to merge, not a proposal.
-    let context = [&change["requestedBy"], &change["repository"]]
+    // The repository by its own name: Our Git's owner is the installation, not a person.
+    let repository = change["repository"]
+        .as_str()
+        .and_then(|full| full.rsplit('/').next());
+    let context = [change["requestedBy"].as_str(), repository]
         .into_iter()
-        .filter_map(|word| word.as_str().map(flat).filter(|word| !word.is_empty()))
+        .flatten()
+        .map(flat)
+        .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    let meta = [size(change), merge_target(change)]
+    let evidence = change["evidence"]
+        .as_str()
+        .map(flat)
+        .filter(|label| !label.is_empty());
+    let meta = [size(change), evidence, merge_target(change)]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()

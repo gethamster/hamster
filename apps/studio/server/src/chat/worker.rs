@@ -5580,7 +5580,7 @@ async fn handle_assistant_status_shortcut(
             let url = (!origin.is_empty()).then(|| links::change(origin, target_project, change_id));
             let row_number = rows.len() + 1;
             let detail = match mode {
-                StatusTableMode::WaitingOnMe => "Change".to_owned(),
+                StatusTableMode::WaitingOnMe => "Code change".to_owned(),
                 StatusTableMode::ChannelStatus => {
                     if can_approve {
                         "Ready to approve".to_owned()

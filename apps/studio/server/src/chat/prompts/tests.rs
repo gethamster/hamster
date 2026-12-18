@@ -2158,11 +2158,15 @@ fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
     full["data"]["studioUrl"] = json!("https://s/threads/t");
     let change = &mut full["data"]["sourceChange"];
     change["requestedBy"] = json!("Max");
-    change["repository"] = json!("oss-system");
+    change["repository"] = json!("system-0a1b/oss-system");
     change["baseBranch"] = json!("main");
+    change["evidence"] = json!("Evidence attached");
     let card = &items(&full)[0].detail["card"];
     assert_eq!(card["context"], "Max · oss-system");
-    assert_eq!(card["source"], "2 files, +81 −3 · Merges into main");
+    assert_eq!(
+        card["source"],
+        "2 files, +81 −3 · Evidence attached · Merges into main"
+    );
     let all = texts(&super::super::slack::prompt_card_blocks(
         card,
         Uuid::nil(),
@@ -2172,7 +2176,7 @@ fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
     assert!(
         all.contains("*CODE CHANGE* Max · oss-system · on <https://s/threads/t|Slack DM cards>")
             && all.contains("Approve and merge")
-            && all.contains("2 files, +81 −3 · Merges into main"),
+            && all.contains("2 files, +81 −3 · Evidence attached · Merges into main"),
         "{all}"
     );
     // Named after the change is waiting: the same card, and only while it is pending.

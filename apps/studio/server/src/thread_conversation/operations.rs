@@ -1345,6 +1345,26 @@ struct AskReview {
     note: Option<String>,
 }
 
+/// What a review request says about its change, so the reviewer's card names who raised it,
+/// its repository, its size, its evidence and where approving merges it.
+fn review_facts(change: &Value, studio_url: &str, raiser: Option<Uuid>) -> Value {
+    let files = change["files"].as_array();
+    let total = |key: &str| {
+        files.map(|files| files.iter().filter_map(|file| file[key].as_u64()).sum::<u64>())
+    };
+    let evidence = change["evidenceCheck"]
+        .as_object()
+        .filter(|check| check.get("state").and_then(Value::as_str) != Some("notRequired"))
+        .and_then(|check| check.get("label").cloned());
+    json!({"title": change["title"], "headSha": change["headSha"],
+        "studioUrl": studio_url, "state": change["state"],
+        "threadTitle": change["threadTitle"], "fileCount": files.map(Vec::len),
+        "additions": total("additions"), "deletions": total("deletions"),
+        "repository": change["repository"], "baseBranch": change["baseBranch"],
+        "requestedBy": change["author"], "evidence": evidence,
+        "requestedById": raiser})
+}
+
 /// Asks a named teammate who can read the change's thread to review it. They hear of it and
 /// follow the thread; it adds no merge authority.
 async fn ask_review(state: &AppState, grant: &Grant, input: AskReview) -> AppResult<Value> {
@@ -1354,6 +1374,11 @@ async fn ask_review(state: &AppState, grant: &Grant, input: AskReview) -> AppRes
         ));
     }
     let (change, thread, raiser) = readable_change(state, grant, &input.change_id).await?;
+    let studio_url = crate::system_mcp::links::change(
+        state.config.origin(),
+        grant.project_id,
+        &input.change_id,
+    );
     let Some(thread) = thread else {
         return Err(AppError::Invalid(
             "This change is on no thread. Ask for a review on its pull request instead.".into(),
@@ -1389,12 +1414,7 @@ async fn ask_review(state: &AppState, grant: &Grant, input: AskReview) -> AppRes
             subject: Some(Subject::Change(&input.change_id)),
             addressed: vec![input.member_id],
             body: note,
-            data: json!({"title": change["title"], "headSha": change["headSha"],
-                "studioUrl": change["studioUrl"], "state": change["state"],
-                "threadTitle": change["threadTitle"], "fileCount": change["fileCount"],
-                "additions": change["additions"], "deletions": change["deletions"],
-                "repository": change["repository"], "baseBranch": change["baseBranch"],
-                "requestedById": raiser}),
+            data: review_facts(&change, &studio_url, raiser),
             operation: format!("review:{}:{}", grant.actor_id, input.operation_id),
         },
     )
