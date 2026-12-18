@@ -239,6 +239,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.coding"
             | "team.validation"
             | "team.verdict_refresh.claim"
+            | "team.verdict_refresh.complete"
             | "team.code_checkpoint"
             | "team.code_checkpoint.read"
             | "team.source.list"
@@ -643,6 +644,7 @@ pub(crate) const THREAD_ONLY_CAPABILITIES: &[&str] = &[
     "team.coding",
     "team.validation",
     "team.verdict_refresh.claim",
+    "team.verdict_refresh.complete",
     "team.code_checkpoint",
     "team.code_checkpoint.read",
     "team.source.list",
@@ -684,6 +686,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.coding",
         "team.validation",
         "team.verdict_refresh.claim",
+        "team.verdict_refresh.complete",
         "team.code_checkpoint",
         "team.code_checkpoint.read",
         "team.source.list",

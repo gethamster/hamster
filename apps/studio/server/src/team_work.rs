@@ -54,6 +54,7 @@ pub(crate) use spend::instance_settings_page;
 mod start_image;
 pub(crate) mod usage;
 mod validation;
+mod verdict_refresh;
 
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier; a
 // delivered or withdrawn one is settled.
@@ -2134,6 +2135,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.coding"
                 | "team.validation"
                 | "team.verdict_refresh.claim"
+                | "team.verdict_refresh.complete"
                 | "team.code_checkpoint"
                 | "team.code_checkpoint.read"
                 | "team.source.list"
@@ -2363,6 +2365,9 @@ pub(crate) async fn native(
         let preview = preview::record(&mut tx, binding, &args).await?;
         tx.commit().await?;
         return Ok(preview);
+    } else if operation == "team.verdict_refresh.complete" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        verdict_refresh::complete(&mut tx, binding, &args).await?;
     } else if operation == "team.validation" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         validation::record(&mut tx, binding, &args).await?;

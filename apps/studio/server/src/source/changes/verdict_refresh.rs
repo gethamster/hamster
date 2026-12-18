@@ -196,7 +196,7 @@ pub(crate) async fn claim(
 
 /// Release precisely the claimed check. A late completion cannot release a newer claim;
 /// a newer desired head stays queued, while an ended review retains no queued work.
-pub(super) async fn finish_claim(
+pub(crate) async fn finish_claim(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
     target: &Target,
@@ -233,7 +233,7 @@ pub(super) async fn finish_claim(
 
 /// Retain a failed automatic attempt as an actionable blocker, without retrying it in a loop.
 /// A newer desired head remains eligible; a person can explicitly retry a failed target.
-pub(super) async fn fail_claim(
+pub(crate) async fn fail_claim(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
     target: &Target,
