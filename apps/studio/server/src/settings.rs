@@ -134,6 +134,13 @@ pub async fn read(state: &AppState, caller: Caller<'_>, key: &str) -> AppResult<
     if let Some(page) = pages::find(caller, key) {
         return pages::read(state, caller, page).await;
     }
+    if let Some(definition) = definitions().find(|definition| {
+        definition.scope == caller.target.scope()
+            && definition.key == key
+            && matches!(definition.entries, Entries::Rows(_))
+    }) {
+        return rows_page(state, caller, definition).await;
+    }
     let (definition, row) = definition(caller, key)?;
     let entry = match (&definition.entries, row) {
         (Entries::Rows(rows), Some(id)) => {
@@ -250,8 +257,22 @@ fn definition<'a>(
         .ok_or(AppError::NotFound)
 }
 
-/// A rows page with nothing saved yet: search still finds it, and adding the first row stays
-/// on the page.
+/// A rows page read by its own key: while it has no rows, the entry search finds for it.
+async fn rows_page(
+    state: &AppState,
+    caller: Caller<'_>,
+    definition: &Definition,
+) -> AppResult<serde_json::Value> {
+    let Entries::Rows(rows) = &definition.entries else {
+        return Err(AppError::NotFound);
+    };
+    if (rows.list)(state, caller).await?.is_empty() && (rows.opens)(state, caller).await? {
+        return Ok(empty_rows(state, caller, definition));
+    }
+    Err(AppError::NotFound)
+}
+
+/// A rows page with nothing saved yet, so search still finds it.
 fn empty_rows(state: &AppState, caller: Caller<'_>, definition: &Definition) -> serde_json::Value {
     let origin = state.config.origin().trim_end_matches('/');
     let url = match caller.target {
@@ -260,12 +281,16 @@ fn empty_rows(state: &AppState, caller: Caller<'_>, definition: &Definition) -> 
         }
         _ => crate::system_mcp::links::settings(origin, None),
     };
+    let reason = match &definition.entries {
+        Entries::Rows(rows) => rows.empty,
+        _ => "",
+    };
     serde_json::json!({
         "key": definition.key,
         "scope": definition.scope,
         "label": definition.label,
         "state": "needs_person",
-        "reason": "Nothing is saved on this page yet. Adding the first one stays with the person on the page.",
+        "reason": reason,
         "url": url,
     })
 }

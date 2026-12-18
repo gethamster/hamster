@@ -56,6 +56,7 @@ pub(crate) const VARIABLES: Definition = Definition {
             Box::pin(async move { end_row(state, caller, id, revision).await })
         }),
         opens: |state, caller| Box::pin(async move { opens(state, caller).await }),
+        empty: "No variables or secrets are saved yet. Add a plain variable with create variables; adding a secret stays with the person on the page.",
     }),
 };
 

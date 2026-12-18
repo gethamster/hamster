@@ -6774,9 +6774,6 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         signals["handoff"] = page(format!("{telemetry}/handoff")).await?;
         let mut access = page(format!("{admin}/access-options")).await?;
         access["access"] = page(format!("/api/v1/admin/organizations/{org}/resources/{project}/access")).await?;
-        // The organization overview answers an organization admin, which Change parent needs; the
-        // row keeps none of it.
-        access["organizationAdmin"] = json!({});
         for (name, read) in [("delivery", &delivery), ("build", &build), ("source", &source), ("telemetry", &signals), ("access", &access)] {
             assert!(read.is_object(), "{name}: {read}");
         }
@@ -6839,6 +6836,12 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         assert_eq!((&found["items"][0]["key"], &found["items"][0]["state"], &found["items"][0]["url"]), (&json!("variables"), &json!("needs_person"), &json!(variables_url)), "{found}");
         let hits = reader_connection.call("search", "settings/project?q=variables", None).await?;
         assert!(hits["items"].as_array().is_some_and(|items| items.iter().all(|item| item["key"] != "variables")), "{hits}");
+        // Reading the key search gave answers the same entry, and points plain variables at create.
+        let empty = connection.call("read", "settings/project/variables", None).await?;
+        assert_eq!((&empty["key"], &empty["state"], &empty["url"]), (&json!("variables"), &json!("needs_person"), &json!(variables_url)), "{empty}");
+        assert!(empty["reason"].as_str().is_some_and(|reason| reason.contains("create variables")), "{empty}");
+        let unread = reader_connection.call("read", "settings/project/variables", None).await?;
+        assert_eq!(unread["error"]["code"], "not_found", "{unread}");
         let every = connection.call("search", "settings/project", None).await?;
         let keys: Vec<_> = every["items"].as_array().unwrap_or_else(|| panic!("{every}")).iter().map(|item| item["key"].clone()).collect();
         for page in ["variables", "delivery/general", "build", "source", "telemetry", "access", "knowledge"] {
@@ -7113,8 +7116,8 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
         sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at,last_used_at) VALUES($1,$2,$3,$4,'webhook','Standalone receiver','fixture hash standalone',now()+interval '1 hour',now())")
             .bind(standalone).bind(whole.actor_id).bind(first).bind(uncovered).execute(&pool).await?;
         for (n, connection, project) in [(1, whole.id, home), (2, narrow.id, home), (3, abroad, elsewhere), (4, standalone, uncovered)] {
-            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret) VALUES($1,$2,'message.updated','studio',$3,'https://hooks.example/alert','whsec_fixture')")
-                .bind(format!("sub_0000000000000000000000000000c{n:03}")).bind(connection).bind(json!({"project": project.to_string()})).execute(&pool).await?;
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret,last_delivery_at) VALUES($1,$2,'message.updated','studio',$3,'https://hooks.example/alert','whsec_fixture',CASE WHEN $4 THEN now() END)")
+                .bind(format!("sub_0000000000000000000000000000c{n:03}")).bind(connection).bind(json!({"project": project.to_string()})).bind(connection == standalone).execute(&pool).await?;
         }
         let mut destinations = std::collections::BTreeMap::new();
         for name in ["Home pager", "Billing pager", "Unused pager"] {
@@ -7170,15 +7173,16 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
                 assert_eq!(text.contains("Uncovered"), covered, "{answer}");
             }
             assert!(alerts.to_string().contains("Home alert"), "{alerts}");
-            // A destination no alert uses yet shows; one only another organization's alert uses doesn't.
-            let mut shown: Vec<_> = alerts["value"]["destinations"].as_array().unwrap().iter().map(|destination| destination["name"].clone()).collect();
-            shown.sort_by_key(Value::to_string);
-            assert_eq!(shown, vec![json!("Home pager"), json!("Unused pager")], "{alerts}");
+            // Only destinations a covered alert uses show.
+            let shown: Vec<_> = alerts["value"]["destinations"].as_array().unwrap().iter().map(|destination| destination["name"].clone()).collect();
+            assert_eq!(shown, vec![json!("Home pager")], "{alerts}");
             // Each of the person's agents shows with its webhook; a standalone webhook can reach
             // any project, so only a connection covering every project sees it.
             let receivers: Vec<_> = agents["value"]["updates"]["destinations"].as_array().unwrap().iter().map(|destination| destination["label"].clone()).collect();
             assert!(receivers.contains(&json!("Narrow agent")), "{agents}");
             assert_eq!(receivers.contains(&json!("Standalone receiver")), covered, "{agents}");
+            // Only the standalone webhook has delivered, so a connection that can't see it isn't told when.
+            assert_eq!(agents["value"]["updates"]["lastDeliveredAt"].is_null(), !covered, "{agents}");
             assert!(!alerts.to_string().contains(&whole.id.to_string()) && !alerts.to_string().contains(&narrow.id.to_string()), "connection ids stay out: {alerts}");
             let names: Vec<_> = alerts["value"]["items"].as_array().unwrap().iter().map(|alert| alert["name"].clone()).collect();
             assert_eq!(names, if covered { vec![json!("Home alert"), json!("Uncovered alert")] } else { vec![json!("Home alert")] });

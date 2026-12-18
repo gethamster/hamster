@@ -73,6 +73,9 @@ struct Write {
     /// Whether the change can alter access on any project, so only a connection covering every
     /// project in the organization may make it, though the page itself reads more narrowly.
     whole_organization: bool,
+    /// An action on the organization the change needs that the page's read doesn't show, such
+    /// as moving a project, checked as the person when the change is offered and when it runs.
+    organization_action: Option<&'static str>,
     /// Top-level fields of the route's own answer that the change passes on beside the page as
     /// it reads now, such as the id of a request the route accepted. Never the whole answer.
     receipt: &'static [&'static str],
@@ -192,6 +195,7 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
         offered: inference_select_offered,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -208,6 +212,7 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
         offered: inference_revoke_offered,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
 ];
@@ -228,6 +233,7 @@ const BUILD_PROVIDER_WRITES: &[Write] = &[
         offered: infrastructure_active,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -244,6 +250,7 @@ const BUILD_PROVIDER_WRITES: &[Write] = &[
         offered: infrastructure_disconnect_offered,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
 ];
@@ -264,6 +271,7 @@ const NETWORK_WRITES: &[Write] = &[Write {
     offered: infrastructure_disconnect_offered,
     own: None,
     whole_organization: false,
+    organization_action: None,
     receipt: &[],
 }];
 
@@ -316,6 +324,7 @@ const UNIT_WRITES: &[Write] = &[Write {
     offered: always,
     own: None,
     whole_organization: false,
+    organization_action: None,
     receipt: &[],
 }];
 
@@ -335,6 +344,7 @@ const GROUP_WRITES: &[Write] = &[
         offered: always,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     GROUP_MEMBER_ADD,
@@ -356,6 +366,7 @@ const ROLE_WRITES: &[Write] = &[Write {
     offered: always,
     own: None,
     whole_organization: false,
+    organization_action: None,
     receipt: &[],
 }];
 
@@ -372,6 +383,7 @@ const GROUP_MEMBER_ADD: Write = Write {
     offered: has_group,
     own: Some(|_, fields, grant| same_person(fields.get("userId"), grant).then_some(OWN_ACCESS)),
     whole_organization: true,
+    organization_action: None,
     receipt: &[],
 };
 
@@ -404,6 +416,7 @@ const GROUP_MEMBER_REMOVE: Write = Write {
     offered: group_has_members,
     own: Some(|_, fields, grant| same_person(fields.get("userId"), grant).then_some(OWN_ACCESS)),
     whole_organization: true,
+    organization_action: None,
     receipt: &[],
 };
 
@@ -448,6 +461,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(fields.get("member"), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -466,6 +480,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(fields.get("member"), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -483,6 +498,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(fields.get("subjectId"), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -501,6 +517,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(workspace_role_holder(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -518,6 +535,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(fields.get("subjectId"), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -536,6 +554,7 @@ const PEOPLE_WRITES: &[Write] = &[
             same_person(project_role_holder(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
 ];
@@ -728,6 +747,7 @@ const ACCESS_WRITES: &[Write] = &[
             .then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -748,6 +768,7 @@ const ACCESS_WRITES: &[Write] = &[
         offered: |read| read["access"]["canChangeInheritance"] == true,
         own: Some(private_without_own_access),
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -764,13 +785,10 @@ const ACCESS_WRITES: &[Write] = &[
                     .is_some_and(|parent| project_parents(read).contains(parent))
             },
         },
-        offered: |read| {
-            read["access"]["resource"].is_object()
-                && manages_organization(read)
-                && !project_parents(read).is_empty()
-        },
+        offered: |read| read["access"]["resource"].is_object() && !project_parents(read).is_empty(),
         own: None,
         whole_organization: false,
+        organization_action: Some("manage_org"),
         receipt: &[],
     },
     Write {
@@ -789,6 +807,7 @@ const ACCESS_WRITES: &[Write] = &[
             same_person(grant_person(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
         }),
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
 ];
@@ -881,12 +900,6 @@ fn private_without_own_access(
 }
 
 /// Change parent lists the organization and its business units.
-/// Change parent shows only to an organization admin, whom moving a project needs: the
-/// organization overview answers only them.
-fn manages_organization(read: &Value) -> bool {
-    read["organizationAdmin"].is_object()
-}
-
 fn project_parents(read: &Value) -> Vec<Value> {
     read["resources"]
         .as_array()
@@ -967,6 +980,7 @@ const ALERT_WRITES: &[Write] = &[
         offered: alerts_addable,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -982,6 +996,7 @@ const ALERT_WRITES: &[Write] = &[
         offered: alerts_editable,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -998,6 +1013,7 @@ const ALERT_WRITES: &[Write] = &[
         offered: alerts_listed,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -1014,6 +1030,7 @@ const ALERT_WRITES: &[Write] = &[
         offered: |read| !alert_destinations(read).is_empty(),
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &["delivered"],
     },
 ];
@@ -1091,6 +1108,7 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
         offered: manages_instance_models,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -1106,6 +1124,7 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
         offered: instance_reasoning_adjustable,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
 ];
@@ -1125,6 +1144,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         offered: |_| true,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -1140,6 +1160,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         offered: personal_reasoning_adjustable,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -1155,6 +1176,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         offered: |_| true,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
 ];
@@ -1433,6 +1455,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         offered: |read| !agent_connections(read).is_empty(),
         own: None,
         whole_organization: true,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -1452,6 +1475,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         offered: |read| !notification_targets(read).is_empty(),
         own: None,
         whole_organization: true,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -1470,6 +1494,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
             same_id(fields.get("connection"), grant.id).then_some(OWN_CONNECTION)
         }),
         whole_organization: true,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -1486,6 +1511,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         offered: |read| !webhooks(read).is_empty(),
         own: None,
         whole_organization: true,
+        organization_action: None,
         receipt: &[],
     },
     Write {
@@ -1501,6 +1527,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         offered: |read| read["slackDirectMessages"]["linked"] == true,
         own: None,
         whole_organization: false,
+        organization_action: None,
         receipt: &[],
     },
 ];
@@ -1579,11 +1606,24 @@ fn covered_agent_connections(
     // A destination shows with its connection; a standalone webhook has no connection in the
     // list and can reach any project, so only a connection covering every project sees it.
     let kept = agent_connections(read);
-    if let Some(destinations) = read["updates"]["destinations"].as_array_mut() {
+    let updates = &mut read["updates"];
+    if let Some(destinations) = updates["destinations"].as_array_mut() {
+        let before = destinations.len();
         destinations.retain(|destination| match &destination["connectionId"] {
             Value::Null => true,
             id => kept.contains(id) || (whole && destination["standalone"] == true),
         });
+        // The summary then speaks only for the receivers left.
+        if destinations.len() != before {
+            let set_up = !destinations.is_empty();
+            let last = destinations
+                .iter()
+                .filter_map(|destination| destination["lastDeliveryAt"].as_str())
+                .max()
+                .map(str::to_owned);
+            updates["setUp"] = json!(set_up);
+            updates["lastDeliveredAt"] = json!(last);
+        }
     }
 }
 
@@ -1605,7 +1645,6 @@ fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>
             .filter(|id| !id.is_null())
             .collect()
     };
-    let anywhere = used(read);
     if let Some(items) = read["items"].as_array_mut() {
         items.retain(|alert| covers(&alert["projectId"]));
     }
@@ -1625,13 +1664,11 @@ fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>
                 .is_some_and(|ids| !ids.is_empty())
         });
     }
-    // A destination no alert uses yet shows, for a first alert and its test; one used only by
-    // alerts the connection doesn't see stays hidden.
+    // The page's list is capped and leaves out alerts the person can no longer read, so it can't
+    // tell an unused destination from one only hidden alerts use: only covered alerts' show.
     let kept = used(read);
     if let Some(destinations) = read["destinations"].as_array_mut() {
-        destinations.retain(|destination| {
-            kept.contains(&destination["id"]) || !anywhere.contains(&destination["id"])
-        });
+        destinations.retain(|destination| kept.contains(&destination["id"]));
     }
 }
 
@@ -1959,6 +1996,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: thread_list_shown,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
             Write {
@@ -1972,6 +2010,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: alignment_channel_shown,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
             Write {
@@ -1983,6 +2022,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: external_sharing_managed,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
             Write {
@@ -1997,6 +2037,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: slack_installed,
                 own: Some(through_slack),
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
             Write {
@@ -2011,6 +2052,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: slack_app_waiting,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
         ],
@@ -2070,6 +2112,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: github_accounts_shown,
             own: None,
             whole_organization: false,
+            organization_action: None,
             receipt: &[],
         }],
         withhold: &["/githubWaitingAuthorizations"],
@@ -2107,6 +2150,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: dependencies_retry,
             own: None,
             whole_organization: false,
+            organization_action: None,
             receipt: &[],
         }],
         withhold: &["/preparations/*/status/logTail"],
@@ -2142,6 +2186,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: delivery_shown,
             own: None,
             whole_organization: false,
+            organization_action: None,
             receipt: &[],
         }],
         withhold: &[],
@@ -2170,6 +2215,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: build_shown,
             own: None,
             whole_organization: false,
+            organization_action: None,
             receipt: &[],
         }],
         withhold: &[],
@@ -2214,6 +2260,7 @@ pub(super) const PAGES: &[Page] = &[
             offered: our_git_selectable,
             own: None,
             whole_organization: false,
+            organization_action: None,
             receipt: &[],
         }],
         withhold: &[
@@ -2270,6 +2317,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: handoff_turn_off,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
             Write {
@@ -2281,6 +2329,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: handoff_start_work_on,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
             Write {
@@ -2296,6 +2345,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: github_intake_on,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
         ],
@@ -2340,6 +2390,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: knowledge_changeable,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
             Write {
@@ -2353,6 +2404,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: knowledge_comparisons,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
             Write {
@@ -2367,6 +2419,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: knowledge_run,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &[],
             },
         ],
@@ -2391,22 +2444,14 @@ pub(super) const PAGES: &[Page] = &[
         router: crate::authz::router,
         read: "/api/v1/admin/organizations/{org}/projects/{project}/access-options",
         fields: &[],
-        also: &[
-            Also {
-                name: "access",
-                router: crate::authz::router,
-                read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
-                fields: &[],
-            },
-            Also {
-                name: "organizationAdmin",
-                router: crate::authz::router,
-                read: OVERVIEW,
-                fields: &["memberCount"],
-            },
-        ],
+        also: &[Also {
+            name: "access",
+            router: crate::authz::router,
+            read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
+            fields: &[],
+        }],
         writes: ACCESS_WRITES,
-        withhold: &["/organizationAdmin/memberCount"],
+        withhold: &[],
         hidden: None,
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Access),
@@ -2789,6 +2834,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: updates_check,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &["requestId"],
             },
             Write {
@@ -2803,6 +2849,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: updates_install,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &["requestId"],
             },
             Write {
@@ -2818,6 +2865,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: updates_track,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &["requestId"],
             },
             Write {
@@ -2829,6 +2877,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: updates_automatic,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &["requestId"],
             },
             Write {
@@ -2844,6 +2893,7 @@ pub(super) const PAGES: &[Page] = &[
                 offered: updates_schedule,
                 own: None,
                 whole_organization: false,
+                organization_action: None,
                 receipt: &["requestId"],
             },
         ],
@@ -2967,11 +3017,15 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
     withhold_secrets(&mut value);
     let whole = !page.writes.iter().any(|write| write.whole_organization)
         || covers_organization(state, grant(caller)?).await?;
-    let offered: Vec<_> = page
-        .writes
-        .iter()
-        .filter(|write| (write.offered)(&value) && (whole || !write.whole_organization))
-        .collect();
+    let mut offered = Vec::new();
+    for write in page.writes {
+        if (write.offered)(&value)
+            && (whole || !write.whole_organization)
+            && organization_allows(state, caller, write).await?
+        {
+            offered.push(write);
+        }
+    }
     if !offered.is_empty() {
         let key = |write: &Write| format!("{}/{}", page.key, write.name);
         entry["changes"] = json!(offered.iter().map(|write| key(write)).collect::<Vec<_>>());
@@ -3181,7 +3235,10 @@ async fn offered_now(
             error => error,
         })?;
     let value = entry.get("value").cloned().unwrap_or(Value::Null);
-    if value.is_null() || !(write.offered)(&value) {
+    if value.is_null()
+        || !(write.offered)(&value)
+        || !organization_allows(state, caller, write).await?
+    {
         return Err(AppError::Conflict(
             "The page doesn't offer this change now. Read the page again.".into(),
         ));
@@ -3380,6 +3437,21 @@ async fn opens(state: &AppState, caller: Caller<'_>, page: &Page) -> AppResult<b
         Who::Anyone => Ok(true),
         Who::OrganizationAction(action) => allows(state, grant, grant.org_id, action).await,
         Who::ProjectAction(action) => allows(state, grant, project(caller, grant), action).await,
+    }
+}
+
+/// Whether the person holds the organization action `write` needs, when it names one.
+async fn organization_allows(
+    state: &AppState,
+    caller: Caller<'_>,
+    write: &Write,
+) -> AppResult<bool> {
+    match write.organization_action {
+        Some(action) => {
+            let grant = grant(caller)?;
+            allows(state, grant, grant.org_id, action).await
+        }
+        None => Ok(true),
     }
 }
 
