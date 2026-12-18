@@ -48,6 +48,8 @@ mod telemetry_http;
 pub mod telemetry_investigation;
 pub(crate) mod tenant_activity;
 pub mod variables;
+#[cfg(test)]
+mod verdict_test_postgres;
 pub mod vocabulary;
 pub mod web_research;
 pub mod webhooks;

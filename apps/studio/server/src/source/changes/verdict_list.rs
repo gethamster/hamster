@@ -33,6 +33,13 @@ pub(super) async fn attach(state: &AppState, changes: &mut [Change], mode: &str)
          FROM thread_source_bindings b LEFT JOIN team_work w ON w.thread_id=b.thread_id
          WHERE b.thread_id=ANY($1)"
     ).bind(&threads).fetch_all(&state.pool).await?;
+    let jobs: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT j.submission_id,j.desired_head,j.freeze_id,j.failure FROM verdict_refresh_jobs j \
+         JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=ANY($1)",
+    )
+    .bind(&threads)
+    .fetch_all(&state.pool)
+    .await?;
     for change in changes.iter_mut().filter(|c| open(c)) {
         let Some((_, repositories, paths, scope, runs)) =
             rows.iter().find(|r| Some(r.0) == change.thread_id)
@@ -46,13 +53,24 @@ pub(super) async fn attach(state: &AppState, changes: &mut [Change], mode: &str)
             .flatten()
             .cloned()
             .partition(|r| r["command"][2] == "--contract");
-        let task = verdict_check(&tasks, dir, &change.head_sha, scope.as_deref());
+        let mut task = verdict_check(&tasks, dir, &change.head_sha, scope.as_deref());
+        let job = match ChangeId::parse(&change.id) {
+            Ok(ChangeId::Submission(id)) => jobs.iter().find(|(submission, head, freeze, _)| {
+                *submission == id
+                    && head == &change.head_sha
+                    && *freeze == format!("scope-freeze:{}", scope.as_deref().unwrap_or_default())
+            }),
+            _ => None,
+        };
+        if let Some((_, _, _, failure)) = job {
+            verdict_refresh::apply_job(&mut task, failure.as_deref());
+        }
         let suite = verdict_check(&suites, dir, &change.head_sha, scope.as_deref());
         let has_task = task.get("verdictStatus").is_some();
         let mut add = |check: &Value| {
             change.checks.push(json!({
                 "name":"Verdict", "reportOnly":true, "state":check["state"],
-                "verdictMode":mode, "verdictStatus":check["verdictStatus"]
+                "verdictMode":mode, "verdictStatus":check["verdictStatus"], "refreshFailure":check["refreshFailure"]
             }));
         };
         if has_task {
