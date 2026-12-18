@@ -247,9 +247,8 @@ function ChannelRoutingSection({
             ? 'Sync all projects with a private channel by default. Slack replies post as comments.'
             : 'Sync threads with a private channel. Slack replies post as comments.')}
       {projects.length === 0 && <span className="mt-1 block">
-        {isAlignment
-          ? `Create a project in ${PRODUCT_NAME} before turning on an alignment channel.`
-          : `Create a project in ${PRODUCT_NAME} before turning on two-way sync.`}
+        <a className="underline underline-offset-4" href="#settings/projects">Create a project in {PRODUCT_NAME}</a>
+        {isAlignment ? ' before turning on an alignment channel.' : ' before turning on two-way sync.'}
       </span>}
       {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
       {saveError?.field === 'default' && <span role="alert" className="mt-1 block text-destructive">{saveError.message}</span>}

@@ -888,6 +888,13 @@ const PROJECT_READ_TOOLS: &[&str] = &[
     "research_search",
     "goals_list",
     "goals_get",
+    "source_changes_list",
+    "source_change_get",
+    "team_progress",
+    "orient",
+    "signals_inspect",
+    "signals_investigate",
+    "signals_lookup_error",
 ];
 
 /// Searches every project the conversation can search: with no hits it read no project.
@@ -2062,6 +2069,16 @@ mod tests {
                 ProjectCue::default(),
                 "listing projects must not show a project footer"
             );
+            // Code changes, progress, orientation and telemetry are project data too.
+            for (n, tool) in ["source_changes_list", "source_change_get", "team_progress", "orient", "signals_inspect", "signals_investigate", "signals_lookup_error"].into_iter().enumerate() {
+                let start = turn_start - chrono::Duration::seconds(10 - n as i64);
+                tool_result(tool, json!({"items": []}), start + chrono::Duration::milliseconds(500)).await?;
+                assert_eq!(
+                    cited_project_cue_for_reply(&state, member, org, conv_id, system, start, &reply("Nothing new."), origin).await?,
+                    ProjectCue { label: Some("Project: System".into()), multi_project: false },
+                    "{tool} reads the turn's project"
+                );
+            }
 
             // Small talk: the recall before the model call recorded a home-project source in
             // this turn, but no tool call read it. No footer.

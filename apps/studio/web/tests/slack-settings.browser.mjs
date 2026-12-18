@@ -554,9 +554,35 @@ async function run(theme) {
   }
 }
 
+// With no project, the channel rows send the admin to the page that creates one.
+async function noProjects() {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  page.setDefaultTimeout(10000);
+  try {
+    await page.route('**/auth/session', route => reply(route, { ...session, projects: [] }));
+    await page.route('**/api/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === settingsPath) return reply(route, { provider: 'slack', available: true, requestUrl: 'https://team.example.test/api/v1/chat/slack/events/org-1', setup: { manifest: {} }, install: { ...installed, projectId: null }, pending: null, cooldownMinutes: 30 });
+      if (path === `${settingsPath}/thread-list` || path === `${settingsPath}/alignment-channel`) return reply(route, { channel: null, options: [{ id: 'C1', name: 'private-list' }], unlinked: 0 });
+      if (path === `${settingsPath}/origin-feedback`) return reply(route, { enabled: true });
+      return reply(route, []);
+    });
+    await page.goto(`${base}#settings/organization-agents`);
+    const links = page.getByRole('link', { name: /^Create a project in / });
+    await links.first().waitFor();
+    assert.equal(await links.count(), 2, 'two-way sync and the alignment channel each link to project creation');
+    assert.deepEqual(await links.evaluateAll(all => all.map(link => link.getAttribute('href'))), ['#settings/projects', '#settings/projects']);
+    await links.first().click();
+    await page.waitForFunction(() => location.hash === '#settings/projects');
+  } finally {
+    await page.close();
+  }
+}
+
 try {
   for (const theme of ['light', 'dark']) await run(theme);
-  process.stdout.write('Slack settings: project row and private thread-list dropdown, skeleton and cached revisit, not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark.\n');
+  await noProjects();
+  process.stdout.write('Slack settings: project row and private thread-list dropdown, skeleton and cached revisit, not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark; with no project, both rows link to the Projects page.\n');
 } finally {
   await browser.close();
   await server.close();
