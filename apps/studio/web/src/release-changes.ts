@@ -71,6 +71,7 @@ export type ReleaseChange = {
   /** A repair policy and a completed follow-up each need an explicit workflow record. */
   verdict?: {
     verdict?: string;
+    summary?: string;
     actions?: string[];
     run?: { current_commit?: string };
     merge?: { allowed?: boolean; on_merge?: string | null; merged?: boolean; follow_up_thread?: { url: string; obligations: string[] } };

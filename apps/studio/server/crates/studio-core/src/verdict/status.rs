@@ -30,6 +30,9 @@ fn overall_kind(check: &Value) -> &'static str {
         return state;
     }
     match check["decision"].as_str() {
+        Some("accept") if matches!(state, "failed" | "fixing") && check["mandatory"] != false => {
+            "error"
+        }
         Some("accept") => "passed",
         Some("reject") => {
             if state == "fixing" {
@@ -272,40 +275,47 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
     } else {
         &Value::Null
     };
-    let message = first["refreshFailure"]
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            if verdict == "not_run" {
-                let reason = &first["coverageReason"];
-                let detail = if reason.is_null() {
-                    ""
-                } else if reason["runsSeen"] == 0 {
-                    "No run is recorded for this result."
-                } else if reason["reasons"]["missing_checkout"].as_u64().unwrap_or(0) > 0 {
-                    "A checkout path is missing."
-                } else if reason["reasons"]["different_checkout"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    > 0
-                {
-                    "Recorded runs use a different checkout."
-                } else if reason["reasons"]["missing_revision"].as_u64().unwrap_or(0) > 0 {
-                    "A recorded run has no checkout revision."
-                } else if reason["reasons"]["unclean_tree"].as_u64().unwrap_or(0) > 0 {
-                    "A recorded run used an unclean tree."
-                } else if reason["reasons"]["different_command"].as_u64().unwrap_or(0) > 0 {
-                    "Recorded runs use another command form."
+    let inconsistent = matches!(kind(first), "failed" | "fixing")
+        && first["decision"] == "accept"
+        && first["mandatory"] != false;
+    let message = if inconsistent {
+        "The accepted Verdict conflicts with a failed requirement. Run Verdict again to resolve the result.".to_owned()
+    } else {
+        first["refreshFailure"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if verdict == "not_run" {
+                    let reason = &first["coverageReason"];
+                    let detail = if reason.is_null() {
+                        ""
+                    } else if reason["runsSeen"] == 0 {
+                        "No run is recorded for this result."
+                    } else if reason["reasons"]["missing_checkout"].as_u64().unwrap_or(0) > 0 {
+                        "A checkout path is missing."
+                    } else if reason["reasons"]["different_checkout"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        > 0
+                    {
+                        "Recorded runs use a different checkout."
+                    } else if reason["reasons"]["missing_revision"].as_u64().unwrap_or(0) > 0 {
+                        "A recorded run has no checkout revision."
+                    } else if reason["reasons"]["unclean_tree"].as_u64().unwrap_or(0) > 0 {
+                        "A recorded run used an unclean tree."
+                    } else if reason["reasons"]["different_command"].as_u64().unwrap_or(0) > 0 {
+                        "Recorded runs use another command form."
+                    } else {
+                        "Recorded runs do not match this checkout or a clean tree."
+                    };
+                    format!("No trusted result is stored for this revision. {detail}")
+                        .trim_end()
+                        .to_owned()
                 } else {
-                    "Recorded runs do not match this checkout or a clean tree."
-                };
-                format!("No trusted result is stored for this revision. {detail}")
-                    .trim_end()
-                    .to_owned()
-            } else {
-                summary(verdict, &counts, &running, installed)
-            }
-        });
+                    summary(verdict, &counts, &running, installed)
+                }
+            })
+    };
     Some(
         json!({"scope":scope,"verdict":verdict,"summary":message,"next":next,"counts":counts,"running":running,
         "coverageReason":first["coverageReason"],
@@ -390,6 +400,33 @@ mod tests {
             let s=status(&json!({"checks":[{"name":"check","reportOnly":true,"state":"passed","contractHash":"a","verdictStatus":input,"verdictMode":"enforce"}]}),"release").unwrap();
             assert_eq!(s["verdict"], expected);
             assert_eq!(s["merge"]["allowed"], false);
+        }
+    }
+    #[test]
+    fn accepted_failed_requirement_without_optional_flag_is_a_data_error() {
+        for mandatory in [Value::Null, json!(true), json!(false)] {
+            for fixing in [false, true] {
+                let check = json!({"name":"check", "reportOnly":true, "state":"failed", "fixing":fixing,
+                    "contractHash":"a", "verdictMode":"enforce", "decision":"accept", "mandatory":mandatory});
+                let result = status(&json!({"checks":[check]}), "release").unwrap();
+                assert_eq!(
+                    result["verdict"],
+                    if mandatory == false {
+                        "passed"
+                    } else {
+                        "error"
+                    }
+                );
+                assert_eq!(result["merge"]["allowed"], mandatory == false);
+                if mandatory != false {
+                    assert!(
+                        result["summary"]
+                            .as_str()
+                            .unwrap()
+                            .contains("conflicts with a failed requirement")
+                    );
+                }
+            }
         }
     }
 }

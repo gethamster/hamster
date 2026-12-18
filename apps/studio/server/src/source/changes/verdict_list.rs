@@ -213,6 +213,43 @@ mod tests {
             assert_eq!(listed[1]["decision"], decision);
             assert_eq!(listed[1]["requirementId"], detail[1]["requirementId"]);
         }
+        for mandatory in [Value::Null, json!(true)] {
+            for fixing in [false, true] {
+                let mut reports = json!([{"contract":{"digest":"task","version":1,"obligations":[
+                    {"id":"pass","claim":"Pass","mandatory":true},
+                    {"id":"fail","claim":"Fail","mandatory":mandatory}]},
+                    "verdict":{"id":"v","decision":"accept","obligations":[
+                        {"obligation_id":"pass","state":"supported"},
+                        {"obligation_id":"fail","state":"contradicted"}]}}]);
+                if mandatory.is_null() {
+                    reports[0]["contract"]["obligations"][1]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("mandatory");
+                }
+                let check = json!({"verdictPayload":{"reports":reports},"verdictRevision":"rev"});
+                let mut listed = list_checks("Task verdict", &check, "enforce");
+                let mut detail = studio_core::verdict::checks(reports.as_array().unwrap());
+                for row in &mut detail {
+                    row["verdictMode"] = json!("enforce");
+                }
+                listed[1]["fixing"] = json!(fixing);
+                detail[1]["fixing"] = json!(fixing);
+                for rows in [&listed, &detail] {
+                    assert_eq!(rows[1]["decision"], "accept");
+                    let projection =
+                        studio_core::verdict::status(&json!({"checks":rows}), "thread").unwrap();
+                    assert_eq!(projection["verdict"], "error");
+                    assert_eq!(projection["merge"]["allowed"], false);
+                    assert!(
+                        projection["summary"]
+                            .as_str()
+                            .unwrap()
+                            .contains("conflicts with a failed requirement")
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn verdict_coverage_task_and_project_rows_stay_distinct() {
