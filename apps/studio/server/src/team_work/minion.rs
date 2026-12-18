@@ -1549,12 +1549,14 @@ async fn replacement_continuation(
 /// `capacity::admit` holds back a `run` the tenant's sandbox budget has no room for.
 /// A stopped thread's environment is retired in any phase: nothing will run there; so
 /// is one Studio asked to retire for retained capacity (`retire_reason`, set by
-/// `capacity::admit`), and a completed one whose retention ended. An archived
-/// project's environment only stops, keeping its disk (`delivery_archive`).
+/// `capacity::admit`), and a completed one whose retention ended. While a frozen
+/// review is pending, keep its suspended sandbox so checks can reuse the original
+/// freeze. Capacity retirement or a lost sandbox can still make it unavailable.
+/// An archived project's environment only stops, keeping its disk (`delivery_archive`).
 /// Callers join the thread's project as `p`.
 pub(super) fn want() -> String {
     format!(
-        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND e.wake_requested_at IS NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
+        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND e.wake_requested_at IS NULL AND NOT (e.phase='suspended' AND (COALESCE({},false) OR EXISTS(SELECT 1 FROM source_submissions s JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') JOIN team_validation_runs f ON f.thread_id=s.thread_id AND f.operation_id='scope-freeze:' || (w.scope_binding->'scope'->>'contentSha256') AND f.command->>0='/sandbox/.system-agent/bin/oss-verdict' AND f.command->>1='freeze' AND f.exit_code=0 AND f.environment->'verdictTrusted'='true'::jsonb WHERE s.thread_id=e.thread_id AND s.state='pending')))) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
         super::preview::RETAINED
     )
 }
