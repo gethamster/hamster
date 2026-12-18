@@ -6078,7 +6078,7 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
             .bind(project).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
         sqlx::query("INSERT INTO knowledge_maintenance_projects(project_id,granted_by,enabled,comparisons) VALUES($1,$2,true,7)")
             .bind(project).bind(owner.actor_id).execute(&pool).await?;
-        let key = "settings/project/knowledge/dreaming";
+        let key = "settings/project/knowledge";
         let prefixed = format!("projects/second/{key}");
         let search = "projects/second/settings/project?q=manual%20review";
         let endpoint = format!("/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true");
@@ -6089,7 +6089,8 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         assert_eq!(browser["enabled"], true);
         assert_eq!(browser["canChange"], true);
         assert_eq!(browser["comparisons"], 7);
-        assert_eq!(connection.call("read", key, None).await?["value"], json!({"enabled": false}));
+        let home = connection.call("read", key, None).await?;
+        assert_eq!((&home["value"]["enabled"], &home["value"]["comparisons"]), (&json!(false), &json!(3)), "{home}");
         assert_eq!(connection.call("read", &prefixed, None).await?["error"]["code"], "not_found");
         assert_eq!(connection.call("search", search, None).await?["error"]["code"], "not_found");
 
@@ -6100,12 +6101,13 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         }
         let entry = connection.call("read", &prefixed, None).await?;
         assert_eq!(entry["project"]["slug"], "second");
-        assert_eq!(entry["state"], "needs_person");
+        assert_eq!(entry["state"], "readable");
         assert_eq!(entry["url"], format!("{}/#settings/projects/{project}/knowledge", state.config.origin().trim_end_matches('/')));
-        assert_eq!(entry["value"], json!({"enabled": true, "comparisons": "7", "manualReview": "available"}));
-        assert_eq!(connection.call("search", search, None).await?["items"][0]["key"], "knowledge/dreaming");
+        assert_eq!(entry["value"], json!({"enabled": true, "comparisons": 7, "canChange": true, "activeRun": null, "cooldownUntil": null, "lastReview": null}));
+        assert!(browser.get("modelCalls").is_some(), "{browser}");
+        assert_eq!(connection.call("search", search, None).await?["items"][0]["key"], "knowledge");
         let update = connection.call("update", &format!("{prefixed}?expectedValue=true"), Some("false")).await?;
-        assert_eq!(update["error"]["code"], "forbidden");
+        assert_eq!(update["error"]["code"], "not_found", "{update}");
         let enabled: bool = sqlx::query_scalar("SELECT enabled FROM knowledge_maintenance_projects WHERE project_id=$1")
             .bind(project).fetch_one(&pool).await?;
         assert!(enabled);
@@ -6116,8 +6118,9 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
             .bind(run).bind(project).execute(&pool).await?;
         let (_, browser) = browser_get(&app, &endpoint, &cookie).await?;
         assert_eq!(browser["activeRun"]["state"], "queued");
+        assert_eq!(browser["activeRun"]["deferredReason"], "fixture-only diagnostics");
         let queued = connection.call("read", &prefixed, None).await?;
-        assert_eq!(queued["value"]["manualReview"], browser["activeRun"]["state"]);
+        assert_eq!(queued["value"]["activeRun"]["state"], browser["activeRun"]["state"]);
         assert!(!queued.to_string().contains("fixture-only diagnostics"));
         assert!(!queued.to_string().contains(&run.to_string()));
 
@@ -6127,6 +6130,93 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         let reader_connection = WebSearchAgent::new(&state, &reader);
         assert_eq!(reader_connection.call("search", search, None).await?["items"], json!([]));
         assert_eq!(reader_connection.call("read", &prefixed, None).await?["error"]["code"], "not_found");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_PROJECT_SETTINGS_PAGES_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "system_mcp::tests::postgres_project_settings_show_each_project_page", "--ignored", "--nocapture"])
+            .env(CHILD, "1").env("RUST_MIN_STACK", "33554432")
+            .env("STUDIO_SANDBOX_ACCESS_TENANT", "project-pages-fixture")
+            .status()?;
+        anyhow::ensure!(status.success(), "Project settings pages fixture failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_project_settings_pages", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use crate::system_mcp::links::ProjectSettingsPage;
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("project-pages-browser-fixture".into());
+        let owner = member(&state, "Project pages owner").await?;
+        let (org, project) = (owner.org_id, owner.project_id);
+        let reader = viewer(&state, &owner, "Project pages reader").await?;
+        let app = crate::router(state.clone());
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let page = |path: String| {
+            let (app, cookie) = (app.clone(), cookie.clone());
+            async move {
+                let (status, read) = browser_get(&app, &path, &cookie).await?;
+                anyhow::Ok(if status.is_success() { read } else { json!(null) })
+            }
+        };
+        let admin = format!("/api/v1/admin/organizations/{org}/projects/{project}");
+        let telemetry = format!("/api/v1/organizations/{org}/projects/{project}/telemetry");
+        let delivery = page(format!("{admin}/delivery-settings")).await?;
+        let build = page(format!("/api/v1/organizations/{org}/projects/{project}/build-connection")).await?;
+        let mut source = page(format!("{admin}/source")).await?;
+        let mut github = page(format!("{admin}/github")).await?;
+        assert!(github.get("githubWaitingAuthorizations").is_some(), "{github}");
+        github.as_object_mut().unwrap().remove("githubWaitingAuthorizations");
+        source["github"] = github;
+        source["ourGitAvailable"] = page(format!("{admin}/source/our-git/available")).await?;
+        let mut signals = page(format!("{telemetry}/github")).await?;
+        assert!(signals.is_object(), "{signals}");
+        let (status, credentials) = browser_get(&app, &format!("{telemetry}?view=credentials"), &cookie).await?;
+        assert_eq!(status.as_u16(), 503, "Signals is not configured here, so the page shows the rest: {credentials}");
+        signals["credentials"] = json!(null);
+        signals["handoff"] = page(format!("{telemetry}/handoff")).await?;
+        let mut access = page(format!("{admin}/access-options")).await?;
+        access["access"] = page(format!("/api/v1/admin/organizations/{org}/resources/{project}/access")).await?;
+        for (name, read) in [("delivery", &delivery), ("build", &build), ("source", &source), ("telemetry", &signals), ("access", &access)] {
+            assert!(read.is_object(), "{name}: {read}");
+        }
+        assert_eq!(access["project"]["id"], json!(project));
+        assert!(access["access"]["effectiveActions"].as_array().is_some_and(|actions| !actions.is_empty()), "{access}");
+
+        let connection = WebSearchAgent::new(&state, &owner);
+        let reader_connection = WebSearchAgent::new(&state, &reader);
+        state.authz.check(reader.actor_id, org, project, "read").await?;
+        for (key, query, link, shown, reader_sees) in [
+            ("delivery/general", "sandbox%20size", ProjectSettingsPage::Delivery, &delivery, false),
+            ("build", "build%20connection", ProjectSettingsPage::Build, &build, false),
+            ("source", "base%20branch", ProjectSettingsPage::Source, &source, false),
+            ("telemetry", "telemetry%20credentials", ProjectSettingsPage::Telemetry, &signals, true),
+            ("access", "project%20access", ProjectSettingsPage::Access, &access, false),
+        ] {
+            let found = connection.call("search", &format!("settings/project?q={query}"), None).await?;
+            assert_eq!(found["items"][0]["key"], key, "{query}: {found}");
+            assert!(found["items"][0].get("value").is_none(), "{found}");
+            let entry = connection.call("read", &format!("settings/project/{key}"), None).await?;
+            assert_eq!(entry["state"], "readable", "{entry}");
+            assert_eq!(entry["url"], link.url(state.config.origin(), project));
+            assert!(entry.get("changes").is_none(), "{entry}");
+            assert_eq!(&entry["value"], shown, "{key}");
+            let hits = reader_connection.call("search", &format!("settings/project?q={query}"), None).await?;
+            let read = reader_connection.call("read", &format!("settings/project/{key}"), None).await?;
+            if reader_sees {
+                assert_eq!(hits["items"][0]["key"], key, "{hits}");
+                assert_eq!(read["state"], "readable", "{read}");
+            } else {
+                assert!(hits["items"].as_array().is_some_and(|items| items.iter().all(|item| item["key"] != key)), "{key}: {hits}");
+                assert_eq!(read["error"]["code"], "not_found", "{key}: {read}");
+            }
+        }
         Ok(())
     }).await
 }
