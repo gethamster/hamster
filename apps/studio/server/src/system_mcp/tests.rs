@@ -6269,6 +6269,51 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_personal_source_settings_show_the_persons_own_connections() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_personal_source", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("personal-source-fixture".into());
+        let owner = member(&state, "Personal source owner").await?;
+        let other = member(&state, "Someone else").await?;
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,601,'owner-login')")
+            .bind(owner.actor_id).execute(&pool).await?;
+        for (actor, label, hash) in [(owner.actor_id, "Laptop Git", "fixture-hash-owner"), (other.actor_id, "Other person's Git", "fixture-hash-other")] {
+            sqlx::query("INSERT INTO git_connections(id,actor_id,label,ceiling,issued_by,token_hash,expires_at) VALUES($1,$2,$3,'write','settings',$4,now()+interval '30 days')")
+                .bind(uuid::Uuid::new_v4()).bind(actor).bind(label).bind(hash).execute(&pool).await?;
+        }
+        let app = crate::router(state.clone());
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let (status, mut account) = browser_get(&app, "/api/v1/github/account", &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{account}");
+        let (status, connections) = browser_get(&app, "/api/v1/git-connections", &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{connections}");
+        assert_eq!(account["account"]["login"], "owner-login", "{account}");
+        assert_eq!(connections["connections"].as_array().map(Vec::len), Some(1), "{connections}");
+        assert!(account.get("githubWaitingAuthorizations").is_some(), "{account}");
+        account.as_object_mut().unwrap().remove("githubWaitingAuthorizations");
+        account["gitConnections"] = connections;
+
+        let connection = WebSearchAgent::new(&state, &owner);
+        for query in ["github%20account", "git%20connections"] {
+            let found = connection.call("search", &format!("settings/personal?q={query}"), None).await?;
+            assert_eq!(found["items"][0]["key"], "source", "{query}: {found}");
+            assert!(found["items"][0].get("value").is_none(), "{found}");
+        }
+        let entry = connection.call("read", "settings/personal/source", None).await?;
+        assert_eq!(entry["state"], "readable", "{entry}");
+        assert_eq!(entry["url"], crate::system_mcp::links::SettingsPage::PersonalSource.url(state.config.origin()));
+        assert!(entry.get("changes").is_none(), "{entry}");
+        assert_eq!(entry["value"], account);
+        let answer = entry.to_string();
+        assert!(!answer.contains("Other person's Git") && !answer.contains("fixture-hash"), "{entry}");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_organization_settings_bind_the_connections_organization() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_organization_settings", |pool| async move {
         use crate::settings::tests::{browser_get, smoke_browser_session};

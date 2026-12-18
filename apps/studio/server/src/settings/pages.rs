@@ -196,7 +196,8 @@ enum Who {
     Route,
     /// The page belongs to the installation's administrators, as its handler checks.
     InstallationAdministrator,
-    /// Every signed-in person opens the page, and its read writes, so search never runs it.
+    /// Every signed-in person opens the page, and its read writes or reaches outside Studio, so
+    /// search never runs it.
     Anyone,
     /// The read route reaches outside Studio, so the same action its handler checks on the
     /// organization decides.
@@ -787,6 +788,34 @@ pub(super) const PAGES: &[Page] = &[
         hidden: Some(personal_inference_models),
         reach: Reach::Grant,
         link: Link::Tab(SettingsPage::PersonalInference, "models"),
+    },
+    Page {
+        key: "source",
+        scope: Scope::Personal,
+        label: "My source connections",
+        search_words: &[
+            "my github",
+            "github account",
+            "link github",
+            "git connections",
+            "git tokens",
+            "personal source",
+        ],
+        who: Who::Anyone,
+        router: crate::github::router,
+        read: "/api/v1/github/account",
+        fields: &[],
+        also: &[Also {
+            name: "gitConnections",
+            router: crate::agent_access::router,
+            read: "/api/v1/git-connections",
+            fields: &[],
+        }],
+        writes: &[],
+        withhold: &["/githubWaitingAuthorizations"],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::PersonalSource),
     },
     Page {
         key: "build-providers",
