@@ -2199,8 +2199,6 @@ pub(crate) async fn native(
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         // Only the current sandbox generation and the member's live execute right can
         // claim a pending review belonging to this thread.
-        let current_status =
-            status(state, context.actor_id, context.organization_id, thread).await?;
         let mut tx = state.pool.begin().await?;
         state
             .authz
@@ -2240,13 +2238,21 @@ pub(crate) async fn native(
                 break;
             }
         }
+        let response = if let Some(job) = claimed {
+            // Only the pinned freeze is needed to run this job. Do not load the full
+            // thread or its complete history, especially on the idle polling path.
+            let freeze = job["freeze"].as_str().ok_or(AppError::Forbidden)?;
+            let details: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('scopeBinding',w.scope_binding,'verdictMode',v.value,'codingModel',f.environment->'model','codingAgent',COALESCE(to_jsonb(w.coding_agent),f.environment->'harness'),'validationRuns',jsonb_build_array(jsonb_build_object('operationId',f.operation_id,'command',f.command,'exitCode',f.exit_code,'missingToolchain',f.missing_toolchain,'environment',f.environment))) FROM team_work w JOIN project_variables v ON v.project_id=w.project_id AND v.name='VERDICT_MODE' AND v.environment='' AND v.kind='variable' JOIN team_validation_runs f ON f.thread_id=w.thread_id AND f.operation_id=$2 WHERE w.thread_id=$1")
+                .bind(thread).bind(freeze).fetch_optional(&mut *tx).await?;
+            let details = details.ok_or_else(|| {
+                AppError::Conflict("The original frozen contract is unavailable.".into())
+            })?;
+            json!({"job":job,"status":details})
+        } else {
+            json!({"job":null})
+        };
         tx.commit().await?;
-        return Ok(match claimed {
-            Some(job) => {
-                json!({"job":job,"status":{"scopeBinding":current_status["scopeBinding"],"validationRuns":current_status["validationRuns"],"verdictMode":current_status["verdictMode"],"codingModel":current_status["codingModel"],"codingAgent":current_status["codingAgent"]}})
-            }
-            None => json!({"job":null}),
-        });
+        return Ok(response);
     }
     if operation == "team.source.authorize_remote" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;

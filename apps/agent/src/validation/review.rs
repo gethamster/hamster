@@ -98,13 +98,7 @@ async fn execute_review(
     let directory = command.directory.as_deref().ok_or("checkout")?;
     // An uncertain earlier attempt is never run a second time. Only a fully
     // recorded local result can be replayed to Studio under the same attempt.
-    if replay
-        && load(&root, &command.operation_id)
-            .map_err(|_| "unavailable")?
-            .is_none()
-    {
-        return Err("interrupted");
-    }
+    require_recorded_replay(&root, &command.operation_id, replay)?;
     prepare_checkout(directory, head)
         .await
         .map_err(|_| "checkout")?;
@@ -130,6 +124,31 @@ async fn execute_review(
     Ok(report)
 }
 
+/// A resumed claim may return a completed local record, never start an uncertain
+/// earlier command again. The record is written only after validation finishes.
+fn require_recorded_replay(root: &Path, operation: &str, replay: bool) -> Result<(), &'static str> {
+    if replay && load(root, operation).map_err(|_| "unavailable")?.is_none() {
+        return Err("interrupted");
+    }
+    Ok(())
+}
+
+/// Only one worker in the sandbox may claim or execute at a time, including if
+/// a second agent process starts under the same generation binding.
+fn worker_lock(root: &Path) -> std::io::Result<Option<std::fs::File>> {
+    std::fs::create_dir_all(root)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("verdict-refresh.lock"))?;
+    if file.try_lock().is_err() {
+        return Ok(None);
+    }
+    Ok(Some(file))
+}
+
 /// Poll only the thread's own bound queue outside a model turn. Studio authorizes each
 /// claim and completion against this generation; no coding session is started.
 pub fn start() {
@@ -142,8 +161,13 @@ pub fn start() {
             let Ok(Some(session)) = crate::minion::session() else { return };
             let Ok(client) = StudioClient::from_minion_session(&session) else { return };
             loop {
-                if let Err(error) = poll(&client).await {
-                    tracing::warn!(failure = %format!("{error:#}"), "Verdict refresh could not be polled");
+                let (root, _) = crate::coding::sandbox_dirs();
+                match worker_lock(&root) {
+                    Ok(Some(_lock)) => if let Err(error) = poll(&client).await {
+                        tracing::warn!(failure = %format!("{error:#}"), "Verdict refresh could not be polled");
+                    },
+                    Ok(None) => {},
+                    Err(error) => tracing::warn!(%error, "Verdict refresh lock is unavailable"),
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(10)).await;
             }
@@ -185,6 +209,40 @@ async fn poll(client: &StudioClient) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn repeated_review_claim_requires_a_saved_result_and_a_single_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let first = worker_lock(root.path()).unwrap().unwrap();
+        assert!(worker_lock(root.path()).unwrap().is_none());
+        assert_eq!(
+            require_recorded_replay(root.path(), "attempt", true),
+            Err("interrupted")
+        );
+        assert_eq!(
+            require_recorded_replay(root.path(), "attempt", false),
+            Ok(())
+        );
+        let record = Record {
+            operation_id: "attempt".into(),
+            command: vec!["fixture".into()],
+            exit_code: Some(0),
+            missing_toolchain: None,
+            revisions: BTreeMap::new(),
+            environment: json!({}),
+            verdict_payload: None,
+            output_tail: String::new(),
+            started_at: 1,
+            finished_at: 2,
+        };
+        store(root.path(), &record).unwrap();
+        assert_eq!(
+            require_recorded_replay(root.path(), "attempt", true),
+            Ok(())
+        );
+        drop(first);
+        assert!(worker_lock(root.path()).unwrap().is_some());
+    }
 
     #[tokio::test]
     async fn review_preparation_detaches_without_moving_the_branch_or_discarding_changes() {
