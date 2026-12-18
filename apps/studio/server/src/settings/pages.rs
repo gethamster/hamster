@@ -177,6 +177,18 @@ fn delivery_shown(_: &Value) -> bool {
     true
 }
 
+/// The project's build providers can be changed while it has one chosen (Remove and the
+/// priority arrows) or one active to add; the page's read already needs an organization admin.
+fn build_shown(read: &Value) -> bool {
+    let has = |list: &str, found: fn(&Value) -> bool| {
+        read[list]
+            .as_array()
+            .is_some_and(|items| items.iter().any(found))
+    };
+    has("connectionIds", |_| true)
+        || has("connections", |connection| connection["state"] == "active")
+}
+
 /// The knowledge dreaming switch is enabled for someone who may change it.
 fn knowledge_changeable(read: &Value) -> bool {
     read["canChange"] == true
@@ -841,7 +853,16 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/organizations/{org}/projects/{project}/build-connection",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: &[Write {
+            name: "providers",
+            router: crate::providers::infrastructure::router,
+            method: Method::PUT,
+            path: "/api/v1/organizations/{org}/projects/{project}/build-connection",
+            send: Send::Form(
+                r#"{"connectionIds":"required: the project's whole ordered list, highest priority first, ids from connections. One left out is removed; [] uses the installation default"}"#,
+            ),
+            offered: build_shown,
+        }],
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -1576,6 +1597,15 @@ async fn change(
             ));
         }
     };
+    // A form naming none of the page's fields would leave a route to its defaults, which can
+    // clear what the page shows.
+    if let (Send::Form(form), Some(body)) = (&write.send, &body)
+        && !names_a_field(form, body)
+    {
+        return Err(AppError::Invalid(
+            "Send the page's form with the fields the read's forms show.".into(),
+        ));
+    }
     let grant = grant(caller)?;
     if !reaches(state, grant, page).await? {
         return Err(AppError::Forbidden);
@@ -1655,6 +1685,17 @@ async fn offered_now(
         ));
     }
     Ok(value)
+}
+
+/// Whether `body` holds at least one of the fields `form` names.
+fn names_a_field(form: &str, body: &str) -> bool {
+    let (Ok(Value::Object(form)), Ok(Value::Object(body))) = (
+        serde_json::from_str::<Value>(form),
+        serde_json::from_str::<Value>(body),
+    ) else {
+        return false;
+    };
+    body.keys().any(|field| form.contains_key(field))
 }
 
 /// The id in a choice's form, which holds that one field.
@@ -1990,6 +2031,19 @@ mod tests {
             {"status": {"state": "ready"}},
         ], "status": {"phase": "checked"}})
         );
+    }
+
+    #[test]
+    fn a_form_must_name_one_of_its_fields() {
+        let form = r#"{"connectionIds":"the list"}"#;
+        assert!(names_a_field(form, r#"{"connectionIds":[]}"#));
+        assert!(names_a_field(
+            form,
+            r#"{"connectionIds":[],"colour":"red"}"#
+        ));
+        for body in ["{}", r#"{"connectionId":null}"#, "[]"] {
+            assert!(!names_a_field(form, body), "{body}");
+        }
     }
 
     #[test]

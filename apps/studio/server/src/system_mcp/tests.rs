@@ -6380,6 +6380,34 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         assert_eq!(status.as_u16(), 200, "{picker}");
         assert!(picker["repositories"].to_string().contains(ELSEWHERE), "{picker}");
 
+        // Build providers save as the page's whole ordered list.
+        let providers = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+        for (provider, name) in providers.iter().zip(["Mac", "Linux"]) {
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state) VALUES($1,'project-pages-fixture','dagger','connection','dagger','instance',$2,$3,$3,'','active')")
+                .bind(provider).bind(owner.actor_id).bind(name).execute(&pool).await?;
+            sqlx::query("INSERT INTO build_connection_projects(connection_id,project_id) VALUES($1,$2)").bind(provider).bind(project).execute(&pool).await?;
+        }
+        let chosen = || async {
+            anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT connection_id FROM project_build_candidates WHERE project_id=$1 ORDER BY position")
+                .bind(project).fetch_all(&pool).await?)
+        };
+        let entry = connection.call("read", "settings/project/build", None).await?;
+        assert_eq!(entry["changes"], json!(["build/providers"]), "providers can be added now: {entry}");
+        let saved = connection.call("update", "settings/project/build/providers", Some(&json!({"connectionIds": [providers[1], providers[0]]}).to_string())).await?;
+        assert_eq!((&saved["changed"], &saved["answer"]["connectionIds"]), (&json!(true), &json!([providers[1], providers[0]])), "{saved}");
+        assert_eq!(chosen().await?, vec![providers[1], providers[0]]);
+        // A form naming none of its fields would clear the list through the route's default.
+        for form in ["{}".to_owned(), r#"{"connectionId":null}"#.to_owned(), json!({"connectionIds": [uuid::Uuid::new_v4()]}).to_string(), json!({"connectionIds": [providers[0], providers[0]]}).to_string()] {
+            let refused = connection.call("update", "settings/project/build/providers", Some(&form)).await?;
+            assert!(refused.get("error").is_some(), "{form}: {refused}");
+        }
+        let refused = reader_connection.call("update", "settings/project/build/providers", Some(r#"{"connectionIds":[]}"#)).await?;
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        assert_eq!(chosen().await?, vec![providers[1], providers[0]]);
+        let cleared = connection.call("update", "settings/project/build/providers", Some(r#"{"connectionIds":[]}"#)).await?;
+        assert_eq!(cleared["answer"]["connectionIds"], json!([]), "the installation default: {cleared}");
+        assert_eq!(chosen().await?, Vec::<uuid::Uuid>::new());
+
         // The incident hand-off runs the page's own routes, as the person.
         let handoff = || async {
             anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1")
