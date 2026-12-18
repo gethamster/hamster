@@ -309,6 +309,24 @@ async fn guessed(pool: PgPool, url: String) -> anyhow::Result<()> {
         }
         other => panic!("a closed guess must refuse the move: {other:?}"),
     }
+    // The recovery works: reopened, the same words move it and start it.
+    let mut tx = pool.begin().await?;
+    crate::workspace::lifecycle::reopen_in_tx(
+        &state,
+        &mut tx,
+        closed.organization_id,
+        closed.actor_id,
+        thread,
+        "reopen-guessed-closed",
+        &json!({"reason": "Named the right project."}),
+    )
+    .await?;
+    tx.commit().await?;
+    says(&pool, &closed, "Reopened. It is in System.", 5).await?;
+    let moved = delegate(&state, &closed, &in_system).await?;
+    assert_eq!(moved["threadId"], held["threadId"], "{moved}");
+    assert_eq!(moved["project"]["id"], json!(system), "{moved}");
+    assert_eq!(moved["delivery"]["started"], true, "{moved}");
     server.abort();
     Ok(())
 }
