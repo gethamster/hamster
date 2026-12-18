@@ -76,7 +76,8 @@ struct Write {
 }
 
 enum Send {
-    /// A button: one fixed request, and the agent sends no value.
+    /// A button: one fixed request, and the agent sends no value. The change reads the page
+    /// again and acts only while the page still offers the button.
     Fixed(Option<&'static str>),
     /// A form: the agent sends the JSON object the page's form sends, shaped as this shows.
     /// The route checks it exactly as it checks the page's own save, and as there, the last
@@ -973,7 +974,7 @@ const ALERT_WRITES: &[Write] = &[
         method: Method::POST,
         path: "/api/v1/alert-destinations/{destination}/test",
         send: Send::Choice {
-            form: r#"{"destination":"the id of a destination in destinations; it gets a test alert, and a failed delivery answers with the receiver's error"}"#,
+            form: r#"{"destination":"the id of a destination in destinations; it gets a test alert, and a failed delivery answers with why it failed"}"#,
             name: "destination",
             ids: alert_destinations,
             request: None,
@@ -1562,13 +1563,26 @@ fn dependencies_unavailable(read: &mut Value) {
     }
 }
 
-/// Force-sync shows beside an export whose remote branch diverged from Our Git's.
+/// Force-sync shows beside an export whose remote branch diverged from Our Git's, while the
+/// page lists exports: the project's source is Our Git, exports are available, and the
+/// export's repository is one the project selected.
 fn diverged_exports(read: &Value) -> Vec<Value> {
+    if read["provider"] != "our_git" || read["exportAvailable"] != true {
+        return Vec::new();
+    }
+    let selected: Vec<&Value> = read["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|repository| &repository["repositoryId"])
+        .collect();
     read["exports"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|export| export["state"] == "diverged")
+        .filter(|export| {
+            export["state"] == "diverged" && selected.contains(&&export["repositoryId"])
+        })
         .map(|export| export["repositoryId"].clone())
         .collect()
 }
@@ -3002,7 +3016,11 @@ async fn change(
                 None => Value::Object(fields).to_string(),
             })
         }
-        _ => body,
+        Send::Fixed(_) => {
+            offered_now(state, caller, page, write).await?;
+            body
+        }
+        Send::Form(_) => body,
     };
     let (status, refused) = call(
         state,

@@ -6168,6 +6168,16 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         std::fs::write(path.join("status.json"), status.to_string())?;
         let automatic = admin.call("read", key, None).await?;
         assert!(!automatic["changes"].to_string().contains("updates/automatic"), "{automatic}");
+        let refused = admin.call("update", "settings/instance/updates/automatic", None).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        status["automatic_updates"] = json!(false);
+        status["phase"] = json!("recovery_required");
+        std::fs::write(path.join("status.json"), status.to_string())?;
+        for change in ["automatic", "check"] {
+            let refused = admin.call("update", &format!("settings/instance/updates/{change}"), None).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{change} while recovery is required: {refused}");
+        }
+        assert!(!path.join("request.json").exists(), "a button the page hides sends nothing");
         assert_eq!(outsider.call("update", "settings/instance/updates/track", Some(r#"{"track":"early-release"}"#)).await?["error"]["code"], "forbidden");
         Ok(())
     }).await
@@ -6735,8 +6745,9 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
         let refused = connection.call("update", "settings/project/telemetry/start-work", Some(r#"{"on":true}"#)).await?;
         assert_eq!(refused["error"]["code"], "conflict", "no repository is selected: {refused}");
+        // The reader's page shows no Turn off, so the button isn't offered to their connection.
         let refused = reader_connection.call("update", "settings/project/telemetry/handoff-off", None).await?;
-        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
         assert_eq!(handoff().await?, Some(held));
         let off = connection.call("update", "settings/project/telemetry/handoff-off", None).await?;
         assert_eq!((&off["changed"], &off["answer"]["handoff"]["on"]), (&json!(true), &json!(false)), "{off}");
@@ -6809,8 +6820,19 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
         assert_eq!(selected().await?, vec![ours[1]]);
 
-        // Force sync shows only beside a diverged export, and only an administrator reads exports.
-        for (repository, state) in [(ours[0], "current"), (ours[1], "diverged")] {
+        // Force sync shows only beside a diverged export of a selected repository, and only an
+        // administrator reads exports.
+        unsafe { std::env::set_var("STUDIO_PROJECT_SECRETS_SECRET", "projects/test-project/secrets/tenant-test-credentials") };
+        let third = uuid::Uuid::new_v4();
+        {
+            let key = third.simple().to_string();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'project-pages-fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,'{}','active')")
+                .bind(third).bind(format!("source-{third}")).bind(org).bind(owner.actor_id)
+                .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/gamma','main',true)")
+                .bind(third).bind(project).execute(&pool).await?;
+        }
+        for (repository, state) in [(ours[0], "diverged"), (ours[1], "diverged"), (third, "current")] {
             sqlx::query("INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by,state) VALUES($1,$2,'github','https://github.com/fixture/copy','secret-ref',$3,$4)")
                 .bind(repository).bind(project).bind(owner.actor_id).bind(state).execute(&pool).await?;
         }
@@ -6820,13 +6842,15 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             let pool = pool.clone();
             async move { anyhow::Ok(sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>("SELECT attempted_at FROM source_export_targets WHERE repository_id=$1").bind(repository).fetch_one(&pool).await?) }
         };
-        for form in [json!({"repository": ours[0]}), json!({"repository": uuid::Uuid::new_v4()}), json!({})] {
+        for form in [json!({"repository": ours[0]}), json!({"repository": third}), json!({"repository": uuid::Uuid::new_v4()})] {
             let refused = connection.call("update", "settings/project/source/export-force-sync", Some(&form.to_string())).await?;
-            assert!(refused.get("error").is_some(), "{form}: {refused}");
+            assert_eq!(refused["error"]["code"], "conflict", "{form}: {refused}");
         }
+        let refused = connection.call("update", "settings/project/source/export-force-sync", Some("{}")).await?;
+        assert!(refused.get("error").is_some(), "{refused}");
         let refused = reader_connection.call("update", "settings/project/source/export-force-sync", Some(&json!({"repository": ours[1]}).to_string())).await?;
         assert!(refused.get("error").is_some(), "{refused}");
-        assert_eq!((attempted(ours[0]).await?, attempted(ours[1]).await?), (None, None), "a refused force sync reaches no route");
+        assert_eq!((attempted(ours[0]).await?, attempted(ours[1]).await?, attempted(third).await?), (None, None, None), "a refused force sync reaches no route");
         let tried = connection.call("update", "settings/project/source/export-force-sync", Some(&json!({"repository": ours[1]}).to_string())).await?;
         assert!(tried.get("error").is_some(), "the fixture's other host can't be reached: {tried}");
         assert!(attempted(ours[1]).await?.is_some(), "the administrator's force sync reached the route: {tried}");
