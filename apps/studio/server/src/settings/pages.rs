@@ -127,6 +127,12 @@ fn knowledge_run(read: &Value) -> bool {
     knowledge_comparisons(read) && read["activeRun"].is_null() && !cooling
 }
 
+/// A review request carries the last review the page shows, so a retry after that review
+/// finished no longer matches and starts nothing.
+fn knowledge_last_review(read: &Value) -> Value {
+    json!({ "lastReview": read["lastReview"] })
+}
+
 /// Rebuild caches: the person may approve, the service answers, and a cache failed.
 fn dependencies_retry(read: &Value) -> bool {
     let failed = |preparation: &Value| {
@@ -878,7 +884,10 @@ pub(super) const PAGES: &[Page] = &[
                 router: crate::knowledge_files::router,
                 method: Method::POST,
                 path: "/api/v1/projects/{project}/knowledge/maintenance/run",
-                send: Send::Fixed(None),
+                send: Send::Shown {
+                    request: "{}",
+                    shown: knowledge_last_review,
+                },
                 offered: knowledge_run,
             },
         ],
@@ -1395,7 +1404,7 @@ pub(super) async fn update(
 }
 
 /// The page's own write, as the person's button sends it: the route decides, exactly as it
-/// does when the person presses the button again.
+/// does when the person presses the button again. It answers with the page as it now reads.
 async fn change(
     state: &AppState,
     caller: Caller<'_>,
@@ -1437,7 +1446,7 @@ async fn change(
         }
         _ => body,
     };
-    let (status, mut answer) = call(
+    let (status, refused) = call(
         state,
         caller,
         write.router,
@@ -1447,7 +1456,7 @@ async fn change(
     )
     .await?;
     if !status.is_success() {
-        return Err(match refusal(status, &answer) {
+        return Err(match refusal(status, &refused) {
             AppError::Unauthorized => AppError::ReauthenticationRequired,
             error => error,
         });
@@ -1465,7 +1474,15 @@ async fn change(
     {
         tracing::error!(%error, setting = key, "Settings page change applied but not audited");
     }
-    withhold_secrets(&mut answer);
+    // The route's own answer can carry more than the page shows, so the change answers with
+    // the page as it reads now, through the same filters as a read.
+    let answer = match read(state, caller, page).await {
+        Ok(entry) => entry.get("value").cloned().unwrap_or(Value::Null),
+        Err(error) => {
+            tracing::warn!(%error, setting = key, "Settings page changed but not read back");
+            Value::Null
+        }
+    };
     Ok(json!({"key": key, "changed": true, "answer": answer}))
 }
 
