@@ -84,6 +84,42 @@ enum Send {
         request: &'static str,
         shown: fn(&Value) -> Value,
     },
+    /// A button the page shows on each of several items, such as Disconnect beside each
+    /// account. The read lists `choices` under `forms`; the agent sends back the one the person
+    /// chose. The change reads the page again and acts only while the page still offers the
+    /// button and still shows exactly that item, putting the item's `name` into the path's
+    /// `{name}`. It sends no body.
+    Choice {
+        name: &'static str,
+        choices: fn(&Value) -> Vec<Value>,
+    },
+}
+
+/// Disconnect shows beside each GitHub account the organization connected.
+fn github_accounts(read: &Value) -> Vec<Value> {
+    read["installations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|installation| json!({"installation": installation["id"], "account": installation["account"]}))
+        .collect()
+}
+
+fn github_accounts_connected(read: &Value) -> bool {
+    !github_accounts(read).is_empty()
+}
+
+/// The GitHub repository picker saves once the organization's GitHub App works.
+fn github_selectable(read: &Value) -> bool {
+    read["github"]["configured"] == true
+}
+
+/// The Built-in Git picker shows while Built-in Git is available and the project has repositories in it.
+fn our_git_selectable(read: &Value) -> bool {
+    read["ourGitAvailable"] == true
+        && read["ourGitRepositories"]
+            .as_array()
+            .is_some_and(|repositories| !repositories.is_empty())
 }
 
 /// The thread list section shows once the organization's Slack app is installed.
@@ -676,7 +712,19 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/admin/organizations/{org}/github",
         fields: &[],
         also: &[],
-        writes: &[],
+        // A connection that reaches the page reaches every project the account's
+        // repositories link to, so it may disconnect the account.
+        writes: &[Write {
+            name: "disconnect",
+            router: crate::github::router,
+            method: Method::DELETE,
+            path: "/api/v1/admin/organizations/{org}/github/installations/{installation}",
+            send: Send::Choice {
+                name: "installation",
+                choices: github_accounts,
+            },
+            offered: github_accounts_connected,
+        }],
         withhold: &["/githubWaitingAuthorizations"],
         hidden: None,
         reach: Reach::WholeOrganization,
@@ -787,7 +835,28 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
             fields: &[],
         }],
-        writes: &[],
+        writes: &[
+            Write {
+                name: "github",
+                router: crate::source::router,
+                method: Method::PUT,
+                path: "/api/v1/admin/organizations/{org}/projects/{project}/repositories",
+                send: Send::Form(
+                    r#"{"repositories":"required: the project's whole GitHub set, each {installationId, repositoryId, baseBranch} from github.projectRepositories (repositoryId is its id; baseBranch null keeps the default). A repository left out is removed from the project. Adding one the read doesn't show is the person's step in Studio"}"#,
+                ),
+                offered: github_selectable,
+            },
+            Write {
+                name: "our-git",
+                router: crate::source::router,
+                method: Method::PUT,
+                path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection",
+                send: Send::Form(
+                    r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
+                ),
+                offered: our_git_selectable,
+            },
+        ],
         withhold: &[
             "/github/githubWaitingAuthorizations",
             "/github/installations",
@@ -1373,6 +1442,7 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             .filter_map(|write| match write.send {
                 Send::Form(form) => Some((key(write), serde_json::from_str(form).ok()?)),
                 Send::Shown { shown, .. } => Some((key(write), shown(&value))),
+                Send::Choice { choices, .. } => Some((key(write), json!(choices(&value)))),
                 Send::Fixed(_) => None,
             })
             .collect();
@@ -1418,7 +1488,7 @@ async fn change(
         (Send::Fixed(_), Some(_)) => {
             return Err(AppError::Invalid("This change takes no value.".into()));
         }
-        (Send::Form(_) | Send::Shown { .. }, Some(form))
+        (Send::Form(_) | Send::Shown { .. } | Send::Choice { .. }, Some(form))
             if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) =>
         {
             Some(form.to_owned())
@@ -1434,15 +1504,28 @@ async fn change(
                     .into(),
             ));
         }
+        (Send::Choice { .. }, _) => {
+            return Err(AppError::Invalid(
+                "Send back the one item of the read's forms for this change that the person chose."
+                    .into(),
+            ));
+        }
     };
     let grant = grant(caller)?;
     if !reaches(state, grant, page).await? {
         return Err(AppError::Forbidden);
     }
+    let mut path = write.path.to_owned();
     let body = match write.send {
         Send::Shown { request, shown } => {
             let confirmed = body.as_deref().unwrap_or_default();
             Some(still_shown(state, caller, page, write, request, shown, confirmed).await?)
+        }
+        Send::Choice { name, choices } => {
+            let chosen = body.as_deref().unwrap_or_default();
+            let item = still_chosen(state, caller, page, write, choices, chosen).await?;
+            path = path.replace(&format!("{{{name}}}"), &path_segment(&item[name])?);
+            None
         }
         _ => body,
     };
@@ -1451,7 +1534,7 @@ async fn change(
         caller,
         write.router,
         write.method.clone(),
-        write.path,
+        &path,
         body.as_deref(),
     )
     .await?;
@@ -1486,16 +1569,13 @@ async fn change(
     Ok(json!({"key": key, "changed": true, "answer": answer}))
 }
 
-/// The request a shown button sends, built from the page as the person sees it now.
-async fn still_shown(
+/// The page as the person sees it now, while it still offers `write`.
+async fn offered_now(
     state: &AppState,
     caller: Caller<'_>,
     page: &Page,
     write: &Write,
-    request: &str,
-    shown: fn(&Value) -> Value,
-    confirmed: &str,
-) -> AppResult<String> {
+) -> AppResult<Value> {
     let (status, mut read) = call(state, caller, page.router, Method::GET, page.read, None).await?;
     if !status.is_success() {
         return Err(match refusal(status, &read) {
@@ -1509,6 +1589,61 @@ async fn still_shown(
             "The page doesn't offer this change now. Read the page again.".into(),
         ));
     }
+    Ok(read)
+}
+
+/// The item the person chose, while the page still shows it.
+async fn still_chosen(
+    state: &AppState,
+    caller: Caller<'_>,
+    page: &Page,
+    write: &Write,
+    choices: fn(&Value) -> Vec<Value>,
+    chosen: &str,
+) -> AppResult<Value> {
+    let read = offered_now(state, caller, page, write).await?;
+    let chosen = serde_json::from_str::<Value>(chosen).ok();
+    choices(&read)
+        .into_iter()
+        .find(|item| Some(item) == chosen.as_ref())
+        .ok_or_else(|| {
+            AppError::Conflict(
+                "The page doesn't show that item now. Read it again and confirm with the person."
+                    .into(),
+            )
+        })
+}
+
+/// A chosen item's id as one path segment: a number, or letters, digits and `-`.
+fn path_segment(id: &Value) -> AppResult<String> {
+    let segment = match id {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        _ => String::new(),
+    };
+    if segment.is_empty()
+        || !segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "a page's choice has no usable id"
+        )));
+    }
+    Ok(segment)
+}
+
+/// The request a shown button sends, built from the page as the person sees it now.
+async fn still_shown(
+    state: &AppState,
+    caller: Caller<'_>,
+    page: &Page,
+    write: &Write,
+    request: &str,
+    shown: fn(&Value) -> Value,
+    confirmed: &str,
+) -> AppResult<String> {
+    let read = offered_now(state, caller, page, write).await?;
     let now = shown(&read);
     if serde_json::from_str::<Value>(confirmed).ok().as_ref() != Some(&now) {
         return Err(AppError::Conflict(
