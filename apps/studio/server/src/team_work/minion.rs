@@ -609,7 +609,7 @@ const ASKED: &str = "SELECT 1 FROM team_delivery_suspensions s WHERE s.thread_id
 /// `USE_WINDOW`, and the deferral under `HOLD_CEILING`.
 fn in_use() -> String {
     format!(
-        "(COALESCE(e.last_preview_at>now()-interval '{USE_WINDOW}',false) AND (e.preview_hold_started_at IS NULL OR e.preview_hold_started_at>now()-interval '{HOLD_CEILING}'))"
+        "((COALESCE(e.last_preview_at>now()-interval '{USE_WINDOW}',false) AND (e.preview_hold_started_at IS NULL OR e.preview_hold_started_at>now()-interval '{HOLD_CEILING}')) OR EXISTS(SELECT 1 FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=e.thread_id AND s.state='pending' AND j.failure IS NULL AND j.updated_at>now()-interval '35 minutes'))"
     )
 }
 /// Thread environment `e` holds an asked suspension for a member's preview use.
@@ -1554,7 +1554,7 @@ async fn replacement_continuation(
 /// Callers join the thread's project as `p`.
 pub(super) fn want() -> String {
     format!(
-        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
+        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND e.wake_requested_at IS NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
         super::preview::RETAINED
     )
 }

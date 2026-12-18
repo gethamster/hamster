@@ -56,6 +56,16 @@ pub(crate) mod usage;
 mod validation;
 mod verdict_refresh;
 
+/// Wake a completed delivery only for its queued checks-only review work.
+pub(crate) async fn wake_verdict_refresh(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE team_delivery_environments SET phase=CASE WHEN phase='retired' THEN 'requested' ELSE phase END, sandbox_id=CASE WHEN phase='retired' THEN NULL ELSE sandbox_id END, sandbox_name=CASE WHEN phase='retired' THEN NULL ELSE sandbox_name END,route_url=CASE WHEN phase='retired' THEN NULL ELSE route_url END,retire_reason=CASE WHEN phase='retired' THEN NULL ELSE retire_reason END,wake_requested_at=CASE WHEN phase IN ('suspended','lost') THEN COALESCE(wake_requested_at,now()) ELSE wake_requested_at END,updated_at=now() WHERE thread_id=$1 AND phase IN ('retired','suspended','lost')")
+        .bind(thread).execute(&mut **tx).await?;
+    Ok(())
+}
+
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier; a
 // delivered or withdrawn one is settled.
 // SKIP LOCKED can select another thread, never a later message of the same thread.
@@ -2207,10 +2217,19 @@ pub(crate) async fn native(
         if active.is_none() {
             return Err(AppError::Forbidden);
         }
+        // A previous generation cannot safely replay an interrupted check. Keep its
+        // failure visible; if the head moved, only the newer target remains eligible.
+        sqlx::query("UPDATE verdict_refresh_jobs j SET failure=CASE WHEN j.desired_head=j.running_head AND j.freeze_id=j.running_freeze_id THEN 'The Verdict check was interrupted. Try again.' ELSE NULL END,running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,updated_at=now() FROM source_submissions s WHERE s.id=j.submission_id AND s.thread_id=$1 AND j.running_binding IS NOT NULL AND j.running_binding<>$2 AND NOT EXISTS(SELECT 1 FROM team_delivery_bindings old WHERE old.id=j.running_binding AND old.state='active')")
+            .bind(thread).bind(binding.id).execute(&mut *tx).await?;
+        let prior: Option<(Uuid, String, String, Uuid)> = sqlx::query_as("SELECT j.submission_id,j.running_head,j.running_freeze_id,j.running_attempt FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=$1 AND j.running_binding=$2 ORDER BY j.updated_at LIMIT 1 FOR UPDATE OF j")
+            .bind(thread).bind(binding.id).fetch_optional(&mut *tx).await?;
+        let mut claimed = prior.map(|(submission, head, freeze, attempt)| json!({"submissionId":submission,"head":head,"freeze":freeze,"attemptId":attempt,"replay":true}));
         let candidates: Vec<Uuid> = sqlx::query_scalar("SELECT j.submission_id FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=$1 AND j.running_head IS NULL AND j.failure IS NULL ORDER BY j.updated_at,j.submission_id LIMIT 16")
             .bind(thread).fetch_all(&mut *tx).await?;
-        let mut claimed = None;
         for submission in candidates {
+            if claimed.is_some() {
+                break;
+            }
             if let Some((target, attempt)) =
                 crate::source::changes::verdict_refresh::claim(&mut tx, submission, binding.id)
                     .await?

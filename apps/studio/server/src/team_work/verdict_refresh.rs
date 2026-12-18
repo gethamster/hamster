@@ -30,6 +30,7 @@ pub(super) async fn complete(
             Some("checkout") => {
                 "The review checkout could not be verified. Try again after checking repository access."
             }
+            Some("interrupted") => "The Verdict check was interrupted. Try again.",
             Some("freeze") => {
                 "The original frozen contract is unavailable in the delivery sandbox."
             }

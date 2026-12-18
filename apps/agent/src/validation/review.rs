@@ -79,27 +79,101 @@ fn verify_checkout(directory: &Path, expected: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Run only the already-frozen task contract through the normal authenticated validation
-/// channel. An absent or changed freeze is refused by `scope::command` / `execute`.
-pub(crate) async fn execute_review(
-    client: StudioClient,
-    operation_id: String,
-    head: &str,
-) -> anyhow::Result<Value> {
-    let status = client.execute("team.get", json!({})).await?;
-    ensure!(
-        scope::required(&status),
-        "The original Verdict contract is unavailable or Verdict is off"
-    );
-    // Do not permit the command builder's pre-freeze fallback in a review run.
-    scope::receipt(&status)?;
-    let command = scope::command(&status, &[], Some(operation_id))?;
-    let directory = command
-        .directory
-        .as_deref()
-        .context("The frozen checkout is unavailable")?;
-    prepare_checkout(directory, head).await?;
-    execute(client, command).await
+/// Run the pinned contract only, returning the runtime-observed record for the
+/// narrow completion operation; no model-authored validation fields are accepted.
+async fn execute_review(status: &Value, attempt: &str, head: &str) -> Result<Value, &'static str> {
+    if !scope::required(status) {
+        return Err("freeze");
+    }
+    let receipt = scope::receipt(status).map_err(|_| "freeze")?;
+    let (root, workspace) = crate::coding::sandbox_dirs();
+    scope::snapshot(&root, status, &receipt["environment"]).map_err(|_| "freeze")?;
+    let command = scope::command(status, &[], Some(format!("verdict-refresh:{attempt}")))
+        .map_err(|_| "freeze")?;
+    let directory = command.directory.as_deref().ok_or("checkout")?;
+    // An uncertain earlier attempt is never run a second time. Only a fully
+    // recorded local result can be replayed to Studio under the same attempt.
+    if replay
+        && load(&root, &command.operation_id)
+            .map_err(|_| "unavailable")?
+            .is_none()
+    {
+        return Err("interrupted");
+    }
+    prepare_checkout(directory, head)
+        .await
+        .map_err(|_| "checkout")?;
+    let binding = crate::minion::binding()
+        .map_err(|_| "unavailable")?
+        .ok_or("unavailable")?;
+    let trace = crate::coding::validation_trace(binding.thread_id, std::env::vars());
+    let mut record = run_with_scope(
+        &root,
+        &workspace,
+        SANDBOX_PATH,
+        &trace,
+        &command,
+        Some(status),
+    )
+    .await
+    .map_err(|_| "unavailable")?;
+    record.environment["model"] = status["codingModel"].clone();
+    record.environment["harness"] = status["codingAgent"].clone();
+    store(&root, &record).map_err(|_| "unavailable")?;
+    let mut report = serde_json::to_value(record).map_err(|_| "unavailable")?;
+    report["generation"] = json!(binding.generation);
+    Ok(report)
+}
+
+/// Poll only the thread's own bound queue outside a model turn. Studio authorizes each
+/// claim and completion against this generation; no coding session is started.
+pub fn start() {
+    if !crate::minion::thread_minion() {
+        return;
+    }
+    let spawn = std::thread::Builder::new().name("verdict-refresh".into()).spawn(|| {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        runtime.block_on(async {
+            let Ok(Some(session)) = crate::minion::session() else { return };
+            let Ok(client) = StudioClient::from_minion_session(&session) else { return };
+            loop {
+                if let Err(error) = poll(&client).await {
+                    tracing::warn!(failure = %format!("{error:#}"), "Verdict refresh could not be polled");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            }
+        });
+    });
+    if let Err(error) = spawn {
+        tracing::warn!(%error, "Verdict refresh could not start");
+    }
+}
+
+async fn poll(client: &StudioClient) -> anyhow::Result<()> {
+    let claimed = client
+        .execute("team.verdict_refresh.claim", json!({}))
+        .await?;
+    let job = &claimed["job"];
+    if job.is_null() {
+        return Ok(());
+    }
+    let submission = job["submissionId"]
+        .as_str()
+        .context("Missing refresh submission")?;
+    let attempt = job["attemptId"]
+        .as_str()
+        .context("Missing refresh attempt")?;
+    let head = job["head"].as_str().context("Missing refresh head")?;
+    let result = execute_review(&claimed["status"], attempt, head, job["replay"] == true).await;
+    let mut done = json!({"submissionId":submission,"attemptId":attempt});
+    match result {
+        Ok(record) => done["record"] = record,
+        Err(reason) => done["failure"] = json!(reason),
+    }
+    client
+        .execute("team.verdict_refresh.complete", done)
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]

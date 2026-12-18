@@ -121,8 +121,8 @@ pub(super) async fn queue_current(
     submission: uuid::Uuid,
     retry: bool,
 ) -> Result<bool, sqlx::Error> {
-    let target: Option<(String, String)> = sqlx::query_as(
-        "SELECT s.head_sha, f.operation_id FROM source_submissions s \
+    let target: Option<(String, String, uuid::Uuid)> = sqlx::query_as(
+        "SELECT s.head_sha, f.operation_id, s.thread_id FROM source_submissions s \
          JOIN team_work w ON w.thread_id=s.thread_id \
          JOIN thread_source_bindings b ON b.thread_id=s.thread_id \
          JOIN our_git_repositories r ON r.id=s.repository_id \
@@ -145,8 +145,9 @@ pub(super) async fn queue_current(
     .bind(submission)
     .fetch_optional(&mut **tx)
     .await?;
-    if let Some((head, freeze)) = target {
+    if let Some((head, freeze, thread)) = target {
         queue(tx, submission, &Target { head, freeze }, retry).await?;
+        crate::team_work::wake_verdict_refresh(tx, thread).await?;
         Ok(true)
     } else {
         Ok(false)
