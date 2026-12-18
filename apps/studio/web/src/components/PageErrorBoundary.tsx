@@ -2,6 +2,7 @@ import { Component, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { isChunkLoadError, reloadOnceForChunkError } from "../chunk-reload.mjs";
+import { errorDigest, sendOnboardingEvent } from "../onboarding-beacon";
 
 /** Catches what a page throws while it renders, so the app never goes blank. A lazy chunk
  * that failed to load (a tab from before a release) reloads the page once; any other error,
@@ -11,6 +12,9 @@ export class PageErrorBoundary extends Component<{ children: ReactNode }, { erro
   static getDerivedStateFromError(error: unknown) { return { error }; }
   componentDidCatch(error: unknown) {
     console.error("Studio page error", error);
+    // React does not pass an error a boundary caught to window "error", so report it here as the beacon would.
+    const label = error instanceof Error ? `${error.name}:${error.message}` : "render_error";
+    sendOnboardingEvent("client_error", { digest: errorDigest(label) });
     // The message below stays up while the page reloads, in case the reload is cancelled.
     if (isChunkLoadError(error)) reloadOnceForChunkError();
   }
@@ -29,7 +33,7 @@ export class PageErrorBoundary extends Component<{ children: ReactNode }, { erro
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            <Button onClick={() => window.location.reload()}>Reload</Button>
+            <Button autoFocus onClick={() => window.location.reload()}>Reload</Button>
           </EmptyContent>
         </Empty>
       </main>

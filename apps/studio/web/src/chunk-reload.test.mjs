@@ -32,6 +32,16 @@ test('without session storage it never reloads, so it cannot loop', () => {
   assert.equal(reloads, 0);
 });
 
+test('offline it does not reload, and a later online failure still can', () => {
+  const storage = memory();
+  let reloads = 0;
+  const reload = () => { reloads += 1; };
+  assert.equal(reloadOnceForChunkError({ storage, now: 1_000, reload, online: false }), false);
+  assert.equal(reloads, 0);
+  assert.equal(reloadOnceForChunkError({ storage, now: 2_000, reload, online: true }), true);
+  assert.equal(reloads, 1);
+});
+
 test('chunk load errors from each browser are recognised, other errors are not', () => {
   for (const message of [
     'Failed to fetch dynamically imported module: https://x/assets/SignalsPage-abc.js',

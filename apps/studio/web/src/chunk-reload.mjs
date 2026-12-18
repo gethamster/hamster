@@ -14,12 +14,15 @@ export function isChunkLoadError(error) {
   return CHUNK_ERROR.test(message);
 }
 
-/** Reloads the page unless it already reloaded for this within RELOAD_WINDOW_MS. Returns true when it reloads. */
+/** Reloads the page unless it already reloaded for this within RELOAD_WINDOW_MS, or the browser is
+ * offline (a reload would swap the app for the browser's offline page). Returns true when it reloads. */
 export function reloadOnceForChunkError({
   storage = globalThis.sessionStorage,
   now = Date.now(),
   reload = () => globalThis.location.reload(),
+  online = globalThis.navigator?.onLine !== false,
 } = {}) {
+  if (!online) return false;
   try {
     const last = storage.getItem(KEY);
     if (last !== null && now - Number(last) < RELOAD_WINDOW_MS) return false;
