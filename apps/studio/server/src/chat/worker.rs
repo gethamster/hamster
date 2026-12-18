@@ -6366,6 +6366,23 @@ impl Ask {
     }
 }
 
+/// The prototypes whose creator gets a share link nudge: sharing is on and someone in the
+/// conversation cannot open them (an unlinked person, or a member who cannot read them). None in
+/// a private conversation.
+fn nudge_targets(
+    media: &super::media::Section,
+    private: bool,
+) -> Vec<&super::media::SharePrototypeButton> {
+    if private {
+        return Vec::new();
+    }
+    media
+        .share_prototypes
+        .iter()
+        .filter(|proto| proto.share_enabled && proto.outside_readers)
+        .collect()
+}
+
 /// After a reply with prototypes posts where some people cannot open them, sends each prototype's
 /// creator (the only member who may share it) one direct message with its `Share externally` button. The ask leaves
 /// `posting` once, so this runs once. It never holds up or fails the reply.
@@ -6375,15 +6392,11 @@ async fn share_nudges(
     conversation: &str,
     media: &super::media::Section,
 ) {
-    let nudged: Vec<_> = media
-        .share_prototypes
-        .iter()
-        .filter(|proto| proto.share_enabled && proto.outside_readers)
-        .collect();
-    if nudged.is_empty()
-        || install.provider != super::Provider::Slack
-        || install.provider.private_conversation(conversation)
-    {
+    if install.provider != super::Provider::Slack {
+        return;
+    }
+    let nudged = nudge_targets(media, install.provider.private_conversation(conversation));
+    if nudged.is_empty() {
         return;
     }
     for proto in nudged {
@@ -6670,6 +6683,29 @@ fn questions(result: &Value, origin: &str, invocation: Uuid) -> String {
 #[cfg(test)]
 pub(in crate::chat) mod tests {
     use super::bridge_key;
+
+    #[test]
+    fn only_a_prototype_someone_here_cannot_open_nudges_its_creator() {
+        use crate::chat::media::{Section, SharePrototypeButton};
+        let button = |outside_readers, share_enabled| SharePrototypeButton {
+            project_id: uuid::Uuid::nil(),
+            media_id: uuid::Uuid::new_v4(),
+            caption: "Pricing".into(),
+            share_enabled,
+            outside_readers,
+        };
+        let media = Section {
+            text: String::new(),
+            images: Vec::new(),
+            // An unlinked person is here; everyone reads; sharing is off.
+            share_prototypes: vec![button(true, true), button(false, true), button(true, false)],
+        };
+        let nudged = super::nudge_targets(&media, false);
+        assert_eq!(nudged.len(), 1);
+        assert_eq!(nudged[0].media_id, media.share_prototypes[0].media_id);
+        // A private conversation never nudges.
+        assert!(super::nudge_targets(&media, true).is_empty());
+    }
 
     #[test]
     fn an_unconfirmed_chief_operation_does_not_invite_a_slack_retry() {
