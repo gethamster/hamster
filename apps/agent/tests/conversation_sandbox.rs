@@ -315,6 +315,21 @@ async fn published_files_are_outside_read_file_and_shell_even_through_symlinks()
     .unwrap();
     let (_handle, session) = open(&backend, root.path(), "narrow").await;
     let dir = root.path().join(".adam/sandbox/sessions/narrow");
+    std::fs::write(dir.join("local.md"), "local content").unwrap();
+    let local = session
+        .read_text_file(adam::SandboxReadTextFileOptions {
+            path: "/workspace/local.md".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(local.as_deref(), Some("local content"));
+    // The command helper fails closed on kernels without Linux Landlock.
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        sh(&*session, "cat local.md").await,
+        (0, "local content".into())
+    );
     std::os::unix::fs::symlink(&published, dir.join("alias")).unwrap();
     for path in [
         file.display().to_string(),
@@ -328,9 +343,12 @@ async fn published_files_are_outside_read_file_and_shell_even_through_symlinks()
             })
             .await;
         assert!(!matches!(read, Ok(Some(_))), "read_file opened {path}");
-        let shell_path = path.strip_prefix("/workspace/").unwrap_or(&path);
-        let (code, output) = sh(&*session, &format!("cat '{shell_path}'")).await;
-        assert_ne!(code, 0, "shell opened {path}");
-        assert!(!output.contains("restricted"));
+        #[cfg(target_os = "linux")]
+        {
+            let shell_path = path.strip_prefix("/workspace/").unwrap_or(&path);
+            let (code, output) = sh(&*session, &format!("cat '{shell_path}'")).await;
+            assert_ne!(code, 0, "shell opened {path}");
+            assert!(!output.contains("restricted"));
+        }
     }
 }

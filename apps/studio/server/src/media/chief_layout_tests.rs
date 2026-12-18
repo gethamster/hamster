@@ -152,7 +152,10 @@ async fn postgres_chief_media_follows_changes_in_small_pages() -> anyhow::Result
         let authz = crate::authz::Authorization::new(pool.clone()).await?;
         let mut state = state(&pool, authz);
         let (org, owner, _, project) = project(&pool, &state).await?;
-        let pos = crate::project_file_cursor::seal(&state, project, "media", owner).await?;
+        sqlx::query("DELETE FROM project_file_paging").execute(&pool).await?;
+        let seal = || crate::project_file_cursor::seal(&state, project, "media", owner);
+        let (pos, other) = tokio::try_join!(seal(), seal())?;
+        assert_eq!(crate::project_file_cursor::open(&state, project, "media", &other).await?, owner);
         std::sync::Arc::get_mut(&mut state.config)
             .unwrap()
             .harness_service_secret = Some(Uuid::new_v4().to_string());
@@ -168,6 +171,9 @@ async fn postgres_chief_media_follows_changes_in_small_pages() -> anyhow::Result
         std::sync::Arc::get_mut(&mut state.config)
             .unwrap()
             .harness_service_secret = None;
+        sqlx::query("UPDATE project_file_paging SET seal_key=gen_random_uuid()::text || gen_random_uuid()::text")
+            .execute(&pool).await?;
+        assert!(crate::project_file_cursor::open(&state, project, "media", &pos).await.is_err());
         let shown = thread(&pool, org, project, owner).await;
         let bytes = png(1200, 600);
         let item = create(

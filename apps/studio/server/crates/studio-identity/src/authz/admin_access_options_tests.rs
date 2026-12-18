@@ -1041,8 +1041,9 @@ async fn postgres_group_page() -> anyhow::Result<()> {
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
 async fn postgres_access_writes_advance_chief_policy() -> anyhow::Result<()> {
     use super::super::{
-        ParentInput, PrivateInput, RoleInput, change_group_membership_as, change_membership_as,
-        change_private, create_role, move_resource, update_role,
+        NamedInput, ParentInput, PrivateInput, RoleInput, change_group_membership_as,
+        change_membership_as, change_private, create_group, create_role, move_resource,
+        update_role,
     };
     use axum::{
         Json,
@@ -1063,6 +1064,12 @@ async fn postgres_access_writes_advance_chief_policy() -> anyhow::Result<()> {
                 result
             }};
         }
+        let group=check!(create_group(state(),user(),Path(f.org),Json(NamedInput{name:"Reviewers".into()})));
+        let mut input=f.grant(f.project,f.viewer_role);
+        input.subject_type="group".into();
+        input.subject_id=serde_json::from_value(group.0["id"].clone())?;
+        let group_grant=check!(create_grant_as(&f.state,f.owner,f.org,input));
+        check!(remove_grant_as(&f.state,f.owner,f.org,serde_json::from_value(group_grant["id"].clone())?));
         let grant=check!(create_grant_as(&f.state,f.owner,f.org,f.grant(f.project,f.viewer_role)));
         check!(remove_grant_as(&f.state,f.owner,f.org,serde_json::from_value(grant["id"].clone())?));
         for remove in [true,false] {
