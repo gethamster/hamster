@@ -1166,3 +1166,20 @@ fn notice_card_with_sync_appends_footer_links_and_preserves_index_1_button_lifti
     let ext_json = serde_json::to_string(&ext).unwrap();
     assert!(!ext_json.contains("Follow in Slack"), "{ext_json}");
 }
+
+#[test]
+fn a_question_prompt_keeps_studios_source_settings_link() {
+    let data = json!({
+        "change": "question",
+        "studioUrl": "https://acme.example/threads/t1",
+        "questions": [{"question": "No base branch. Choose one in [the project's Source settings](https://acme.example/#settings/projects/p/source), or see [this](https://evil.example)."}]
+    });
+    let json = serde_json::to_string(&question_prompt(Provider::Slack, &data)).unwrap();
+    assert!(
+        json.contains(
+            "<https://acme.example/#settings/projects/p/source|the project's Source settings>"
+        ),
+        "{json}"
+    );
+    assert!(json.contains("[this](https://evil.example)"), "{json}");
+}

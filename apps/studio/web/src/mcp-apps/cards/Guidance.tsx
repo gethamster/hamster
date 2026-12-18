@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { BookOpen, CircleAlert, MessageCircleQuestion } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { INLINE_ROWS, type GuidanceCard, type GuidanceEntry } from "../../mcp-apps-cards.mjs";
+import { markdownLinkLabels } from "../../markdown.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, Rows, Section, standingIcon, studioAction, useShowAll } from "./shared";
@@ -25,7 +26,7 @@ function AllSections({ card, why }: { card: GuidanceCard; why: "subtitle" | "bel
     {card.method.length > 0 && <Section label="Method"><Entries entries={card.method} icon={<BookOpen size={16} />} why={why} /></Section>}
     {card.openProposals.length > 0 && <Section label="Open proposals"><Entries entries={card.openProposals} icon={standingIcon("proposed")} why="none" /></Section>}
     {card.openQuestions.length > 0 && <Section label="Open questions">
-      <Rows>{card.openQuestions.map(question => <ListRow key={question.id} icon={<MessageCircleQuestion size={16} />} title={question.question} />)}</Rows>
+      <Rows>{card.openQuestions.map(question => <ListRow key={question.id} icon={<MessageCircleQuestion size={16} />} title={markdownLinkLabels(question.question)} />)}</Rows>
     </Section>}
     {card.gaps.length > 0 && <Section label="Gaps">
       <ul className="mcp-apps-list">{card.gaps.map(gap => <li key={gap} dir="auto">{gap}</li>)}</ul>
