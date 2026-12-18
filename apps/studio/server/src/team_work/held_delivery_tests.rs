@@ -286,6 +286,29 @@ async fn guessed(pool: PgPool, url: String) -> anyhow::Result<()> {
         .await?;
     assert_eq!(project, platform);
     assert!(!has_work(&pool, thread).await?);
+
+    // A record closed before its project was named is not replayed in silence: the reply says
+    // it is closed and links it, so the member can reopen it and name the project again.
+    let closed = chat(&state, &chief, "guessed-closed").await?;
+    says(&pool, &closed, "Fix the stale avatar badge.", 30).await?;
+    let held = delegate(&state, &closed, &unsure("Stale avatar badge")).await?;
+    let thread = thread_of(&held);
+    sqlx::query(
+        "INSERT INTO thread_closures(thread_id,state,reason) VALUES($1,'closed','dropped')",
+    )
+    .bind(thread)
+    .execute(&pool)
+    .await?;
+    says(&pool, &closed, "It is in System.", 10).await?;
+    let mut in_system = unsure("Stale avatar badge");
+    in_system["projectId"] = json!(system);
+    match delegate(&state, &closed, &in_system).await {
+        Err(AppError::ConflictWithRecovery { message, recovery }) => {
+            assert!(message.contains("closed"), "{message}");
+            assert!(recovery.contains(&thread.to_string()), "{recovery}");
+        }
+        other => panic!("a closed guess must refuse the move: {other:?}"),
+    }
     server.abort();
     Ok(())
 }

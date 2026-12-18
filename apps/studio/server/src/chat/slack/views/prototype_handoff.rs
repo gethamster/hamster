@@ -26,8 +26,8 @@ use studio_core::PRODUCT_NAME;
 
 mod cloud;
 pub(super) use cloud::submit_cloud;
-// The same readiness check gates a Chief delivery and a thread's Build button (team_work).
-pub(crate) use cloud::{blocker, delivery_blocker};
+// A chat ask's delivery (team_work) uses the same readiness check, without the approve right.
+pub(crate) use cloud::delivery_blocker;
 
 pub(crate) const SEND_PROTOTYPE_LOCAL: &str = "hamster_send_prototype_local";
 const NOTE_FIELD: &str = "note";
@@ -67,14 +67,11 @@ pub(super) fn note(values: &Value) -> Result<Option<&str>, (&'static str, &'stat
     }
 }
 
-const NON_MEMBER_NOTICE: &str =
-    "Only full workspace members can build prototypes from Slack.";
+const NON_MEMBER_NOTICE: &str = "Only full workspace members can build prototypes from Slack.";
 const NON_PROTOTYPE_NOTICE: &str =
     "Only HTML prototypes created by Hamster can be built from Slack.";
-const NO_ACCESS_NOTICE: &str =
-    "You can't send this prototype. Check your access in Hamster.";
-const NO_CREATE_NOTICE: &str =
-    "You need permission to create threads and run work in this project. Ask a project admin for access.";
+const NO_ACCESS_NOTICE: &str = "You can't send this prototype. Check your access in Hamster.";
+const NO_CREATE_NOTICE: &str = "You need permission to create threads and run work in this project. Ask a project admin for access.";
 
 pub(crate) fn is_send_local_action(key: &str) -> bool {
     key == SEND_PROTOTYPE_LOCAL || key.starts_with("hamster_send_prototype_local:")
@@ -176,7 +173,7 @@ pub(crate) enum CloudBlock {
 /// What the project's stored Source rows show is missing for a cloud build
 /// (`source::readiness::build_source`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SourceGap {
+pub(crate) enum SourceGap {
     /// No repository is chosen, and the organization has a GitHub installation or none is needed.
     NoRepository,
     /// No repository is chosen, and GitHub is not connected to the organization.
@@ -304,9 +301,18 @@ fn offer(
     }
     let escaped_title = super::super::escaped(title);
     let (fresh, reused) = match (cloud_ready, local) {
-        (true, true) => ("builds it where you choose", "builds this prototype where you choose"),
-        (true, false) => ("starts a cloud sandbox delivery", "starts a cloud sandbox delivery there"),
-        _ => ("queues it for your local agent", "queues this prototype for your local agent"),
+        (true, true) => (
+            "builds it where you choose",
+            "builds this prototype where you choose",
+        ),
+        (true, false) => (
+            "starts a cloud sandbox delivery",
+            "starts a cloud sandbox delivery there",
+        ),
+        _ => (
+            "queues it for your local agent",
+            "queues this prototype for your local agent",
+        ),
     };
     let disclosure = match existing {
         Some((thread_id, thread_title)) => {
@@ -381,7 +387,9 @@ fn unavailable_blocks(
     cloud: Option<CloudBlock>,
     share: bool,
 ) -> Vec<Value> {
-    let cloud = cloud.unwrap_or(CloudBlock::Permission).text(origin, project);
+    let cloud = cloud
+        .unwrap_or(CloudBlock::Permission)
+        .text(origin, project);
     let mut blocks = vec![
         mrkdwn_section(&format!("*Cloud sandbox:* {cloud}")),
         mrkdwn_section(&format!(
@@ -586,7 +594,8 @@ pub(super) async fn form(
     if !worker::slack_member_proven(state, install, &grant).await? {
         return Ok(notice(NON_MEMBER_NOTICE));
     }
-    let (org_id, item) = share::verify_prototype_scope(state, install, project_id, media_id).await?;
+    let (org_id, item) =
+        share::verify_prototype_scope(state, install, project_id, media_id).await?;
     if item.kind != Kind::Html
         || item.state != State::Ready
         || !share_link::is_chief_prototype(&state.pool, item.id).await?
@@ -748,15 +757,9 @@ pub(super) async fn submit_view(
         .await?;
 
     // Resolve Case (a) vs Case (b) authoritatively inside tx, using check_in_tx only.
-    let existing = find_reusable_thread_in_tx(
-        state,
-        &mut tx,
-        grant.actor_id,
-        org_id,
-        project_id,
-        media_id,
-    )
-    .await?;
+    let existing =
+        find_reusable_thread_in_tx(state, &mut tx, grant.actor_id, org_id, project_id, media_id)
+            .await?;
 
     let (thread_id, subscription, reused_existing) = if let Some((thread_id, _)) = existing {
         let Some(subscription) = build::receiver_or_failing(
@@ -1103,7 +1106,8 @@ mod tests {
     #[test]
     fn send_request_keeps_the_clicked_thread_and_reads_open_modals() {
         let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
-        let legacy = json!({"SendPrototypeLocal": {"project": project, "media": media, "title": "Pricing"}});
+        let legacy =
+            json!({"SendPrototypeLocal": {"project": project, "media": media, "title": "Pricing"}});
         let Request::SendPrototypeLocal {
             source,
             cloud,
@@ -1114,7 +1118,10 @@ mod tests {
             panic!("expected SendPrototypeLocal");
         };
         assert_eq!(source, None);
-        assert!(!cloud && local, "a modal from before the cloud build offered only local");
+        assert!(
+            !cloud && local,
+            "a modal from before the cloud build offered only local"
+        );
         let without = Request::SendPrototypeLocal {
             project,
             media,
@@ -1209,16 +1216,30 @@ mod tests {
         let shown = Some(sync.permalink.as_str());
         assert_eq!(ack_sync_url(Some(&sync), "C1", false), shown);
         assert_eq!(ack_sync_url(Some(&sync), "D1", false), shown);
-        assert_eq!(ack_sync_url(Some(&sync), "C1", true), None, "shared outside");
-        assert_eq!(ack_sync_url(Some(&sync), "CSYNC", false), None, "already there");
+        assert_eq!(
+            ack_sync_url(Some(&sync), "C1", true),
+            None,
+            "shared outside"
+        );
+        assert_eq!(
+            ack_sync_url(Some(&sync), "CSYNC", false),
+            None,
+            "already there"
+        );
         assert_eq!(ack_sync_url(None, "C1", false), None, "sync is off");
     }
 
     #[test]
     fn direct_message_receipt_is_not_a_duplicate() {
-        assert!(needs_dm_receipt(false, Some("C1")), "channel reply keeps the receipt");
+        assert!(
+            needs_dm_receipt(false, Some("C1")),
+            "channel reply keeps the receipt"
+        );
         assert!(needs_dm_receipt(false, None), "no reply keeps the receipt");
-        assert!(!needs_dm_receipt(false, Some("D1")), "reply is already in the DM");
+        assert!(
+            !needs_dm_receipt(false, Some("D1")),
+            "reply is already in the DM"
+        );
         assert!(!needs_dm_receipt(true, Some("C1")), "Home only");
         assert!(!needs_dm_receipt(true, None), "Home only");
     }
@@ -1228,7 +1249,9 @@ mod tests {
         let media = Uuid::new_v4();
         let view = disconnected_modal("https://hamster.example.com/", media);
         let serialized = view.to_string();
-        assert!(serialized.contains("<https://hamster.example.com/#settings/agents|Settings → Agents>"));
+        assert!(
+            serialized.contains("<https://hamster.example.com/#settings/agents|Settings → Agents>")
+        );
         assert!(serialized.contains(&format!(
             "<https://hamster.example.com/api/v1/media/{media}|open the prototype in Hamster>"
         )));
@@ -1270,10 +1293,18 @@ mod tests {
         let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
         let offer = offer(ORIGIN, project, media, "Pricing", None, None, false, false).unwrap();
         assert!(offer.cloud && !offer.local);
-        assert!(!offer.blocks.iter().any(|b| b["block_id"] == DESTINATION_FIELD));
+        assert!(
+            !offer
+                .blocks
+                .iter()
+                .any(|b| b["block_id"] == DESTINATION_FIELD)
+        );
         let text = texts(&offer.blocks);
         assert!(text.contains("starts a cloud sandbox delivery"), "{text}");
-        assert!(text.contains("https://hamster.example.com/#settings/agents"), "{text}");
+        assert!(
+            text.contains("https://hamster.example.com/#settings/agents"),
+            "{text}"
+        );
         assert!(!contains_quote_indent(&json!(offer.blocks)));
     }
 
@@ -1282,7 +1313,10 @@ mod tests {
         let (project, media, thread) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         for (block, expected) in [
             (
-                CloudBlock::Source { gap: SourceGap::NoRepository, can_connect: true },
+                CloudBlock::Source {
+                    gap: SourceGap::NoRepository,
+                    can_connect: true,
+                },
                 "need a code repository".to_owned(),
             ),
             (CloudBlock::Model, "#settings/personal-inference".to_owned()),
@@ -1292,14 +1326,28 @@ mod tests {
                 format!("https://hamster.example.com/threads/{thread}"),
             ),
         ] {
-            let offer =
-                offer(ORIGIN, project, media, "Pricing", None, Some(block), true, false).unwrap();
+            let offer = offer(
+                ORIGIN,
+                project,
+                media,
+                "Pricing",
+                None,
+                Some(block),
+                true,
+                false,
+            )
+            .unwrap();
             assert!(!offer.cloud && offer.local);
             let text = texts(&offer.blocks);
             assert!(text.contains("Cloud sandbox unavailable: "), "{text}");
             assert!(text.contains(&expected), "{text}");
             assert!(text.contains("queues it for your local agent"), "{text}");
-            assert!(!offer.blocks.iter().any(|b| b["block_id"] == DESTINATION_FIELD));
+            assert!(
+                !offer
+                    .blocks
+                    .iter()
+                    .any(|b| b["block_id"] == DESTINATION_FIELD)
+            );
             assert!(!contains_quote_indent(&json!(offer.blocks)));
         }
     }
@@ -1307,25 +1355,51 @@ mod tests {
     #[test]
     fn neither_ready_shows_setup_links_and_a_step_that_works_now() {
         let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
-        let source = Some(CloudBlock::Source { gap: SourceGap::NoRepository, can_connect: false });
-        let settings = crate::source::readiness::settings_url(ORIGIN.trim_end_matches('/'), project);
+        let source = Some(CloudBlock::Source {
+            gap: SourceGap::NoRepository,
+            can_connect: false,
+        });
+        let settings =
+            crate::source::readiness::settings_url(ORIGIN.trim_end_matches('/'), project);
         // Not the creator, or sharing is off: open the prototype in Hamster.
-        let blocks = offer(ORIGIN, project, media, "Pricing", None, source, false, false).unwrap_err();
+        let blocks = offer(
+            ORIGIN, project, media, "Pricing", None, source, false, false,
+        )
+        .unwrap_err();
         let text = texts(&blocks);
-        assert!(text.contains("<https://hamster.example.com/#settings/agents|Settings → Agents>"), "{text}");
-        assert!(text.contains("Ask a project admin to connect one"), "{text}");
-        assert!(text.contains(&format!("<{settings}|project Source settings>")), "{text}");
+        assert!(
+            text.contains("<https://hamster.example.com/#settings/agents|Settings → Agents>"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Ask a project admin to connect one"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("<{settings}|project Source settings>")),
+            "{text}"
+        );
         assert!(text.contains(&format!(
             "*Do this now:* <https://hamster.example.com/api/v1/media/{media}|open the prototype in Hamster>"
         )), "{text}");
         assert!(!text.contains("read media/"), "{text}");
-        assert!(!blocks.iter().any(|b| b["block_id"] == share::TTL_FIELD), "{text}");
+        assert!(
+            !blocks.iter().any(|b| b["block_id"] == share::TTL_FIELD),
+            "{text}"
+        );
         assert!(!contains_quote_indent(&json!(blocks)));
         // The creator, with sharing on: the modal offers a share link for feedback.
-        let blocks = offer(ORIGIN, project, media, "Pricing", None, source, false, true).unwrap_err();
+        let blocks =
+            offer(ORIGIN, project, media, "Pricing", None, source, false, true).unwrap_err();
         let text = texts(&blocks);
-        assert!(text.contains("*Do this now:* share the prototype for feedback"), "{text}");
-        assert!(blocks.iter().any(|b| b["block_id"] == share::TTL_FIELD), "{text}");
+        assert!(
+            text.contains("*Do this now:* share the prototype for feedback"),
+            "{text}"
+        );
+        assert!(
+            blocks.iter().any(|b| b["block_id"] == share::TTL_FIELD),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1343,7 +1417,9 @@ mod tests {
         )
         .unwrap();
         let text = texts(&offer.blocks);
-        assert!(text.contains(&format!("https://hamster.example.com/threads/{thread}|Pricing work")));
+        assert!(text.contains(&format!(
+            "https://hamster.example.com/threads/{thread}|Pricing work"
+        )));
         assert!(text.contains("Reuses"), "{text}");
     }
 
@@ -1351,12 +1427,30 @@ mod tests {
     fn submission_resolves_the_destination_it_was_offered() {
         let pick = |value: &str| json!({(DESTINATION_FIELD): {(DESTINATION_FIELD): {"selected_option": {"value": value}}}});
         let none = json!({});
-        assert_eq!(destination(&pick("cloud"), true, true), Some(Destination::Cloud));
-        assert_eq!(destination(&pick("local"), true, true), Some(Destination::Local));
+        assert_eq!(
+            destination(&pick("cloud"), true, true),
+            Some(Destination::Cloud)
+        );
+        assert_eq!(
+            destination(&pick("local"), true, true),
+            Some(Destination::Local)
+        );
         assert_eq!(destination(&none, true, false), Some(Destination::Cloud));
-        assert_eq!(destination(&none, false, true), Some(Destination::Local), "legacy modal");
-        assert_eq!(destination(&pick("cloud"), false, true), None, "cloud was not offered");
-        assert_eq!(destination(&pick("local"), true, false), None, "local was not offered");
+        assert_eq!(
+            destination(&none, false, true),
+            Some(Destination::Local),
+            "legacy modal"
+        );
+        assert_eq!(
+            destination(&pick("cloud"), false, true),
+            None,
+            "cloud was not offered"
+        );
+        assert_eq!(
+            destination(&pick("local"), true, false),
+            None,
+            "local was not offered"
+        );
         assert_eq!(destination(&none, true, true), None);
         let long = json!({(NOTE_FIELD): {(NOTE_FIELD): {"value": "x".repeat(NOTE_MAX + 1)}}});
         assert!(note(&long).is_err());
@@ -1416,7 +1510,10 @@ mod tests {
             Destination::Cloud,
         );
         let synced = texts(&synced);
-        assert!(synced.contains("is building in a cloud sandbox."), "{synced}");
+        assert!(
+            synced.contains("is building in a cloud sandbox."),
+            "{synced}"
+        );
         assert!(
             synced.contains(
                 "|Open thread in Hamster> · <https://slack.com/archives/CSYNC/p1|Follow in Slack>"

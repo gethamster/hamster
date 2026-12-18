@@ -3096,6 +3096,16 @@ pub(crate) async fn delegate(
         context.conversation_id,
     )
     .await?;
+    // A guess closed before its project was named has nothing left to move: say so, with its
+    // link, instead of replaying it.
+    if let (Some(thread), Some(delivery)) = (before.earlier, &before.closed)
+        && delivery["reason"].as_str() == Some(Hold::ProjectUnsure.as_str())
+        && args
+            .get("projectId")
+            .is_some_and(|project| !project.is_null())
+    {
+        return Err(project_move::closed(state, thread));
+    }
     let member = delivery_gate::member_words(state, context).await;
     let asked = member.as_ref().map(|(operation, _)| operation.clone());
     // On a record thread, only a newer message from the member decides again. A retry or a
@@ -3407,6 +3417,8 @@ struct Decided {
     earlier: Option<Uuid>,
     worked: bool,
     recorded: Option<Value>,
+    /// The thread was closed with no work: the hold it was closed in.
+    closed: Option<Value>,
 }
 
 async fn decided(pool: &sqlx::PgPool, org: Uuid, conversation: Option<Uuid>) -> AppResult<Decided> {
@@ -3414,20 +3426,22 @@ async fn decided(pool: &sqlx::PgPool, org: Uuid, conversation: Option<Uuid>) -> 
         Some(conversation) => started_by(pool, org, conversation).await?.first().copied(),
         None => None,
     };
-    let worked = match earlier {
-        Some(thread) => {
-            has_work(pool, thread).await? || observed_state(pool, thread).await? == "closed"
-        }
-        None => false,
+    let (work, closed) = match earlier {
+        Some(thread) => (
+            has_work(pool, thread).await?,
+            observed_state(pool, thread).await? == "closed",
+        ),
+        None => (false, false),
     };
-    let recorded = match earlier {
-        Some(thread) if !worked => Some(record_delivery(pool, thread).await?),
+    let delivery = match earlier {
+        Some(thread) if !work => Some(record_delivery(pool, thread).await?),
         _ => None,
     };
     Ok(Decided {
         earlier,
-        worked,
-        recorded,
+        worked: work || closed,
+        recorded: delivery.clone().filter(|_| !closed),
+        closed: delivery.filter(|_| closed),
     })
 }
 
@@ -4433,7 +4447,7 @@ pub(crate) async fn record_delivery(pool: &sqlx::PgPool, thread: Uuid) -> AppRes
 }
 
 /// What Chief tells the person about a record thread. It must never say work is underway.
-const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent.";
+const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When they name a project, call this tool again in this ask with that project's projectId; do not close this thread or open another, because this call moves the thread. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent.";
 /// What Chief tells the person about a delivery it started.
 const DELIVERY_NOTE: &str =
     "Delivery started on this thread in the project named here. Say so in one line with its link.";

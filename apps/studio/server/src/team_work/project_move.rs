@@ -11,6 +11,17 @@ fn refused(why: &str) -> AppError {
     }
 }
 
+/// What Chief tells the member when the guessed record was closed before they named a project.
+pub(crate) fn closed(state: &AppState, thread: Uuid) -> AppError {
+    let url = crate::system_mcp::links::thread(state.config.origin(), &thread.to_string());
+    AppError::ConflictWithRecovery {
+        message: "Hamster cannot move this thread to the project you named: it is closed.".into(),
+        recovery: format!(
+            "Reopen [the thread in Hamster]({url}) and name the project again, or start a new ask in the right project."
+        ),
+    }
+}
+
 /// Moves `thread` to `to` for `actor`. A thread already in `to` is a replay and changes nothing.
 /// `state` checks the member's rights across projects: create in `to`, read in the guessed one.
 pub(crate) async fn guessed_record(
