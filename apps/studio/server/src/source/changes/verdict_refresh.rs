@@ -112,6 +112,29 @@ mod tests {
             .fetch_one(&mut *tx)
             .await?;
         assert_eq!(remaining, 0);
+        sqlx::query("UPDATE source_submissions SET state='pending' WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        queue(&mut tx, id, &next, false).await?;
+        sqlx::query("UPDATE verdict_refresh_jobs SET running_head=$2,running_freeze_id=$3,running_attempt=$4,running_binding=$5 WHERE submission_id=$1")
+            .bind(id).bind(&next.head).bind(&next.freeze).bind(next_attempt).bind(binding)
+            .execute(&mut *tx).await?;
+        assert!(fail_claim(&mut tx, id, &next, next_attempt, &"x".repeat(600)).await?);
+        queue(&mut tx, id, &next, false).await?;
+        let failure: Option<String> =
+            sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert_eq!(failure.unwrap().chars().count(), 500);
+        queue(&mut tx, id, &next, true).await?;
+        let failure: Option<String> =
+            sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert_eq!(failure, None);
         tx.commit().await?;
         pool.close().await;
         schema.drop().await?;
