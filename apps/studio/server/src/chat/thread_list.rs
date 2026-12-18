@@ -16436,7 +16436,10 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                             url::form_urlencoded::parse(body.as_bytes())
                                 .into_owned()
                                 .collect();
-                        if method == "chat.postMessage" || method == "chat.update" {
+                        if matches!(
+                            method.as_str(),
+                            "chat.postMessage" | "chat.update" | "reactions.add"
+                        ) {
                             calls.lock().unwrap().push((method.clone(), fields.clone()));
                         }
                         match method.as_str() {
@@ -16702,14 +16705,14 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     "replayed comment entry must not post twice"
                 );
 
-                // Dispatch receipts reach the original conversation once, even when
-                // the member's comment already came from that Slack conversation.
+                // A comment that did not land reaches the original conversation once, even
+                // when the member's comment already came from that Slack conversation.
                 let receipt = json!({
                     "name": "thread.activity",
                     "data": {
                         "threadId": t_record, "entryId": Uuid::new_v4(), "change": "comment",
                         "by": { "memberId": owner, "name": "Edwin Chow" },
-                        "body": "The build received the comment from Edwin Chow.",
+                        "body": "The build did not confirm receipt of the comment from Edwin Chow.",
                         "data": { "agent": "delivery-sandbox", "deliveryReceipt": true,
                                   "replyTo": { "via": "slack", "entryId": Uuid::new_v4() } }
                     }
@@ -16723,7 +16726,27 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     assert_eq!(method, "chat.postMessage");
                     assert_eq!(fields["channel"], "D_DM");
                     assert_eq!(fields["thread_ts"], "1700.0001");
-                    assert_eq!(fields["text"], "The build received the comment from Edwin Chow.");
+                    assert_eq!(fields["text"], "The build did not confirm receipt of the comment from Edwin Chow.");
+                    log.clear();
+                }
+
+                // A build that takes a Slack reply puts :eyes: on that reply and posts nothing.
+                let reply = Uuid::new_v4();
+                sqlx::query("INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,body,data,operation_id) VALUES($1,$2,$3,$4,$5,'comment','Use weekly totals.',$6,$7)")
+                    .bind(reply).bind(org).bind(project_id).bind(t_record).bind(owner)
+                    .bind(json!({"via": "slack", "chatProven": true, "mediaIds": [],
+                                 "slackMessage": {"install": install_id, "channel": "CSYNC", "ts": "1700.0077"}}))
+                    .bind(format!("slack-reply-{reply}"))
+                    .execute(&pool).await?;
+                crate::chat::comment_receipt::acknowledge(&state, Some(reply)).await;
+                {
+                    let mut log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "one reaction and no message: {log:?}");
+                    let (method, fields) = &log[0];
+                    assert_eq!(method, "reactions.add");
+                    assert_eq!(fields["channel"], "CSYNC");
+                    assert_eq!(fields["timestamp"], "1700.0077");
+                    assert_eq!(fields["name"], "eyes");
                     log.clear();
                 }
 

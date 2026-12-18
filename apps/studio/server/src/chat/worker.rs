@@ -758,6 +758,11 @@ pub(super) async fn attach_slack_media_to_thread(
     if slack_member_proven(state, install, grant).await? {
         payload["chatProven"] = json!(true);
     }
+    // Where the reply sits in Slack, so a running build that takes it can mark it with a
+    // reaction (`super::comment_receipt`).
+    if let Some(at) = slack_message_at(state, install, event_id).await? {
+        payload["slackMessage"] = at;
+    }
     if let Err(error) = crate::workspace::execute_command(
         state,
         grant.actor_id,
@@ -798,6 +803,32 @@ pub(super) async fn attach_slack_media_to_thread(
     // fresh reply below their message instead of editing an older grouped image post above it.
     super::thread_list::clear_last_media_group(&state.pool, install.id, resource).await?;
     Ok(true)
+}
+
+/// The Slack message `event_id` delivered, as `{install, channel, ts}`, while its event is
+/// still on record. Other providers and derived event keys have none.
+async fn slack_message_at(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+) -> AppResult<Option<Value>> {
+    if install.provider != super::Provider::Slack {
+        return Ok(None);
+    }
+    let at: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT envelope->'event'->>'channel',envelope->'event'->>'ts' FROM chat_events \
+         WHERE install_id=$1 AND event_id=$2",
+    )
+    .bind(install.id)
+    .bind(event_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(match at {
+        Some((Some(channel), Some(ts))) => {
+            Some(json!({"install": install.id, "channel": channel, "ts": ts}))
+        }
+        _ => None,
+    })
 }
 
 /// Whether the linked Slack user behind `grant` is, by Slack's own account, a full member of

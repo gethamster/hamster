@@ -4167,8 +4167,9 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         .execute(&mut *tx)
         .await?;
         withdraw_if_stopped(&mut tx, delivery, thread).await?;
-        comments::settle(&mut tx, delivery, thread, comment).await?;
+        let accepted = comments::settle(&mut tx, delivery, thread, comment).await?;
         tx.commit().await?;
+        crate::chat::comment_receipt::acknowledge(state, accepted).await;
         return Ok(false);
     }
     // A member's Studio message has no client grant: the authority they wrote it under is
@@ -4286,8 +4287,9 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         record_transient_failure(&mut tx, delivery, thread).await?;
     }
     withdraw_if_stopped(&mut tx, delivery, thread).await?;
-    comments::settle(&mut tx, delivery, thread, comment).await?;
+    let accepted = comments::settle(&mut tx, delivery, thread, comment).await?;
     tx.commit().await?;
+    crate::chat::comment_receipt::acknowledge(state, accepted).await;
     crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
     result.map(|_| true)
 }

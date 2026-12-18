@@ -39,6 +39,8 @@ pub(crate) enum Item {
     /// An answer to a Slack reply (`replyTo`): it goes back to the Slack thread the reply came
     /// from (decision "A member's own comments reach the agent working that thread", rule 5).
     Answer,
+    /// A notice that a comment did not reach the running build. One the build took gets an
+    /// :eyes: reaction on the Slack reply instead (`super::comment_receipt`).
     DeliveryReceipt,
 }
 
