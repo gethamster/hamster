@@ -6749,6 +6749,61 @@ async fn postgres_alerts_and_agents_settings_keep_to_the_connections_coverage() 
             let labels: Vec<_> = agents["value"]["connections"].as_array().unwrap().iter().map(|connection| connection["label"].clone()).collect();
             assert!(labels.contains(&json!("Narrow agent")), "{agents}");
         }
+
+        // The narrow connection adds, edits and deletes alerts only on the project it covers and
+        // to a destination its page shows.
+        let connection = WebSearchAgent::new(&state, &narrow);
+        let alert_id = |name: &'static str| {
+            let pool = pool.clone();
+            async move { anyhow::Ok(sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM telemetry_alerts WHERE definition->>'name'=$1").bind(name).fetch_one(&pool).await?) }
+        };
+        let entry = connection.call("read", "settings/instance/alerts", None).await?;
+        assert_eq!(entry["changes"], json!(["alerts/add", "alerts/edit", "alerts/delete"]), "{entry}");
+        let alert = |project: uuid::Uuid, destination: uuid::Uuid| json!({"name": "Agent alert", "projectId": project, "destinationId": destination, "environment": "production", "service": "api", "kind": "log_count", "message": "panic", "statusCode": null, "threshold": 2.0, "windowSeconds": 300, "durationSeconds": 0, "enabled": true});
+        let with = |mut form: Value, key: &str, value: Value| { form[key] = value; form };
+        let operation = uuid::Uuid::new_v4();
+        let added = with(alert(home, destinations["Home pager"]), "operationId", json!(operation));
+        for form in [with(alert(uncovered, destinations["Home pager"]), "operationId", json!(operation)), with(alert(home, destinations["Unused pager"]), "operationId", json!(operation)), with(alert(elsewhere, destinations["Billing pager"]), "operationId", json!(operation))] {
+            let refused = connection.call("update", "settings/instance/alerts/add", Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "not on the page: {form}: {refused}");
+        }
+        for form in [alert(home, destinations["Home pager"]), with(added.clone(), "agentId", json!(narrow.id))] {
+            let refused = connection.call("update", "settings/instance/alerts/add", Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
+        }
+        let count = || { let pool = pool.clone(); async move { anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM telemetry_alerts").fetch_one(&pool).await?) } };
+        assert_eq!(count().await?, 3, "a refused alert isn't saved");
+        let saved = connection.call("update", "settings/instance/alerts/add", Some(&added.to_string())).await?;
+        assert_eq!(saved["changed"], true, "{saved}");
+        assert!(saved["answer"]["items"].as_array().unwrap().iter().any(|item| item["id"] == json!(operation)), "{saved}");
+        assert_eq!(sqlx::query_scalar::<_, uuid::Uuid>("SELECT project_id FROM telemetry_alerts WHERE id=$1").bind(operation).fetch_one(&pool).await?, home);
+
+        let paused = with(with(alert(home, destinations["Home pager"]), "alert", json!(operation)), "enabled", json!(false));
+        for (target, project) in [(alert_id("Uncovered alert").await?, home), (alert_id("Second organization alert").await?, home), (operation, uncovered)] {
+            let form = with(with(paused.clone(), "alert", json!(target)), "projectId", json!(project));
+            let refused = connection.call("update", "settings/instance/alerts/edit", Some(&form.to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{form}: {refused}");
+        }
+        let edited = connection.call("update", "settings/instance/alerts/edit", Some(&paused.to_string())).await?;
+        assert_eq!(edited["changed"], true, "{edited}");
+        assert!(!sqlx::query_scalar::<_, bool>("SELECT enabled FROM telemetry_alerts WHERE id=$1").bind(operation).fetch_one(&pool).await?, "paused");
+
+        let agent_alert = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO telemetry_alerts(id,actor_id,org_id,project_id,agent_id,definition,enabled) VALUES($1,$2,$3,$4,$5,$6,true)")
+            .bind(agent_alert).bind(whole.actor_id).bind(first).bind(home).bind(narrow.id)
+            .bind(json!({"name": "Agent-notifying alert", "projectId": home, "agentId": narrow.id, "environment": "production", "service": "api", "kind": "log_count", "message": "panic", "threshold": 1.0, "windowSeconds": 300, "durationSeconds": 0, "enabled": true})).execute(&pool).await?;
+        for target in [alert_id("Uncovered alert").await?, alert_id("Second organization alert").await?, agent_alert] {
+            let refused = connection.call("update", "settings/instance/alerts/delete", Some(&json!({"alert": target}).to_string())).await?;
+            assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        }
+        assert_eq!(count().await?, 5);
+        let deleted = connection.call("update", "settings/instance/alerts/delete", Some(&json!({"alert": operation}).to_string())).await?;
+        assert_eq!(deleted["changed"], true, "{deleted}");
+        assert_eq!(count().await?, 4, "only the alert the agent added is gone");
+        for answer in [&saved, &edited, &deleted] {
+            let text = answer.to_string();
+            assert!(!text.contains("whsec_") && !text.contains("fixture delivery diagnostics") && !text.contains(&narrow.id.to_string()), "{text}");
+        }
         Ok(())
     }).await
 }
