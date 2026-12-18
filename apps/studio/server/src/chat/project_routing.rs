@@ -906,39 +906,38 @@ pub(crate) fn mentioned_projects(text: &str, candidates: &[(Uuid, String)]) -> V
         .collect()
 }
 
-/// Computes the Slack reply footer cue for a completed turn in a multi-project organization:
-/// distinct projects from `intelligence_context_sources` observed at or after `turn_started_at`.
-/// Returns `Ok(None)` for single-project organizations.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) async fn cited_project_cue(
+/// Record IDs in the results of the tool calls Chief made in this turn. Studio also records a
+/// source for each record its recall reads before the model call (memory, knowledge search,
+/// vocabulary, guidance), so a recorded source alone does not mean the reply used it.
+async fn turn_tool_reads(
     pool: &PgPool,
-    org_id: Uuid,
     conversation_id: Uuid,
-    home_project_id: Uuid,
     turn_started_at: DateTime<Utc>,
-) -> AppResult<Option<String>> {
-    if !multi_project_org(pool, org_id).await? {
-        return Ok(None);
-    }
-    let rows = sqlx::query(
-        "SELECT DISTINCT p.id, p.name          FROM intelligence_context_sources s          JOIN resources r ON r.id = s.source_id          JOIN projects p ON p.id = r.project_id          WHERE s.org_id = $1            AND s.conversation_id = $2            AND s.observed_at >= $3          ORDER BY p.name, p.id",
+) -> AppResult<Vec<Uuid>> {
+    let outputs: Vec<Value> = sqlx::query_scalar(
+        "SELECT event->'data'->'result'->'output' \
+         FROM conversation_events \
+         WHERE conversation_id = $1 \
+           AND recorded_at >= $2 \
+           AND event->>'type' = 'action.result' \
+           AND event->'data'->'result' ? 'output'",
     )
-    .bind(org_id)
     .bind(conversation_id)
     .bind(turn_started_at)
     .fetch_all(pool)
     .await?;
-    let cited: Vec<(Uuid, String)> = rows
-        .into_iter()
-        .map(|r| (r.get("id"), r.get("name")))
-        .collect();
-    Ok(format_project_cue(home_project_id, &cited))
+    let mut ids = std::collections::BTreeSet::new();
+    for output in &outputs {
+        crate::intelligence::sources::references(output, &mut ids);
+    }
+    Ok(ids.into_iter().collect())
 }
 
 /// Computes the Slack reply footer cue for a completed Chief reply in a multi-project organization,
 /// enforcing zero existence leakage (`readable_rows` for `actor_id`):
-/// 1. Unions current-turn `intelligence_context_sources` (`observed_at >= turn_started_at`) with
-///    projects of any Studio threads, knowledge docs, or projects linked in `result`.
+/// 1. Unions current-turn `intelligence_context_sources` (`observed_at >= turn_started_at`) that a
+///    tool call of this turn returned ([`turn_tool_reads`]) with projects of any Studio threads,
+///    knowledge docs, or projects linked in `result`.
 /// 2. When both are empty (e.g. a zero-tool-call follow-up summarizing an earlier turn), checks
 ///    earlier `intelligence_context_sources` on the same `conversation_id` and labels the ones
 ///    the reply names. A reply that names none (small talk) gets no footer.
@@ -977,11 +976,13 @@ pub(crate) async fn cited_project_cue_for_reply(
            AND r.org_id = $1 \
            AND r.project_id IS NOT NULL \
            AND s.conversation_id = $2 \
-           AND s.observed_at >= $3",
+           AND s.observed_at >= $3 \
+           AND s.source_id = ANY($4)",
     )
     .bind(org_id)
     .bind(conversation_id)
     .bind(turn_started_at)
+    .bind(turn_tool_reads(&state.pool, conversation_id, turn_started_at).await?)
     .fetch_all(&state.pool)
     .await?;
     for id in current_ids {
@@ -1817,14 +1818,22 @@ mod tests {
             .bind(member)
             .execute(&pool)
             .await?;
+            sqlx::query(
+                "INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id) VALUES($1,1,'footer-session')",
+            )
+            .bind(conv_id)
+            .execute(&pool)
+            .await?;
+            let origin = "https://foundry.tryhamster.com";
             let turn_start = Utc::now();
+            let reply = |text: &str| json!({"result": {"text": text}});
             // No sources yet: no project data used, so no footer.
             assert_eq!(
-                cited_project_cue(&pool, org, conv_id, system, turn_start).await?,
-                None
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, turn_start, &reply("Hi!"), origin).await?,
+                ProjectCue::default()
             );
 
-            // Insert one older source (before turn_start) in Secret and two current sources in Platform & System.
+            // One older source (before turn_start) in Secret; Platform and System resources.
             let old_res = Uuid::new_v4();
             let plat_res = Uuid::new_v4();
             let sys_res = Uuid::new_v4();
@@ -1839,42 +1848,77 @@ mod tests {
                 .execute(&pool)
                 .await?;
             }
-            sqlx::query(
-                "INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision,observed_at)                  VALUES($1,$2,$3,1,$4,1,$5 - interval '5 minutes'),                        ($1,$2,$6,1,$4,1,$5 + interval '1 second')",
-            )
-            .bind(org)
-            .bind(conv_id)
-            .bind(old_res)
-            .bind(member)
-            .bind(turn_start)
-            .bind(plat_res)
-            .execute(&pool)
-            .await?;
-            // Only Platform cited in this turn -> "Project: Platform" (older Secret ignored).
+            // Studio records a source for every Studio read, including the recall Chief runs
+            // before the model call (memory, knowledge search, vocabulary, guidance).
+            let observe = |source: Uuid, at: chrono::DateTime<Utc>| {
+                sqlx::query(
+                    "INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision,observed_at) \
+                     VALUES($1,$2,$3,1,$4,1,$5) \
+                     ON CONFLICT(conversation_id,source_id) DO UPDATE SET observed_at=excluded.observed_at",
+                )
+                .bind(org)
+                .bind(conv_id)
+                .bind(source)
+                .bind(member)
+                .bind(at)
+                .execute(&pool)
+            };
+            // A model tool call in the turn, as the transcript stores its result.
+            let harness_index = std::sync::atomic::AtomicI64::new(0);
+            let tool_read = |ids: Vec<Uuid>, at: chrono::DateTime<Utc>| {
+                let index = harness_index.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let results: Vec<Value> = ids.iter().map(|id| json!({"threadId": id})).collect();
+                sqlx::query(
+                    "INSERT INTO conversation_events(conversation_id,generation,harness_index,event,recorded_at) VALUES($1,1,$2,$3,$4)",
+                )
+                .bind(conv_id)
+                .bind(index)
+                .bind(json!({"type":"action.result","data":{"result":{"toolName":"context","output":{"results":results}}}}))
+                .bind(at)
+                .execute(&pool)
+            };
+            observe(old_res, turn_start - chrono::Duration::minutes(5)).await?;
+
+            // Small talk: the recall before the model call recorded a home-project source in
+            // this turn, but no tool call read it. No footer.
+            observe(sys_res, turn_start + chrono::Duration::seconds(1)).await?;
             assert_eq!(
-                cited_project_cue(&pool, org, conv_id, system, turn_start).await?,
-                Some("Project: Platform".into())
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, turn_start, &reply("Not much! What can I help with?"), origin).await?,
+                ProjectCue::default(),
+                "small talk must not show the home project footer"
             );
 
-            // Add System source in this turn -> "Projects: System, Platform" (home first).
-            sqlx::query(
-                "INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision,observed_at)                  VALUES($1,$2,$3,1,$4,1,$5 + interval '2 seconds')",
-            )
-            .bind(org)
-            .bind(conv_id)
-            .bind(sys_res)
-            .bind(member)
-            .bind(turn_start)
-            .execute(&pool)
-            .await?;
+            // A real project answer: a tool call read Platform and System data in this turn.
+            let answer_start = turn_start + chrono::Duration::seconds(10);
+            observe(plat_res, answer_start + chrono::Duration::seconds(2)).await?;
+            observe(sys_res, answer_start + chrono::Duration::seconds(2)).await?;
+            tool_read(vec![plat_res], answer_start + chrono::Duration::seconds(3)).await?;
             assert_eq!(
-                cited_project_cue(&pool, org, conv_id, system, turn_start).await?,
-                Some("Projects: System, Platform".into())
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, answer_start, &reply("Platform has one open thread."), origin).await?,
+                ProjectCue { label: Some("Project: Platform".into()), multi_project: false },
+                "only the project a tool call read is labelled, not the recalled home project"
+            );
+            tool_read(vec![sys_res, old_res], answer_start + chrono::Duration::seconds(4)).await?;
+            assert_eq!(
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, answer_start, &reply("Two threads are open."), origin).await?,
+                ProjectCue { label: Some("Projects: System, Platform".into()), multi_project: true },
+                "a multi-project answer lists the projects read, home first, unreadable Secret omitted"
+            );
+
+            // "thanks!" after the answer: the recall records the same sources again in the new
+            // turn, and no tool call reads them. No footer.
+            let thanks_start = answer_start + chrono::Duration::seconds(20);
+            observe(plat_res, thanks_start + chrono::Duration::seconds(1)).await?;
+            observe(sys_res, thanks_start + chrono::Duration::seconds(1)).await?;
+            assert_eq!(
+                cited_project_cue_for_reply(&state, member, org, conv_id, system, thanks_start, &reply("You're welcome!"), origin).await?,
+                ProjectCue::default(),
+                "thanks must not show a footer"
             );
 
             // 8. cited_project_cue_for_reply on a zero-tool-call follow-up summarizing both Platform
             //    and System (observed_at < followup_start) must NOT fall back to "Project: System".
-            let followup_start = turn_start + chrono::Duration::seconds(30);
+            let followup_start = thanks_start + chrono::Duration::seconds(30);
             let table_reply = json!({
                 "result": {
                     "text": "| Project | Item |\n|---|---|\n| Platform | API cleanup |\n| System | Slack DM polish |"
