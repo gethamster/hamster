@@ -66,13 +66,23 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
             move |headers: axum::http::HeaderMap, Json(request): Json<Value>| {
                 let calls = model_calls.clone();
                 async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
                     let attribution: Value = serde_json::from_str(
                         headers["x-decision-attribution"]
                             .to_str()
                             .expect("attribution header"),
                     )
                     .expect("attribution JSON");
+                    // The delivery gate: an ordinary fix ask, built here, nothing risky.
+                    if attribution["tier"] == "delivery_gate" {
+                        let answers: serde_json::Map<String, Value> = request["questions"]
+                            .as_object()
+                            .expect("gate questions")
+                            .keys()
+                            .map(|key| (key.clone(), json!({"noul": 0.0})))
+                            .collect();
+                        return Json(json!({"answers": answers}));
+                    }
+                    calls.fetch_add(1, Ordering::SeqCst);
                     assert!(
                         attribution
                             .as_object()
@@ -133,11 +143,18 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
     let chief = member(&state, actor, org, platform).await?;
     let conversation = chief.context.conversation_id.unwrap();
     let request = json!({"separate":true,"title":"OpenAI-compatible endpoints as an instance provider","message":"@Hamster Foundry whats the status of openai compatible endpoints - I tried connecting mine to the pianolabs instance (for a test) and I could not use it or select it in the models selection. Is there any pending or ongoing work or thread that's working on end to end support for local ai endpoints within an instance? Last I checked there was a hard coded list of supported providers\nHamster: Want a delivery thread to scope end-to-end OpenAI-compatible endpoints on an instance? 1. Yes, open the thread 2. No, status is enough\nEyal: 1. Yes\nEyal: 1\nImplement end-to-end support. Provider screens, model selection and broker are in oss-system; tenant blueprint and provisioning are in oss-sre. Platform lists oss-dashboard and oss-sre."});
-    // Ordinary connections cannot silently extend their consent to another project.
-    let refusal = delegate_as(&state, &chief, request.clone()).await?;
-    assert_eq!(refusal["started"], false, "{refusal}");
-    assert_eq!(refusal["routingReason"], "repositories_incomplete");
+    // Ordinary connections cannot silently extend their consent to another project. Routing
+    // is unsure, so the ask opens as a record in its best guess, Platform, with no work.
+    let uncovered = invocation(&state, &chief, "uncovered-connection").await?;
+    let refusal = delegate_as(&state, &uncovered, request.clone()).await?;
+    assert_eq!(refusal["delivery"]["started"], false, "{refusal}");
+    assert_eq!(refusal["delivery"]["reason"], "project_unsure", "{refusal}");
+    assert_eq!(refusal["project"]["id"], json!(platform), "{refusal}");
     assert!(!agent_access::covers(&pool, chief.grant.id, system).await?);
+    // A later ask on that record never starts work in the guess.
+    let again = delegate_as(&state, &uncovered, request.clone()).await?;
+    assert_eq!(again["threadId"], refusal["threadId"], "{again}");
+    assert_eq!(again["delivery"]["reason"], "project_unsure", "{again}");
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM team_work")
         .fetch_one(&pool)
         .await?;
@@ -164,8 +181,8 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
                 json!({"project":"System","complete":0.5,"source":0.5,"override":"Platform"})
             );
         }
-        project_routing::Resolution::Clarify(receipt) => {
-            panic!("home project must qualify: {receipt}")
+        project_routing::Resolution::Unsure { context, .. } => {
+            panic!("home project must qualify: {:?}", context.project_id)
         }
     }
     let install = Uuid::new_v4();
@@ -1579,19 +1596,20 @@ async fn postgres_web_chief_delegation_with_multiple_grants_reuses_studio_web() 
         }
 
         // Two concurrent Web Chief delegations serialize via pg_advisory_xact_lock and mint
-        // only one `studio-web` row.
+        // only one `studio-web` row. A record keeps its brief, so unrelated asks keep the
+        // overlap check out of this.
         let chief_a = browser_chief_key(&state, owner, org, project, "web-chief-a").await?;
         let chief_b = browser_chief_key(&state, owner, org, project, "web-chief-b").await?;
         let req_a = json!({
             "operationId": "web-chief-concurrent-a",
             "title": "First Web Chief thread",
-            "message": "Track first idea from Web Chief.",
+            "message": "Add a dark mode toggle to the settings page.",
             "startDelivery": false,
         });
         let req_b = json!({
             "operationId": "web-chief-concurrent-b",
             "title": "Second Web Chief thread",
-            "message": "Track second idea from Web Chief.",
+            "message": "Export invoices as CSV from the billing history.",
             "startDelivery": false,
         });
         let (res_a, res_b) = tokio::join!(
@@ -1612,7 +1630,7 @@ async fn postgres_web_chief_delegation_with_multiple_grants_reuses_studio_web() 
             &json!({
                 "operationId": "web-chief-sequential-c",
                 "title": "Third Web Chief thread",
-                "message": "Track third idea from Web Chief.",
+                "message": "Show the build log when a preview fails to start.",
                 "startDelivery": false,
             }),
         )

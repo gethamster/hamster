@@ -182,9 +182,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Native ops through L42. L43 conversation.readers, L44 collaboration.decisions detail, q. L45 optional Chief knowledge deltas and media changes/lookup. L46 opt-in projectFiles version in context, policyRevision and opaque removal keys.",
+      "summary": "Native ops through L42. L43 conversation.readers, L44 collaboration.decisions detail, q. L45 optional Chief knowledge deltas and media changes/lookup. L46 opt-in projectFiles version in context, policyRevision and opaque removal keys. L47 team.delegate gate and receipt delivery.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 46},
+      "serves": {"min": 30, "max": 47},
       "consumers": {
         "agent": {"speaks": 40}
       }

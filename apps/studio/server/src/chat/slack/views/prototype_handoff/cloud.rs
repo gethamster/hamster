@@ -9,7 +9,7 @@ use crate::team_work::{self, ThreadStart};
 /// Why a cloud build cannot start now, or `None` when it can: the member's rights to create,
 /// edit, approve and run work in the project, a thread free of other work, a repository, and a
 /// coding model.
-pub(super) async fn blocker(
+pub(crate) async fn blocker(
     state: &AppState,
     grant: &Grant,
     org: Uuid,

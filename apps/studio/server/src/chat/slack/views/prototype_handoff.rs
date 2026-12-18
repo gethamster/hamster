@@ -26,6 +26,8 @@ use studio_core::PRODUCT_NAME;
 
 mod cloud;
 pub(super) use cloud::submit_cloud;
+// The same readiness check gates a Chief delivery and a thread's Build button (team_work).
+pub(crate) use cloud::blocker;
 
 pub(crate) const SEND_PROTOTYPE_LOCAL: &str = "hamster_send_prototype_local";
 const NOTE_FIELD: &str = "note";
@@ -159,7 +161,7 @@ fn context(text: &str) -> Value {
 
 /// Why a cloud sandbox build cannot start for this member and prototype.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CloudBlock {
+pub(crate) enum CloudBlock {
     /// The member may not create threads, edit or run work in the project.
     Permission,
     /// The prototype's thread already holds a delivery, which a thread holds at most one of.
@@ -203,6 +205,16 @@ impl SourceGap {
 }
 
 impl CloudBlock {
+    /// A stable name for why delivery cannot run: `permission`, `running`, `source` or `model`.
+    pub(crate) fn kind(self) -> &'static str {
+        match self {
+            Self::Permission => "permission",
+            Self::Running { .. } => "running",
+            Self::Source { .. } => "source",
+            Self::Model => "model",
+        }
+    }
+
     /// For Block Kit mrkdwn: the modal's blocks.
     fn text(self, origin: &str, project: Uuid) -> String {
         self.render(origin, project, |label, url| format!("<{url}|{label}>"))

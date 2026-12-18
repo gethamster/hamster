@@ -407,3 +407,42 @@ fn without_a_decision_model_an_our_git_repository_is_named_by_its_label() {
         "repositories_unidentified"
     );
 }
+
+#[test]
+fn an_unsure_project_is_a_best_guess_never_a_question() {
+    let platform = candidate("Platform", &["gethamster/oss-dashboard", "gethamster/oss-sre"]);
+    let system = candidate("System", &["gethamster/oss-system", "gethamster/oss-sre"]);
+    let website = candidate("Website", &["gethamster/site"]);
+    let (p, s, w) = (platform.id, system.id, website.id);
+    let candidates = [platform, system, website];
+    let repositories = repositories(&candidates);
+    // Two projects hold the required repository and neither is home: the first is the guess,
+    // and the other is offered beside it.
+    let shared = answers(&repositories, &["gethamster/oss-sre"]);
+    assert_eq!(
+        best_guess(w, "Tune the updater", &candidates, &repositories, &shared),
+        Some((p, vec![s]))
+    );
+    // Home wins among them; a named project wins over home.
+    assert_eq!(
+        best_guess(s, "Tune the updater", &candidates, &repositories, &shared),
+        Some((s, vec![p]))
+    );
+    assert_eq!(
+        best_guess(s, "in Platform: tune the updater", &candidates, &repositories, &shared),
+        Some((p, vec![s]))
+    );
+    // Nothing identified: home, with no alternate.
+    let none = answers(&repositories, &[]);
+    assert_eq!(
+        best_guess(w, "Polish the copy", &candidates, &repositories, &none),
+        Some((w, vec![]))
+    );
+    // A required set no project holds: home again.
+    let split = answers(&repositories, &["gethamster/oss-dashboard", "gethamster/oss-system"]);
+    assert_eq!(
+        best_guess(s, "Span two", &candidates, &repositories, &split),
+        Some((s, vec![]))
+    );
+    assert_eq!(best_guess(s, "x", &[], &[], &none), None);
+}
