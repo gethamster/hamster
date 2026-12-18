@@ -289,6 +289,59 @@ mod tests {
         assert!(!failure.sentence().contains("broker"));
     }
 
+    /// Foundry, 17 December 2026 (error 20384375-17d9-4942-819e-a9d0dd8b9db8): OpenRouter
+    /// answered particle-1 with 429 until the agent's wait was used up. An agent before the
+    /// typed reason reported a call that did not start, so the reader was told Hamster failed
+    /// and to ask the operator, not retryable. The agent now passes the reason on, and the
+    /// reader learns the provider is rate limiting and that a later message can succeed.
+    #[test]
+    fn a_rate_limited_call_says_the_provider_is_rate_limiting_and_can_be_retried() {
+        let earlier = TurnFailure::from_event(&turn_failed(json!({
+            "code":"MODEL_CALL_FAILED",
+            "message":"The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.",
+            "details":{"errorId":"20384375-17d9-4942-819e-a9d0dd8b9db8"},
+            "failure":{"success":false,"code":"model_call_not_started",
+                "reason":"The model call did not start.","effect":"none","retryable":false,
+                "next":"Send a message to try again. If it fails again, ask an administrator."}
+        })))
+        .unwrap();
+        assert_eq!(
+            earlier.sentence(),
+            "Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again."
+        );
+        assert!(!earlier.retryable);
+
+        for (reason, sentence) in [
+            (
+                "model_provider_rate_limited",
+                "The model provider is rate limiting calls, so the model was not asked. Try again in a few minutes.",
+            ),
+            (
+                "team_model_calls_full",
+                "Too many model calls are running for this team, so the model was not asked. Try again in a minute.",
+            ),
+        ] {
+            let failure = TurnFailure::from_event(&turn_failed(json!({
+                "code":"MODEL_CALL_FAILED",
+                "message":"The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.",
+                // The agent keeps it from the harness's retries; the reader may try again.
+                "details":{"errorId":"20384375-17d9-4942-819e-a9d0dd8b9db8",
+                    "personFacingReason":reason,"retryable":false},
+                "failure":{"success":false,"code":"model_access_refused",
+                    "reason":"The model call was refused.","effect":"none","retryable":false,
+                    "next":"Send a message to continue."}
+            })))
+            .unwrap();
+            assert_eq!(failure.code, reason);
+            assert_eq!(
+                failure.sentence_with_id(),
+                format!("{sentence} (Error 20384375-17d9-4942-819e-a9d0dd8b9db8)")
+            );
+            assert!(failure.retryable, "{reason}");
+            assert!(!failure.sentence().contains("people who run"), "{reason}");
+        }
+    }
+
     /// Foundry, 16 December 2026: something on the route answered a model call with a bare 403.
     /// The reader learns the call was rejected, never the status the harness names.
     #[test]

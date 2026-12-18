@@ -27,6 +27,9 @@ spec.loader.exec_module(assembly)
 catalog_spec = importlib.util.spec_from_file_location('mac_track_catalog', Path(__file__).with_name('track_catalog.py'))
 track_catalog = importlib.util.module_from_spec(catalog_spec)
 catalog_spec.loader.exec_module(track_catalog)
+helper_spec = importlib.util.spec_from_file_location('package_helper', Path(__file__).with_name('package-helper.py'))
+helper = importlib.util.module_from_spec(helper_spec)
+helper_spec.loader.exec_module(helper)
 require = assembly.require
 COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'releases', 'signals', 'postgres', 'sandbox-agent', 'local-sandbox-access')
 ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT',
@@ -314,6 +317,7 @@ def identity_constants(source):
 def verify_helper(payload, version, source, work, env, probe_command):
     cli = payload / 'bin/system'
     require(probe_command([str(cli), '--version'], source, env) == 'system ' + version, 'Built helper version differs')
+    helper.check_reader(probe_command([str(cli), '--release-trust-sha384'], source, env), source / 'distribution')
     manifest = track_catalog.load(source / 'distribution/tracks.json', env=env)
     path = work / 'resolved-tracks.json'
     save(path, manifest)

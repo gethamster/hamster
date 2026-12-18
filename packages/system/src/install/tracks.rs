@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
-const PUBLIC_KEY: &str = include_str!("../../../../distribution/native/release-public-key.pem");
 pub(super) const SNAPSHOT_DIRECTORY: &str = "release-track";
 const MAX_TARGET_BYTES: u64 = 4 * 1024 * 1024;
 /// The hosted per-tenant sandbox preview. A Kubernetes track may enroll it for
@@ -117,7 +116,8 @@ fn resolve_with(
             ),
         },
     };
-    let payload = crate::host_update::verify_active_payload(&envelope, PUBLIC_KEY)?;
+    let payload =
+        crate::host_update::verify_active_payload(&envelope, crate::host_update::PUBLIC_KEY)?;
     let manifest = Manifest::parse(&payload)?;
     let release = manifest.resolve(track, target)?.clone();
     let target_manifest = &release.targets[target].manifest;

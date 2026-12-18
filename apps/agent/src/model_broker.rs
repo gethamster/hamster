@@ -2460,8 +2460,8 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
     }
     /// A 429 burst as OpenRouter sent it on Foundry, replayed through the broker's typed
     /// 429: once with `Retry-After` (3 s), twice without, then a success. The call waits
-    /// 3 s as asked, then draws below 4 s and 8 s (here, with the draw fixed at one half,
-    /// 2 s and 4 s), and succeeds on the fourth send. A provider that never stops limiting
+    /// 3 s as asked, then draws between 4 and 8 s and between 8 and 16 s (here, with the
+    /// draw fixed at one half, 6 s and 12 s), and succeeds on the fourth send. A provider that never stops limiting
     /// fails the call within the budget as rate limited, and the harness neither retries
     /// nor reissues it.
     #[tokio::test(start_paused = true)]
@@ -2524,7 +2524,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert!(served.is_ok(), "{:?}", served.err());
         assert_eq!(
             *sends.borrow(),
-            [0, 3_000, 5_000, 9_000].map(Duration::from_millis),
+            [0, 3_000, 9_000, 21_000].map(Duration::from_millis),
             "sends at"
         );
 
@@ -2550,18 +2550,28 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert!(started.elapsed() <= BUDGET, "{:?}", started.elapsed());
         assert_eq!(
             sends.get(),
-            7,
-            "2+4+8+16+32+45 s of waits, then the seventh fails"
+            6,
+            "4+8+16+32+45 s of waits, then the sixth fails"
         );
         assert!(error.to_string().contains("rate limiting"), "{error}");
         let error = HarnessError::from(error);
-        assert_eq!(
+        assert_ne!(
             classify_model_call_error(&error),
-            ModelCallErrorClass::Terminal
+            ModelCallErrorClass::Retry
         );
+        // Foundry, 17 December 2026: this failed as `model_call_not_started`, which every
+        // reader showed as "Hamster could not start the model call … ask the people who run
+        // this installation", not retryable. It is now the provider's rate limit, for the
+        // person (whom Studio tells to try again), and the harness neither retries nor
+        // reissues it, so no second round of waits starts.
+        let failure = describe_model_call_failure(&error);
+        assert_eq!(failure.recovery, ModelCallRecovery::Person);
+        assert_ne!(failure.code.as_str(), "model_call_not_started");
+        assert!(!failure.retryable);
+        let details = adam_harness::model_call_error::extract_model_call_error_details(&error);
         assert_eq!(
-            describe_model_call_failure(&error).recovery,
-            ModelCallRecovery::Stop
+            details["personFacingReason"],
+            crate::model_rate_limit::PROVIDER_RATE_LIMITED_REASON
         );
 
         // A wait longer than the budget is not waited: the call fails at once and says so.
@@ -2673,6 +2683,29 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                 "next": "The work done before the call stands. Send a message to continue.",
             })
         );
+    }
+    /// A task run whose provider keeps rate limiting: the call waits out the limit once
+    /// (here the provider asks for 1 ms, so the eight waits pass at once), then the task
+    /// fails with its output. Neither the harness's reissues nor Adam's durable step retry
+    /// start another round of waits: as a typed refusal it ran four rounds (36 sends).
+    #[tokio::test]
+    async fn a_task_call_still_rate_limited_after_its_wait_fails_once_for_the_person() {
+        use super::stream_fixture::{hosted_waited, run_task};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+        let broker = MockServer::start().await;
+        Mock::given(path("/anthropic/v1/messages"))
+            .respond_with(ResponseTemplate::new(429).set_body_json(json!({"error":{
+                "message":"The model provider is rate limiting calls.",
+                "type":PROVIDER_RATE_LIMITED,"retryAfterMs":1}})))
+            .mount(&broker)
+            .await;
+        let done = run_task(hosted_waited(&broker.uri())).await;
+        let sent = broker.received_requests().await.unwrap().len();
+        assert_eq!(sent, 9, "the first send and eight waits, once: {done:?}");
+        let done = done.unwrap();
+        assert_eq!(done["is_error"], true, "{done}");
+        assert_eq!(done["output"]["code"], "model_call_not_started", "{done}");
+        assert_eq!(done["output"]["retryable"], false, "{done}");
     }
     /// A provider failure reported in its own event after output started: the broker
     /// relays it and ends the body cleanly. Adam classifies OpenAI's `error` and
@@ -3499,6 +3532,48 @@ pub(crate) mod stream_fixture {
                 )
             })
         }
+    }
+    /// [`Hosted`] with the agent's own waits: Studio's unavailability and rate limits are
+    /// waited out (`wait_out_unavailability`) before a failure reaches the harness.
+    struct Waited(Hosted);
+    impl LanguageModel for Waited {
+        fn provider(&self) -> &str {
+            self.0.descriptor.provider()
+        }
+        fn model_id(&self) -> &str {
+            self.0.descriptor.model_id()
+        }
+        fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+            Box::pin(async move {
+                let cancel = CancelToken::new();
+                wait_out_unavailability(None, || {
+                    send(
+                        (self.0.remote)(&self.0.url, self.0.client.clone()),
+                        request.clone(),
+                        &cancel,
+                        Duration::from_secs(30),
+                    )
+                })
+                .await
+            })
+        }
+    }
+    /// The broker-backed Anthropic model, with the agent's waits.
+    pub(crate) fn hosted_waited(url: &str) -> SharedModel {
+        let client = transport(&[]).build().unwrap();
+        let remote: fn(&str, reqwest::Client) -> SharedModel = |url, client| {
+            Arc::new(
+                AnthropicModel::new("claude-test", permit())
+                    .with_base_url(format!("{url}/anthropic/v1"))
+                    .with_http_client(client),
+            )
+        };
+        Arc::new(Waited(Hosted {
+            descriptor: remote(url, client.clone()),
+            remote,
+            client,
+            url: url.to_owned(),
+        }))
     }
     fn hosted_with(url: &str, remote: fn(&str, reqwest::Client) -> SharedModel) -> SharedModel {
         let client = transport(&[]).build().unwrap();

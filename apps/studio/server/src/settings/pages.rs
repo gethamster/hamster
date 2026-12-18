@@ -30,6 +30,10 @@ pub(super) struct Page {
     router: fn() -> Router<AppState>,
     /// The page's own read, a GET whose `{org}` and `{project}` come from the connection.
     read: &'static str,
+    /// The read's top-level fields this page shows, when it shows only part of a shared read.
+    fields: &'static [&'static str],
+    /// Further reads the page shows beside the first, each under its name in the value.
+    also: &'static [Also],
     writes: &'static [Write],
     /// Fields of the read the page shows the person but keeps from agents, as JSON pointers
     /// where `*` stands for every element of an array.
@@ -38,6 +42,17 @@ pub(super) struct Page {
     hidden: Option<fn(&mut Value)>,
     reach: Reach,
     link: Link,
+}
+
+/// Another of the page's reads, run as the person beside the first. The page still shows the
+/// rest when this one is refused, unavailable or unreadable, and so does the entry, with `null`
+/// here. A read that needs a fresh sign-in sends the person to the page, and any other failure
+/// fails the entry.
+struct Also {
+    name: &'static str,
+    router: fn() -> Router<AppState>,
+    read: &'static str,
+    fields: &'static [&'static str],
 }
 
 /// A change the page makes with one fixed request to its own write route.
@@ -66,6 +81,16 @@ fn dependencies_retry(read: &Value) -> bool {
         && read["preparations"]
             .as_array()
             .is_some_and(|all| all.iter().any(failed))
+}
+
+/// The actions a custom role can hold, as the role editor offers them: admin rights come only
+/// from the Admin default role.
+fn custom_role_actions(read: &mut Value) {
+    if let Some(actions) = read["actions"].as_array_mut() {
+        actions.retain(|action| {
+            !crate::authz::ADMIN_ONLY_ACTIONS.contains(&action.as_str().unwrap_or_default())
+        });
+    }
 }
 
 /// While the service doesn't answer, the page lists no caches.
@@ -119,6 +144,182 @@ enum Link {
 
 pub(super) const PAGES: &[Page] = &[
     Page {
+        key: "people",
+        scope: Scope::Organization,
+        label: "People",
+        search_words: &[
+            "people",
+            "members",
+            "member",
+            "invitations",
+            "invite",
+            "pending invitations",
+            "suspended",
+            "recovery accounts",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::authz::router,
+        read: OVERVIEW,
+        fields: &["members", "memberCount", "tiers"],
+        also: &[Also {
+            name: "identity",
+            router: crate::auth::identity_admin::router,
+            read: IDENTITY,
+            fields: &[
+                "users",
+                "invitations",
+                "invitationPolicyError",
+                "capabilities",
+                "mode",
+            ],
+        }],
+        writes: &[],
+        withhold: &["/identity/users/*/issuer", "/identity/users/*/subject"],
+        hidden: None,
+        reach: Reach::WholeOrganization,
+        link: Link::Page(SettingsPage::OrganizationPeople),
+    },
+    Page {
+        key: "sign-in",
+        scope: Scope::Organization,
+        label: "Sign-in",
+        search_words: &[
+            "sign-in",
+            "sign in",
+            "login",
+            "single sign-on",
+            "sso",
+            "identity providers",
+            "identity provider",
+            "issuer",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::auth::identity_admin::router,
+        read: IDENTITY,
+        fields: &["issuer", "providers", "capabilities"],
+        also: &[],
+        writes: &[],
+        withhold: &[
+            "/capabilities/inviteMembers",
+            "/capabilities/inviteNewIdentity",
+            "/capabilities/emailInvitations",
+        ],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::OrganizationSignIn),
+    },
+    Page {
+        key: "units",
+        scope: Scope::Organization,
+        label: "Business units",
+        search_words: &[
+            "business units",
+            "units",
+            "departments",
+            "teams",
+            "organization structure",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::authz::router,
+        read: OVERVIEW,
+        fields: &["units"],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::OrganizationUnits),
+    },
+    Page {
+        key: "projects",
+        scope: Scope::Organization,
+        label: "Projects",
+        search_words: &[
+            "projects",
+            "project list",
+            "project repositories",
+            "repository connections",
+            "connect repository",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::authz::router,
+        read: OVERVIEW,
+        fields: &[
+            "projects",
+            "units",
+            "repositories",
+            "repositoriesUnavailable",
+        ],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::WholeOrganization,
+        link: Link::Page(SettingsPage::OrganizationProjects),
+    },
+    Page {
+        key: "groups",
+        scope: Scope::Organization,
+        label: "Groups",
+        search_words: &["groups", "group members", "teams of people", "user groups"],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::authz::router,
+        read: OVERVIEW,
+        fields: &["groups"],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::OrganizationGroups),
+    },
+    Page {
+        key: "roles",
+        scope: Scope::Organization,
+        label: "Roles",
+        search_words: &[
+            "roles",
+            "custom roles",
+            "default roles",
+            "permissions",
+            "actions",
+            "role tiers",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::authz::router,
+        read: OVERVIEW,
+        fields: &["tiers", "roles", "actions"],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: Some(custom_role_actions),
+        reach: Reach::Grant,
+        link: Link::Page(SettingsPage::OrganizationRoles),
+    },
+    Page {
+        key: "activity",
+        scope: Scope::Organization,
+        label: "Activity",
+        search_words: &[
+            "activity",
+            "audit",
+            "audit log",
+            "history",
+            "recent changes",
+            "events",
+        ],
+        who: Who::OrganizationAction("manage_org"),
+        router: crate::authz::router,
+        read: OVERVIEW,
+        fields: &["audit"],
+        also: &[],
+        writes: &[],
+        withhold: &[],
+        hidden: None,
+        reach: Reach::WholeOrganization,
+        link: Link::Page(SettingsPage::OrganizationActivity),
+    },
+    Page {
         key: "usage",
         scope: Scope::Organization,
         label: "Usage",
@@ -128,6 +329,8 @@ pub(super) const PAGES: &[Page] = &[
         who: Who::OrganizationAction("manage_org"),
         router: crate::team_work::usage::router,
         read: "/api/v1/admin/organizations/{org}/usage",
+        fields: &[],
+        also: &[],
         writes: &[],
         withhold: &[],
         hidden: None,
@@ -149,6 +352,8 @@ pub(super) const PAGES: &[Page] = &[
         who: Who::OrganizationAction("manage_org"),
         router: crate::github::router,
         read: "/api/v1/admin/organizations/{org}/github",
+        fields: &[],
+        also: &[],
         writes: &[],
         withhold: &["/githubWaitingAuthorizations"],
         hidden: None,
@@ -174,6 +379,8 @@ pub(super) const PAGES: &[Page] = &[
         who: Who::Route,
         router: crate::dependency_preparations::router,
         read: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations",
+        fields: &[],
+        also: &[],
         writes: &[Write {
             name: "retry",
             path: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations/retry",
@@ -206,6 +413,8 @@ pub(super) const PAGES: &[Page] = &[
         who: Who::InstallationAdministrator,
         router: crate::system_updates::router,
         read: "/api/v1/system/updates",
+        fields: &[],
+        also: &[],
         writes: &[Write {
             name: "check",
             path: "/api/v1/system/updates",
@@ -218,6 +427,13 @@ pub(super) const PAGES: &[Page] = &[
         link: Link::Page(SettingsPage::InstanceUpdates),
     },
 ];
+
+/// The organization overview that the Business units, Projects, Groups, Roles, Activity and
+/// People pages each show part of.
+const OVERVIEW: &str = "/api/v1/admin/organizations/{org}";
+
+/// The organization's identity overview that the People and Sign-in pages each show part of.
+const IDENTITY: &str = "/api/v1/identity/{org}";
 
 const WHOLE_ORGANIZATION: &str = "This page covers every project in the organization, and this connection reaches only some of them. Open it in signed-in Studio.";
 const SIGN_IN: &str = "This needs a recent sign-in. Open the page in signed-in Studio.";
@@ -270,6 +486,30 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             AppError::Forbidden => Err(AppError::NotFound),
             error => Err(error),
         };
+    }
+    keep(&mut value, page.fields, page.key)?;
+    for also in page.also {
+        let (status, mut more) =
+            call(state, caller, also.router, Method::GET, also.read, None).await?;
+        if !status.is_success() {
+            match refusal(status, &more) {
+                AppError::Forbidden | AppError::Unavailable(_) => more = Value::Null,
+                AppError::ReauthenticationRequired | AppError::Unauthorized => {
+                    needs_person(&mut entry, SIGN_IN);
+                    return Ok(entry);
+                }
+                error => return Err(error),
+            }
+        } else if keep(&mut more, also.fields, page.key).is_err() {
+            more = Value::Null;
+        }
+        if !value.is_object() {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "Settings page {} answered without its fields",
+                page.key
+            )));
+        }
+        value[also.name] = more;
     }
     for pointer in page.withhold {
         withhold(&mut value, pointer.trim_start_matches('/').split('/'));
@@ -476,6 +716,21 @@ fn refusal(status: StatusCode, body: &Value) -> AppError {
     }
 }
 
+/// Keeps only the top-level fields a page shows; all of them when it names none. A read
+/// that is not an object cannot show them, so it is refused rather than passed through.
+fn keep(value: &mut Value, fields: &[&str], page: &str) -> AppResult<()> {
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let Value::Object(read) = value else {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "Settings page {page} answered without its fields"
+        )));
+    };
+    read.retain(|field, _| fields.contains(&field.as_str()));
+    Ok(())
+}
+
 /// Removes the field a pointer names, `*` standing for every element of an array.
 fn withhold<'a>(value: &mut Value, mut path: impl Iterator<Item = &'a str> + Clone) {
     let Some(step) = path.next() else {
@@ -589,6 +844,19 @@ mod tests {
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
             }
             assert!(page.read.starts_with("/api/v1/"));
+        }
+        for definition in crate::settings::definitions() {
+            let scope = definition.scope.as_str();
+            for (taken_scope, key) in &keys {
+                assert!(
+                    *taken_scope != scope
+                        || (key != definition.key
+                            && !key.starts_with(&format!("{}/", definition.key))
+                            && !definition.key.starts_with(&format!("{key}/"))),
+                    "{scope}/{key} collides with the setting {}",
+                    definition.key
+                );
+            }
         }
     }
 }

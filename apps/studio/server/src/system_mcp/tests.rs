@@ -5988,6 +5988,201 @@ async fn postgres_organization_settings_bind_the_connections_organization() -> a
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_organization_admin_settings_show_their_part_of_the_overview() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_organization_admin", |pool| async move {
+        use crate::settings::tests::{browser_get, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("admin-browser-fixture".into());
+        let owner = member(&state, "Admin owner").await?;
+        let (unit, group, role) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        sqlx::query("INSERT INTO business_units(id,org_id,name) VALUES($1,$2,'Platform unit')")
+            .bind(unit).bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'business_unit',$3)")
+            .bind(unit).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,'Reviewers group')")
+            .bind(group).bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+            .bind(owner.org_id).bind(group).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Release reader',ARRAY['read'])")
+            .bind(role).bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'test.overview_event','{}')")
+            .bind(owner.org_id).bind(owner.actor_id).bind(owner.project_id).execute(&pool).await?;
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let app = crate::router(state.clone());
+        let overview = format!("/api/v1/admin/organizations/{}", owner.org_id);
+        let (status, browser) = browser_get(&app, &overview, &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{browser}");
+        assert!(browser["members"].as_array().is_some_and(|members| !members.is_empty()), "{browser}");
+        assert!(browser["resources"].is_array(), "{browser}");
+        let connection = WebSearchAgent::new(&state, &owner);
+        let project = owner.project_id.to_string();
+        let pages = [
+            ("units", "business%20units", &["units"][..], "Platform unit"),
+            ("projects", "projects", &["projects", "units", "repositories", "repositoriesUnavailable"][..], project.as_str()),
+            ("groups", "groups", &["groups"][..], "Reviewers group"),
+            ("roles", "roles", &["tiers", "roles", "actions"][..], "Release reader"),
+            ("activity", "audit", &["audit"][..], "test.overview_event"),
+        ];
+        for (page, query, fields, shown) in pages {
+            let found = connection.call("search", &format!("settings/organization?q={query}"), None).await?;
+            assert_eq!(found["items"][0]["key"], page, "{query}: {found}");
+            let entry = connection.call("read", &format!("settings/organization/{page}"), None).await?;
+            assert_eq!(entry["state"], "readable", "{entry}");
+            let (_, browser) = browser_get(&app, &overview, &cookie).await?;
+            let mut expected: serde_json::Map<String, Value> = fields.iter().map(|field| (field.to_string(), browser[*field].clone())).collect();
+            if page == "roles" {
+                let actions = expected["actions"].as_array_mut().unwrap();
+                for admin_only in ["manage_access", "manage_org", "delegate"] {
+                    assert!(actions.contains(&json!(admin_only)), "{admin_only}");
+                }
+                actions.retain(|action| !["manage_access", "manage_org", "delegate"].contains(&action.as_str().unwrap()));
+                assert!(actions.contains(&json!("read")));
+            }
+            assert_eq!(entry["value"], Value::Object(expected), "{page}");
+            assert!(entry.to_string().contains(shown), "{page}: {entry}");
+            for withheld in ["members", "resources", "actorId", "memberCount"] {
+                assert!(entry["value"].get(withheld).is_none(), "{page} shows {withheld}");
+            }
+            assert_eq!(entry["url"], format!("{}/#settings/{page}?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
+            assert!(entry.get("changes").is_none(), "{entry}");
+            let write = connection.call("update", &format!("settings/organization/{page}/create"), None).await?;
+            assert_eq!(write["error"]["code"], "not_found", "{write}");
+        }
+
+        let plain = WebSearchAgent::new(&state, &viewer(&state, &owner, "Admin viewer").await?);
+        for (page, query, _, _) in pages {
+            assert_eq!(plain.call("search", &format!("settings/organization?q={query}"), None).await?["items"], json!([]), "{page}");
+            assert_eq!(plain.call("read", &format!("settings/organization/{page}"), None).await?["error"]["code"], "not_found", "{page}");
+        }
+
+        // A connection limited to some projects still sees the pages that name no project.
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Uncovered admin project','uncovered-admin')")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+        for (page, state_now) in [("units", "readable"), ("groups", "readable"), ("roles", "readable"), ("projects", "needs_person"), ("activity", "needs_person")] {
+            let entry = connection.call("read", &format!("settings/organization/{page}"), None).await?;
+            assert_eq!(entry["state"], state_now, "{page}: {entry}");
+            if state_now == "needs_person" {
+                assert!(entry.get("value").is_none(), "{entry}");
+                assert!(!entry.to_string().contains("Uncovered admin project"), "{entry}");
+            }
+        }
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_organization_people_and_sign_in_settings_show_their_reads() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_PEOPLE_SETTINGS_TEST_CHILD";
+    const ISSUER: &str = "http://127.0.0.1:9";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "system_mcp::tests::postgres_organization_people_and_sign_in_settings_show_their_reads", "--ignored", "--nocapture"])
+            .env(CHILD, "1").env("RUST_MIN_STACK", "33554432")
+            .env("STUDIO_OIDC_ISSUER", ISSUER).env("STUDIO_ZITADEL_API_URL", ISSUER)
+            .env("STUDIO_OIDC_CLIENT_ID", "studio").env("STUDIO_ZITADEL_ORG_ID", "installation")
+            .status()?;
+        anyhow::ensure!(status.success(), "People settings fixture failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_organization_people", |pool| async move {
+        use crate::settings::tests::{browser_get, web_search_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("people-browser-fixture".into());
+        let owner = member(&state, "People owner").await?;
+        let identity_id = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,'owner-subject')")
+            .bind(identity_id).bind(owner.actor_id).bind(ISSUER).execute(&pool).await?;
+        sqlx::query("INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,email,note) VALUES($1,$2,'https://elsewhere.example','invited-subject',$3,'invited@example.test','Welcome note')")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO identity_providers(id,org_id,name) VALUES('provider-1',$1,'Company SSO')")
+            .bind(owner.org_id).execute(&pool).await?;
+        let (cookie, _) = web_search_browser_session(&pool, &state, owner.actor_id, identity_id).await?;
+        let app = crate::router(state.clone());
+        let overview = format!("/api/v1/admin/organizations/{}", owner.org_id);
+        let identity_path = format!("/api/v1/identity/{}", owner.org_id);
+        let (status, admin) = browser_get(&app, &overview, &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{admin}");
+        let (status, identity) = browser_get(&app, &identity_path, &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "{identity}");
+        assert_eq!(identity["users"][0]["subject"], "owner-subject", "{identity}");
+        assert_eq!(identity["invitations"][0]["subject"], "invited-subject", "{identity}");
+        let connection = WebSearchAgent::new(&state, &owner);
+
+        let found = connection.call("search", "settings/organization?q=invitations", None).await?;
+        assert_eq!(found["items"][0]["key"], "people", "{found}");
+        let people = connection.call("read", "settings/organization/people", None).await?;
+        assert_eq!(people["state"], "readable", "{people}");
+        let value = &people["value"];
+        for field in ["members", "memberCount", "tiers"] {
+            assert_eq!(value[field], admin[field], "{field}");
+        }
+        for field in ["invitations", "invitationPolicyError", "capabilities", "mode"] {
+            assert!(value["identity"].get(field).is_some(), "{field}: {people}");
+        }
+        assert_eq!(value["identity"]["capabilities"], identity["capabilities"]);
+        assert_eq!(value["identity"]["invitations"][0]["note"], "Welcome note");
+        assert_eq!(value["identity"]["users"][0]["id"], identity["users"][0]["id"]);
+        assert!(value["identity"]["users"][0].get("issuer").is_none(), "{people}");
+        assert!(value["identity"]["users"][0].get("subject").is_none(), "{people}");
+        // The page titles an invitation nobody has claimed by its subject, so it stays.
+        assert_eq!(value["identity"]["invitations"][0]["subject"], "invited-subject", "{people}");
+        assert!(!people.to_string().contains("owner-subject"));
+        assert!(value.get("units").is_none() && value["identity"].get("providers").is_none(), "{people}");
+        assert_eq!(people["url"], format!("{}/#settings/people?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
+
+        let found = connection.call("search", "settings/organization?q=sso", None).await?;
+        assert_eq!(found["items"][0]["key"], "sign-in", "{found}");
+        let sign_in = connection.call("read", "settings/organization/sign-in", None).await?;
+        assert_eq!(sign_in["state"], "readable", "{sign_in}");
+        assert_eq!(sign_in["value"], json!({"issuer": identity["issuer"], "providers": identity["providers"], "capabilities": {"manageIdentity": identity["capabilities"]["manageIdentity"]}}));
+        for invitation_flag in ["inviteMembers", "inviteNewIdentity", "emailInvitations"] {
+            assert!(identity["capabilities"].get(invitation_flag).is_some(), "{invitation_flag}");
+        }
+        assert!(sign_in.to_string().contains("Company SSO"));
+
+        let plain = WebSearchAgent::new(&state, &viewer(&state, &owner, "People viewer").await?);
+        for (page, query) in [("people", "invitations"), ("sign-in", "sso")] {
+            assert_eq!(plain.call("search", &format!("settings/organization?q={query}"), None).await?["items"], json!([]), "{page}");
+            assert_eq!(plain.call("read", &format!("settings/organization/{page}"), None).await?["error"]["code"], "not_found", "{page}");
+        }
+
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Uncovered people project','uncovered-people')")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+        let narrow = connection.call("read", "settings/organization/people", None).await?;
+        assert_eq!(narrow["state"], "needs_person", "{narrow}");
+        assert!(narrow.get("value").is_none(), "{narrow}");
+        assert!(!narrow.to_string().contains("invited-subject"), "{narrow}");
+        // Groups names people, not projects, so a narrow connection still reads it, members included.
+        let group = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,'Narrow group')")
+            .bind(group).bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+            .bind(owner.org_id).bind(group).bind(owner.actor_id).execute(&pool).await?;
+        let groups = connection.call("read", "settings/organization/groups", None).await?;
+        assert_eq!(groups["state"], "readable", "{groups}");
+        assert_eq!(groups["value"]["groups"][0]["members"][0]["name"], "People owner", "{groups}");
+
+        assert_eq!(connection.call("read", "settings/organization/sign-in", None).await?["state"], "readable");
+
+        // Without the identity service People still shows its members, as the page does.
+        sqlx::query("DELETE FROM projects WHERE slug='uncovered-people'").execute(&pool).await?;
+        unsafe { std::env::remove_var("STUDIO_OIDC_ISSUER") };
+        let (status, _) = browser_get(&app, &identity_path, &cookie).await?;
+        assert_ne!(status.as_u16(), 200);
+        let without = connection.call("read", "settings/organization/people", None).await?;
+        assert_eq!(without["state"], "readable", "{without}");
+        let members = without["value"]["members"].as_array().unwrap();
+        assert!(["People owner", "People viewer"].iter().all(|name| members.iter().any(|member| member["name"] == *name)), "{without}");
+        assert_eq!(without["value"]["identity"], Value::Null, "{without}");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_organization_usage_settings_run_the_usage_page_route() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_organization_usage", |pool| async move {
         use crate::settings::tests::{browser_get, smoke_browser_session};

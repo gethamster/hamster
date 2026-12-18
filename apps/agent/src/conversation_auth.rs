@@ -253,10 +253,48 @@ pub async fn authenticate_live(request: &ChannelRequest) -> Result<SessionAuthCo
     })
 }
 
+/// Exercise the packaged receiver with a fresh Studio-style proof. No service
+/// credentials or running sandbox are needed, and no proof leaves this process.
+pub fn check_p384_session() -> anyhow::Result<()> {
+    use serde_json::json;
+    use system_identity::{Principal, proof::SigningKey};
+    use uuid::Uuid;
+
+    let org = Uuid::new_v4().to_string();
+    let claims = json!({
+        "organization_id": org, "conversation_id": Uuid::new_v4().to_string(),
+        "actor_id": Uuid::new_v4().to_string(), "tenant_id": "test", "project_id": "chief",
+        "application_id": "system-agent", "application_revision": "test"
+    });
+    let grants = json!({org: {
+        "tenantId": "test", "projectId": "chief", "applicationId": "system-agent", "revision": "test"
+    }}).to_string();
+    let principal = Principal::new("https://identity.example", "studio")?;
+    let root = format!("{}{}", Uuid::new_v4(), Uuid::new_v4());
+    let signer = SigningKey::derive_p384(&root, "system-to-agent")?;
+    let key = signer.public_key();
+    anyhow::ensure!(key.starts_with("p384:"), "Expected a P-384 session key");
+    let now = std::time::UNIX_EPOCH.elapsed()?.as_secs();
+    let token = signer.sign(&principal, "adam-studio", claims, now)?;
+    let accepts = |key| verify_key(&token, key, &principal, "adam-studio", &grants, now).is_ok();
+    anyhow::ensure!(accepts(&key), "The agent refused a valid Studio session");
+    let other = SigningKey::derive_p384(&root, "agent-to-system")?;
+    anyhow::ensure!(
+        !accepts(&other.public_key()),
+        "The agent trusted the wrong session key"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn packaged_session_check_accepts_only_the_studio_key() {
+        check_p384_session().unwrap();
+    }
+
     fn fixture() -> (serde_json::Value, String, String, u64) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -441,7 +441,24 @@ failed-turn row after the last message, in Chief's conversation and in a thread
 alike. A thread's row comes from the live stream only: reloading the thread does
 not rebuild it from history, and the thread's stored failure text (below) is what
 stays. Studio's tests check that the map holds exactly Studio's table, and the
-Agent's tests that its codes (`ADMISSION_REASONS`) are exactly the map's.
+Agent's tests that its codes (`ADMISSION_REASONS` and `AGENT_REASONS`) are exactly the map's.
+
+Two codes in the table are the Agent's own and Studio never answers with them. When a
+hosted call is still rate limited after the Agent's wait (`apps/agent/src/model_rate_limit.rs`:
+up to 120 seconds, following the provider's `Retry-After` or `X-RateLimit-Reset`, which the
+model broker passes on as `retryAfterMs`), the failed turn carries
+`model_provider_rate_limited` (the provider limited it) or `team_model_calls_full` (the
+team's share of the broker was full). Both are retryable for the reader, who may send the
+message again later. The harness neither retries nor reissues them, because each round would
+wait out the limit again. Before `agent-harness` level 7 such a
+call failed as `model_call_not_started`, which every reader showed as "Hamster could not
+start the model call … ask the people who run this installation"; a Studio at level 6
+reads the new codes as `model_access_refused`.
+
+| Code | State that produces it | Who can act |
+|---|---|---|
+| `model_provider_rate_limited` | The model provider still rate limits the call after the Agent waited | Nobody: a later message works |
+| `team_model_calls_full` | The team's share of the model broker is still full after the Agent waited | Nobody: a later message works |
 
 Nothing else reaches the person as written:
 
