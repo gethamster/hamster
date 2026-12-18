@@ -8011,6 +8011,12 @@ CREATE INDEX chat_events_due ON public.chat_events USING btree (received_at) WHE
 CREATE INDEX chat_events_finished ON public.chat_events USING btree (updated_at) WHERE (state = ANY (ARRAY['done'::text, 'ignored'::text, 'failed'::text]));
 
 --
+-- Name: chat_events_slack_dm_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_events_slack_dm_recent ON public.chat_events USING btree (install_id, (((envelope -> 'event'::text) ->> 'channel'::text)), received_at DESC, event_id DESC) WHERE ((((envelope -> 'event'::text) ->> 'type'::text) = 'message'::text) AND (((envelope -> 'event'::text) ->> 'channel_type'::text) = 'im'::text) AND (((envelope -> 'event'::text) ->> 'bot_id'::text) IS NULL));
+
+--
 -- Name: chat_installs_one_active; Type: INDEX; Schema: public; Owner: -
 --
 
