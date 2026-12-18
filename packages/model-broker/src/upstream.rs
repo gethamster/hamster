@@ -9,10 +9,12 @@
 use reqwest::header::HeaderMap;
 use std::time::{Duration, SystemTime};
 
-/// The longest provider wait the broker passes on: the native client's whole rate-limit
-/// budget (`apps/agent/src/model_rate_limit.rs`), so no client is told to wait longer than
-/// it ever would. A larger value is cut to this.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
+/// The longest provider wait the broker passes on, just over the native client's whole
+/// rate-limit budget of 120 seconds (`apps/agent/src/model_rate_limit.rs`). A larger value is
+/// cut to this, so a wait the client can never fit (a reset an hour away) still reaches it as
+/// one longer than its budget, and it fails the call at once instead of waiting two minutes
+/// for a certain failure.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(121);
 /// How much of a provider's error body the broker reads for its id and error code.
 const ERROR_BODY_LIMIT: usize = 16 * 1024;
 /// How long the broker waits for a provider's error body before it answers without it.
@@ -195,26 +197,59 @@ fn plain_message(message: &str) -> Option<String> {
     let line = message
         .chars()
         .map(|c| if c.is_ascii_graphic() { c } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
-        .map(masked)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let line: String = line.chars().take(MESSAGE_LIMIT).collect();
+        .collect::<String>();
+    let mut words: Vec<String> = Vec::new();
+    for word in line.split_whitespace() {
+        // The word after `Bearer` is a token, whatever its shape.
+        let after_bearer = words
+            .last()
+            .is_some_and(|last| last.eq_ignore_ascii_case("bearer"));
+        words.push(if after_bearer {
+            "***".to_owned()
+        } else {
+            masked(word)
+        });
+    }
+    let line: String = words.join(" ").chars().take(MESSAGE_LIMIT).collect();
     (!line.is_empty()).then_some(line)
 }
 
-/// A word of a provider's message with any API key in it (`sk-` and at least 8 more
-/// characters, as OpenRouter's, OpenAI's and Anthropic's keys begin) replaced by `sk-***`.
-fn masked(word: &str) -> &str {
-    let key = word.match_indices("sk-").any(|(at, _)| {
-        word[at + 3..]
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            .count()
-            >= 8
-    });
-    if key { "sk-***" } else { word }
+/// The prefixes of the keys a provider may quote back: OpenRouter's, OpenAI's and
+/// Anthropic's (`sk-`), Stripe-style live keys (`sk_live_`) and Google's (`AIza`).
+const KEY_PREFIXES: [&str; 3] = ["sk-", "sk_live_", "AIza"];
+/// The URL parameters whose value is a credential.
+const SECRET_PARAMETERS: [&str; 4] = ["key=", "token=", "api_key=", "access_token="];
+
+/// A word of a provider's message with any credential in it masked: a key (a prefix of
+/// [`KEY_PREFIXES`] and at least 8 more key characters) becomes `<prefix>***`, and the value
+/// of a `key=` or `token=` URL parameter becomes `***`.
+fn masked(word: &str) -> String {
+    let key_char = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    for prefix in KEY_PREFIXES {
+        if word.match_indices(prefix).any(|(at, _)| {
+            word[at + prefix.len()..]
+                .bytes()
+                .take_while(key_char)
+                .count()
+                >= 8
+        }) {
+            return format!("{prefix}***");
+        }
+    }
+    let lower = word.to_ascii_lowercase();
+    for parameter in SECRET_PARAMETERS {
+        let found = lower.match_indices(parameter).find(|(at, _)| {
+            *at == 0 || matches!(lower.as_bytes()[at - 1], b'?' | b'&' | b'(' | b'"' | b'\'')
+        });
+        if let Some((at, _)) = found {
+            let start = at + parameter.len();
+            let end = word[start..]
+                .find(|c: char| matches!(c, '&' | '"' | '\'' | ')' | ','))
+                .map_or(word.len(), |end| start + end);
+            return format!("{}***{}", &word[..start], &word[end..]);
+        }
+    }
+    word.to_owned()
 }
 
 /// Reads at most [`ERROR_BODY_LIMIT`] bytes of an error body, for at most
@@ -284,8 +319,9 @@ mod tests {
         );
         assert_eq!(wait("Wed, 02 Dec 2026 21:00:00 GMT"), Some(Duration::ZERO));
         assert_eq!(wait("99999999"), Some(MAX_RETRY_AFTER));
-        // No longer than the agent's whole rate-limit budget.
-        assert_eq!(MAX_RETRY_AFTER, Duration::from_secs(120));
+        // Just over the agent's whole rate-limit budget, so it fails such a wait at once.
+        assert!(MAX_RETRY_AFTER > Duration::from_secs(120));
+        assert!(MAX_RETRY_AFTER <= Duration::from_secs(125));
         assert_eq!(wait("-1"), None);
         assert_eq!(wait("soon"), None);
         assert_eq!(retry_after(&HeaderMap::new(), now), None);
@@ -314,6 +350,10 @@ mod tests {
             openrouter("0", "1797542430000"),
             Some(Duration::from_secs(30))
         );
+        // A reset an hour away passes on as a wait just over the agent's budget, which the
+        // agent fails at once (`model_rate_limit::RateLimitWait::next` gives `None`).
+        assert_eq!(openrouter("0", "1797546000000"), Some(MAX_RETRY_AFTER));
+        assert!(MAX_RETRY_AFTER > Duration::from_secs(120));
         // Seconds since the epoch, as some providers send it.
         assert_eq!(openrouter("0", "1797542405"), Some(Duration::from_secs(5)));
         // A reset already past: no wait left.
@@ -378,6 +418,22 @@ mod tests {
         assert_eq!(
             quoted.message.as_deref(),
             Some("Key sk-*** sk-*** is limited; sk-1 ok")
+        );
+        let more = parse_error_body(
+            br#"{"error":{"message":"Authorization: Bearer abc.def-ghi refused for sk_live_0123456789abc and AIzaSyA0123456789xyz at https://x.example/v1?alt=sse&key=SECRET123&n=1 (token=t0ps3cret)"}}"#,
+        );
+        assert_eq!(
+            more.message.as_deref(),
+            Some(
+                "Authorization: Bearer *** refused for sk_live_*** and AIza*** at https://x.example/v1?alt=sse&key=***&n=1 (token=***)"
+            )
+        );
+        // Words that only look alike stay.
+        let plain =
+            parse_error_body(br#"{"error":{"message":"monkey=1 tokens=5 Bearer-less ask-me"}}"#);
+        assert_eq!(
+            plain.message.as_deref(),
+            Some("monkey=1 tokens=5 Bearer-less ask-me")
         );
         assert_eq!(
             parse_error_body(br#"{"error":{"message":" \n\t "}}"#).message,

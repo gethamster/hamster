@@ -525,6 +525,29 @@ pub(super) fn failed_error(failed: &TurnFailure) -> Value {
     json!({"code":-32000,"message":failed.sentence_with_id(),"failure":failed.to_json()})
 }
 
+/// A rate-limited ask's `error`: the model named as Settings names it, and in `failure` the
+/// absolute link (`settings`, `{"label","url"}`) to the model choice its sentence names, so
+/// an agent can give it to the person and Slack can draw it.
+async fn rate_limited_error(
+    state: &AppState,
+    actor: Uuid,
+    origin: &str,
+    mut failed: TurnFailure,
+) -> Value {
+    crate::provider_models::rate_limit_hint::name_model(&mut failed).await;
+    let link =
+        crate::provider_models::rate_limit_hint::settings_link(state, actor, origin, &failed).await;
+    with_settings_link(failed_error(&failed), link)
+}
+
+/// `error` with the failure's Settings link, when it has one.
+fn with_settings_link(mut error: Value, link: Option<Value>) -> Value {
+    if let Some(link) = link {
+        error["failure"]["settings"] = link;
+    }
+    error
+}
+
 /// Tool calls declared by one transcript event: either streaming argument deltas
 /// (`action.input.appended`) or complete tool requests (`actions.requested`, which Adam emits
 /// even for zero-argument tools and non-streaming providers).
@@ -1295,6 +1318,12 @@ async fn invocation_with(
             value["published"] = json!(published(events));
         }
         ("failed", error) => {
+            let error = match TurnFailure::latest(events) {
+                Some(failed) if failed.model.is_some() => Some(
+                    rate_limited_error(state, grant.actor_id, state.config.origin(), failed).await,
+                ),
+                _ => error,
+            };
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
             }
@@ -3084,5 +3113,30 @@ mod tests {
             json!({"text":"{\"ok\":1}"}),
             "a reply that looks like JSON stays text, whatever the body asked for"
         );
+    }
+
+    /// A rate-limited ask's error names the model as Settings names it and carries the absolute
+    /// link to the model choice, so an agent (or Slack) can give it to the person.
+    #[test]
+    fn a_rate_limited_ask_names_the_model_and_carries_the_settings_link() {
+        let mut failed = TurnFailure::latest(&[
+            json!({"type":"step.started","data":{"turnId":"t","modelId":"bedrock/us.anthropic.claude-sonnet-4-6"}}),
+            json!({"type":"turn.failed","meta":{"id":"e1"},"data":{"turnId":"t","code":"MODEL_CALL_FAILED",
+                "details":{"personFacingReason":"model_provider_rate_limited","errorId":"e1"}}}),
+        ])
+        .unwrap();
+        failed.name_model("Anthropic: Claude Sonnet 4.6");
+        let link = crate::provider_models::rate_limit_hint::link_on("https://studio.example", true);
+        let error = with_settings_link(failed_error(&failed), Some(link));
+        assert_eq!(
+            error["message"],
+            "The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or choose another model in Settings. (Error e1)"
+        );
+        assert_eq!(
+            error["failure"]["settings"],
+            json!({"label":"choose another model in Settings",
+                "url":"https://studio.example/#settings/instance-inference?tab=models"})
+        );
+        assert!(with_settings_link(failed_error(&failed), None)["failure"]["settings"].is_null());
     }
 }

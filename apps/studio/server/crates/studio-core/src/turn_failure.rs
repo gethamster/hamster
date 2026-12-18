@@ -58,6 +58,10 @@ pub struct TurnFailure {
     /// The harness's error id for the failure (else the event's id), shown to readers and
     /// logged by Studio and the agent, so an operator can find both log lines.
     pub error_id: Option<String>,
+    /// The model the sentence names, as the turn's `step.started` recorded it with its
+    /// router (`bedrock/us.anthropic.claude-sonnet-4-6`), so a reader that knows the
+    /// model's display name can put it in place of the id ([`TurnFailure::name_model`]).
+    pub model: Option<String>,
 }
 
 impl TurnFailure {
@@ -79,11 +83,40 @@ impl TurnFailure {
         let at = failed("turn.failed").or_else(|| failed("session.failed"))?;
         let mut failure = Self::from_event(&events[at])?;
         if failure.code == ModelRefusal::ModelProviderRateLimited.code()
-            && let Some(model) = turn_model(&events[..at], &events[at]["data"]["turnId"])
+            && let Some(reference) = turn_model(&events[..at], &events[at]["data"]["turnId"])
         {
-            failure.reason = failure.reason.replacen(SELECTED_MODEL, &model, 1);
+            failure.reason = failure
+                .reason
+                .replacen(SELECTED_MODEL, model_id(&reference), 1);
+            failure.model = Some(reference);
         }
         Some(failure)
+    }
+
+    /// The provider and model id of the model the sentence names, for a reader that looks up
+    /// its display name: `("bedrock", "us.anthropic.claude-sonnet-4-6")`.
+    pub fn model_reference(&self) -> Option<(&str, &str)> {
+        let reference = self.model.as_deref()?;
+        Some(reference.split_once('/').unwrap_or(("", reference)))
+    }
+
+    /// Names the model by `name`, the display name Settings shows for it, in place of its id.
+    /// The provider's part of a name (`Anthropic: Claude Sonnet 4.6`) is dropped, and a name
+    /// that is not one short plain line leaves the id.
+    pub fn name_model(&mut self, name: &str) {
+        let Some(reference) = self.model.as_deref() else {
+            return;
+        };
+        let name = name.split_once(": ").map_or(name, |(_, name)| name).trim();
+        if name.is_empty()
+            || name.chars().count() > 80
+            || name
+                .chars()
+                .any(|c| c.is_control() || "<>`*_[]".contains(c))
+        {
+            return;
+        }
+        self.reason = self.reason.replacen(model_id(reference), name, 1);
     }
 
     /// The failure one `turn.failed` or `session.failed` event records; `None` for any other
@@ -143,23 +176,30 @@ impl TurnFailure {
 /// How a rate-limit sentence names the model when its reader has only the failed event.
 const SELECTED_MODEL: &str = "the selected model";
 
-/// The model the failed turn last asked, as its `step.started` recorded it, without the
-/// outer router (`openrouter/particle-ai/particle-1` is `particle-ai/particle-1`), the
-/// same model a reply shows under it. `None` when the turn recorded none or the value is
-/// not a plain model id: the agent writes the event, so nothing else is shown.
+/// The model the failed turn last asked, as its `step.started` recorded it with its outer
+/// router (`openrouter/particle-ai/particle-1`). `None` when the turn recorded none or the
+/// value is not a plain model id: the agent writes the event, so nothing else is shown.
 fn turn_model(before: &[Value], turn: &Value) -> Option<String> {
     let step = before.iter().rev().find(|event| {
         event["type"] == "step.started" && (turn.is_null() || event["data"]["turnId"] == *turn)
     })?;
-    let id = step["data"]["modelId"].as_str()?;
-    let model = id.split_once('/').map_or(id, |(_, model)| model);
+    let reference = step["data"]["modelId"].as_str()?;
+    let model = model_id(reference);
     (!model.is_empty()
         && model != "dynamic"
-        && model.len() <= 120
-        && model
+        && reference.len() <= 160
+        && reference
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._:/@-".contains(c)))
-    .then(|| model.to_owned())
+    .then(|| reference.to_owned())
+}
+
+/// A model reference without its outer router (`openrouter/particle-ai/particle-1` is
+/// `particle-ai/particle-1`), the same model id a reply shows under it.
+fn model_id(reference: &str) -> &str {
+    reference
+        .split_once('/')
+        .map_or(reference, |(_, model)| model)
 }
 
 fn failure(code: &str, reason: &str, next: &str, retryable: bool) -> TurnFailure {
@@ -170,6 +210,7 @@ fn failure(code: &str, reason: &str, next: &str, retryable: bool) -> TurnFailure
         retryable,
         effect: None,
         error_id: None,
+        model: None,
     }
 }
 
@@ -214,6 +255,7 @@ fn envelope(envelope: &Value) -> Option<TurnFailure> {
             .filter(|effect| matches!(*effect, "none" | "unknown" | "done"))
             .map(str::to_owned),
         error_id: None,
+        model: None,
     })
 }
 
@@ -434,6 +476,28 @@ mod tests {
             ]),
             ModelRefusal::TeamModelCallsFull.sentence()
         );
+
+        // A reader that knows the display name shows it, without the provider's part.
+        let mut named = TurnFailure::latest(&[
+            step("turn_1", "bedrock/us.anthropic.claude-sonnet-4-6"),
+            failed("model_provider_rate_limited"),
+        ])
+        .unwrap();
+        assert_eq!(
+            named.model_reference(),
+            Some(("bedrock", "us.anthropic.claude-sonnet-4-6"))
+        );
+        let by_id = named.clone();
+        named.name_model("Anthropic: Claude Sonnet 4.6");
+        assert_eq!(
+            named.sentence(),
+            "The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or choose another model in Settings."
+        );
+        for odd in ["", "Anthropic: ", "<b>x</b>", &"x".repeat(81)] {
+            let mut kept = by_id.clone();
+            kept.name_model(odd);
+            assert_eq!(kept.sentence(), by_id.sentence(), "{odd}");
+        }
     }
 
     /// Foundry, 16 December 2026: something on the route answered a model call with a bare 403.

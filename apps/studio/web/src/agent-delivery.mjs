@@ -109,38 +109,54 @@ export function agentDeliveryError(events, actorId) {
 const SELECTED_MODEL = "the selected model";
 const MODEL_ID = /^[A-Za-z0-9._:/@-]{1,120}$/;
 
-/** The model the failed turn last asked, as its `step.started` recorded it, without the outer
- * router: the same model a reply shows under it. The agent writes the event, so only a plain
- * model id is ever shown. */
+/** A model reference without its outer router (`openrouter/particle-ai/particle-1` is
+ * `particle-ai/particle-1`): the model id a reply shows under it. */
+export function modelId(reference) {
+  return reference.includes("/") ? reference.slice(reference.indexOf("/") + 1) : reference;
+}
+
+/** The model the failed turn last asked, as its `step.started` recorded it with its outer router.
+ * The agent writes the event, so only a plain model reference is ever read. */
 function turnModel(events, before, turnId) {
   for (let index = before - 1; index >= 0; index--) {
     const event = events[index];
     if (event?.type !== "step.started" || (turnId !== undefined && event.data?.turnId !== turnId)) continue;
-    const id = typeof event.data?.modelId === "string" ? event.data.modelId : "";
-    const model = id.includes("/") ? id.slice(id.indexOf("/") + 1) : id;
-    return model !== "dynamic" && MODEL_ID.test(model) ? model : undefined;
+    const reference = typeof event.data?.modelId === "string" ? event.data.modelId : "";
+    const model = modelId(reference);
+    return model && model !== "dynamic" && MODEL_ID.test(reference) ? reference : undefined;
   }
   return undefined;
 }
 
-/** A turn's failure, its rate limit naming the model the turn asked. */
+/** A turn's failure, its rate limit naming the model the turn asked by its id; `model` is that
+ * model's reference, for a reader that looks up its display name (`namedModel`). */
 function failureOfTurn(events, index) {
   const failure = turnFailure(events[index]);
   if (failure?.code !== "model_provider_rate_limited") return failure;
   const model = turnModel(events, index, events[index].data?.turnId);
-  return model ? { ...failure, reason: failure.reason.replace(SELECTED_MODEL, model) } : failure;
+  return model ? { ...failure, reason: failure.reason.replace(SELECTED_MODEL, modelId(model)), model } : failure;
 }
 
-/** A failure sentence's link, which the web app draws over its words: a rate limit's step opens
- * the model choice in Settings, where a member chooses their own model and an administrator
- * also reaches the instance's. */
-export const FAILURE_LINKS = Object.freeze([
-  Object.freeze({ text: "choose another model in Settings", href: "#settings/personal-inference?tab=models" }),
-]);
+/** `sentence` with the model's id replaced by `name`, the display name Settings shows for it,
+ * without the provider's part (`Anthropic: Claude Sonnet 4.6` is `Claude Sonnet 4.6`). A name
+ * that is not one short plain line leaves the id. */
+export function namedModel(sentence, reference, name) {
+  if (typeof name !== "string" || !reference) return sentence;
+  const shown = (name.includes(": ") ? name.slice(name.indexOf(": ") + 2) : name).trim();
+  if (!shown || [...shown].length > 80 || /[\u0000-\u001f\u007f<>`*_[\]]/.test(shown)) return sentence;
+  return sentence.replace(modelId(reference), shown);
+}
 
-/** A failure sentence in parts, each a plain `text` or a link with its `href`. */
-export function failureParts(sentence) {
-  const link = FAILURE_LINKS.find(({ text }) => sentence.includes(text));
+/** The words of a rate limit's sentence that link to the model choice in Settings. */
+export const SETTINGS_LINK_TEXT = "choose another model in Settings";
+/** The model choice a member's link opens; an administrator's opens the instance's (Studio
+ * answers which with the model's name). */
+export const PERSONAL_MODELS = "#settings/personal-inference?tab=models";
+
+/** A failure sentence in parts, each a plain `text` or a link with its `href`: a rate limit's
+ * Settings step links to `href`, the person's model choice. */
+export function failureParts(sentence, href = PERSONAL_MODELS) {
+  const link = sentence.includes(SETTINGS_LINK_TEXT) ? { text: SETTINGS_LINK_TEXT, href } : undefined;
   if (!link) return [{ text: sentence }];
   const at = sentence.indexOf(link.text);
   return [

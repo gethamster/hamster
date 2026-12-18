@@ -599,8 +599,11 @@ async fn admit(
         // sanitized message, which says whose limit was hit (OpenRouter's new-account limit
         // among them). Its error code and the generation id (in the `model_call` line) let
         // its support find the call.
-        // Only a named provider's message: OpenRouter names the provider whose limit it
-        // passes on, and its own limits (the new-account limit among them) say so in words.
+        // The message is logged only for a rate limit from a named provider
+        // (`error.metadata.provider_name`), whose message says whose limit it was. An
+        // unnamed answer, OpenRouter's own limits among them, logs `-`; whether it was
+        // OpenRouter's new-account limit is still read from its message and logged as
+        // `new_account_limit`.
         let upstream_message = if rate_limited && upstream.provider_name.is_some() {
             upstream.message.as_deref().unwrap_or("-")
         } else {

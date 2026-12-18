@@ -457,11 +457,19 @@ reads the new codes as `model_access_refused` ("Hamster did not permit the model
 the model access and its allowance, then send a message to continue.").
 
 A reader that has the turn's events names the model in the rate-limit sentence: the
-`modelId` of the turn's last `step.started`, without its outer router, the same model a
-reply shows under it; one that has only the failed event says "the selected model". The web
-app draws "choose another model in Settings" as a link to the personal model choice, where an
-administrator also reaches the instance's. A full team share names no Settings step, because
-another model shares the same limit.
+`modelId` of the turn's last `step.started`. It shows the display name Settings shows for that
+model, without the provider's part ("Claude Sonnet 4.6" for
+`bedrock/us.anthropic.claude-sonnet-4-6`), and the model id without its outer router only when
+no catalog names it; one that has only the failed event says "the selected model". The web app
+asks `GET /api/v1/models/rate-limit-hint?model=<reference>` for the name and the link. Every
+surface links "choose another model in Settings" to the model choice the person can change:
+the instance's Inference page for an installation administrator, their own for anyone else.
+The web app draws it as a link, a Discovery ask's error carries it absolute as
+`failure.settings` (`{"label","url"}`) for an agent to pass on, and a Slack ask's reply draws
+it as a Slack link. This failure comes only from the hosted model broker, where a member's own
+model choice serves their Chief conversations, their asks (Slack asks included) and their
+thread deliveries, so the personal link always reaches the model that failed. A full team
+share names no Settings step, because another model shares the same limit.
 
 | Code | State that produces it | Who can act |
 |---|---|---|

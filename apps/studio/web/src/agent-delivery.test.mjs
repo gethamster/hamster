@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agentDeliveryError, agentFailureReason, agentResponseError, failureParts, turnFailure } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentFailureReason, agentResponseError, failureParts, latestTurnFailure, namedModel, turnFailure } from "./agent-delivery.mjs";
 import refusals from "./model-refusals.json" with { type: "json" };
 import turnFailures from "./turn-failures.json" with { type: "json" };
 
@@ -77,6 +77,23 @@ test("a reason this Studio does not know yet reads as the harness refusal", () =
     failure: { success: false, code: "model_access_refused", reason: "The model call was refused.", effect: "none", retryable: false, next: "Send a message to continue." } } };
   assert.equal(agentFailureReason(failure), line(turnFailures.failures.model_access_refused));
   assert.doesNotMatch(agentFailureReason(failure), /people who run/);
+});
+
+test("a rate limit names the model by the display name Settings shows, without the provider's part", () => {
+  const events = [
+    { type: "step.started", data: { turnId: "turn_1", stepIndex: 0, modelId: "bedrock/us.anthropic.claude-sonnet-4-6" } },
+    { type: "turn.failed", data: { turnId: "turn_1", code: "MODEL_CALL_FAILED", details: { personFacingReason: "model_provider_rate_limited" } } },
+  ];
+  const failure = latestTurnFailure(events);
+  assert.equal(failure.model, "bedrock/us.anthropic.claude-sonnet-4-6");
+  assert.match(failure.reason, /rate limiting us\.anthropic\.claude-sonnet-4-6,/);
+  assert.equal(namedModel(failure.reason, failure.model, "Anthropic: Claude Sonnet 4.6"),
+    "The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or choose another model in Settings.");
+  for (const odd of [null, "", "Anthropic: ", "<b>x</b>", "x".repeat(81)])
+    assert.equal(namedModel(failure.reason, failure.model, odd), failure.reason, String(odd));
+  // An administrator's link opens the instance's model choice.
+  assert.deepEqual(failureParts(failure.reason, "#settings/instance-inference?tab=models")[1],
+    { text: "choose another model in Settings", href: "#settings/instance-inference?tab=models" });
 });
 
 test("a team share that is full says the team is making too many calls, with no Settings step", () => {
