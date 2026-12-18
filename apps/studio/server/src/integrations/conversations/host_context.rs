@@ -247,6 +247,9 @@ fn chat_place(platform: &str, chat: &Value) -> Option<String> {
         "sync" => format!(
             "{PREFIX} The next message is from {speaker}, in the project's {platform} two-way sync channel (where {product} threads are mirrored), through the {product} {platform} app. {shared}"
         ),
+        "hamster" => format!(
+            "{PREFIX} The next message is from {speaker}, typed in {product} into this conversation, which came from a {platform} channel thread. {shared}"
+        ),
         _ => return None,
     })
 }
@@ -259,6 +262,15 @@ pub(crate) fn message(
     chat: Option<&Value>,
 ) -> Vec<String> {
     let mut entries = Vec::new();
+    // Typed in Hamster into a conversation from a Slack channel thread (`chat` place
+    // `hamster`): who said it, and that the thread reads the reply too.
+    if source_kind == "human"
+        && let Some(fact) = chat
+            .filter(|c| c["place"] == "hamster")
+            .and_then(|c| chat_place("Slack", c))
+    {
+        entries.push(fact);
+    }
     if source_kind != "human" {
         match (source_kind, chat_client) {
             ("external_agent", Some("slack"))

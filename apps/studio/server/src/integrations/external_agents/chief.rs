@@ -133,6 +133,32 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
     Ok(id)
 }
 
+/// The ask `args` names that a chat app's member follows and continues: their own, or one
+/// they take part in from its shared Slack thread (`conversations::readers`). `true` when it
+/// is someone else's: the participant check runs where the conversation is opened, once
+/// for the turn, and the turn acts with the member's own permissions.
+async fn followed(state: &AppState, grant: &Grant, args: &Value) -> AppResult<(Uuid, bool)> {
+    match owned(state, grant, args).await {
+        Ok(id) => return Ok((id, false)),
+        Err(AppError::NotFound) if crate::chat::Provider::parse(&grant.client_id).is_some() => {}
+        Err(error) => return Err(error),
+    }
+    let id = args["invocationId"]
+        .as_str()
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or(AppError::NotFound)?;
+    let shared: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE id=$1 AND org_id=$2 AND project_id=$3 AND creation_operation LIKE 'mcp-invocation-%' AND thread_id IS NULL AND NOT isolated)")
+        .bind(id)
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if !shared {
+        return Err(AppError::NotFound);
+    }
+    Ok((id, true))
+}
+
 /// The ask a cancel may stop, and the asker it is read and stopped as: the caller's own ask,
 /// or, for an admin of this instance, another member's ask in the connection's project.
 async fn cancellable(state: &AppState, grant: &Grant, args: &Value) -> AppResult<(Uuid, Grant)> {
@@ -440,8 +466,8 @@ async fn continuation(
     grant: &Grant,
     args: &Value,
     send: &str,
-) -> AppResult<Uuid> {
-    let id = owned(state, grant, args).await?;
+) -> AppResult<(Uuid, bool)> {
+    let (id, participant) = followed(state, grant, args).await?;
     let retried: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4)")
         .bind(grant.org_id)
         .bind(grant.actor_id)
@@ -468,7 +494,7 @@ async fn continuation(
             ));
         }
     }
-    Ok(id)
+    Ok((id, participant))
 }
 
 /// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
@@ -1623,10 +1649,13 @@ pub(super) async fn execute(
             let continued = args
                 .get("continueInvocationId")
                 .is_some_and(|v| !v.is_null());
+            let mut participant = false;
             let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
                 Some(earlier) => {
-                    let id = continuation(state, grant, &json!({ "invocationId": earlier }), &send)
-                        .await?;
+                    let id;
+                    (id, participant) =
+                        continuation(state, grant, &json!({ "invocationId": earlier }), &send)
+                            .await?;
                     // A follow-up from outside a chat app (MCP) makes a Slack-started
                     // conversation more than the Slack conversation (`readers`).
                     if crate::chat::Provider::parse(&grant.client_id).is_none() {
@@ -1667,7 +1696,11 @@ pub(super) async fn execute(
                     .execute(&state.pool)
                     .await?;
             }
-            scoped(state, grant, conversation).await?;
+            // A participant holds no grant on the starter's conversation: `followed` kept it
+            // to the connection's project, and sending opens it as theirs (`readers`).
+            if !participant {
+                scoped(state, grant, conversation).await?;
+            }
             if !crate::team_work::workspace::placed(state, conversation).await?
                 && let Err(error) =
                     crate::team_work::workspace::ensure(state, grant.project_id).await
@@ -1752,8 +1785,8 @@ pub(super) async fn execute(
                 .ok_or(AppError::NotFound)?;
             Ok(json!({"invocationId":id,"question":question}))
         }
-        "chief.get" => match owned(state, grant, args).await {
-            Ok(id) => invocation(state, grant, id, None).await,
+        "chief.get" => match followed(state, grant, args).await {
+            Ok((id, _)) => invocation(state, grant, id, None).await,
             Err(AppError::NotFound) => {
                 teammate_view(
                     state,

@@ -93,6 +93,27 @@ pub(super) fn wake_answers() {
     ANSWER_WAKE.notify_one();
 }
 
+/// A message typed in Hamster into the Chief conversation `conversation`, which a Slack
+/// channel thread follows (`conversations::readers`): the thread posts Chief's answer to it
+/// too, as for a message sent there. A turn the thread already follows keeps its place: its
+/// answer is read from the conversation's latest turn.
+pub(crate) async fn follow_hamster_turn(
+    state: &AppState,
+    conversation: Uuid,
+    operation: &str,
+) -> AppResult<()> {
+    let followed = sqlx::query("UPDATE chat_asks a SET stopped_at=NULL,state='working',last_event_id=$2,next_check_at=now(),started_at=now(),slack_stream_ts=NULL,slack_stream_attached=false,updated_at=now() FROM chat_ask_origins o WHERE o.agent_conversation_id=$1 AND a.install_id=o.install_id AND a.conversation_id=o.conversation_id AND a.thread_id=o.thread_id AND a.invocation_id=$1 AND a.state NOT IN ('working','posting')")
+        .bind(conversation)
+        .bind(format!("hamster:{operation}"))
+        .execute(&state.pool)
+        .await?
+        .rows_affected();
+    if followed > 0 {
+        wake_answers();
+    }
+    Ok(())
+}
+
 pub(super) fn wake_prompts() {
     PROMPTS_WAKE.notify_one();
     ALIGNMENT_WAKE.notify_one();
@@ -2528,13 +2549,12 @@ pub(super) async fn route_chief_turn(
         return Ok(false);
     };
     // The provider's event id makes a retried event reuse the same ask.
-    let key = format!("chat:{event_id}");
-    // The speaker's own ask continues only while the conversation's audience is the one its
-    // reads were kept to; otherwise the turn starts a new ask, as for another speaker.
+    let mut key = format!("chat:{event_id}");
+    // The thread's ask continues only while the conversation's audience is the one its
+    // reads were kept to; otherwise the turn starts a new ask.
     let widened_or_narrowed = match &ask {
         Some(row)
-            if row.get::<bool, _>("last_speaker")
-                && row.get::<String, _>("last_event_id") != event_id
+            if row.get::<String, _>("last_event_id") != event_id
                 && !matches!(
                     row.get::<String, _>("state").as_str(),
                     "working" | "posting" | "waiting"
@@ -2553,6 +2573,37 @@ pub(super) async fn route_chief_turn(
         }
         _ => false,
     };
+    // Another participant spoke last: the thread steers one shared conversation, so their
+    // turn continues it and acts with their own permissions (`conversations::readers`).
+    // Only when Hamster refuses them (they cannot open it) does their turn start their own
+    // ask, as below.
+    if let Some(row) = &ask
+        && !row.get::<bool, _>("last_speaker")
+        && !widened_or_narrowed
+        && renamed_project.is_none()
+    {
+        match continue_ask(
+            state,
+            install,
+            message,
+            &grant,
+            link,
+            row.get("invocation_id"),
+            &key,
+            event_id,
+            shown_status,
+        )
+        .await
+        {
+            Err(error @ (AppError::Forbidden | AppError::NotFound)) => {
+                tracing::info!(install = %install.id, ?error, "teammate cannot open the thread's Chief conversation; starting their own ask");
+                // Its own key: the refused turn may have reserved this one in the shared
+                // conversation, and a retried event takes the same path again.
+                key = format!("{key}:own");
+            }
+            steered => return steered,
+        }
+    }
     match ask {
         None => {
             let PreparedChief::Send {
@@ -2627,9 +2678,9 @@ pub(super) async fn route_chief_turn(
             }
             Ok(false)
         }
-        // Another participant spoke last. A Discovery ask belongs to the member who started
-        // it, so this turn is a new ask as the speaker, with the shared history compacted to
-        // the thread's posted messages; the chat ask moves to it.
+        // Another participant who cannot open the thread's conversation spoke last, or the
+        // audience moved: this turn is a new ask as the speaker, with the shared history
+        // compacted to the thread's posted messages; the chat ask moves to it.
         // A reply that names another project starts the ask there instead.
         Some(row)
             if !row.get::<bool, _>("last_speaker")
@@ -10152,6 +10203,14 @@ pub(in crate::chat) mod tests {
                     "Turn 4 must contain Alpha second: {}",
                     msgs[3]
                 );
+                // The thread steers one shared conversation: the other member's turn continues
+                // it as them, and the starter's next turn continues it again.
+                let conversations: Vec<(Uuid, i64)> = sqlx::query_as(
+                    "SELECT c.id,(SELECT count(*) FROM backend_operations o WHERE o.resource_id=c.id AND o.action='agent_message' AND o.actor_id=$2) FROM agent_conversations c WHERE c.org_id=$1",
+                )
+                .bind(org).bind(other).fetch_all(&pool).await?;
+                assert_eq!(conversations.len(), 1, "one conversation for the thread: {conversations:?}");
+                assert_eq!(conversations[0].1, 1, "the other member's turn is theirs");
                 Ok(())
             })
             .await

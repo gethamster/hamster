@@ -17,9 +17,12 @@
 //! theirs alone.
 //!
 //! The starter can also add a member through Chief (`agent_conversation_readers`), and
-//! remove them again; an added member still needs the project. Either way a reader only reads: sending, stopping and the
-//! conversation's other actions stay the starter's. [`super::authorized`] then applies the
-//! per-reader source checks it applies to the starter.
+//! remove them again; an added member still needs the project. Either way such a member is a
+//! participant: they read the conversation and message it, and each message they send is a
+//! turn that acts with their own permissions, never the starter's (the agent's signed
+//! speaker, `intelligence::native_context`). Stopping it and its other actions stay the
+//! starter's. [`super::authorized`] then applies the per-reader source checks it applies to
+//! the starter.
 
 use crate::{
     AppState,

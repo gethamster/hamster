@@ -87,6 +87,7 @@ pub(super) async fn accept(
     actor: Uuid,
     id: Uuid,
     input: &Message,
+    chat: Option<&Value>,
 ) -> AppResult<Response> {
     if input.text.trim().is_empty() || input.text.len() > MESSAGE_MAX {
         return Err(AppError::Invalid(
@@ -98,6 +99,10 @@ pub(super) async fn accept(
     // A reply carries the conversation on: its ended questions leave the person's list.
     super::questions::clear_on_reply(&state.pool, id, actor).await?;
     let mut payload = json!({"text":input.text,"sourceKind":"human"});
+    // Where the message came from, told to Chief as host context when it is sent.
+    if let Some(chat) = chat {
+        payload["chat"] = chat.clone();
+    }
     let mut tx = state.pool.begin().await?;
     // Admission changes no policy. Share the dispatch guard so another runtime
     // request cannot delay acknowledgement, while revocation still waits for commit.
@@ -428,7 +433,7 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             &principal,
             org,
             id,
-            actor,
+            conversation.session_actor(actor),
             &format!("{actor}:{operation}"),
         );
         operations::record_event_delivery(state, org, actor, &operation, &lease, &delivery).await?;

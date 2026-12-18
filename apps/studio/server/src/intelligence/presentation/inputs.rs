@@ -150,7 +150,7 @@ async fn native_respondent(state:&AppState,conversation:&conversations::Conversa
     let messages=sqlx::query("SELECT o.actor_id,o.operation_id FROM backend_operations o WHERE o.org_id=$1 AND o.resource_id=$2 AND o.action='agent_message' AND (o.request->>'sourceKind'='human' OR (o.request->>'sourceKind'='external_agent' AND EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=o.resource_id AND c.org_id=o.org_id AND c.creator_id=o.actor_id AND c.creation_operation LIKE 'mcp-invocation-%'))) AND COALESCE(o.request->'provenance','null'::jsonb)='null'::jsonb AND o.state IN('dispatching','complete','unknown') ORDER BY o.updated_at DESC LIMIT 500").bind(conversation.org).bind(conversation.id).fetch_all(&state.pool).await?;
     for message in messages {
         let actor:Uuid=message.get("actor_id");
-        let delivery=eve_delivery(&principal,conversation.org,conversation.id,actor,&format!("{actor}:{}",message.get::<String,_>("operation_id")));
+        let delivery=eve_delivery(&principal,conversation.org,conversation.id,conversation.session_actor(actor),&format!("{actor}:{}",message.get::<String,_>("operation_id")));
         if ids.contains(&delivery.as_str()) {actors.insert(actor);}
     }
     let replies=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND reply_operation_id IS NOT NULL").bind(conversation.org).bind(conversation.id).bind(&conversation.session).fetch_all(&state.pool).await?;
@@ -1266,9 +1266,11 @@ pub(crate) async fn channel_requests(
     id: Uuid,
 ) -> AppResult<Vec<Value>> {
     let conversation = conversations::load(state, actor, id, "read").await?;
+    // Chief's questions are recorded under the conversation's own audience: a participant's
+    // read (`readers`, checked by the load above) records them as its starter would.
     let mut context = browser_context(
         state,
-        actor,
+        conversation.session_actor(actor),
         conversation.org,
         conversation.thread.or(Some(id)),
     )
@@ -1291,9 +1293,11 @@ pub(crate) async fn channel_requests_from_history(
     let Some(session) = conversation.session.as_deref() else {
         return Ok(Vec::new());
     };
+    // Chief's questions are recorded under the conversation's own audience: a participant's
+    // read (`readers`, checked by the load above) records them as its starter would.
     let mut context = browser_context(
         state,
-        actor,
+        conversation.session_actor(actor),
         conversation.org,
         conversation.thread.or(Some(id)),
     )

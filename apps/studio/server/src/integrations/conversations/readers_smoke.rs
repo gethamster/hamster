@@ -142,6 +142,104 @@ impl Fixture {
     }
 }
 
+/// Average time of `turns` tool-call contexts for `actor`'s turn in `conversation`.
+async fn turn_cost(
+    f: &Fixture,
+    conversation: Uuid,
+    actor: Uuid,
+    turns: u32,
+) -> anyhow::Result<f64> {
+    let started = std::time::Instant::now();
+    for _ in 0..turns {
+        crate::intelligence::turn_context(&f.state, f.org, conversation, actor).await?;
+    }
+    Ok(started.elapsed().as_secs_f64() * 1000.0 / f64::from(turns))
+}
+
+/// Shared steering (Max's decision of 18 Dec): each turn in the shared conversation acts
+/// with the permissions of the person who sent it, checked once against them, at a cost
+/// that does not grow with the conversation or its participants.
+async fn steering(
+    f: &Fixture,
+    conversation: Uuid,
+    participant: Uuid,
+    outsider: Uuid,
+) -> anyhow::Result<()> {
+    let pool = &f.state.pool;
+    // A project only the starter can read.
+    let private = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Starter only','starter-only')",
+    )
+    .bind(private)
+    .bind(f.org)
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(private).bind(f.org).bind(f.starter).execute(pool).await?;
+    crate::media::tests::grant(pool, f.org, private, f.starter, &["read"]).await;
+
+    let starter_turn =
+        crate::intelligence::turn_context(&f.state, f.org, conversation, f.starter).await?;
+    let participant_turn =
+        crate::intelligence::turn_context(&f.state, f.org, conversation, participant).await?;
+    assert_eq!(starter_turn.actor_id, f.starter);
+    assert_eq!(
+        participant_turn.actor_id, participant,
+        "the turn acts as its speaker"
+    );
+    assert_eq!(participant_turn.initiating_actor_id, f.starter);
+    assert_eq!(participant_turn.conversation_id, Some(conversation));
+    assert!(
+        !participant_turn.audience.contains(&f.starter),
+        "no narrowing to the starter's access"
+    );
+    let starter_sees =
+        crate::intelligence::projects::AllowedProjects::load(&f.state, &starter_turn).await?;
+    let participant_sees =
+        crate::intelligence::projects::AllowedProjects::load(&f.state, &participant_turn).await?;
+    assert!(
+        starter_sees.contains(private),
+        "the starter's turn reads what they may"
+    );
+    assert!(
+        !participant_sees.contains(private),
+        "a teammate's turn cannot read what only the starter may"
+    );
+    assert!(participant_sees.contains(f.project));
+    assert!(matches!(
+        crate::intelligence::turn_context(&f.state, f.org, conversation, outsider).await,
+        Err(AppError::Forbidden)
+    ));
+
+    // A long conversation with many participants costs the same per turn.
+    let warm = turn_cost(f, conversation, participant, 5).await?;
+    let few = turn_cost(f, conversation, participant, 40).await?;
+    for n in 0..200 {
+        let member = f.person(&format!("Participant {n}"), true, None).await?;
+        sqlx::query("INSERT INTO agent_conversation_readers(conversation_id,member_id,org_id,added_by) VALUES($1,$2,$3,$4)")
+            .bind(conversation).bind(member).bind(f.org).bind(f.starter).execute(pool).await?;
+        for turn in 0..5 {
+            f.say_as(
+                member,
+                conversation,
+                &format!("Participant {n}: turn {turn}"),
+                "external_agent",
+            )
+            .await?;
+        }
+    }
+    let many = turn_cost(f, conversation, participant, 40).await?;
+    println!(
+        "turn context ms: warm {warm:.2}, 1 participant {few:.2}, 201 participants and 1000 messages {many:.2}"
+    );
+    assert!(
+        many < few * 2.0 + 5.0,
+        "per-turn cost grew: {few:.2} ms -> {many:.2} ms"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real Pg, local Slack stub; no model calls"]
 async fn postgres_slack_thread_members_open_chief_conversations_and_chief_adds_readers()
@@ -212,7 +310,7 @@ async fn postgres_slack_thread_members_open_chief_conversations_and_chief_adds_r
         let starter = open(f.starter, from_slack).await?;
         assert_eq!(starter.projection()["access"], "owner");
         let read = open(reader, from_slack).await?;
-        assert_eq!(read.projection()["access"], "read", "a thread member opens it");
+        assert_eq!(read.projection()["access"], "participant", "a thread member opens it");
         // The reader's page shows the starter's messages under the starter's name.
         let page = super::stored_history(&f.state, reader, from_slack).await?;
         let starter_name = page["starterName"].as_str().unwrap_or_default().to_owned();
@@ -227,13 +325,15 @@ async fn postgres_slack_thread_members_open_chief_conversations_and_chief_adds_r
             super::stored_history(&f.state, f.starter, from_slack).await?["starterName"].is_null(),
             "the starter reads their own messages as theirs"
         );
+        super::authorized(&f.state, reader, from_slack, "comment").await?;
         assert!(
             matches!(
-                super::authorized(&f.state, reader, from_slack, "comment").await,
+                super::authorized(&f.state, reader, from_slack, "manage").await,
                 Err(AppError::Forbidden)
             ),
-            "a reader only reads"
+            "a participant messages it; its other actions stay the starter's"
         );
+        steering(&f, from_slack, reader, outsider).await?;
         for (who, id, why) in [
             (outsider, from_slack, Refusal::NotInChannel),
             (unlinked, from_slack, Refusal::NotLinked),
@@ -277,7 +377,7 @@ async fn postgres_slack_thread_members_open_chief_conversations_and_chief_adds_r
             .await?;
         assert_eq!(added["added"], true, "{added}");
         assert_eq!(added["couldNotOpen"]["code"], "not_from_channel_thread");
-        assert_eq!(open(reader, from_web).await?.projection()["access"], "read");
+        assert_eq!(open(reader, from_web).await?.projection()["access"], "participant");
         let again = f
             .readers_call(f.starter, from_web, json!({"memberId": reader}))
             .await?;
@@ -330,7 +430,7 @@ async fn postgres_slack_thread_members_open_chief_conversations_and_chief_adds_r
         // A reader's own message elsewhere changes nothing; once the starter carries the
         // Slack conversation on outside Slack, its Slack members no longer open it.
         readers::record_continued_elsewhere(&f.state.pool, from_slack, reader).await?;
-        assert_eq!(open(reader, from_slack).await?.projection()["access"], "read");
+        assert_eq!(open(reader, from_slack).await?.projection()["access"], "participant");
         readers::record_continued_elsewhere(&f.state.pool, from_slack, f.starter).await?;
         assert_eq!(
             readers::access(&f.state, reader, f.org, from_slack, Some(f.project)).await?,

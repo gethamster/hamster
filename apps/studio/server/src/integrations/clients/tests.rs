@@ -201,6 +201,7 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
     let mut conversation = super::super::conversations::Conversation {
         id,
         org,
+        creator: Uuid::new_v4(),
         thread: None,
         project: None,
         application_id: legacy.application_id.clone(),
