@@ -199,6 +199,87 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
     },
 ];
 
+/// Settings and Disconnect beside each build provider. Adding one carries its credentials and
+/// stays with the person.
+const BUILD_PROVIDER_WRITES: &[Write] = &[
+    Write {
+        name: "capacity",
+        router: crate::providers::infrastructure::router,
+        method: Method::PUT,
+        path: "/api/v1/infrastructure/builds/{connection}",
+        send: Send::Fields {
+            form: r#"{"connection":"the id of an active connection in connections","revision":"that connection's revision as the read shows it","concurrency":"concurrent jobs, 1 to 32","platforms":"the whole list of target platforms: linux/amd64, linux/arm64, and darwin/arm64 for a native worker"}"#,
+            fixed: None,
+            fits: active_infrastructure_fits,
+        },
+        offered: infrastructure_active,
+    },
+    Write {
+        name: "disconnect",
+        router: crate::providers::infrastructure::router,
+        method: Method::POST,
+        path: "/api/v1/infrastructure/builds/{connection}/revoke",
+        send: Send::Choice {
+            form: INFRASTRUCTURE_DISCONNECT,
+            name: "connection",
+            ids: infrastructure_disconnectable,
+            request: Some("{}"),
+        },
+        offered: infrastructure_disconnect_offered,
+    },
+];
+
+/// Disconnect beside each network. Adding one carries its address and key and stays with the
+/// person.
+const NETWORK_WRITES: &[Write] = &[Write {
+    name: "disconnect",
+    router: crate::providers::infrastructure::router,
+    method: Method::POST,
+    path: "/api/v1/infrastructure/networks/{connection}/revoke",
+    send: Send::Choice {
+        form: INFRASTRUCTURE_DISCONNECT,
+        name: "connection",
+        ids: infrastructure_disconnectable,
+        request: Some("{}"),
+    },
+    offered: infrastructure_disconnect_offered,
+}];
+
+const INFRASTRUCTURE_DISCONNECT: &str = r#"{"connection":"required: the id of the connection the person confirmed disconnecting; this can't be undone","revision":"required: that connection's revision as the read shows it"}"#;
+
+fn infrastructure_ids(read: &Value, shown: fn(&Value) -> bool) -> Vec<Value> {
+    read["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|connection| shown(connection))
+        .map(|connection| connection["id"].clone())
+        .collect()
+}
+
+/// Settings shows beside each active build provider.
+fn infrastructure_active(read: &Value) -> bool {
+    !infrastructure_ids(read, |connection| connection["state"] == "active").is_empty()
+}
+
+fn active_infrastructure_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    fields.get("connection").is_some_and(|id| {
+        infrastructure_ids(read, |connection| connection["state"] == "active").contains(id)
+    })
+}
+
+/// Disconnect shows beside each connection the installation didn't provide, until its
+/// disconnect starts.
+fn infrastructure_disconnectable(read: &Value) -> Vec<Value> {
+    infrastructure_ids(read, |connection| {
+        connection["configuration"]["builtIn"] != true && connection["state"] != "revoking"
+    })
+}
+
+fn infrastructure_disconnect_offered(read: &Value) -> bool {
+    !infrastructure_disconnectable(read).is_empty()
+}
+
 /// Add alert, and Pause, Enable or an edit beside each alert, for alerts that notify one of
 /// the person's API destinations. An agent never sees agent ids, so alerts that notify an agent
 /// stay with the person.
@@ -1550,7 +1631,7 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/infrastructure/networks",
             fields: &["connections"],
         }],
-        writes: &[],
+        writes: BUILD_PROVIDER_WRITES,
         withhold: &[],
         hidden: Some(build_network_choices),
         reach: Reach::Grant,
@@ -1572,7 +1653,7 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/infrastructure/networks",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: NETWORK_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
