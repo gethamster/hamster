@@ -103,6 +103,7 @@ pub(super) async fn accept(
     if let Some(chat) = chat {
         payload["chat"] = chat.clone();
     }
+    let mut payload = super::stored_order(payload);
     let mut tx = state.pool.begin().await?;
     // Admission changes no policy. Share the dispatch guard so another runtime
     // request cannot delay acknowledgement, while revocation still waits for commit.
