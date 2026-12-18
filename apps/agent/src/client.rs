@@ -331,12 +331,37 @@ mod lineage_tests {
         }
         let changed = SessionAuthContext {
             subject: Some("different".into()),
-            ..auth
+            ..auth.clone()
         };
         assert!(
             client
                 .verify_identity(&changed, "session", &expected)
                 .is_err()
+        );
+
+        // A participant's turn: the session stays the owner's, the turn acts as the speaker.
+        let mut spoken = auth;
+        spoken.attributes.insert(
+            "studio_actor_id".into(),
+            AuthAttributeValue::One("owner".into()),
+        );
+        spoken.attributes.insert(
+            "studio_speaker_id".into(),
+            AuthAttributeValue::One("actor".into()),
+        );
+        assert_eq!(super::acting_actor(&spoken), Some("actor"));
+        client
+            .verify_identity(&spoken, "session", &expected)
+            .unwrap();
+        let owner = StudioClient {
+            actor: "owner".into(),
+            ..client.clone()
+        };
+        assert!(
+            owner
+                .verify_identity(&spoken, "session", &expected)
+                .is_err(),
+            "a turn sent by a participant never acts as the owner"
         );
     }
 }
@@ -627,7 +652,7 @@ impl StudioClient {
                 && crate::session_proof::authenticated_principal(auth)? == *expected
                 && matches("studio_organization_id", &self.organization)
                 && matches("studio_conversation_id", &self.conversation)
-                && matches("studio_actor_id", &self.actor)
+                && acting_actor(auth) == Some(self.actor.as_str())
                 && match (
                     auth.attributes.get("studio_external_grant_id"),
                     self.external_grant.as_deref()
@@ -659,7 +684,9 @@ impl StudioClient {
         };
         let organization = attribute("studio_organization_id")?;
         let conversation = attribute("studio_conversation_id")?;
-        let actor = attribute("studio_actor_id")?;
+        let actor = acting_actor(auth)
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("Verified conversation scope is unavailable"))?;
         for value in [&organization, &conversation, &actor] {
             uuid::Uuid::parse_str(value)?;
         }
@@ -1372,6 +1399,18 @@ mod runtime_scope_tests {
 }
 
 /// Studio's tool endpoint: HTTPS, or plain HTTP only to a private host.
+/// Who a turn acts as: the member who sent it (`studio_speaker_id`, a participant of a shared
+/// conversation), else the conversation's owner (`studio_actor_id`). Studio signs both; the
+/// session stays the owner's, and every tool call of the turn carries this member, so Studio
+/// checks what the turn does against the sender's own permissions.
+pub(crate) fn acting_actor(auth: &SessionAuthContext) -> Option<&str> {
+    let one = |key: &str| match auth.attributes.get(key) {
+        Some(AuthAttributeValue::One(value)) if !value.is_empty() => Some(value.as_str()),
+        _ => None,
+    };
+    one("studio_speaker_id").or_else(|| one("studio_actor_id"))
+}
+
 fn tools_url() -> anyhow::Result<url::Url> {
     let base = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
     let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
