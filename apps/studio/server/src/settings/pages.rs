@@ -289,6 +289,7 @@ enum Reach {
     /// The page lists the person's things in every organization they belong to, so the answer
     /// keeps only the connection's organization and the projects it covers. This narrows reads
     /// only: a write on such a page checks the connection's coverage of what it changes itself.
+    /// Rows with this reach name their fields, so a new field stays out until it is narrowed.
     Covered(fn(&mut Value, Uuid, &BTreeSet<Uuid>)),
     /// The page shows every project in the organization, so only a connection covering all
     /// of them may see it.
@@ -913,7 +914,14 @@ pub(super) const PAGES: &[Page] = &[
         who: Who::Anyone,
         router: crate::agent_access::router,
         read: "/api/v1/agent-connections",
-        fields: &[],
+        fields: &[
+            "connections",
+            "mcpUrl",
+            "connectGuideUrl",
+            "browserOnlyOrgIds",
+            "oauthClients",
+            "levels",
+        ],
         also: &[],
         writes: &[],
         withhold: &["/connections/*/id"],
@@ -935,7 +943,7 @@ pub(super) const PAGES: &[Page] = &[
         who: Who::Anyone,
         router: crate::alerts::router,
         read: "/api/v1/alerts",
-        fields: &[],
+        fields: &["items", "agents", "projects", "destinations"],
         also: &[],
         writes: &[],
         withhold: &[
