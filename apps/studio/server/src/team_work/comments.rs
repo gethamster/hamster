@@ -122,14 +122,20 @@ pub(crate) async fn steer(
     Ok(())
 }
 
-/// A server-authored reply, never an instruction. Keep the comment's words
-/// out of the Slack receipt. The originating conversation already has them.
+/// Settles a comment's delivery. An accepted comment is marked Picked up by the delivery
+/// sandbox, with no words of its own; a Slack reply also gets an :eyes: reaction once the
+/// transaction commits (`chat::comment_receipt`). One that did not land gets a server-authored
+/// reply, never an instruction, that keeps the comment's words out (the originating
+/// conversation already has them).
 pub(super) async fn receipt(
     tx: &mut Transaction<'_, Postgres>,
     thread: Uuid,
     id: Uuid,
     accepted: bool,
 ) -> AppResult<()> {
+    if accepted {
+        return picked_up(tx, thread, id).await;
+    }
     let row = sqlx::query("SELECT w.org_id,w.project_id,w.actor_id,e.actor_id AS author,e.data,u.name FROM team_work w
         JOIN thread_activity e ON e.thread_id=w.thread_id
         JOIN users u ON u.id=e.actor_id WHERE w.thread_id=$1 AND e.id=$2")
@@ -141,41 +147,70 @@ pub(super) async fn receipt(
     } else {
         name
     };
-    let body = if accepted {
-        format!("The build received the comment from {author}.")
-    } else {
-        format!(
-            "The build did not confirm receipt of the comment from {author}. Check the delivery before sending it again."
-        )
-    };
+    let body = format!(
+        "The build did not confirm receipt of the comment from {author}. Check the delivery before sending it again."
+    );
     conversation::record(tx, Entry {
         org: row.get("org_id"), project: Some(row.get("project_id")), thread: Some(thread),
         actor: Some(row.get("actor_id")), kind: "comment", subject: None,
         addressed: vec![row.get("author")], body: Some(&body),
         data: json!({"agent": SANDBOX_AGENT, "deliveryReceipt": true, "replyTo": {"entryId": id, "via": data["via"]}}),
-        operation: format!("comment-receipt:{id}:{accepted}"),
+        operation: format!("comment-receipt:{id}:false"),
     }).await?;
+    Ok(())
+}
+
+/// "Picked up by the delivery sandbox, for <owner>" under the comment: the build runs as the
+/// thread's owner, and a second mark is the first one.
+async fn picked_up(tx: &mut Transaction<'_, Postgres>, thread: Uuid, id: Uuid) -> AppResult<()> {
+    use crate::thread_conversation::pickups;
+    let (org, project, owner): (Uuid, Uuid, Uuid) =
+        sqlx::query_as("SELECT org_id,project_id,actor_id FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&mut **tx)
+            .await?;
+    let (entry, _, _) = conversation::entry(&mut **tx, org, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    pickups::pick_up(
+        &mut **tx,
+        pickups::Pickup {
+            org,
+            actor: owner,
+            entry: &entry,
+            thread,
+            project: Some(project),
+            agent: pickups::Agent::DeliverySandbox,
+            operation: &format!("comment-receipt:{id}"),
+            answer: None,
+        },
+    )
+    .await?;
     Ok(())
 }
 
 /// A temporarily unavailable sandbox may still take the queued message.
 /// A concurrent stop can withdraw it even while admission is on hold.
+/// Returns the comment the sandbox accepted, for its Slack reaction after commit.
 pub(super) async fn settle(
     tx: &mut Transaction<'_, Postgres>,
     delivery: Uuid,
     thread: Uuid,
     comment: Option<Uuid>,
-) -> AppResult<()> {
-    if let Some(entry) = comment {
-        let status: String = sqlx::query_scalar("SELECT state FROM team_deliveries WHERE id=$1")
-            .bind(delivery)
-            .fetch_one(&mut **tx)
-            .await?;
-        if status != "queued" {
-            receipt(tx, thread, entry, status == "delivered").await?;
-        }
+) -> AppResult<Option<Uuid>> {
+    let Some(entry) = comment else {
+        return Ok(None);
+    };
+    let status: String = sqlx::query_scalar("SELECT state FROM team_deliveries WHERE id=$1")
+        .bind(delivery)
+        .fetch_one(&mut **tx)
+        .await?;
+    if status == "queued" {
+        return Ok(None);
     }
-    Ok(())
+    let accepted = status == "delivered";
+    receipt(tx, thread, entry, accepted).await?;
+    Ok(accepted.then_some(entry))
 }
 
 /// A stop or completion skips a dispatch holding the row. That dispatch

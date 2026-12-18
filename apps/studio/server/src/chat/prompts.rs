@@ -45,6 +45,12 @@ pub(crate) const MAX_BUTTONS: usize = 5;
 
 /// What [`answer`] says when the answer was recorded.
 pub(crate) const RECORDED: &str = "I recorded your answer.";
+
+/// The reaction that stands for a typed reply's outcome sentence, put on the person's own
+/// reply instead of posting the sentence: a recorded answer is a thumbs up.
+pub(crate) fn reaction_for(sentence: &str) -> Option<&'static str> {
+    (sentence == RECORDED).then_some(super::worker::ANSWER_TAKEN)
+}
 /// Outcome note when a DM prompt's project read access is revoked.
 const PROJECT_ACCESS_REVOKED_NOTE: &str = "Access to this project is no longer available.";
 /// Outcome note when a member can no longer act on a DM prompt (e.g. lost approve permission).
