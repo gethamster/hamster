@@ -2,6 +2,7 @@
 //!
 //! A running check cannot be cancelled safely: its evidence remains historical. Requests
 //! received during it collapse into one desired head, which is reconsidered when it ends.
+use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
@@ -150,6 +151,31 @@ pub(super) async fn queue_current(
         crate::team_work::wake_verdict_refresh(tx, thread).await?;
         Ok(true)
     } else {
+        // An enabled pending review with an accepted contract but no matching receipt
+        // needs an explicit blocker, not an apparently queued or current result.
+        let missing: Option<(String, String)> = sqlx::query_as(
+            "SELECT s.head_sha, w.scope_binding->'scope'->>'contentSha256' FROM source_submissions s \
+             JOIN team_work w ON w.thread_id=s.thread_id \
+             JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' \
+               AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') \
+             WHERE s.id=$1 AND s.state='pending' AND w.state='completed' \
+               AND jsonb_typeof(w.scope_binding->'verdictContract')='object' \
+               AND w.scope_binding->'scope'->>'contentSha256' IS NOT NULL FOR UPDATE OF s",
+        ).bind(submission).fetch_optional(&mut **tx).await?;
+        if let Some((head, pin)) = missing {
+            queue(
+                tx,
+                submission,
+                &Target {
+                    head,
+                    freeze: format!("scope-freeze:{pin}"),
+                },
+                false,
+            )
+            .await?;
+            sqlx::query("UPDATE verdict_refresh_jobs SET failure='The original frozen contract or its checkout is unavailable. Check the delivery sandbox before trying again.' WHERE submission_id=$1")
+                .bind(submission).execute(&mut **tx).await?;
+        }
         Ok(false)
     }
 }
@@ -255,4 +281,14 @@ pub(crate) async fn fail_claim(
     .execute(&mut **tx)
     .await?;
     Ok(affected.rows_affected() == 1)
+}
+
+/// Show a blocker only for the exact current head and bound freeze.
+pub(super) fn apply_failure(check: &mut Value, failure: Option<&str>) {
+    if let Some(reason) = failure {
+        check["verdictStatus"] = json!("unavailable");
+        check["refreshFailure"] = json!(reason);
+        check["state"] = json!("pending");
+        check["verdictPayload"] = Value::Null;
+    }
 }

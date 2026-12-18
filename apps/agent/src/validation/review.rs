@@ -81,7 +81,12 @@ fn verify_checkout(directory: &Path, expected: &str) -> anyhow::Result<()> {
 
 /// Run the pinned contract only, returning the runtime-observed record for the
 /// narrow completion operation; no model-authored validation fields are accepted.
-async fn execute_review(status: &Value, attempt: &str, head: &str) -> Result<Value, &'static str> {
+async fn execute_review(
+    status: &Value,
+    attempt: &str,
+    head: &str,
+    replay: bool,
+) -> Result<Value, &'static str> {
     if !scope::required(status) {
         return Err("freeze");
     }

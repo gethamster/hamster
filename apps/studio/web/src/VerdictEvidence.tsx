@@ -131,6 +131,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
       : first.previousHead ? `Result is for ${first.previousHead.slice(0, 7)}. Latest is ${change.headSha.slice(0, 7)}.` : 'A newer revision is available.'
     : label === 'No contract' ? 'This change has no contract yet.'
     : label === 'Error' ? 'The Verdict run stopped with an error before a verdict came back.'
+    : label === 'Unavailable' && first.refreshFailure ? first.refreshFailure
     : label === 'Unavailable' ? (first.missingToolchain || first.verdictStatus === 'not_installed' ? "Verdict isn't installed on this instance." : 'The Verdict service is unavailable.')
     : null;
   const lockText = chief ? "Chief wrote this contract. The thread can't change it." : 'This contract is frozen.';

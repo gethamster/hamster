@@ -994,7 +994,13 @@ async fn attach_verdict(
         .partition(|r| r["command"][2] == "--contract");
     let checkout = checkout.unwrap_or("");
     // Keep repository failures visible alongside the task's obligations.
-    let task = verdict_check(&tasks, checkout, &change.head_sha, scope);
+    let mut task = verdict_check(&tasks, checkout, &change.head_sha, scope);
+    if let Ok(ChangeId::Submission(submission)) = ChangeId::parse(&change.id) {
+        let failure: Option<String> = sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1 AND desired_head=$2 AND freeze_id=$3 AND failure IS NOT NULL")
+            .bind(submission).bind(&change.head_sha).bind(format!("scope-freeze:{}", scope.unwrap_or_default()))
+            .fetch_optional(&state.pool).await?;
+        verdict_refresh::apply_failure(&mut task, failure.as_deref());
+    }
     let suite = verdict_check(&suites, checkout, &change.head_sha, scope);
     let has_task = task.get("verdictStatus").is_some();
     if !has_task && bound["verdictContract"]["obligations"].is_array() && !checkout.is_empty() {
@@ -1425,6 +1431,7 @@ pub(super) async fn refresh_verdict(
         ));
     }
     if !verdict_refresh::queue_current(&mut tx, submission, true).await? {
+        tx.commit().await?;
         return Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into()));
     }
     tx.commit().await?;
