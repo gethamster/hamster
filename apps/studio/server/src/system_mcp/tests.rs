@@ -5865,7 +5865,7 @@ async fn postgres_instance_updates_settings_run_the_update_page_routes() -> anyh
         assert_eq!(checked["changed"], true, "{checked}");
         let request: Value = serde_json::from_str(&std::fs::read_to_string(path.join("request.json"))?)?;
         assert_eq!(request["action"], json!({"action": "check"}));
-        assert_eq!(checked["answer"]["requestId"], request["id"]);
+        assert_eq!(checked["answer"]["pending"], request["id"], "the answer is the page as it now reads: {checked}");
         let again = admin.call("update", "settings/instance/updates/check", None).await?;
         assert_eq!(again["error"]["code"], "conflict", "{again}");
         let audits: Vec<(bool,)> = sqlx::query_as("SELECT (data->>'succeeded')::bool FROM audit_events WHERE action='agent.operation' AND actor_id=$1 AND data->>'setting'='updates/check' ORDER BY created_at")
@@ -6152,6 +6152,8 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         assert_eq!(entry["state"], "readable");
         assert_eq!(entry["url"], format!("{}/#settings/projects/{project}/knowledge", state.config.origin().trim_end_matches('/')));
         assert_eq!(entry["value"], json!({"enabled": true, "comparisons": 7, "canChange": true, "activeRun": null, "cooldownUntil": null, "lastReview": null}));
+        assert_eq!(entry["changes"], json!(["knowledge/dreaming", "knowledge/comparisons", "knowledge/run"]), "{entry}");
+        assert_eq!(entry["forms"]["knowledge/run"], json!({"lastReview": null}), "{entry}");
         assert!(browser.get("modelCalls").is_some(), "{browser}");
         assert_eq!(connection.call("search", search, None).await?["items"][0]["key"], "knowledge");
         let update = connection.call("update", &format!("{prefixed}?expectedValue=true"), Some("false")).await?;
@@ -6159,6 +6161,49 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         let enabled: bool = sqlx::query_scalar("SELECT enabled FROM knowledge_maintenance_projects WHERE project_id=$1")
             .bind(project).fetch_one(&pool).await?;
         assert!(enabled);
+
+        // Each change runs the page's own save; the browser then reads what it saved.
+        let stored = || async { anyhow::Ok(browser_get(&app, &endpoint, &cookie).await?.1) };
+        let budget = connection.call("update", &format!("{prefixed}/comparisons"), Some(r#"{"enabled":true,"comparisons":9}"#)).await?;
+        assert_eq!(budget["changed"], true, "{budget}");
+        assert_eq!(stored().await?["comparisons"], 9);
+        // The switch keeps the stored budget, as the page's switch does.
+        let off = connection.call("update", &format!("{prefixed}/dreaming"), Some(r#"{"enabled":false,"comparisons":2}"#)).await?;
+        assert_eq!(off["changed"], true, "{off}");
+        let read = stored().await?;
+        assert_eq!((&read["enabled"], &read["comparisons"]), (&json!(false), &json!(9)), "{read}");
+        assert_eq!(connection.call("read", &prefixed, None).await?["changes"], json!(["knowledge/dreaming"]));
+        for (change, form) in [("comparisons", r#"{"enabled":true,"comparisons":13}"#), ("dreaming", r#"{"enabled":true}"#)] {
+            let refused = connection.call("update", &format!("{prefixed}/{change}"), Some(form)).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{change}: {refused}");
+        }
+        let refused = connection.call("update", &format!("{prefixed}/run"), Some(r#"{"lastReview":null}"#)).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "dreaming is off: {refused}");
+        connection.call("update", &format!("{prefixed}/dreaming"), Some(r#"{"enabled":true,"comparisons":9}"#)).await?;
+        let started = connection.call("update", &format!("{prefixed}/run"), Some(r#"{"lastReview":null}"#)).await?;
+        assert_eq!((&started["changed"], &started["answer"]["activeRun"]["trigger"]), (&json!(true), &json!("manual")), "{started}");
+        // Each answer is the page as it reads, never the route's fuller answer.
+        let run: uuid::Uuid = sqlx::query_scalar("SELECT id FROM knowledge_maintenance_runs WHERE project_id=$1").bind(project).fetch_one(&pool).await?;
+        sqlx::query("UPDATE knowledge_maintenance_runs SET error='fixture-only diagnostics' WHERE id=$1").bind(run).execute(&pool).await?;
+        let again = connection.call("update", &format!("{prefixed}/run"), Some(r#"{"lastReview":null}"#)).await?;
+        let budget = connection.call("update", &format!("{prefixed}/comparisons"), Some(r#"{"enabled":true,"comparisons":9}"#)).await?;
+        for answer in [&started, &again, &budget, &off] {
+            let text = answer.to_string();
+            for hidden in ["fixture-only diagnostics", "modelCalls", "repairs", "nextReview", &run.to_string()] {
+                assert!(!text.contains(hidden), "{hidden}: {answer}");
+            }
+        }
+        let queued = connection.call("read", &prefixed, None).await?;
+        assert_eq!(queued["value"]["activeRun"]["trigger"], "manual", "{queued}");
+        assert_eq!(queued["changes"], json!(["knowledge/dreaming", "knowledge/comparisons"]), "a review is queued: {queued}");
+        // Once that review has finished, the same retry no longer matches the page and starts nothing.
+        sqlx::query("UPDATE knowledge_maintenance_runs SET state='completed',finished_at=now()-interval '1 hour' WHERE project_id=$1").bind(project).execute(&pool).await?;
+        sqlx::query("UPDATE knowledge_maintenance_projects SET last_review=now()-interval '1 hour' WHERE project_id=$1").bind(project).execute(&pool).await?;
+        let retry = connection.call("update", &format!("{prefixed}/run"), Some(r#"{"lastReview":null}"#)).await?;
+        assert_eq!(retry["error"]["code"], "conflict", "{retry}");
+        let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM knowledge_maintenance_runs WHERE project_id=$1").bind(project).fetch_one(&pool).await?;
+        assert_eq!(runs, 1, "a stale retry queued nothing");
+        sqlx::query("DELETE FROM knowledge_maintenance_runs WHERE project_id=$1").bind(project).execute(&pool).await?;
 
         let run = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO knowledge_maintenance_runs(id,project_id,state,trigger,error) \
@@ -6184,6 +6229,12 @@ async fn postgres_project_knowledge_settings() -> anyhow::Result<()> {
         let reader_connection = WebSearchAgent::new(&state, &reader);
         assert_eq!(reader_connection.call("search", search, None).await?["items"], json!([]));
         assert_eq!(reader_connection.call("read", &prefixed, None).await?["error"]["code"], "not_found");
+        for (change, form) in [("dreaming", Some(r#"{"enabled":false,"comparisons":9}"#)), ("comparisons", Some(r#"{"enabled":true,"comparisons":1}"#)), ("run", Some(r#"{"lastReview":null}"#))] {
+            let refused = reader_connection.call("update", &format!("{prefixed}/{change}"), form).await?;
+            assert_eq!(refused["error"]["code"], "forbidden", "{change}: {refused}");
+        }
+        let read = stored().await?;
+        assert_eq!((&read["enabled"], &read["comparisons"]), (&json!(true), &json!(9)), "{read}");
         Ok(())
     }).await
 }
@@ -6285,7 +6336,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             let entry = connection.call("read", &format!("settings/project/{key}"), None).await?;
             assert_eq!(entry["state"], "readable", "{entry}");
             assert_eq!(entry["url"], link.url(state.config.origin(), project));
-            assert!(entry.get("changes").is_none(), "{entry}");
+            let changes = if key == "delivery/general" { json!(["delivery/general/save"]) } else { Value::Null };
+            assert_eq!(entry.get("changes").cloned().unwrap_or(Value::Null), changes, "{entry}");
             assert_eq!(&entry["value"], shown, "{key}");
             let hits = reader_connection.call("search", &format!("settings/project?q={query}"), None).await?;
             let read = reader_connection.call("read", &format!("settings/project/{key}"), None).await?;
@@ -6297,6 +6349,18 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
                 assert_eq!(read["error"]["code"], "not_found", "{key}: {read}");
             }
         }
+
+        // Delivery saves through the page's own route; the browser then reads what it saved.
+        let saved = connection.call("update", "settings/project/delivery/general/save", Some(r#"{"docker":"off"}"#)).await?;
+        assert_eq!(saved["changed"], true, "{saved}");
+        assert_eq!(page(format!("{admin}/delivery-settings")).await?["docker"], "off");
+        for form in ["{}", r#"{"docker":"sometimes"}"#, r#"{"docker":"always","colour":"red"}"#] {
+            let refused = connection.call("update", "settings/project/delivery/general/save", Some(form)).await?;
+            assert_eq!(refused["error"]["code"], "invalid_input", "{form}: {refused}");
+        }
+        let refused = reader_connection.call("update", "settings/project/delivery/general/save", Some(r#"{"docker":"always"}"#)).await?;
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        assert_eq!(page(format!("{admin}/delivery-settings")).await?["docker"], "off");
 
         let owner_source = connection.call("read", "settings/project/source", None).await?;
         assert!(!owner_source.to_string().contains(ELSEWHERE), "{owner_source}");
@@ -6870,11 +6934,11 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         let routed = connection.call("update", "settings/organization/agents/thread-list", Some(&project)).await?;
         assert_eq!(routed["changed"], true, "{routed}");
         let kept = connection.call("update", "settings/organization/agents/thread-list", Some(r#"{"channel":"C1"}"#)).await?;
-        assert_eq!(kept["answer"]["projectChannels"][0]["projectId"], json!(owner.project_id), "{kept}");
+        assert_eq!(kept["answer"]["threadList"]["projectChannels"][0]["projectId"], json!(owner.project_id), "{kept}");
         let read = browser("/chat/slack/thread-list").await?;
         assert_eq!((read["projectChannels"][0]["mode"].clone(), read["projectChannels"][0]["channel"].clone()), (json!("channel"), json!("C1")), "{read}");
         let cleared = connection.call("update", "settings/organization/agents/thread-list", Some(r#"{"channel":"C1","projectChannels":[]}"#)).await?;
-        assert_eq!(cleared["answer"]["projectChannels"], json!([]), "{cleared}");
+        assert_eq!(cleared["answer"]["threadList"]["projectChannels"], json!([]), "{cleared}");
         let aligned = connection.call("update", "settings/organization/agents/alignment-channel", Some(r#"{"channel":"C1"}"#)).await?;
         assert_eq!(aligned["changed"], true, "{aligned}");
         assert_eq!(browser("/chat/slack/alignment-channel").await?["channel"], "C1");

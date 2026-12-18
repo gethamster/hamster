@@ -101,6 +101,38 @@ fn external_sharing_managed(read: &Value) -> bool {
     read["externalSharing"]["canManage"] == true
 }
 
+/// Delivery's controls show to everyone who can open the page: its read already needs an
+/// organization admin.
+fn delivery_shown(_: &Value) -> bool {
+    true
+}
+
+/// The knowledge dreaming switch is enabled for someone who may change it.
+fn knowledge_changeable(read: &Value) -> bool {
+    read["canChange"] == true
+}
+
+/// Comparisons per review shows while dreaming is on.
+fn knowledge_comparisons(read: &Value) -> bool {
+    knowledge_changeable(read) && read["enabled"] == true
+}
+
+/// Run a review now: dreaming is on, no review is queued or running, and the last one's
+/// cooldown has passed.
+fn knowledge_run(read: &Value) -> bool {
+    let cooling = read["cooldownUntil"]
+        .as_str()
+        .and_then(|until| chrono::DateTime::parse_from_rfc3339(until).ok())
+        .is_some_and(|until| until > chrono::Utc::now());
+    knowledge_comparisons(read) && read["activeRun"].is_null() && !cooling
+}
+
+/// A review request carries the last review the page shows, so a retry after that review
+/// finished no longer matches and starts nothing.
+fn knowledge_last_review(read: &Value) -> Value {
+    json!({ "lastReview": read["lastReview"] })
+}
+
 /// Rebuild caches: the person may approve, the service answers, and a cache failed.
 fn dependencies_retry(read: &Value) -> bool {
     let failed = |preparation: &Value| {
@@ -701,7 +733,16 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: &[Write {
+            name: "save",
+            router: crate::delivery_settings::router,
+            method: Method::PUT,
+            path: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
+            send: Send::Form(
+                r#"{"docker":"optional: automatic, always or off (dockerModes)","size":"optional: a value from sizes, when chooseSize","largestSize":"optional: a value from sizes, not smaller than size","previewLinks":"optional: true or false, when previewLinks.offered. Send at least one; the others keep their value"}"#,
+            ),
+            offered: delivery_shown,
+        }],
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -817,7 +858,39 @@ pub(super) const PAGES: &[Page] = &[
             "lastReview",
         ],
         also: &[],
-        writes: &[],
+        writes: &[
+            Write {
+                name: "dreaming",
+                router: crate::knowledge_files::router,
+                method: Method::PUT,
+                path: "/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true",
+                send: Send::Form(
+                    r#"{"enabled":"required: true or false","comparisons":"required: the comparisons the read shows; this switch keeps the stored number"}"#,
+                ),
+                offered: knowledge_changeable,
+            },
+            Write {
+                name: "comparisons",
+                router: crate::knowledge_files::router,
+                method: Method::PUT,
+                path: "/api/v1/projects/{project}/knowledge/maintenance",
+                send: Send::Form(
+                    r#"{"enabled":"required: the enabled the read shows","comparisons":"required: 1 to 12 per review"}"#,
+                ),
+                offered: knowledge_comparisons,
+            },
+            Write {
+                name: "run",
+                router: crate::knowledge_files::router,
+                method: Method::POST,
+                path: "/api/v1/projects/{project}/knowledge/maintenance/run",
+                send: Send::Shown {
+                    request: "{}",
+                    shown: knowledge_last_review,
+                },
+                offered: knowledge_run,
+            },
+        ],
         withhold: &["/activeRun/id", "/activeRun/deferredReason"],
         hidden: None,
         reach: Reach::Grant,
@@ -1331,7 +1404,7 @@ pub(super) async fn update(
 }
 
 /// The page's own write, as the person's button sends it: the route decides, exactly as it
-/// does when the person presses the button again.
+/// does when the person presses the button again. It answers with the page as it now reads.
 async fn change(
     state: &AppState,
     caller: Caller<'_>,
@@ -1373,7 +1446,7 @@ async fn change(
         }
         _ => body,
     };
-    let (status, mut answer) = call(
+    let (status, refused) = call(
         state,
         caller,
         write.router,
@@ -1383,7 +1456,7 @@ async fn change(
     )
     .await?;
     if !status.is_success() {
-        return Err(match refusal(status, &answer) {
+        return Err(match refusal(status, &refused) {
             AppError::Unauthorized => AppError::ReauthenticationRequired,
             error => error,
         });
@@ -1401,7 +1474,15 @@ async fn change(
     {
         tracing::error!(%error, setting = key, "Settings page change applied but not audited");
     }
-    withhold_secrets(&mut answer);
+    // The route's own answer can carry more than the page shows, so the change answers with
+    // the page as it reads now, through the same filters as a read.
+    let answer = match read(state, caller, page).await {
+        Ok(entry) => entry.get("value").cloned().unwrap_or(Value::Null),
+        Err(error) => {
+            tracing::warn!(%error, setting = key, "Settings page changed but not read back");
+            Value::Null
+        }
+    };
     Ok(json!({"key": key, "changed": true, "answer": answer}))
 }
 
