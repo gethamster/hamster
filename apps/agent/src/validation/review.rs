@@ -245,6 +245,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_repeated_claim_does_not_execute_again() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let sentinel = workspace.path().join("would-run-again");
+        let input = Run {
+            operation_id: "saved-attempt".into(),
+            command: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("touch {}", sentinel.display()),
+            ],
+            directory: None,
+            frozen_contract_path: None,
+        };
+        let record = Record {
+            operation_id: input.operation_id.clone(),
+            command: input.command.clone(),
+            exit_code: Some(0),
+            missing_toolchain: None,
+            revisions: BTreeMap::new(),
+            environment: json!({"workingDirectory":workspace.path()}),
+            verdict_payload: None,
+            output_tail: "recorded".into(),
+            started_at: 1,
+            finished_at: 2,
+        };
+        store(root.path(), &record).unwrap();
+        require_recorded_replay(root.path(), &input.operation_id, true).unwrap();
+        let replay = run_with_scope(
+            root.path(),
+            workspace.path(),
+            SANDBOX_PATH,
+            &[],
+            &input,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.output_tail, "recorded");
+        assert!(
+            !sentinel.exists(),
+            "a repeated claim must not run its command again"
+        );
+    }
+
+    #[tokio::test]
     async fn review_preparation_detaches_without_moving_the_branch_or_discarding_changes() {
         let repo = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
