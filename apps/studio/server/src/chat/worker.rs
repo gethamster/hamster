@@ -4604,37 +4604,49 @@ async fn media_section(
         .collect();
     if !created.is_empty() {
         let mut with_reach = Vec::with_capacity(created.len());
+        // Per prototype: whether some people where it posts cannot open it without a share link.
+        let mut outside = Vec::with_capacity(created.len());
         // One audience check covers every prototype that is on no thread.
-        let mut inline_conversation: Option<bool> = None;
+        let mut inline_conversation: Option<super::audience::ConversationInline> = None;
         for item in created {
-            let reach = if is_private {
-                Reach::Member
+            let (reach, unlinked_humans) = if is_private {
+                (Reach::Member, 0)
+            } else if !item.thread_ids.is_empty() {
+                let inline = super::audience::may_inline(
+                    state,
+                    install,
+                    grant,
+                    conversation,
+                    &item.thread_ids,
+                )
+                .await;
+                (if inline { Reach::Readers } else { Reach::Shared }, 0)
             } else {
-                let inline = if !item.thread_ids.is_empty() {
-                    super::audience::may_inline(
-                        state,
-                        install,
-                        grant,
-                        conversation,
-                        &item.thread_ids,
-                    )
-                    .await
-                } else if let Some(inline) = inline_conversation {
-                    inline
-                } else {
-                    let inline = super::audience::may_inline_conversation(
-                        state,
-                        install,
-                        grant,
-                        conversation,
-                        invocation,
-                    )
-                    .await;
-                    inline_conversation = Some(inline);
-                    inline
+                let audience = match inline_conversation {
+                    Some(audience) => audience,
+                    None => {
+                        let audience = super::audience::may_inline_conversation(
+                            state,
+                            install,
+                            grant,
+                            conversation,
+                            invocation,
+                        )
+                        .await;
+                        inline_conversation = Some(audience);
+                        audience
+                    }
                 };
-                if inline { Reach::Readers } else { Reach::Shared }
+                let reach = if audience.inline {
+                    Reach::Readers
+                } else {
+                    Reach::Shared
+                };
+                (reach, audience.unlinked_humans)
             };
+            // Shown as a link, or inline where some people have no link: either way some
+            // people there cannot open it without a share link.
+            outside.push(reach == Reach::Shared || unlinked_humans > 0);
             with_reach.push((item, reach));
         }
         let share_enabled = crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)
@@ -4645,9 +4657,10 @@ async fn media_section(
                 out.text.push_str(&section.text);
                 out.images.extend(section.images);
                 // Where some people cannot open them, say who can share them.
-                if let Some((shared, _)) = with_reach
+                if let Some(((shared, _), _)) = with_reach
                     .iter()
-                    .find(|(_, reach)| share_enabled && *reach == Reach::Shared)
+                    .zip(&outside)
+                    .find(|(_, outside_readers)| share_enabled && **outside_readers)
                 {
                     match super::media::share_link_hint(state, shared.id).await {
                         Ok(hint) => out.text.push_str(&hint),
@@ -4692,7 +4705,7 @@ async fn media_section(
             }
         };
         if !eligible_ids.is_empty() {
-            for (item, reach) in &with_reach {
+            for ((item, _), outside_readers) in with_reach.iter().zip(&outside) {
                 if eligible_ids.contains(&item.id)
                     && out.share_prototypes.len() < super::media::MAX_CREATED_MEDIA
                 {
@@ -4701,7 +4714,7 @@ async fn media_section(
                         media_id: item.id,
                         caption: item.caption.clone(),
                         share_enabled,
-                        outside_readers: *reach == Reach::Shared,
+                        outside_readers: *outside_readers,
                     });
                 }
             }
@@ -10781,5 +10794,7 @@ mod followup_tests;
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod slack_fixture;
+#[cfg(test)]
+mod share_offer_tests;
 #[cfg(test)]
 mod working_reply_tests;
