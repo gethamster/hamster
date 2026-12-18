@@ -286,11 +286,17 @@ mod tests {
             );
             Ok(())
         };
-        run("validation::review::tests", false)?;
-        run(
-            "real_scope_contract_freezes_once_and_detects_changed_inputs",
-            true,
-        )
+        let result = run("validation::review::tests", false).and_then(|()| {
+            run(
+                "real_scope_contract_freezes_once_and_detects_changed_inputs",
+                true,
+            )
+        });
+        if let Err(error) = &result {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "checks-only fixture failed: {error:#}");
+        }
+        result
     }
 }
 
