@@ -97,12 +97,14 @@ enum Send {
         request: Option<&'static str>,
     },
     /// A form the agent sends whole, every field `form` names and no other, so a field left
-    /// out can't fall to the route's default. `fixed` holds what the page
-    /// itself sends, such as its scope, laid over the agent's fields. The change reads the page
-    /// again and acts only while the page still offers it.
+    /// out can't fall to the route's default. `fixed` holds what the page itself sends, such as
+    /// its scope, laid over the agent's fields. The change reads the page again and acts only
+    /// while the page still offers it and `fits` finds the fields among what it shows. A field
+    /// named in the path's `{name}` goes there and not into the body.
     Fields {
         form: &'static str,
         fixed: Option<&'static str>,
+        fits: fn(&Value, &serde_json::Map<String, Value>) -> bool,
     },
 }
 
@@ -197,6 +199,106 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
     },
 ];
 
+/// Add alert, and Pause, Enable or an edit beside each alert, for alerts that notify one of
+/// the person's API destinations. An agent never sees agent ids, so alerts that notify an agent
+/// stay with the person.
+const ALERT_WRITES: &[Write] = &[
+    Write {
+        name: "add",
+        router: crate::alerts::router,
+        method: Method::POST,
+        path: "/api/v1/alerts",
+        send: Send::Fields {
+            form: r#"{"operationId":"a new UUID for this alert; sending it again is safe","name":"the alert's name","projectId":"an id from projects","destinationId":"an id from destinations","environment":"the environment, such as production","service":"the service name","kind":"log_count or http_status_count","message":"for log_count, the log message to count, else null","statusCode":"for http_status_count, the HTTP status to count, else null","threshold":"the count above which it fires","windowSeconds":"whole minutes in seconds, 60 to 86400","durationSeconds":"how long it stays above, whole minutes in seconds, 0 to 86400","enabled":"true or false"}"#,
+            fixed: None,
+            fits: alert_fits,
+        },
+        offered: alerts_addable,
+    },
+    Write {
+        name: "edit",
+        router: crate::alerts::router,
+        method: Method::PUT,
+        path: "/api/v1/alerts/{alert}",
+        send: Send::Fields {
+            form: r#"{"alert":"the id of an alert in items that notifies a destination","name":"the alert's name","projectId":"an id from projects","destinationId":"an id from destinations","environment":"the environment","service":"the service name","kind":"log_count or http_status_count","message":"for log_count, the log message to count, else null","statusCode":"for http_status_count, the HTTP status to count, else null","threshold":"the count above which it fires","windowSeconds":"whole minutes in seconds, 60 to 86400","durationSeconds":"whole minutes in seconds, 0 to 86400","enabled":"true or false; false pauses it"}"#,
+            fixed: None,
+            fits: alert_edit_fits,
+        },
+        offered: alerts_editable,
+    },
+    Write {
+        name: "delete",
+        router: crate::alerts::router,
+        method: Method::DELETE,
+        path: "/api/v1/alerts/{alert}",
+        send: Send::Choice {
+            form: r#"{"alert":"the id of the alert in items the person confirmed deleting; its notifications stop"}"#,
+            name: "alert",
+            ids: alert_ids,
+            request: None,
+        },
+        offered: alerts_listed,
+    },
+];
+
+fn any_fields(_: &Value, _: &serde_json::Map<String, Value>) -> bool {
+    true
+}
+
+fn ids_in(read: &Value, list: &str) -> Vec<Value> {
+    read[list]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| item["id"].clone())
+        .collect()
+}
+
+fn alert_ids(read: &Value) -> Vec<Value> {
+    ids_in(read, "items")
+}
+
+fn alerts_listed(read: &Value) -> bool {
+    !alert_ids(read).is_empty()
+}
+
+/// Alerts the agent can edit: those that notify a destination.
+fn editable_alerts(read: &Value) -> Vec<Value> {
+    read["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|alert| !alert["destinationId"].is_null())
+        .map(|alert| alert["id"].clone())
+        .collect()
+}
+
+fn alerts_addable(read: &Value) -> bool {
+    !ids_in(read, "projects").is_empty() && !ids_in(read, "destinations").is_empty()
+}
+
+fn alerts_editable(read: &Value) -> bool {
+    alerts_addable(read) && !editable_alerts(read).is_empty()
+}
+
+/// The alert's project and destination are ones the page shows.
+fn alert_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let shown = |list: &str, field: &str| {
+        fields
+            .get(field)
+            .is_some_and(|id| ids_in(read, list).contains(id))
+    };
+    shown("projects", "projectId") && shown("destinations", "destinationId")
+}
+
+fn alert_edit_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    fields
+        .get("alert")
+        .is_some_and(|alert| editable_alerts(read).contains(alert))
+        && alert_fits(read, fields)
+}
+
 /// The instance Models tab's choices, which only an installation administrator can change.
 const INSTANCE_MODEL_WRITES: &[Write] = &[
     Write {
@@ -207,6 +309,7 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
         send: Send::Fields {
             form: r#"{"role":"required: system or discovery for that job's default model, or decisions for the Decisions choice","connectionId":"required: an id from connections (for decisions, from decisions.connections or decisions.platformConnectionId), or null with modelId null to clear the choice","modelId":"required: an exact model id that connection offers, or null with connectionId null"}"#,
             fixed: Some(r#"{"scope":"instance"}"#),
+            fits: any_fields,
         },
         offered: manages_instance_models,
     },
@@ -218,6 +321,7 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
         send: Send::Fields {
             form: r#"{"effort":"required: a level from reasoningOptions.instance.supported, or null for the model's own default"}"#,
             fixed: Some(r#"{"scope":"instance","role":"discovery"}"#),
+            fits: any_fields,
         },
         offered: instance_reasoning_adjustable,
     },
@@ -233,6 +337,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         send: Send::Fields {
             form: r#"{"role":"required: system or discovery","connectionId":"required: an id from connections, or null with modelId null to inherit the instance's choice","modelId":"required: an exact model id that connection offers, or null with connectionId null"}"#,
             fixed: Some(r#"{"scope":"personal"}"#),
+            fits: any_fields,
         },
         offered: |_| true,
     },
@@ -244,6 +349,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         send: Send::Fields {
             form: r#"{"effort":"required: a level from reasoningOptions.personal.supported, or null for the model's own default"}"#,
             fixed: Some(r#"{"scope":"personal","role":"discovery"}"#),
+            fits: any_fields,
         },
         offered: personal_reasoning_adjustable,
     },
@@ -255,6 +361,7 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         send: Send::Fields {
             form: r#"{"codingAgent":"required: claude, codex or cursor, or null for Automatic"}"#,
             fixed: None,
+            fits: any_fields,
         },
         offered: |_| true,
     },
@@ -1414,7 +1521,7 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/alerts",
         fields: &["items", "agents", "projects", "destinations"],
         also: &[],
-        writes: &[],
+        writes: ALERT_WRITES,
         withhold: &[
             "/items/*/lastDeliveryError",
             "/items/*/agentId",
@@ -1787,9 +1894,19 @@ async fn change(
                 .map(|request| with_fixed(write, rest, request))
                 .transpose()?
         }
-        Send::Fields { form, fixed } => {
-            let fields = whole_form(form, body.as_deref().unwrap_or_default())?;
-            offered_now(state, caller, page, write).await?;
+        Send::Fields { form, fixed, fits } => {
+            let mut fields = whole_form(form, body.as_deref().unwrap_or_default())?;
+            if !fits(&offered_now(state, caller, page, write).await?, &fields) {
+                return Err(AppError::Conflict(
+                    "The page doesn't show that choice now. Read the page again.".into(),
+                ));
+            }
+            if let Some((_, rest)) = write.path.split_once('{')
+                && let Some((name, _)) = rest.split_once('}')
+            {
+                let id = fields.remove(name).unwrap_or_default();
+                path = path.replace(&format!("{{{name}}}"), &path_segment(&id)?);
+            }
             Some(match fixed {
                 Some(fixed) => with_fixed(write, fields, fixed)?,
                 None => Value::Object(fields).to_string(),
