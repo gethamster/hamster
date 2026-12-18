@@ -6248,7 +6248,10 @@ mod tests {
             }
         }
         assert!(words.contains("&lt;!here&gt;"), "{words}");
-        assert_eq!(unescape(&words.replace('\u{200b}', "")), "*Mallory* _x_ ~y~ `z` <!here> · repo");
+        assert_eq!(
+            unescape(&words.replace('\u{200b}', "")),
+            "*Mallory* _x_ ~y~ `z` <!here> · repo"
+        );
     }
 
     #[test]

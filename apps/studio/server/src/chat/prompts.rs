@@ -1619,8 +1619,8 @@ fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
     let same_head = incoming_head.is_empty() || existing["headSha"] == incoming_head;
     if same_head
         && let Some(existing_source) = existing["card"]["source"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
         && incoming_source
             .split(" · ")
             .map(str::trim)
