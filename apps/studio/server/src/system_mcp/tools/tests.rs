@@ -134,6 +134,123 @@ const I: &str = "44444444-4444-4444-8444-444444444444";
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
 
+#[test]
+fn verdict_refresh_studio_mcp_cli_parity() -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::process::Command;
+
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    let git = |args: &[&str]| -> anyhow::Result<String> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "fixture git failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    };
+    git(&["init", "-q"])?;
+    std::fs::write(repo.join("work.txt"), "original work")?;
+    git(&["add", "work.txt"])?;
+    git(&["commit", "-qm", "fixture"])?;
+    let head = git(&["rev-parse", "HEAD"])?;
+    let contract = r#"# Fixture
+
+```toml oss-verdict-contract
+author = "Chief"
+project = "fixture"
+thread = "refresh"
+version = 1
+[[check]]
+id = "check"
+run = 'test -f work.txt && echo PASS'
+expect = "PASS"
+timeout_secs = 10
+[[obligation]]
+id = "work"
+claim = "The work exists."
+falsifier = "The file is missing."
+check = "check"
+```
+"#;
+    let path = root.path().join("fixture.md");
+    std::fs::write(&path, contract)?;
+    let pin = format!("{:x}", Sha256::digest(contract.as_bytes()));
+    let store = format!("sqlite://{}", root.path().join("verdict.db").display());
+    let binary = std::env::var_os("OSS_VERDICT_TEST_BINARY")
+        .unwrap_or_else(|| "/sandbox/.system-agent/bin/oss-verdict".into());
+    let cli = |args: &[&str]| -> anyhow::Result<std::process::Output> {
+        let output = Command::new(&binary)
+            .current_dir(&repo)
+            .args(args)
+            .env("OSS_VERDICT_STORE", &store)
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "Verdict fixture failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(output)
+    };
+    let path = path.to_str().unwrap();
+    cli(&["freeze", "--contract", path])?;
+    let output = cli(&["run", "--contract", path, "--format", "json", "--no-reuse"])?;
+    let verdict: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(verdict["decision"], "accept");
+    let directory = repo.display().to_string();
+    let mut revisions = json!({});
+    revisions[&directory] = json!({"commit":head,"dirty":false});
+    let run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--contract",path],
+        "exitCode":0,"environment":{"workingDirectory":directory,"verdictMode":"enforce","verdictTrusted":true,
+        "verdictScope":pin,"verdictFreeze":format!("scope-freeze:{pin}"),"verdictPayload":{"verdicts":[verdict],"reports":[]}},
+        "revisions":revisions});
+    let project = |current: &str, scope: &str| {
+        let mut check = crate::source::changes::verdict_check(
+            std::slice::from_ref(&run),
+            "repo",
+            current,
+            Some(scope),
+        );
+        check["verdictMode"] = json!("enforce");
+        let mut change = json!({"id":format!("submission:{D}"),"title":"Fixture","threadId":T,"state":"pending","headSha":current,"checks":[check]});
+        change["verdict"] = studio_core::verdict::status(&change, "release").unwrap();
+        change
+    };
+    for (current, scope, expected, allowed) in [
+        (&*head, &*pin, "passed", true),
+        (BASE, &*pin, "out_of_date", false),
+        (&*head, "different", "out_of_date", false),
+    ] {
+        let change = project(current, scope);
+        assert_eq!(change["verdict"]["verdict"], expected);
+        assert_eq!(change["verdict"]["merge"]["allowed"], allowed);
+        let read = outcome(
+            &call(Verb::Read, &format!("changes/submission:{D}"), None),
+            Ok(change.clone()),
+        );
+        assert_eq!(read["structuredContent"]["verdict"], change["verdict"]);
+        assert!(
+            read["content"][1]["text"]
+                .as_str()
+                .unwrap()
+                .contains(if allowed { "Passed" } else { "Out of date" })
+        );
+    }
+    Ok(())
+}
+
 fn args(path: &str, body: Option<&str>) -> Value {
     match body {
         Some(body) => json!({"path": path, "body": body}),

@@ -835,7 +835,12 @@ pub(crate) async fn project_verdict_mode(
 
 /// Project a recorded verdict only when it ran in this checkout at this exact clean head.
 /// Validation records hold an output tail, not a complete transcript.
-fn verdict_check(runs: &[Value], checkout: &str, head: &str, scope: Option<&str>) -> Value {
+pub(crate) fn verdict_check(
+    runs: &[Value],
+    checkout: &str,
+    head: &str,
+    scope: Option<&str>,
+) -> Value {
     let mut check = json!({"name":"oss-verdict", "state":"pending", "reportOnly":true});
     // Newest first. An old result is useful for explaining staleness but must
     // never supply the obligations or evidence of the current change.
