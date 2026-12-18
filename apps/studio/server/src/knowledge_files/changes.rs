@@ -65,7 +65,7 @@ async fn head(
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Cursor {
     version: i64,
-    id: Uuid,
+    id: Option<String>,
     offset: usize,
 }
 
@@ -86,14 +86,19 @@ pub(super) async fn read(
             "Knowledge changed during the read. Try again.".into(),
         ));
     }
-    let mut result =
-        json!({"revision":revision,"version":version,"files":[],"gone":[],"next":null});
-    if cursor.version == version && cursor.id == Uuid::max() {
+    let mut result = json!({"policyRevision":grant.native.map(|ctx|ctx.policy_revision),"revision":revision,"version":version,"files":[],"gone":[],"next":null});
+    let boundary = cursor
+        .id
+        .as_deref()
+        .map(|id| crate::project_file_cursor::open(state, grant.project_id, "knowledge", id))
+        .transpose()?
+        .unwrap_or_default();
+    if cursor.version == version && boundary == Uuid::max() {
         return Ok(result);
     }
     let rows:Vec<(i64,Uuid,Option<String>,Option<Value>)>=sqlx::query_as(
         "SELECT version,id,path,object_ref FROM knowledge_project_files WHERE project_id=$1 AND (version,id)>=($2,$3) AND version<=$4 ORDER BY version,id LIMIT 129"
-    ).bind(grant.project_id).bind(cursor.version).bind(cursor.id).bind(version).fetch_all(&state.pool).await?;
+    ).bind(grant.project_id).bind(cursor.version).bind(boundary).bind(version).fetch_all(&state.pool).await?;
     let allowed = readable_files(state, grant, rows.iter().map(|r| r.1).collect()).await?;
     let mut items = futures::stream::iter(rows)
         .map(|(version, id, path, object)| {
@@ -115,13 +120,19 @@ pub(super) async fn read(
     let mut files = Vec::new();
     let mut gone = Vec::new();
     while let Some((v, id, path, bytes)) = items.try_next().await? {
-        let offset = if id == cursor.id { cursor.offset } else { 0 };
+        let offset = if id == boundary { cursor.offset } else { 0 };
         if remaining == 0 || files.len() + gone.len() >= 128 {
-            result["next"] = json!({"version":v,"id":id,"offset":offset});
+            result["next"] = json!({"version":v,"id":crate::project_file_cursor::seal(state,grant.project_id,"knowledge",id)?,"offset":offset});
             break;
         }
         let Some(bytes) = bytes else {
-            gone.push(id);
+            // An older Chief only understands literal IDs. Preserve ordinary
+            // deletions for it, but never disclose the ID of a denied resource.
+            gone.push(if allowed.contains(&id) {
+                id
+            } else {
+                crate::project_file_cursor::removal(id)
+            });
             continue;
         };
         if offset > bytes.len() {
@@ -134,7 +145,7 @@ pub(super) async fn read(
         );
         remaining -= end - offset;
         if end < bytes.len() {
-            result["next"] = json!({"version":v,"id":id,"offset":end});
+            result["next"] = json!({"version":v,"id":crate::project_file_cursor::seal(state,grant.project_id,"knowledge",id)?,"offset":end});
             break;
         }
     }

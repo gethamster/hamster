@@ -854,9 +854,13 @@ impl StudioClient {
 
     /// Fetch a fresh `ExecutionContext` from Studio (never cached).
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
-        Ok(serde_json::from_value(
-            self.execute("context", json!({})).await?,
-        )?)
+        let mut reply = self.execute("context", json!({"projectFiles":1})).await?;
+        let marker = reply.as_object_mut().and_then(|o| o.remove("projectFiles"));
+        let mut context: ExecutionContext = serde_json::from_value(reply)?;
+        if marker == Some(json!(1)) {
+            context.capabilities.push("project.files.v1".into());
+        }
+        Ok(context)
     }
 
     /// Opt-in turn-scoped memoization of `ExecutionContext` for turn-bootstrap and
