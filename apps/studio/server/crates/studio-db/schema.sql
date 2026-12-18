@@ -3317,6 +3317,16 @@ CREATE TABLE public.project_dependency_preparations (
 );
 
 --
+-- Name: project_file_paging; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_file_paging (
+    singleton boolean NOT NULL,
+    seal_key text NOT NULL,
+    CONSTRAINT project_file_paging_singleton_check CHECK (singleton)
+);
+
+--
 -- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6841,6 +6851,13 @@ ALTER TABLE ONLY public.project_dependency_preparations
     ADD CONSTRAINT project_dependency_preparations_pkey PRIMARY KEY (project_id, repository_id, platform, workspace, ecosystem);
 
 --
+-- Name: project_file_paging project_file_paging_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_file_paging
+    ADD CONSTRAINT project_file_paging_pkey PRIMARY KEY (singleton);
+
+--
 -- Name: project_repositories project_repositories_base_branch_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7992,6 +8009,12 @@ CREATE INDEX chat_events_due ON public.chat_events USING btree (received_at) WHE
 --
 
 CREATE INDEX chat_events_finished ON public.chat_events USING btree (updated_at) WHERE (state = ANY (ARRAY['done'::text, 'ignored'::text, 'failed'::text]));
+
+--
+-- Name: chat_events_slack_dm_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_events_slack_dm_recent ON public.chat_events USING btree (install_id, (((envelope -> 'event'::text) ->> 'channel'::text)), received_at DESC, event_id DESC) WHERE ((((envelope -> 'event'::text) ->> 'type'::text) = 'message'::text) AND (((envelope -> 'event'::text) ->> 'channel_type'::text) = 'im'::text) AND (((envelope -> 'event'::text) ->> 'bot_id'::text) IS NULL) AND (COALESCE(((envelope -> 'event'::text) ->> 'subtype'::text), ''::text) <> ALL (ARRAY['message_changed'::text, 'message_deleted'::text])));
 
 --
 -- Name: chat_installs_one_active; Type: INDEX; Schema: public; Owner: -

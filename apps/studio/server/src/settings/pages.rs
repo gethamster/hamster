@@ -84,6 +84,483 @@ enum Send {
         request: &'static str,
         shown: fn(&Value) -> Value,
     },
+    /// A button the page shows beside each of several items, such as Disconnect beside each
+    /// account. The agent sends `{name: id}` with the id of the item the person chose, as
+    /// `form` says. The change reads the page again and acts only while the page still offers
+    /// the button beside that item, putting the id into the path's `{name}`. It sends no body.
+    Choice {
+        form: &'static str,
+        name: &'static str,
+        ids: fn(&Value) -> Vec<Value>,
+        /// The body the button sends, with the form's other fields, such as the revision the
+        /// person saw, added to it.
+        request: Option<&'static str>,
+    },
+    /// A form the agent sends whole, every field `form` names and no other, so a field left
+    /// out can't fall to the route's default. `fixed` holds what the page itself sends, such as
+    /// its scope, laid over the agent's fields. The change reads the page again and acts only
+    /// while the page still offers it and `fits` finds the fields among what it shows. A field
+    /// named in the path's `{name}` goes there and not into the body.
+    Fields {
+        form: &'static str,
+        fixed: Option<&'static str>,
+        fits: fn(&Value, &serde_json::Map<String, Value>) -> bool,
+    },
+}
+
+/// Disconnect shows beside each GitHub account the organization connected.
+fn github_accounts(read: &Value) -> Vec<Value> {
+    read["installations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|installation| installation["id"].clone())
+        .collect()
+}
+
+/// The accounts and their Disconnect buttons show while the organization's GitHub App works.
+fn github_accounts_shown(read: &Value) -> bool {
+    read["configured"] == true && !github_accounts(read).is_empty()
+}
+
+/// The Built-in Git picker shows while Built-in Git is available and the project has repositories in it.
+fn our_git_selectable(read: &Value) -> bool {
+    read["ourGitAvailable"] == true
+        && read["ourGitRepositories"]
+            .as_array()
+            .is_some_and(|repositories| !repositories.is_empty())
+}
+
+/// The hand-off's Turn on (or Run as you) shows to a manager unless it already runs as them or
+/// Signals can't be read.
+fn handoff_turn_on(read: &Value) -> bool {
+    let handoff = &read["handoff"];
+    let yours = handoff["canStartWork"] == true;
+    handoff["canManage"] == true
+        && (handoff["on"] == false
+            || (handoff["operator"] == false
+                && !(handoff["active"] == true && yours)
+                && handoff["stopped"] != "signals"))
+}
+
+/// The hand-off's Turn off shows to a manager while a member's hand-off is on.
+fn handoff_turn_off(read: &Value) -> bool {
+    let handoff = &read["handoff"];
+    handoff["canManage"] == true && handoff["on"] == true && handoff["operator"] == false
+}
+
+/// Turn on runs the hand-off as the person, taking it over from the member it runs as now,
+/// whom the button names; the agent confirms that member.
+fn handoff_running_as(read: &Value) -> Value {
+    json!({ "runningAs": read["handoff"]["turnedOnBy"] })
+}
+
+/// Start work shows only to the member who turned the hand-off on.
+fn handoff_start_work(read: &Value) -> bool {
+    read["handoff"]["canStartWork"] == true
+}
+
+/// GitHub intake's switch shows to a manager beside each repository; a paused one can only be
+/// switched off.
+fn github_intake(read: &Value) -> bool {
+    read["canManage"] == true
+        && read["repositories"]
+            .as_array()
+            .is_some_and(|repositories| !repositories.is_empty())
+}
+
+/// Use provider and Disconnect, as each Inference connections page shows them.
+const INFERENCE_CONNECTION_WRITES: &[Write] = &[
+    Write {
+        name: "use",
+        router: crate::providers::router,
+        method: Method::POST,
+        path: "/api/v1/providers/{connection}",
+        send: Send::Choice {
+            form: r#"{"connection":"required: the id of a connection the person chose to use","revision":"required: that connection's revision as the read shows it"}"#,
+            name: "connection",
+            ids: inference_selectable,
+            request: Some(r#"{"action":"select"}"#),
+        },
+        offered: inference_select_offered,
+    },
+    Write {
+        name: "disconnect",
+        router: crate::providers::router,
+        method: Method::POST,
+        path: "/api/v1/providers/{connection}",
+        send: Send::Choice {
+            form: r#"{"connection":"required: the id of the connection the person confirmed disconnecting; this can't be undone","revision":"required: that connection's revision as the read shows it"}"#,
+            name: "connection",
+            ids: inference_revocable,
+            request: Some(r#"{"action":"revoke"}"#),
+        },
+        offered: inference_revoke_offered,
+    },
+];
+
+/// Settings and Disconnect beside each build provider. Adding one carries its credentials and
+/// stays with the person.
+const BUILD_PROVIDER_WRITES: &[Write] = &[
+    Write {
+        name: "capacity",
+        router: crate::providers::infrastructure::router,
+        method: Method::PUT,
+        path: "/api/v1/infrastructure/builds/{connection}",
+        send: Send::Fields {
+            form: r#"{"connection":"the id of an active connection in connections","revision":"that connection's revision as the read shows it","concurrency":"concurrent jobs, 1 to 32","platforms":"the whole list of target platforms: linux/amd64, linux/arm64, and darwin/arm64 for a native worker"}"#,
+            fixed: None,
+            fits: active_infrastructure_fits,
+        },
+        offered: infrastructure_active,
+    },
+    Write {
+        name: "disconnect",
+        router: crate::providers::infrastructure::router,
+        method: Method::POST,
+        path: "/api/v1/infrastructure/builds/{connection}/revoke",
+        send: Send::Choice {
+            form: INFRASTRUCTURE_DISCONNECT,
+            name: "connection",
+            ids: infrastructure_disconnectable,
+            request: Some("{}"),
+        },
+        offered: infrastructure_disconnect_offered,
+    },
+];
+
+/// Disconnect beside each network. Adding one carries its address and key and stays with the
+/// person.
+const NETWORK_WRITES: &[Write] = &[Write {
+    name: "disconnect",
+    router: crate::providers::infrastructure::router,
+    method: Method::POST,
+    path: "/api/v1/infrastructure/networks/{connection}/revoke",
+    send: Send::Choice {
+        form: r#"{"connection":"required: the id of the network the person confirmed disconnecting, after you told them build providers using it stop being available for new builds; this can't be undone","revision":"required: that network's revision as the read shows it"}"#,
+        name: "connection",
+        ids: infrastructure_disconnectable,
+        request: Some("{}"),
+    },
+    offered: infrastructure_disconnect_offered,
+}];
+
+const INFRASTRUCTURE_DISCONNECT: &str = r#"{"connection":"required: the id of the connection the person confirmed disconnecting; this can't be undone","revision":"required: that connection's revision as the read shows it"}"#;
+
+fn infrastructure_ids(read: &Value, shown: fn(&Value) -> bool) -> Vec<Value> {
+    read["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|connection| shown(connection))
+        .map(|connection| connection["id"].clone())
+        .collect()
+}
+
+/// Settings shows beside each active build provider.
+fn infrastructure_active(read: &Value) -> bool {
+    !infrastructure_ids(read, |connection| connection["state"] == "active").is_empty()
+}
+
+fn active_infrastructure_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    fields.get("connection").is_some_and(|id| {
+        infrastructure_ids(read, |connection| connection["state"] == "active").contains(id)
+    })
+}
+
+/// Disconnect shows beside each connection the installation didn't provide, until its
+/// disconnect starts.
+fn infrastructure_disconnectable(read: &Value) -> Vec<Value> {
+    infrastructure_ids(read, |connection| {
+        connection["configuration"]["builtIn"] != true && connection["state"] != "revoking"
+    })
+}
+
+fn infrastructure_disconnect_offered(read: &Value) -> bool {
+    !infrastructure_disconnectable(read).is_empty()
+}
+
+/// Add business unit, as the Business units page shows it.
+const UNIT_WRITES: &[Write] = &[Write {
+    name: "add",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/units",
+    send: Send::Fields {
+        form: r#"{"name":"the business unit's name","parentId":"an id from units for its parent, or null for the organization"}"#,
+        fixed: None,
+        fits: unit_parent_fits,
+    },
+    offered: always,
+}];
+
+/// Add group, as the Groups page shows it. Adding or removing members changes access and isn't
+/// here.
+const GROUP_WRITES: &[Write] = &[Write {
+    name: "add",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/groups",
+    send: Send::Fields {
+        form: r#"{"name":"the group's name"}"#,
+        fixed: None,
+        fits: new_group_name,
+    },
+    offered: always,
+}];
+
+/// Add role, as the Roles page shows it. Editing a role changes what its holders can do and
+/// isn't here.
+const ROLE_WRITES: &[Write] = &[Write {
+    name: "add",
+    router: crate::authz::router,
+    method: Method::POST,
+    path: "/api/v1/admin/organizations/{org}/roles",
+    send: Send::Fields {
+        form: r#"{"name":"the role's name","actions":"the actions it allows, from actions"}"#,
+        fixed: None,
+        fits: any_fields,
+    },
+    offered: always,
+}];
+
+fn always(_: &Value) -> bool {
+    true
+}
+
+/// No group has the name yet, so sending the same group again adds nothing.
+fn new_group_name(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let name = fields.get("name").and_then(Value::as_str).map(str::trim);
+    !read["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|group| group["name"].as_str().map(str::trim) == name)
+}
+
+/// The parent is one the page shows, and no unit there has the name yet, so sending the
+/// same unit again adds nothing.
+fn unit_parent_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let parent = fields.get("parentId").unwrap_or(&Value::Null);
+    let name = fields.get("name").and_then(Value::as_str).map(str::trim);
+    (parent.is_null() || ids_in(read, "units").contains(parent))
+        && !read["units"].as_array().into_iter().flatten().any(|unit| {
+            unit["parent_id"] == *parent && unit["name"].as_str().map(str::trim) == name
+        })
+}
+
+/// Add alert, and Pause, Enable or an edit beside each alert, for alerts that notify one of
+/// the person's API destinations. An agent never sees agent ids, so alerts that notify an agent
+/// stay with the person.
+const ALERT_WRITES: &[Write] = &[
+    Write {
+        name: "add",
+        router: crate::alerts::router,
+        method: Method::POST,
+        path: "/api/v1/alerts",
+        send: Send::Fields {
+            form: r#"{"operationId":"a new UUID for this alert; sending it again is safe","name":"the alert's name","projectId":"an id from projects","destinationId":"an id from destinations","environment":"the environment, such as production","service":"the service name","kind":"log_count or http_status_count","message":"for log_count, the log message to count, else null","statusCode":"for http_status_count, the HTTP status to count, else null","threshold":"the count above which it fires","windowSeconds":"whole minutes in seconds, 60 to 86400","durationSeconds":"how long it stays above, whole minutes in seconds, 0 to 86400","enabled":"true or false"}"#,
+            fixed: None,
+            fits: alert_fits,
+        },
+        offered: alerts_addable,
+    },
+    Write {
+        name: "edit",
+        router: crate::alerts::router,
+        method: Method::PUT,
+        path: "/api/v1/alerts/{alert}",
+        send: Send::Fields {
+            form: r#"{"alert":"the id of an alert in items that notifies a destination","name":"the alert's name","projectId":"an id from projects","destinationId":"an id from destinations","environment":"the environment","service":"the service name","kind":"log_count or http_status_count","message":"for log_count, the log message to count, else null","statusCode":"for http_status_count, the HTTP status to count, else null","threshold":"the count above which it fires","windowSeconds":"whole minutes in seconds, 60 to 86400","durationSeconds":"whole minutes in seconds, 0 to 86400","enabled":"true or false; false pauses it"}"#,
+            fixed: None,
+            fits: alert_edit_fits,
+        },
+        offered: alerts_editable,
+    },
+    Write {
+        name: "delete",
+        router: crate::alerts::router,
+        method: Method::DELETE,
+        path: "/api/v1/alerts/{alert}",
+        send: Send::Choice {
+            form: r#"{"alert":"the id of the alert in items the person confirmed deleting; its notifications stop"}"#,
+            name: "alert",
+            ids: editable_alerts,
+            request: None,
+        },
+        offered: alerts_listed,
+    },
+];
+
+fn any_fields(_: &Value, _: &serde_json::Map<String, Value>) -> bool {
+    true
+}
+
+fn ids_in(read: &Value, list: &str) -> Vec<Value> {
+    read[list]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| item["id"].clone())
+        .collect()
+}
+
+fn alerts_listed(read: &Value) -> bool {
+    !editable_alerts(read).is_empty()
+}
+
+/// Alerts the agent can edit or delete: those that notify a destination.
+fn editable_alerts(read: &Value) -> Vec<Value> {
+    read["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|alert| !alert["destinationId"].is_null())
+        .map(|alert| alert["id"].clone())
+        .collect()
+}
+
+fn alerts_addable(read: &Value) -> bool {
+    !ids_in(read, "projects").is_empty() && !ids_in(read, "destinations").is_empty()
+}
+
+fn alerts_editable(read: &Value) -> bool {
+    alerts_addable(read) && !editable_alerts(read).is_empty()
+}
+
+/// The alert's project and destination are ones the page shows.
+fn alert_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let shown = |list: &str, field: &str| {
+        fields
+            .get(field)
+            .is_some_and(|id| ids_in(read, list).contains(id))
+    };
+    shown("projects", "projectId") && shown("destinations", "destinationId")
+}
+
+fn alert_edit_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    fields
+        .get("alert")
+        .is_some_and(|alert| editable_alerts(read).contains(alert))
+        && alert_fits(read, fields)
+}
+
+/// The instance Models tab's choices, which only an installation administrator can change.
+const INSTANCE_MODEL_WRITES: &[Write] = &[
+    Write {
+        name: "default",
+        router: crate::provider_models::router,
+        method: Method::POST,
+        path: "/api/v1/models/settings",
+        send: Send::Fields {
+            form: r#"{"role":"required: system or discovery for that job's default model, or decisions for the Decisions choice","connectionId":"required: an id from connections (for decisions, from decisions.connections or decisions.platformConnectionId), or null with modelId null to clear the choice","modelId":"required: an exact model id that connection offers, or null with connectionId null"}"#,
+            fixed: Some(r#"{"scope":"instance"}"#),
+            fits: any_fields,
+        },
+        offered: manages_instance_models,
+    },
+    Write {
+        name: "reasoning",
+        router: crate::provider_models::router,
+        method: Method::POST,
+        path: "/api/v1/models/reasoning",
+        send: Send::Fields {
+            form: r#"{"effort":"required: a level from reasoningOptions.instance.supported, or null for the model's own default"}"#,
+            fixed: Some(r#"{"scope":"instance","role":"discovery"}"#),
+            fits: any_fields,
+        },
+        offered: instance_reasoning_adjustable,
+    },
+];
+
+/// The personal Models tab's choices, which are the person's own.
+const PERSONAL_MODEL_WRITES: &[Write] = &[
+    Write {
+        name: "default",
+        router: crate::provider_models::router,
+        method: Method::POST,
+        path: "/api/v1/models/settings",
+        send: Send::Fields {
+            form: r#"{"role":"required: system or discovery","connectionId":"required: an id from connections, or null with modelId null to inherit the instance's choice","modelId":"required: an exact model id that connection offers, or null with connectionId null"}"#,
+            fixed: Some(r#"{"scope":"personal"}"#),
+            fits: any_fields,
+        },
+        offered: |_| true,
+    },
+    Write {
+        name: "reasoning",
+        router: crate::provider_models::router,
+        method: Method::POST,
+        path: "/api/v1/models/reasoning",
+        send: Send::Fields {
+            form: r#"{"effort":"required: a level from reasoningOptions.personal.supported, or null for the model's own default"}"#,
+            fixed: Some(r#"{"scope":"personal","role":"discovery"}"#),
+            fits: any_fields,
+        },
+        offered: personal_reasoning_adjustable,
+    },
+    Write {
+        name: "coding-agent",
+        router: crate::provider_models::router,
+        method: Method::POST,
+        path: "/api/v1/models/coding-agent",
+        send: Send::Fields {
+            form: r#"{"codingAgent":"required: claude, codex or cursor, or null for Automatic"}"#,
+            fixed: None,
+            fits: any_fields,
+        },
+        offered: |_| true,
+    },
+];
+
+fn manages_instance_models(read: &Value) -> bool {
+    read["canManageInstance"] == true
+}
+
+fn instance_reasoning_adjustable(read: &Value) -> bool {
+    manages_instance_models(read) && reasoning_picker(&read["reasoningOptions"]["instance"])
+}
+
+fn personal_reasoning_adjustable(read: &Value) -> bool {
+    reasoning_picker(&read["reasoningOptions"]["personal"])
+}
+
+/// The reasoning picker shows once the Discovery model advertises levels.
+fn reasoning_picker(options: &Value) -> bool {
+    options["adjustable"] == true
+        && options["supported"]
+            .as_array()
+            .is_some_and(|levels| !levels.is_empty())
+}
+
+/// Use provider shows beside each active connection the person manages that isn't in use.
+fn inference_selectable(read: &Value) -> Vec<Value> {
+    inference_connection_ids(read, |connection| {
+        connection["state"] == "active" && connection["selected"] == false
+    })
+}
+
+/// Disconnect, or Retry disconnect, shows beside each connection the person manages.
+fn inference_revocable(read: &Value) -> Vec<Value> {
+    inference_connection_ids(read, |_| true)
+}
+
+fn inference_connection_ids(read: &Value, shown: fn(&Value) -> bool) -> Vec<Value> {
+    read["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|connection| connection["canManage"] == true && shown(connection))
+        .map(|connection| connection["id"].clone())
+        .collect()
+}
+
+fn inference_select_offered(read: &Value) -> bool {
+    !inference_selectable(read).is_empty()
+}
+
+fn inference_revoke_offered(read: &Value) -> bool {
+    !inference_revocable(read).is_empty()
 }
 
 /// The thread list section shows once the organization's Slack app is installed.
@@ -105,6 +582,18 @@ fn external_sharing_managed(read: &Value) -> bool {
 /// organization admin.
 fn delivery_shown(_: &Value) -> bool {
     true
+}
+
+/// The project's build providers can be changed while it has one chosen (Remove and the
+/// priority arrows) or one active to add; the page's read already needs an organization admin.
+fn build_shown(read: &Value) -> bool {
+    let has = |list: &str, found: fn(&Value) -> bool| {
+        read[list]
+            .as_array()
+            .is_some_and(|items| items.iter().any(found))
+    };
+    has("connectionIds", |_| true)
+        || has("connections", |connection| connection["state"] == "active")
 }
 
 /// The knowledge dreaming switch is enabled for someone who may change it.
@@ -471,7 +960,7 @@ pub(super) const PAGES: &[Page] = &[
         read: OVERVIEW,
         fields: &["units"],
         also: &[],
-        writes: &[],
+        writes: UNIT_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -514,7 +1003,7 @@ pub(super) const PAGES: &[Page] = &[
         read: OVERVIEW,
         fields: &["groups"],
         also: &[],
-        writes: &[],
+        writes: GROUP_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -537,7 +1026,7 @@ pub(super) const PAGES: &[Page] = &[
         read: OVERVIEW,
         fields: &["tiers", "roles", "actions"],
         also: &[],
-        writes: &[],
+        writes: ROLE_WRITES,
         withhold: &[],
         hidden: Some(custom_role_actions),
         reach: Reach::Grant,
@@ -676,7 +1165,21 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/admin/organizations/{org}/github",
         fields: &[],
         also: &[],
-        writes: &[],
+        // A connection that reaches the page reaches every project the account's
+        // repositories link to, so it may disconnect the account.
+        writes: &[Write {
+            name: "disconnect",
+            router: crate::github::router,
+            method: Method::DELETE,
+            path: "/api/v1/admin/organizations/{org}/github/installations/{installation}",
+            send: Send::Choice {
+                form: r#"{"installation":"required: the id of one account in installations, as the person confirmed it. Disconnecting it removes its repositories from every project that uses them"}"#,
+                name: "installation",
+                ids: github_accounts,
+                request: None,
+            },
+            offered: github_accounts_shown,
+        }],
         withhold: &["/githubWaitingAuthorizations"],
         hidden: None,
         reach: Reach::WholeOrganization,
@@ -758,7 +1261,16 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/organizations/{org}/projects/{project}/build-connection",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: &[Write {
+            name: "providers",
+            router: crate::providers::infrastructure::router,
+            method: Method::PUT,
+            path: "/api/v1/organizations/{org}/projects/{project}/build-connection",
+            send: Send::Form(
+                r#"{"connectionIds":"required: the project's whole ordered list, highest priority first, ids from connections. One left out is removed; [] uses the installation default"}"#,
+            ),
+            offered: build_shown,
+        }],
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -787,7 +1299,17 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
             fields: &[],
         }],
-        writes: &[],
+        // GitHub repositories are chosen through `update source/repositories`.
+        writes: &[Write {
+            name: "our-git",
+            router: crate::source::router,
+            method: Method::PUT,
+            path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection",
+            send: Send::Form(
+                r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
+            ),
+            offered: our_git_selectable,
+        }],
         withhold: &[
             "/github/githubWaitingAuthorizations",
             "/github/installations",
@@ -828,7 +1350,49 @@ pub(super) const PAGES: &[Page] = &[
                 fields: &[],
             },
         ],
-        writes: &[],
+        // A credential is revoked through `update signals/credentials/<credentialId>/revocation`,
+        // which takes a key, and one is created only in Studio, where its token is shown once.
+        writes: &[
+            Write {
+                name: "handoff-on",
+                router: crate::signal_discovery::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                send: Send::Shown {
+                    request: "{}",
+                    shown: handoff_running_as,
+                },
+                offered: handoff_turn_on,
+            },
+            Write {
+                name: "handoff-off",
+                router: crate::signal_discovery::router,
+                method: Method::DELETE,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                send: Send::Fixed(None),
+                offered: handoff_turn_off,
+            },
+            Write {
+                name: "start-work",
+                router: crate::signal_discovery::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff/start-work",
+                send: Send::Form(
+                    r#"{"on":"required: true or false; true needs a repository selected in Source"}"#,
+                ),
+                offered: handoff_start_work,
+            },
+            Write {
+                name: "github",
+                router: crate::signal_discovery::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/github",
+                send: Send::Form(
+                    r#"{"repositoryId":"required: a repositoryId from repositories; a paused one can only be switched off","enabled":"required: true or false","routes":"required: that repository's whole routes object as the read shows it, with the changes the person chose"}"#,
+                ),
+                offered: github_intake,
+            },
+        ],
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -945,7 +1509,7 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/provider-library",
             fields: &["providers"],
         }],
-        writes: &[],
+        writes: INFERENCE_CONNECTION_WRITES,
         withhold: &[],
         hidden: Some(instance_inference_connections),
         reach: Reach::Grant,
@@ -970,7 +1534,7 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/models/settings",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: INSTANCE_MODEL_WRITES,
         withhold: &["/administrators"],
         hidden: Some(instance_inference_models),
         reach: Reach::Grant,
@@ -997,7 +1561,7 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/provider-library",
             fields: &["providers"],
         }],
-        writes: &[],
+        writes: INFERENCE_CONNECTION_WRITES,
         withhold: &[],
         hidden: Some(personal_inference_connections),
         reach: Reach::Grant,
@@ -1022,7 +1586,7 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/models/settings",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: PERSONAL_MODEL_WRITES,
         withhold: &["/administrators"],
         hidden: Some(personal_inference_models),
         reach: Reach::Grant,
@@ -1103,7 +1667,7 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/alerts",
         fields: &["items", "agents", "projects", "destinations"],
         also: &[],
-        writes: &[],
+        writes: ALERT_WRITES,
         withhold: &[
             "/items/*/lastDeliveryError",
             "/items/*/agentId",
@@ -1136,7 +1700,7 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/infrastructure/networks",
             fields: &["connections"],
         }],
-        writes: &[],
+        writes: BUILD_PROVIDER_WRITES,
         withhold: &[],
         hidden: Some(build_network_choices),
         reach: Reach::Grant,
@@ -1158,7 +1722,7 @@ pub(super) const PAGES: &[Page] = &[
         read: "/api/v1/infrastructure/networks",
         fields: &[],
         also: &[],
-        writes: &[],
+        writes: NETWORK_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::Grant,
@@ -1373,6 +1937,9 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             .filter_map(|write| match write.send {
                 Send::Form(form) => Some((key(write), serde_json::from_str(form).ok()?)),
                 Send::Shown { shown, .. } => Some((key(write), shown(&value))),
+                Send::Choice { form, .. } | Send::Fields { form, .. } => {
+                    Some((key(write), serde_json::from_str(form).ok()?))
+                }
                 Send::Fixed(_) => None,
             })
             .collect();
@@ -1418,12 +1985,13 @@ async fn change(
         (Send::Fixed(_), Some(_)) => {
             return Err(AppError::Invalid("This change takes no value.".into()));
         }
-        (Send::Form(_) | Send::Shown { .. }, Some(form))
-            if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) =>
-        {
+        (
+            Send::Form(_) | Send::Shown { .. } | Send::Choice { .. } | Send::Fields { .. },
+            Some(form),
+        ) if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) => {
             Some(form.to_owned())
         }
-        (Send::Form(_), _) => {
+        (Send::Form(_) | Send::Fields { .. }, _) => {
             return Err(AppError::Invalid(
                 "Send the page's form as a JSON object, shaped as the read's forms show.".into(),
             ));
@@ -1434,15 +2002,60 @@ async fn change(
                     .into(),
             ));
         }
+        (Send::Choice { .. }, _) => {
+            return Err(AppError::Invalid(
+                "Send the id of the item the person chose, as the read's forms show.".into(),
+            ));
+        }
     };
+    // A form naming none of the page's fields would leave a route to its defaults, which can
+    // clear what the page shows.
+    if let (Send::Form(form), Some(body)) = (&write.send, &body)
+        && !names_a_field(form, body)
+    {
+        return Err(AppError::Invalid(
+            "Send the page's form with the fields the read's forms show.".into(),
+        ));
+    }
     let grant = grant(caller)?;
     if !reaches(state, grant, page).await? {
         return Err(AppError::Forbidden);
     }
+    let mut path = write.path.to_owned();
     let body = match write.send {
         Send::Shown { request, shown } => {
             let confirmed = body.as_deref().unwrap_or_default();
             Some(still_shown(state, caller, page, write, request, shown, confirmed).await?)
+        }
+        Send::Choice {
+            form,
+            name,
+            ids,
+            request,
+        } => {
+            let (chosen, rest) = chosen_id(form, name, body.as_deref().unwrap_or_default())?;
+            still_chosen(state, caller, page, write, ids, &chosen).await?;
+            path = path.replace(&format!("{{{name}}}"), &path_segment(&chosen)?);
+            request
+                .map(|request| with_fixed(write, rest, request))
+                .transpose()?
+        }
+        Send::Fields { form, fixed, fits } => {
+            let mut fields = whole_form(form, body.as_deref().unwrap_or_default())?;
+            if !fits(&offered_now(state, caller, page, write).await?, &fields) {
+                return Err(AppError::Conflict(
+                    "The page doesn't show that choice now. Read the page again.".into(),
+                ));
+            }
+            for name in path_names(write.path) {
+                if let Some(id) = fields.remove(name) {
+                    path = path.replace(&format!("{{{name}}}"), &path_segment(&id)?);
+                }
+            }
+            Some(match fixed {
+                Some(fixed) => with_fixed(write, fields, fixed)?,
+                None => Value::Object(fields).to_string(),
+            })
         }
         _ => body,
     };
@@ -1451,7 +2064,7 @@ async fn change(
         caller,
         write.router,
         write.method.clone(),
-        write.path,
+        &path,
         body.as_deref(),
     )
     .await?;
@@ -1486,6 +2099,144 @@ async fn change(
     Ok(json!({"key": key, "changed": true, "answer": answer}))
 }
 
+/// The page as the agent reads it now, while it still offers `write`.
+async fn offered_now(
+    state: &AppState,
+    caller: Caller<'_>,
+    page: &Page,
+    write: &Write,
+) -> AppResult<Value> {
+    // A read hides a page the person can't open; a change on it is refused, as before.
+    let entry = read(state, caller, page)
+        .await
+        .map_err(|error| match error {
+            AppError::NotFound => AppError::Forbidden,
+            error => error,
+        })?;
+    let value = entry.get("value").cloned().unwrap_or(Value::Null);
+    if value.is_null() || !(write.offered)(&value) {
+        return Err(AppError::Conflict(
+            "The page doesn't offer this change now. Read the page again.".into(),
+        ));
+    }
+    Ok(value)
+}
+
+/// Whether `body` holds at least one of the fields `form` names.
+fn names_a_field(form: &str, body: &str) -> bool {
+    let (Ok(Value::Object(form)), Ok(Value::Object(body))) = (
+        serde_json::from_str::<Value>(form),
+        serde_json::from_str::<Value>(body),
+    ) else {
+        return false;
+    };
+    body.keys().any(|field| form.contains_key(field))
+}
+
+/// The `{name}` parameters in `path`.
+fn path_names(path: &str) -> impl Iterator<Item = &str> {
+    path.split('{')
+        .skip(1)
+        .filter_map(|part| part.split_once('}').map(|(name, _)| name))
+}
+
+/// `fields` with what the page itself sends laid over them, so the page's own keys win.
+fn with_fixed(
+    write: &Write,
+    mut fields: serde_json::Map<String, Value>,
+    fixed: &str,
+) -> AppResult<String> {
+    let Ok(Value::Object(fixed)) = serde_json::from_str::<Value>(fixed) else {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "{} sends no object",
+            write.name
+        )));
+    };
+    fields.extend(fixed);
+    Ok(Value::Object(fields).to_string())
+}
+
+/// The body when it holds exactly the fields `form` names.
+fn whole_form(form: &str, body: &str) -> AppResult<serde_json::Map<String, Value>> {
+    let Ok(Value::Object(form)) = serde_json::from_str::<Value>(form) else {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "a form that isn't an object"
+        )));
+    };
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::Object(body))
+            if body.len() == form.len() && body.keys().all(|key| form.contains_key(key)) =>
+        {
+            Ok(body)
+        }
+        _ => Err(AppError::Invalid(
+            "Send every field the read's forms show for this change, and only those.".into(),
+        )),
+    }
+}
+
+/// The id in a choice's form, and the form's other fields the body sent.
+fn chosen_id(
+    form: &str,
+    name: &str,
+    body: &str,
+) -> AppResult<(Value, serde_json::Map<String, Value>)> {
+    let fields = match serde_json::from_str::<Value>(form) {
+        Ok(Value::Object(fields)) => fields,
+        _ => serde_json::Map::new(),
+    };
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::Object(mut body))
+            if body.contains_key(name) && body.keys().all(|key| fields.contains_key(key)) =>
+        {
+            let chosen = body.remove(name).unwrap_or_default();
+            Ok((chosen, body))
+        }
+        _ => Err(AppError::Invalid(format!(
+            "Send {name}, the id of the item the person chose, with only the fields the read's forms show."
+        ))),
+    }
+}
+
+/// Whether the page still shows the button beside the chosen item.
+async fn still_chosen(
+    state: &AppState,
+    caller: Caller<'_>,
+    page: &Page,
+    write: &Write,
+    ids: fn(&Value) -> Vec<Value>,
+    chosen: &Value,
+) -> AppResult<()> {
+    let read = offered_now(state, caller, page, write).await?;
+    if ids(&read).contains(chosen) {
+        Ok(())
+    } else {
+        Err(AppError::Conflict(
+            "The page doesn't show that item now. Read it again and confirm with the person."
+                .into(),
+        ))
+    }
+}
+
+/// A chosen item's id as one path segment: a number, or letters, digits and `-`.
+fn path_segment(id: &Value) -> AppResult<String> {
+    let segment = match id {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        _ => String::new(),
+    };
+    if segment.is_empty()
+        || !segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "a page's choice has no usable id"
+        )));
+    }
+    Ok(segment)
+}
+
 /// The request a shown button sends, built from the page as the person sees it now.
 async fn still_shown(
     state: &AppState,
@@ -1496,19 +2247,7 @@ async fn still_shown(
     shown: fn(&Value) -> Value,
     confirmed: &str,
 ) -> AppResult<String> {
-    let (status, mut read) = call(state, caller, page.router, Method::GET, page.read, None).await?;
-    if !status.is_success() {
-        return Err(match refusal(status, &read) {
-            AppError::Unauthorized => AppError::ReauthenticationRequired,
-            error => error,
-        });
-    }
-    keep(&mut read, page.fields, page.key)?;
-    if !(write.offered)(&read) {
-        return Err(AppError::Conflict(
-            "The page doesn't offer this change now. Read the page again.".into(),
-        ));
-    }
+    let read = offered_now(state, caller, page, write).await?;
     let now = shown(&read);
     if serde_json::from_str::<Value>(confirmed).ok().as_ref() != Some(&now) {
         return Err(AppError::Conflict(
@@ -1783,6 +2522,65 @@ mod tests {
     }
 
     #[test]
+    fn a_form_must_name_one_of_its_fields() {
+        let form = r#"{"connectionIds":"the list"}"#;
+        assert!(names_a_field(form, r#"{"connectionIds":[]}"#));
+        assert!(names_a_field(
+            form,
+            r#"{"connectionIds":[],"colour":"red"}"#
+        ));
+        for body in ["{}", r#"{"connectionId":null}"#, "[]"] {
+            assert!(!names_a_field(form, body), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_choice_puts_only_a_plain_id_in_the_path() {
+        let only = r#"{"installation":"the id"}"#;
+        assert_eq!(
+            chosen_id(only, "installation", r#"{"installation":81}"#)
+                .unwrap()
+                .0,
+            json!(81)
+        );
+        for body in [
+            r#"{"installation":81,"account":"acme"}"#,
+            "{}",
+            "[81]",
+            "81",
+        ] {
+            assert!(chosen_id(only, "installation", body).is_err(), "{body}");
+        }
+        let revised = r#"{"connection":"the id","revision":"the revision"}"#;
+        let (chosen, rest) =
+            chosen_id(revised, "connection", r#"{"connection":"a1","revision":3}"#).unwrap();
+        assert_eq!(
+            (chosen, Value::Object(rest)),
+            (json!("a1"), json!({"revision": 3}))
+        );
+        assert!(chosen_id(revised, "connection", r#"{"revision":3}"#).is_err());
+        assert!(
+            chosen_id(
+                revised,
+                "connection",
+                r#"{"connection":"a1","action":"revoke"}"#
+            )
+            .is_err()
+        );
+        assert_eq!(path_segment(&json!(81)).unwrap(), "81");
+        assert_eq!(path_segment(&json!("a1-b2")).unwrap(), "a1-b2");
+        for id in [
+            json!("81/../82"),
+            json!("81%2F"),
+            json!(""),
+            json!(null),
+            json!([81]),
+        ] {
+            assert!(path_segment(&id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
     fn page_keys_and_changes_are_distinct() {
         let mut keys = std::collections::BTreeSet::new();
         for page in PAGES {
@@ -1792,9 +2590,31 @@ mod tests {
                 page.key
             );
             for write in page.writes {
+                assert!(
+                    !write.name.contains('/'),
+                    "{}/{} can't be found by its key",
+                    page.key,
+                    write.name
+                );
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
-                if let Send::Form(form) = write.send {
+                if let Send::Form(form) | Send::Choice { form, .. } | Send::Fields { form, .. } =
+                    write.send
+                {
                     assert!(serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()));
+                }
+                if let Send::Fields { form, fixed, .. } = write.send {
+                    assert!(fixed.is_none_or(|fixed| {
+                        serde_json::from_str::<Value>(fixed).is_ok_and(|fixed| fixed.is_object())
+                    }));
+                    let form: Value = serde_json::from_str(form).unwrap();
+                    for name in path_names(write.path) {
+                        assert!(
+                            matches!(name, "org" | "project") || form.get(name).is_some(),
+                            "{}/{} fills {{{name}}} from no field",
+                            page.key,
+                            write.name
+                        );
+                    }
                 }
             }
             assert!(page.read.starts_with("/api/v1/"));

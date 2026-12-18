@@ -1802,14 +1802,26 @@ async fn route(
     {
         return Ok(EventOutcome::from_acted(acted));
     }
-    let ask = thread_ask(
-        &state.pool,
-        install.id,
-        &message.conversation,
-        &message.thread,
-        &message.user,
-    )
-    .await?;
+    // A new Slack DM has its own reply root. Replace the usual thread lookup
+    // here, before streaming, and leave explicit replies and channels alone.
+    let (ask, recent_dm) =
+        if install.provider == super::Provider::Slack && message.direct && !message.in_thread {
+            match dm_turn(&state.pool, install.id, &message, event_id).await? {
+                Some(row) if row.get("exact") => (Some(row), None),
+                Some(row) => (None, Some(DmTurn::from_row(&row))),
+                None => (None, None),
+            }
+        } else {
+            let ask = thread_ask(
+                &state.pool,
+                install.id,
+                &message.conversation,
+                &message.thread,
+                &message.user,
+            )
+            .await?;
+            (ask, None)
+        };
     let own = ask.as_ref().is_none_or(|row| row.get::<bool, _>("own"));
     // A message that may call the app by name, where nothing else would answer it, gets one
     // private question instead of an answer.
@@ -2159,44 +2171,51 @@ async fn route(
     } else {
         Vec::new()
     };
-    // Resolve the channel for routing while Slack shows the ephemeral status. Keep this
-    // lookup local to the turn. The draft still waits for the grant and audience checks.
-    let mut turn_channel = super::audience::TurnChannel::new();
-    let (shown_status, ()) = tokio::join!(
-        async {
-            install
-                .provider
-                .show_working(
-                    install,
-                    &message.conversation,
-                    &message.thread,
-                    "is thinking…",
-                )
-                .await
-                .is_ok()
-        },
-        async {
-            if !message.direct && pinned_project.is_none() && renamed_project.is_none() {
-                turn_channel
-                    .is_external(install, &message.conversation)
-                    .await;
-            }
+    // An eligible DM checks the live conversation (including a busy web turn)
+    // while Slack shows the status. Share one request so both the fallback
+    // and early-exit cleanup know whether Slack accepted it.
+    use futures::FutureExt;
+    let recent_dm = recent_dm.filter(|turn| turn.link_id == active.link);
+    let status = async {
+        install
+            .provider
+            .show_working(
+                install,
+                &message.conversation,
+                &message.thread,
+                "is thinking…",
+            )
+            .await
+            .is_ok()
+    }
+    .shared();
+    let (shown_status, outcome) = tokio::join!(status.clone(), async {
+        let mut turn_channel = super::audience::TurnChannel::new();
+        if !message.direct && pinned_project.is_none() && renamed_project.is_none() {
+            turn_channel
+                .is_external(install, &message.conversation)
+                .await;
         }
-    );
-    match route_chief_turn(
-        state,
-        install,
-        event_id,
-        &message,
-        &active,
-        ask,
-        pinned_project,
-        renamed_project,
-        shown_status,
-        turn_channel,
-    )
-    .await
-    {
+        // Keep the original status ordering for channels and explicit replies.
+        if recent_dm.is_none() {
+            status.clone().await;
+        }
+        route_chief_turn(
+            state,
+            install,
+            event_id,
+            &message,
+            &active,
+            ask,
+            recent_dm,
+            pinned_project,
+            renamed_project,
+            status,
+            turn_channel,
+        )
+        .await
+    });
+    match outcome {
         Ok(true) => {
             finish_coalesced_events(&state.pool, install.id, &absorbed_events).await?;
             Ok(EventOutcome::Done)
@@ -2460,7 +2479,7 @@ async fn release_deferred_busy(
 }
 
 /// Runs project routing, grant check, audience check, and `chief.start` for one message after
-/// Stage 1's ephemeral status is shown. Returns `Ok(true)` once `chat_asks` is written, or
+/// the ephemeral status request starts. Returns `Ok(true)` once `chat_asks` is written, or
 /// `Ok(false)` on any early exit before `chat_asks` is written (triggering status cleanup).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn route_chief_turn(
@@ -2470,9 +2489,10 @@ pub(super) async fn route_chief_turn(
     message: &Message,
     active: &ActiveLink,
     ask: Option<sqlx::postgres::PgRow>,
+    recent_dm: Option<DmTurn>,
     pinned_project: Option<Uuid>,
     renamed_project: Option<Uuid>,
-    shown_status: bool,
+    shown_status: impl Future<Output = bool>,
     mut turn_channel: super::audience::TurnChannel,
 ) -> AppResult<bool> {
     let link = active.link;
@@ -2488,9 +2508,12 @@ pub(super) async fn route_chief_turn(
             && turn_channel
                 .is_external(install, &message.conversation)
                 .await;
+        // The normal router still applies explicit project names and current
+        // read permissions. A project switch starts a fresh conversation.
         let home_hint = assistant_ctx
             .as_ref()
             .and_then(|ctx| ctx.project_id)
+            .or_else(|| recent_dm.as_ref().and_then(|turn| turn.project_id))
             .or(Some(active.home_project_id));
         match super::project_routing::resolve_for_message(
             state,
@@ -2555,11 +2578,12 @@ pub(super) async fn route_chief_turn(
     };
     match ask {
         None => {
+            let earlier = recent_dm.and_then(|turn| turn.in_project(project));
             let PreparedChief::Send {
                 mut text,
                 media_ids,
                 chat,
-            } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
+            } = prepare_chief_message(state, install, message, &grant, event_id, earlier).await?
             else {
                 return Ok(false);
             };
@@ -2588,12 +2612,24 @@ pub(super) async fn route_chief_turn(
                 &message.text,
             );
             let mut args = json!({"idempotencyKey": key, "message": text, "chat": chat});
+            if let Some(invocation) = earlier {
+                args["continueInvocationId"] = json!(invocation);
+            }
             if !media_ids.is_empty() {
                 args["mediaIds"] = json!(media_ids);
             }
             let turn_started = chrono::Utc::now();
-            let (started, stream) =
-                streaming::begin(state, install, message, &grant, args, &mut turn_channel).await?;
+            let start =
+                streaming::begin(state, install, message, &grant, args, &mut turn_channel).await;
+            // The Slack answer only selects a candidate. Chief checks the current
+            // invocation, including work from the web or another reply root.
+            if let Some(id) = earlier
+                && matches!(start, Err(AppError::Conflict(_)))
+            {
+                say(install, message, &dm_not_ready(state, id)).await?;
+                return Ok(false);
+            }
+            let (started, stream) = start?;
             let invocation = started["invocationId"]
                 .as_str()
                 .and_then(|v| Uuid::parse_str(v).ok())
@@ -2602,7 +2638,7 @@ pub(super) async fn route_chief_turn(
                 install,
                 &message.conversation,
                 &message.thread,
-                shown_status || stream.is_some(),
+                shown_status.await || stream.is_some(),
             )
             .await;
             let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,started_at,slack_stream_ts) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
@@ -2683,7 +2719,7 @@ pub(super) async fn route_chief_turn(
                 install,
                 &message.conversation,
                 &message.thread,
-                shown_status || stream.is_some(),
+                shown_status.await || stream.is_some(),
             )
             .await;
             sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=$7,slack_stream_ts=$8,slack_stream_attached=false,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
@@ -2705,7 +2741,7 @@ pub(super) async fn route_chief_turn(
                 earlier,
                 &key,
                 event_id,
-                shown_status,
+                shown_status.await,
             )
             .await
         }
@@ -2982,6 +3018,83 @@ fn with_inbox(text: String, reads: Vec<Value>) -> String {
     }
 }
 
+pub(super) struct DmTurn {
+    link_id: Uuid,
+    invocation_id: Uuid,
+    project_id: Option<Uuid>,
+}
+
+impl DmTurn {
+    fn from_row(row: &sqlx::postgres::PgRow) -> Self {
+        Self {
+            link_id: row.get("link_id"),
+            invocation_id: row.get("invocation_id"),
+            project_id: row.get("ask_project_id"),
+        }
+    }
+
+    fn in_project(&self, project: Uuid) -> Option<Uuid> {
+        (self.project_id == Some(project)).then_some(self.invocation_id)
+    }
+}
+
+/// Inspect only the newest pair of inbound Slack messages. Filter *after* the
+/// index seek so an intervening shortcut, unfinished ask or other speaker
+/// breaks continuity. An existing root still goes through normal thread
+/// handling, including event deduplication, waiting answers and busy retries.
+const DM_TURN: &str = "
+    WITH recent AS MATERIALIZED (
+        SELECT event_id, received_at, envelope->'event' AS msg
+        FROM chat_events
+        WHERE install_id=$1 AND envelope->'event'->>'channel'=$2
+          AND envelope->'event'->>'type'='message'
+          AND envelope->'event'->>'channel_type'='im'
+          AND envelope->'event'->>'bot_id' IS NULL
+          AND coalesce(envelope->'event'->>'subtype','') NOT IN ('message_changed','message_deleted')
+        ORDER BY received_at DESC, event_id DESC LIMIT 2
+    ), roots AS (
+        SELECT $3::text AS thread_id, NULL::text AS prior, NULL::timestamptz AS received
+        UNION ALL
+        SELECT coalesce(prev.msg->>'thread_ts',prev.msg->>'ts'), prev.event_id, this.received_at
+        FROM recent this JOIN recent prev ON prev.received_at < this.received_at
+        WHERE this.event_id=$5 AND this.msg->>'ts'=$3
+          AND prev.msg->>'user'=$4 AND this.msg->>'user'=$4
+    )
+    SELECT r.prior IS NULL AS exact, a.link_id, a.invocation_id, a.state, a.last_event_id,
+           a.stopped_at IS NOT NULL AS stopped, l.external_user_id=$4 AS last_speaker,
+           l.external_user_id AS starter, c.project_id AS ask_project_id,
+           (l.external_user_id=$4 OR EXISTS(
+               SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id
+               AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id
+               AND p.external_user_id=$4)) AS own
+    FROM roots r
+    JOIN chat_asks a ON a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=r.thread_id
+    JOIN chat_links l ON l.id=a.link_id
+    LEFT JOIN agent_conversations c ON c.id=a.invocation_id
+    WHERE r.prior IS NULL OR (
+        a.last_event_id=r.prior AND l.install_id=$1 AND l.external_user_id=$4
+        AND l.revoked_at IS NULL AND c.creator_id=l.actor_id
+        AND a.state='answered' AND a.stopped_at IS NULL
+        AND a.updated_at BETWEEN r.received-interval '12 hours' AND r.received
+    )
+    ORDER BY exact DESC LIMIT 1";
+
+async fn dm_turn(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    message: &Message,
+    event: &str,
+) -> AppResult<Option<sqlx::postgres::PgRow>> {
+    Ok(sqlx::query(DM_TURN)
+        .bind(install)
+        .bind(&message.conversation)
+        .bind(&message.thread)
+        .bind(&message.user)
+        .bind(event)
+        .fetch_optional(pool)
+        .await?)
+}
+
 /// The thread's one ask (decision 9c4e5b21), as seen by `user`: `starter` is the chat user its
 /// last turn ran as, `last_speaker` whether that is `user`, `own` whether `user` takes part.
 async fn thread_ask(
@@ -3139,6 +3252,15 @@ async fn join(
     Ok(())
 }
 
+/// A conflict can mean another message is running or Chief needs an answer.
+/// Never retry it as a fresh ask: that could run the same work twice.
+fn dm_not_ready(state: &AppState, id: Uuid) -> String {
+    let url = conversation_url(state.config.origin(), id);
+    format!(
+        "Your message was not sent. Check the conversation in Hamster and send your message again when Chief is ready. {url}"
+    )
+}
+
 /// Continues the thread's ask `earlier`, which the speaker behind `grant` started.
 /// Returns `Ok(true)` once `chat_asks` is updated, or `Ok(false)` on early exit.
 #[allow(clippy::too_many_arguments)]
@@ -3175,9 +3297,15 @@ async fn continue_ask(
         &mut super::audience::TurnChannel::new(),
     )
     .await;
-    // The ask still waits for answers in Studio (the thread stopped following it).
+    // After a DM continuation, both reply roots address the same conversation.
+    // Keep the normal continuation check even when this root says "answered".
     if let Err(AppError::Conflict(_)) = continued {
-        say(install, message, &answer_in_studio(state, Some(earlier))).await?;
+        let note = if install.provider == super::Provider::Slack && message.direct {
+            dm_not_ready(state, earlier)
+        } else {
+            answer_in_studio(state, Some(earlier))
+        };
+        say(install, message, &note).await?;
         return Ok(false);
     }
     let (_, stream) = continued?;
@@ -3520,10 +3648,7 @@ pub(super) async fn active_link(
                 home_project_id: row.get("project_id"),
             }));
         }
-        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
-            .bind(link)
-            .execute(&state.pool)
-            .await?;
+        super::link::revoke(&state.pool, link).await?;
     }
     send_link_offer(state, install, message, event, greet).await?;
     Ok(None)
@@ -3639,10 +3764,7 @@ pub(super) async fn grant_for_project(
             Ok(None)
         }
         Err(AppError::Unauthorized) => {
-            sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
-                .bind(active.link)
-                .execute(&state.pool)
-                .await?;
+            super::link::revoke(&state.pool, active.link).await?;
             send_link_offer(state, install, message, None, false).await?;
             Ok(None)
         }
@@ -3685,10 +3807,7 @@ pub(super) async fn flexpane_grant_for_project(
     let link: Uuid = row.get("id");
     let live: Option<bool> = row.get("live");
     if live != Some(true) {
-        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
-            .bind(link)
-            .execute(&state.pool)
-            .await?;
+        super::link::revoke(&state.pool, link).await?;
         return Ok(FlexpaneGrant::Unlinked);
     }
     let active = ActiveLink {
@@ -3712,10 +3831,7 @@ pub(super) async fn flexpane_grant_for_project(
         Ok(grant) => Ok(FlexpaneGrant::Granted(grant)),
         Err(AppError::Forbidden | AppError::NotFound) => Ok(FlexpaneGrant::NoAccess),
         Err(AppError::Unauthorized) => {
-            sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
-                .bind(active.link)
-                .execute(&state.pool)
-                .await?;
+            super::link::revoke(&state.pool, active.link).await?;
             Ok(FlexpaneGrant::Unlinked)
         }
         Err(error) => Err(error),
@@ -4031,8 +4147,11 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
 }
 
 async fn claim_answer(state: &AppState) -> AppResult<Option<sqlx::postgres::PgRow>> {
+    // Joining the sender takes a foreign-key KEY SHARE lock just as the
+    // answer lane wakes. Only the lease changes, so a NO KEY UPDATE lock
+    // excludes other claimants without skipping this ask until the next poll.
     Ok(sqlx::query(
-        "UPDATE chat_asks SET next_check_at=now()+interval '30 seconds' WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,slack_stream_ts,started_at,updated_at<now()-interval '20 seconds' AS stale_status,started_at<now()-make_interval(hours=>$1) AS expired",
+        "UPDATE chat_asks SET next_check_at=now()+interval '30 seconds' WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,slack_stream_ts,started_at,updated_at<now()-interval '20 seconds' AS stale_status,started_at<now()-make_interval(hours=>$1) AS expired",
     )
     .bind(ASK_LIMIT_HOURS)
     .fetch_optional(&state.pool)
@@ -7200,6 +7319,104 @@ pub(in crate::chat) mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema"]
+    async fn postgres_slack_dm_continues_only_the_last_answered_exchange() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("dm_pair", |pool| async move {
+            let (org, install) = install(&pool).await?;
+            let (actor, link) = linked_member(&pool, org, install, "UMAX").await?;
+            let project: Uuid = sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1").bind(org).fetch_one(&pool).await?;
+            let invocation = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'conversation',$4)")
+                .bind(invocation).bind(org).bind(project).bind(actor).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,'dm-test','system-agent')")
+                .bind(invocation).bind(org).bind(project).bind(actor).execute(&pool).await?;
+            let event = |id: &'static str, channel: &'static str, ts: &'static str, age: i32| {
+                let event = json!({"event":{"type":"message","channel_type":"im","ts":ts,"channel":channel,"user":"UMAX"}});
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,received_at) VALUES($1,$2,$3,now()-make_interval(secs=>$4))")
+                    .bind(install).bind(id).bind(event).bind(f64::from(age)).execute(&pool)
+            };
+            event("prev","D_TEST","1000.1",100).await?;
+            event("other","D_OTHER","1000.2",20).await?;
+            event("current","D_TEST","1000.3",0).await?;
+            let message = crate::chat::Message {
+                user: "UMAX".into(), conversation: "D_TEST".into(), thread: "1000.3".into(), in_thread: false,
+                text: "yes".into(), direct: true, mention: false, mentions_other: false, files: Vec::new(),
+            };
+            let candidate = || super::dm_turn(&pool,install,&message,"current");
+            assert!(candidate().await?.is_none());
+            sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,updated_at) VALUES($1,'D_TEST','1000.1',$2,$3,'prev','answered',now()-interval '1 minute')")
+                .bind(install).bind(link).bind(invocation).execute(&pool).await?;
+            let dm = candidate().await?.unwrap();
+            assert!(!dm.get::<bool,_>("exact"));
+            assert_eq!(dm.get::<Uuid,_>("link_id"),link);
+            assert_eq!(dm.get::<Uuid,_>("invocation_id"),invocation);
+            assert_eq!(dm.get::<Uuid,_>("ask_project_id"),project);
+            let turn = super::DmTurn::from_row(&dm);
+            assert_eq!(turn.in_project(project),Some(invocation));
+            assert_eq!(turn.in_project(Uuid::new_v4()),None,"project switch starts fresh");
+
+            // Receipt time, not lexical Slack timestamp order, identifies the pair.
+            sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{event,ts}',to_jsonb('9.9'::text)) WHERE event_id='prev'")
+                .execute(&pool).await?;
+            sqlx::query("UPDATE chat_asks SET thread_id='9.9'").execute(&pool).await?;
+            for subtype in ["message_changed","message_deleted"] {
+                let edit = json!({"event":{"type":"message","channel_type":"im","channel":"D_TEST","subtype":subtype}});
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,received_at) VALUES($1,$2,$3,now()-interval '10 seconds')")
+                    .bind(install).bind(subtype).bind(edit).execute(&pool).await?;
+                assert!(candidate().await?.is_some(),"{subtype}");
+            }
+            sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1").bind(link).execute(&pool).await?;
+            assert!(candidate().await?.is_none());
+            sqlx::query("UPDATE chat_links SET revoked_at=NULL WHERE id=$1").bind(link).execute(&pool).await?;
+            let stranger = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other')").bind(stranger).execute(&pool).await?;
+            sqlx::query("UPDATE agent_conversations SET creator_id=$1").bind(stranger).execute(&pool).await?;
+            assert!(candidate().await?.is_none());
+            sqlx::query("UPDATE agent_conversations SET creator_id=$1").bind(actor).execute(&pool).await?;
+            for (late,expected) in [(0,true),(1,false)] {
+                sqlx::query("UPDATE chat_asks SET updated_at=(SELECT received_at FROM chat_events WHERE event_id='current')-interval '12 hours'-make_interval(secs=>$1)")
+                    .bind(f64::from(late)).execute(&pool).await?;
+                assert_eq!(candidate().await?.is_some(),expected,"12 hours + {late}s");
+            }
+            sqlx::query("UPDATE chat_asks SET updated_at=now()-interval '1 minute'").execute(&pool).await?;
+            assert!(candidate().await?.is_some());
+            let mut other = message.clone();
+            other.user = "UOTHER".into();
+            assert!(super::dm_turn(&pool,install,&other,"current").await?.is_none());
+            for state in ["working","waiting","posting","failed"] {
+                sqlx::query("UPDATE chat_asks SET state=$1").bind(state).execute(&pool).await?;
+                assert!(candidate().await?.is_none(),"{state}");
+            }
+            for (hours,expected) in [(13,false),(11,true)] {
+                sqlx::query("UPDATE chat_asks SET state='answered',updated_at=now()-make_interval(hours=>$1)")
+                    .bind(hours).execute(&pool).await?;
+                assert_eq!(candidate().await?.is_some(),expected);
+            }
+            sqlx::query("UPDATE chat_asks SET stopped_at=now()").execute(&pool).await?;
+            assert!(candidate().await?.is_none());
+            sqlx::query("UPDATE chat_asks SET stopped_at=NULL,updated_at=now()+interval '1 second'").execute(&pool).await?;
+            assert!(candidate().await?.is_none(),"unanswered at receipt");
+            sqlx::query("UPDATE chat_asks SET updated_at=now()-interval '1 minute'").execute(&pool).await?;
+            event("shortcut","D_TEST","1000.2",30).await?;
+            assert!(candidate().await?.is_none(),"never skip over an intervening DM");
+            sqlx::query("UPDATE chat_asks SET thread_id='1000.3',last_event_id='current'").execute(&pool).await?;
+            let exact = candidate().await?.unwrap();
+            assert!(exact.get::<bool,_>("exact"));
+            let original = super::thread_ask(&pool,install,"D_TEST","1000.3","UMAX").await?.unwrap();
+            for key in ["own","last_speaker","stopped"] {
+                assert_eq!(exact.get::<bool,_>(key),original.get::<bool,_>(key),"{key}");
+            }
+            for key in ["state","starter","last_event_id"] {
+                assert_eq!(exact.get::<String,_>(key),original.get::<String,_>(key),"{key}");
+            }
+            for key in ["invocation_id","ask_project_id"] {
+                assert_eq!(exact.get::<Uuid,_>(key),original.get::<Uuid,_>(key),"{key}");
+            }
+            Ok(())
+        }).await
+    }
+
+    #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_a_teammate_who_addresses_the_app_joins_the_threads_one_ask()
     -> anyhow::Result<()> {
@@ -9914,6 +10131,111 @@ pub(in crate::chat) mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
         anyhow::bail!("open ask did not finish")
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_slack_dm_roots_share_one_idle_conversation() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let gate =
+                std::sync::Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+            let hold = gate.clone();
+            let api = coalesce_slack_api(posts.clone()).route(
+                "/assistant.threads.setStatus",
+                axum::routing::post(move |body: String| {
+                    let hold = hold.clone();
+                    async move {
+                        if body.contains("1700.2") && body.contains("thinking") {
+                            hold.0.notify_one();
+                            hold.1.notified().await;
+                        }
+                        axum::Json(json!({"ok":true}))
+                    }
+                }),
+            );
+            super::slack_fixture::with_linked_member("dm_roots", api, move |member| async move {
+                let super::slack_fixture::Member { state, pool, harness, project, actor, install, .. } = member;
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                    .bind(install).bind(project).execute(&pool).await?;
+                let enqueue = |id: &'static str, ts: &str, thread: Option<&str>, text: &str| {
+                    let event = dm_event(id, "U_MEMBER", "D_TEST", ts, thread, text);
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(id).bind(event).execute(&pool)
+                };
+                let sent = || harness.messages.lock().unwrap().len();
+                enqueue("offer","1700.1",None,"Offer to repeat a station name").await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state,&harness).await?;
+                enqueue("yes","1700.2",None,"yes").await?;
+                // The model must receive the follow-up while Slack is still
+                // accepting the status. No second status request is needed.
+                let (routed, delivered) = tokio::join!(super::next_event(&state), async {
+                    let delivered = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                        gate.0.notified().await;
+                        while sent() < 2 {
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        }
+                    }).await;
+                    gate.1.notify_one();
+                    delivered
+                });
+                assert!(routed?);
+                delivered?;
+                // Hold the lock taken by the participant FK across a claim on
+                // another connection. A second worker cannot take that lease.
+                let mut joining = pool.begin().await?;
+                sqlx::query("SELECT 1 FROM chat_asks WHERE last_event_id='yes' FOR KEY SHARE")
+                    .fetch_one(&mut *joining).await?;
+                assert!(super::claim_answer(&state).await?.is_some());
+                assert!(super::claim_answer(&state).await?.is_none());
+                joining.rollback().await?;
+                finish_open_asks(&state,&harness).await?;
+                let roots: Vec<Uuid> = sqlx::query_scalar("SELECT invocation_id FROM chat_asks WHERE state='answered'")
+                    .fetch_all(&pool).await?;
+                assert_eq!(roots.len(),2);
+                assert_eq!(roots[0],roots[1]);
+                assert_eq!(sent(),2);
+
+                // Redeliver the same event through route, bypassing ingress dedup.
+                let before = posts.lock().unwrap().len();
+                sqlx::query("UPDATE chat_events SET state='queued',next_attempt_at=now() WHERE event_id='yes'")
+                    .execute(&pool).await?;
+                assert!(super::next_event(&state).await?);
+                assert_eq!(sent(),2);
+                assert_eq!(posts.lock().unwrap().len(),before);
+                let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_asks").fetch_one(&pool).await?;
+                assert_eq!(count,2);
+
+                // Returning to the first root after the second answer still
+                // addresses the same conversation and replies in that root.
+                enqueue("old","1700.3",Some("1700.1"),"Which station did we choose?").await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state,&harness).await?;
+                let old: (String,Uuid) = sqlx::query_as("SELECT thread_id,invocation_id FROM chat_asks WHERE last_event_id='old'")
+                    .fetch_one(&pool).await?;
+                assert_eq!(old,("1700.1".into(),roots[0]));
+                assert_eq!(sent(),3);
+
+                // A real Studio send has no Slack ask row. Leave its turn
+                // running in the harness: neither Slack root may start another.
+                harness.scripted.store(true,std::sync::atomic::Ordering::SeqCst);
+                crate::integrations::conversations::send(&state,actor,roots[0],"web-turn","Still working on the web").await?;
+                assert_eq!(sent(),4);
+                enqueue("busy-new","1700.4",None,"What else did we choose?").await?;
+                assert!(super::next_event(&state).await?);
+                enqueue("busy-old","1700.5",Some("1700.1"),"How far away is it?").await?;
+                assert!(super::next_event(&state).await?);
+                assert_eq!(sent(),4,"a busy invocation must not receive another turn");
+                let busy_replies = posts.lock().unwrap().iter().filter(|s| {
+                    s.contains("Your message was not sent.") && s.contains("send your message again when Chief is ready")
+                }).count();
+                assert_eq!(busy_replies,2);
+                let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_asks WHERE state='answered'").fetch_one(&pool).await?;
+                assert_eq!(count,2);
+                Ok(())
+            }).await
+        })
     }
 
     #[test]

@@ -300,3 +300,55 @@ async fn the_prompt_names_where_the_working_copies_really_are() {
     );
     assert!(!spans().iter().any(|(_,path)|path.starts_with("knowledge/published/") || path.starts_with("media/")));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn published_files_are_outside_read_file_and_shell_even_through_symlinks() {
+    let root = tempfile::tempdir().unwrap();
+    let published = root.path().join(".adam/project-files-v2/project/published");
+    std::fs::create_dir_all(&published).unwrap();
+    let file = published.join("restricted.md");
+    std::fs::write(&file, "restricted").unwrap();
+    let backend = conversation_sandbox::ConfinedProcessBackend::with_helper(
+        env!("CARGO_BIN_EXE_system-agent").into(),
+    )
+    .unwrap();
+    let (_handle, session) = open(&backend, root.path(), "narrow").await;
+    let dir = root.path().join(".adam/sandbox/sessions/narrow");
+    std::fs::write(dir.join("local.md"), "local content").unwrap();
+    let local = session
+        .read_text_file(adam::SandboxReadTextFileOptions {
+            path: "/workspace/local.md".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(local.as_deref(), Some("local content"));
+    // The command helper fails closed on kernels without Linux Landlock.
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        sh(&*session, "cat local.md").await,
+        (0, "local content".into())
+    );
+    std::os::unix::fs::symlink(&published, dir.join("alias")).unwrap();
+    for path in [
+        file.display().to_string(),
+        "/workspace/../../../project-files-v2/project/published/restricted.md".into(),
+        "/workspace/alias/restricted.md".into(),
+    ] {
+        let read = session
+            .read_text_file(adam::SandboxReadTextFileOptions {
+                path: path.clone(),
+                ..Default::default()
+            })
+            .await;
+        assert!(!matches!(read, Ok(Some(_))), "read_file opened {path}");
+        #[cfg(target_os = "linux")]
+        {
+            let shell_path = path.strip_prefix("/workspace/").unwrap_or(&path);
+            let (code, output) = sh(&*session, &format!("cat '{shell_path}'")).await;
+            assert_ne!(code, 0, "shell opened {path}");
+            assert!(!output.contains("restricted"));
+        }
+    }
+}

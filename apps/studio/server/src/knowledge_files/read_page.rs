@@ -391,6 +391,7 @@ mod tests {
                 policy=ctx.policy_revision;
                 let page=super::super::execute_with_storage(&state,&reader_grant,"knowledge.read",&json!({"changes": {}}),&storage).await?;
                 assert_eq!(page["version"],cold["version"]);
+                assert_eq!(page["policyRevision"],policy);
                 assert_eq!(page.to_string().contains(&doc_a.to_string()),!private);
                 let check=super::super::execute_with_storage(&state,&reader_grant,"knowledge.read",&json!({"visible":[doc_a]}),&storage).await?;
                 assert_eq!(check["visible"].as_array().unwrap().contains(&json!(doc_a)),!private);

@@ -86,14 +86,17 @@ pub(super) async fn read(
             "Knowledge changed during the read. Try again.".into(),
         ));
     }
-    let mut result = json!({"policyRevision":grant.native.map(|ctx|ctx.policy_revision),"revision":revision,"version":version,"files":[],"gone":[],"next":null});
-    let boundary = cursor
-        .id
-        .as_deref()
-        .map(|id| crate::project_file_cursor::open(state, grant.project_id, "knowledge", id))
-        .transpose()?
-        .unwrap_or_default();
+    let mut result =
+        json!({"revision":revision,"version":version,"files":[],"gone":[],"next":null});
+    let boundary = match cursor.id.as_deref() {
+        Some(id) => {
+            crate::project_file_cursor::open(state, grant.project_id, "knowledge", id).await?
+        }
+        None => Uuid::nil(),
+    };
     if cursor.version == version && boundary == Uuid::max() {
+        result["policyRevision"] =
+            json!(crate::project_file_cursor::policy(state, grant.org_id).await?);
         return Ok(result);
     }
     let rows:Vec<(i64,Uuid,Option<String>,Option<Value>)>=sqlx::query_as(
@@ -122,7 +125,7 @@ pub(super) async fn read(
     while let Some((v, id, path, bytes)) = items.try_next().await? {
         let offset = if id == boundary { cursor.offset } else { 0 };
         if remaining == 0 || files.len() + gone.len() >= 128 {
-            result["next"] = json!({"version":v,"id":crate::project_file_cursor::seal(state,grant.project_id,"knowledge",id)?,"offset":offset});
+            result["next"] = json!({"version":v,"id":crate::project_file_cursor::seal(state,grant.project_id,"knowledge",id).await?,"offset":offset});
             break;
         }
         let Some(bytes) = bytes else {
@@ -145,11 +148,13 @@ pub(super) async fn read(
         );
         remaining -= end - offset;
         if end < bytes.len() {
-            result["next"] = json!({"version":v,"id":crate::project_file_cursor::seal(state,grant.project_id,"knowledge",id)?,"offset":end});
+            result["next"] = json!({"version":v,"id":crate::project_file_cursor::seal(state,grant.project_id,"knowledge",id).await?,"offset":end});
             break;
         }
     }
     authorize(state, grant, "read").await?;
+    result["policyRevision"] =
+        json!(crate::project_file_cursor::policy(state, grant.org_id).await?);
     result["files"] = json!(files);
     result["gone"] = json!(gone);
     Ok(result)
