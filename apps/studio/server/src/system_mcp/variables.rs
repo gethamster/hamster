@@ -66,7 +66,7 @@ impl Refusal {
             (
                 format!("A variable named {name} exists for this environment. Nothing changed."),
                 format!(
-                    "To change its value, read its row settings/project/variables/{id}, then update it with ?expectedValue={revision} and the whole row form as body. Confirm with the person first."
+                    "To change its value, read its row settings/project/variables/{id} through the same project path as this call, then update it there with ?expectedValue=<the revision that read shows> (it was {revision} when this call ran) and the whole row form as body. Confirm with the person first."
                 ),
             )
         })

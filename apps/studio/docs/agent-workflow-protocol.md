@@ -233,8 +233,10 @@ that covers every project. The rows are `settings/organization/people` (`people/
 `people/restore`, `people/set-workspace-role`, `people/reset-workspace-role`,
 `people/set-project-role`, `people/remove-project-role`), `settings/organization/groups`
 (`groups/add-member`, `groups/remove-member`) and `settings/project/access` (`access/share`,
-`access/revoke`). The `members`, `members/<memberId>/…` and `grants` paths above stay as working
-aliases for clients that call them, under the same own-person and coverage rules.
+`access/revoke`). The `members`, `members/<memberId>/…` and `grants` paths above stay as compatibility paths
+for clients that call them, with their own request and response contracts, under the same
+own-person and coverage rules. Not every older request has a Settings equivalent: an older
+`create grants` can name any resource, while Project access always grants on the selected project.
 
 A member's agent chooses the model each job runs on through the same Studio functions as
 Settings → Personal → Inference / Instance → Inference (Models tab) (`provider_models::{settings_for, catalog_for, save_default}`), audited as an

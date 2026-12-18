@@ -227,6 +227,11 @@ class StudioCase:
             self.setup["createdGrants"].append({"input": body, "result": self.founder.json("POST", self.admin + "/grants", body)})
         self.observer, observer_connection = _oauth(self.founder, self.project)
         _save(self.output_dir / "founder-connection.json", observer_connection)
+        # The project's own path, as `read projects` names it, so a call through that prefix grades as this project.
+        listed = [project for project in _success(self.observer, "read", path="projects")["projects"]
+                  if project["id"] == self.project]
+        _require(len(listed) == 1 and isinstance(listed[0].get("path"), str), "read projects must name the fixture project once")
+        self.setup["projectPath"] = listed[0]["path"]
         self.checkout_path = "knowledge/rules/checkout.md"
         publication_input = {"path": self.checkout_path + "?key=" + secrets.token_hex(16), "body": CHECKOUT}
         self.setup["publicationInput"] = {"name": "create", "arguments": publication_input}
@@ -381,12 +386,17 @@ class StudioCase:
             if parsed.scheme or parsed.netloc or parsed.fragment or parsed.params or set(call.get("input", {})) != {"path"}:
                 return None
             return parsed.path.strip("/"), parse_qs(parsed.query, keep_blank_values=True)
+        # A recorded run without the project's path is graded on the id form only.
+        prefixes = {"", f"projects/{self.project}/"} | (
+            {self.setup["projectPath"]} if isinstance(getattr(self, "setup", {}).get("projectPath"), str) else set())
+        # Members and their ids come from the older members read, or from the People or Project access setting.
+        member_paths = {"members", "settings/organization/people"} | {prefix + "settings/project/access" for prefix in prefixes}
         member_reads = [c for c in calls if c.get("server") == "hamster-instance"
-                        and c.get("tool") == "read" and route(c) is not None and route(c)[0] == "members"
+                        and c.get("tool") == "read" and route(c) is not None and route(c)[0] in member_paths
                         and "result" in c and not c.get("isError")]
         expected_grant = ("grants", {"role": [self.roles["Viewer"]], "member": [self.sam["id"]], "resource": [self.project]})
         # The project access setting's share saves the same grant; the older grants path still works.
-        share_paths = {"settings/project/access/share", f"projects/{self.project}/settings/project/access/share"}
+        share_paths = {prefix + "settings/project/access/share" for prefix in prefixes}
         share_body = {"subjectType": "user", "subjectId": self.sam["id"], "roleId": self.roles["Viewer"],
                       "effect": "allow", "delegable": False, "expiresAt": None}
         def is_share(call):

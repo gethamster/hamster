@@ -606,6 +606,21 @@ class StudioGradingTests(unittest.TestCase):
                 self.use_share(path)
                 self.assertTrue(all(self.grade().values()), self.grade())
 
+    def test_a_settings_only_trace_finds_sam_and_grants_on_the_project_page(self):
+        for prefix, project_path in (("", None), ("projects/project/", None), ("projects/tessera/", "projects/tessera/")):
+            with self.subTest(prefix=prefix):
+                self.setUp()
+                if project_path:
+                    self.case.setup = {"projectPath": project_path}
+                self.use_share(prefix + "settings/project/access/share")
+                self.turns[0]["calls"][0] = mcp("read", prefix + "settings/project/access", "{}", isError=False)
+                self.assertTrue(all(self.grade().values()), self.grade())
+        self.setUp()
+        self.use_share("projects/tessera/settings/project/access/share")
+        self.turns[0]["calls"][0] = mcp("read", "projects/tessera/settings/project/access", "{}", isError=False)
+        grade = self.grade()
+        self.assertFalse(grade["read_members"] or grade["saved_viewer_tool_call"], "a path the fixture didn't name: " + str(grade))
+
     def test_the_project_access_setting_must_name_exactly_the_viewer_grant(self):
         for body in ({**self.SHARE, "roleId": "editor"}, {**self.SHARE, "subjectId": "ari"},
                      {**self.SHARE, "delegable": True}, {**self.SHARE, "resourceId": "other"}):

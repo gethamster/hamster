@@ -805,13 +805,13 @@ A page entry's `value` is what that Settings page shows this person. When its `s
 
 For a Project Variables row, put the last read revision in `expectedValue` and send the whole row form as JSON. Confirm with the person before saving or removing a row. When `canRemove` is true, remove it with `update settings/project/<setting>/removal?expectedValue=<revision>` and no body. Removing a secret revokes it. A stale revision is refused; read the row again. Creation stays on the existing Variables path, and secret values are never sent through Settings.
 
-These settings follow their Settings page and its rules, so use them for these changes. The older paths named after each one still work for clients that call them.
+These settings follow their Settings page and its rules, so use them for these changes. The older paths named after each one still work for clients that call them, with their own requests and answers; not every older request has a setting that does the same.
 
 - Delivery: `settings/project/delivery/general`, change `delivery/general/save` (older: `read delivery`, `update delivery`).
 - Project variables and secrets: the rows `settings/project/variables/<variableId>` (older: `read variables`, `update variables/<variableId>`, its `removal` and `update secrets/<secretId>/removal`). Creating a variable stays `create variables`.
 - Models: `settings/personal/inference/models` and `settings/instance/inference/models`, changes `inference/models/default` and `inference/models/reasoning`, and on the personal page `inference/models/coding-agent` (older: `read models`, `update models/defaults/<job>` and its `removal`). A connection's catalog stays `read models/connections/<connectionId>/catalog`.
-- People: `settings/organization/people` lists members, their roles and pending invitations, with changes `people/suspend`, `people/restore`, `people/set-workspace-role`, `people/reset-workspace-role`, `people/set-project-role` and `people/remove-project-role` (older: `read members`, `members/<memberId>/suspension`, `/restoration`, and `grants` across this instance). Its changes need a connection that covers every project.
-- Groups: `settings/organization/groups`, changes `groups/add-member` and `groups/remove-member` (older: `members/<memberId>/groups`).
+- People: `settings/organization/people` lists members, their roles and pending invitations, with changes `people/suspend`, `people/restore`, `people/set-workspace-role`, `people/reset-workspace-role`, `people/set-project-role` and `people/remove-project-role` (older: `read members`, `members/<memberId>/suspension`, `/restoration`, and `grants` across this instance). The page needs a connection that covers every project; a connection limited to some projects reads `settings/project/access` for a project's people and access, or `read members`.
+- Groups: `settings/organization/groups`, changes `groups/add-member` and `groups/remove-member` (older: `members/<memberId>/groups`). Those two changes also need a connection that covers every project.
 - Project access: `settings/project/access`, changes `access/share` and `access/revoke` (older: `create grants` and `update grants/<grantId>/removal` on a project).
 
 ## variables
