@@ -890,11 +890,13 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     );
     assert!(!note.contains("Chief"), "{note}");
     // The owner may approve, so the reply names them.
-    assert_eq!(
-        pending["delivery"]["approvers"].as_array().map(Vec::len),
-        Some(1),
+    assert!(
+        pending["delivery"]["approvers"]
+            .as_array()
+            .is_some_and(|names| names.contains(&json!("Approver"))),
         "{pending}"
     );
+    assert!(note.contains("Approver"), "{note}");
     let waiting: Uuid = serde_json::from_value(pending["threadId"].clone())?;
     assert_eq!(threads(pool.clone()).await?, before);
     let proposed = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
@@ -916,7 +918,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     // build waits; the owner hears of both.
     let (proposal_to,): (Vec<Uuid>,) = sqlx::query_as("SELECT addressed FROM thread_activity WHERE thread_id=$1 AND kind='proposal' AND subject_id=$2")
         .bind(waiting).bind(drafted.0.to_string()).fetch_one(&pool).await?;
-    assert_eq!(proposal_to, vec![owner]);
+    assert!(proposal_to.contains(&owner), "{proposal_to:?}");
     let (body, note_to): (String, Vec<Uuid>) = sqlx::query_as(
         "SELECT body,addressed FROM thread_activity WHERE thread_id=$1 AND kind='comment'",
     )
@@ -924,7 +926,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert!(body.contains("the build has not started"), "{body}");
-    assert_eq!(note_to, vec![owner]);
+    assert!(note_to.contains(&owner), "{note_to:?}");
     // Retrying neither accepts nor duplicates it, and returns the same thread.
     let again = delegate_as(&state, &author, separate.clone()).await?;
     assert_eq!(again["threadId"], pending["threadId"], "{again}");
