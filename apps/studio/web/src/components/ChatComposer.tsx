@@ -76,11 +76,12 @@ type ChatComposerProps = {
 
 /** The composer pill (shadcn InputGroup): `+` and controls at the start, send at the end, each a 32px circle on the
  * last line of a growing draft; the stroke steps one notch on focus, with no ring. Under the thread's status tab it takes
- * the tab's radius, with square top corners where it meets the tab, so tab and pill read as one outline. `chat-composer-bar`
- * is a test hook. */
+ * the tab's radius, with square top corners where it meets the tab, so tab and pill read as one outline. It dims only
+ * while the text field is disabled, not for the empty draft's disabled send. `chat-composer-bar` is a test hook. */
 const BAR = cn(
-  "chat-composer-bar h-auto min-h-11 items-end gap-2 rounded-3xl border-border bg-surface-control p-1.5 dark:bg-surface-control",
+  "chat-composer-bar h-auto min-h-11 items-end gap-2 rounded-3xl border-border bg-surface-control p-2 dark:bg-surface-control",
   "has-[[data-slot=input-group-control]:focus-visible]:border-stroke-hover has-[[data-slot=input-group-control]:focus-visible]:ring-0",
+  "has-disabled:bg-surface-control has-disabled:opacity-100 dark:has-disabled:bg-surface-control has-[[data-slot=input-group-control]:disabled]:opacity-50",
   "in-[.thread-activity-tab+.chat-composer]:rounded-t-none in-[.thread-activity-tab+.chat-composer]:rounded-b-lg",
   "[.thread-activity-tab+.chat-composer>.composer-attachments~&]:rounded-t-lg",
 );
@@ -282,13 +283,13 @@ export function ChatComposer({
       )}
       {attachments}
       <InputGroup className={cn(BAR, dragging && "outline-2 outline-offset-2 outline-dashed outline-stroke-strong")}>
-        {(addMenu || controls) && <InputGroupAddon align="inline-start" className="chat-composer-controls ml-0 max-w-1/2 min-w-0 shrink-0 self-end p-0">
+        {(addMenu || controls) && <InputGroupAddon align="inline-start" className="chat-composer-controls ml-0 max-w-1/2 has-[>button]:ml-0 min-w-0 shrink-0 self-end p-0">
           {addMenu}
           {controls}
         </InputGroupAddon>}
         <InputGroupTextarea
           rows={1}
-          className="min-h-0 px-1.5 py-1.5 text-sm leading-5 placeholder:whitespace-nowrap placeholder-shown:mask-r-from-[calc(100%-1.25rem)] pointer-coarse:text-base [&:first-child]:pl-3"
+          className="min-h-0 px-0 py-1.5 text-sm leading-5 placeholder:whitespace-nowrap placeholder-shown:mask-r-from-[calc(100%-1.25rem)] pointer-coarse:text-base [&:first-child]:pl-3"
           maxLength={TEXT_LIMIT_BYTES}
           {...textareaProps}
           disabled={disabled || textareaProps?.disabled}
@@ -326,7 +327,7 @@ export function ChatComposer({
             }
           }}
         />
-        <InputGroupAddon align="inline-end" className="mr-0 self-end p-0">
+        <InputGroupAddon align="inline-end" className="mr-0 self-end p-0 has-[>button]:mr-0">
         <FieldSubmit
           ref={submitButton}
           label={stopAction ? "Stop work" : submitLabel}

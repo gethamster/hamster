@@ -594,6 +594,18 @@ CREATE TABLE public.agent_conversation_outputs (
 );
 
 --
+-- Name: agent_conversation_readers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_conversation_readers (
+    conversation_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    added_by uuid NOT NULL,
+    added_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: agent_conversations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1022,6 +1034,21 @@ CREATE TABLE public.chat_ask_audiences (
 );
 
 --
+-- Name: chat_ask_origins; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ask_origins (
+    agent_conversation_id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    continued_elsewhere_at timestamp with time zone,
+    CONSTRAINT chat_ask_origins_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_ask_origins_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
+);
+
+--
 -- Name: chat_ask_participants; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1210,6 +1237,8 @@ CREATE TABLE public.chat_installs (
     alignment_channel text,
     update_notified_version bigint DEFAULT 0 NOT NULL,
     update_notice_messages jsonb,
+    channel_intros text[],
+    token_refused_at timestamp with time zone,
     CONSTRAINT chat_installs_alignment_channel_check CHECK (((alignment_channel IS NULL) OR ((char_length(alignment_channel) >= 1) AND (char_length(alignment_channel) <= 256)))),
     CONSTRAINT chat_installs_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
     CONSTRAINT chat_installs_app_user_id_check CHECK (((char_length(app_user_id) >= 1) AND (char_length(app_user_id) <= 256))),
@@ -2453,7 +2482,9 @@ CREATE TABLE public.knowledge_file_acceptances (
 
 CREATE TABLE public.knowledge_file_heads (
     project_id uuid NOT NULL,
-    revision uuid
+    revision uuid,
+    indexed_revision uuid,
+    change_version bigint DEFAULT 0
 );
 
 --
@@ -2543,6 +2574,18 @@ CREATE TABLE public.knowledge_maintenance_runs (
     submitted_at timestamp with time zone,
     CONSTRAINT knowledge_maintenance_runs_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'completed'::text, 'failed'::text]))),
     CONSTRAINT knowledge_maintenance_runs_trigger_check CHECK ((trigger = ANY (ARRAY['scheduled'::text, 'manual'::text])))
+);
+
+--
+-- Name: knowledge_project_files; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.knowledge_project_files (
+    project_id uuid NOT NULL,
+    id uuid NOT NULL,
+    version bigint NOT NULL,
+    path text,
+    object_ref jsonb
 );
 
 --
@@ -2743,6 +2786,7 @@ CREATE TABLE public.media (
     expires_at timestamp with time zone,
     deleted_at timestamp with time zone,
     swept_at timestamp with time zone,
+    change_revision bigint DEFAULT 0,
     CONSTRAINT media_caption_check CHECK (((char_length(caption) >= 1) AND (char_length(caption) <= 200))),
     CONSTRAINT media_check CHECK ((((kind = 'image'::text) AND (media_type ~~ 'image/%'::text) AND (size <= 10485760)) OR ((kind = 'video'::text) AND (media_type ~~ 'video/%'::text) AND (size <= 52428800)) OR ((kind = 'html'::text) AND (media_type = 'text/html'::text) AND (size <= 2097152)))),
     CONSTRAINT media_check1 CHECK (((state <> 'ready'::text) OR ((object IS NOT NULL) AND (ready_at IS NOT NULL)))),
@@ -2804,6 +2848,15 @@ CREATE TABLE public.media_links (
     CONSTRAINT media_links_key_version_check CHECK ((key_version >= 1)),
     CONSTRAINT media_links_rendition_check CHECK ((rendition = ANY (ARRAY['original'::text, 'preview'::text]))),
     CONSTRAINT media_links_signature_sha256_check CHECK ((signature_sha256 ~ '^[0-9a-f]{64}$'::text))
+);
+
+--
+-- Name: media_project_clocks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.media_project_clocks (
+    project_id uuid NOT NULL,
+    revision bigint NOT NULL
 );
 
 --
@@ -3262,6 +3315,16 @@ CREATE TABLE public.project_dependency_preparations (
     status jsonb DEFAULT '{}'::jsonb NOT NULL,
     retry_requested boolean DEFAULT false NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: project_file_paging; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_file_paging (
+    singleton boolean NOT NULL,
+    seal_key text NOT NULL,
+    CONSTRAINT project_file_paging_singleton_check CHECK (singleton)
 );
 
 --
@@ -4701,6 +4764,25 @@ CREATE TABLE public.users (
 );
 
 --
+-- Name: verdict_refresh_jobs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.verdict_refresh_jobs (
+    submission_id uuid NOT NULL,
+    desired_head text NOT NULL,
+    freeze_id text NOT NULL,
+    running_head text,
+    running_freeze_id text,
+    running_attempt uuid,
+    running_binding uuid,
+    failure text,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT verdict_refresh_jobs_check CHECK (((running_head IS NULL) = (running_freeze_id IS NULL))),
+    CONSTRAINT verdict_refresh_jobs_check1 CHECK (((running_head IS NULL) = (running_attempt IS NULL))),
+    CONSTRAINT verdict_refresh_jobs_check2 CHECK (((running_head IS NULL) = (running_binding IS NULL)))
+);
+
+--
 -- Name: vocabulary_changes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5086,6 +5168,13 @@ ALTER TABLE ONLY public.agent_conversation_outputs
     ADD CONSTRAINT agent_conversation_outputs_pkey PRIMARY KEY (conversation_id, kind, target_id);
 
 --
+-- Name: agent_conversation_readers agent_conversation_readers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_readers
+    ADD CONSTRAINT agent_conversation_readers_pkey PRIMARY KEY (conversation_id, member_id);
+
+--
 -- Name: agent_conversations agent_conversations_coding_agent_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5392,6 +5481,13 @@ ALTER TABLE ONLY public.chat_ambient_settings
 
 ALTER TABLE ONLY public.chat_ask_audiences
     ADD CONSTRAINT chat_ask_audiences_pkey PRIMARY KEY (org_id, actor_id, creation_operation);
+
+--
+-- Name: chat_ask_origins chat_ask_origins_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_origins
+    ADD CONSTRAINT chat_ask_origins_pkey PRIMARY KEY (agent_conversation_id);
 
 --
 -- Name: chat_ask_participants chat_ask_participants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6262,6 +6358,13 @@ ALTER TABLE ONLY public.knowledge_maintenance_runs
     ADD CONSTRAINT knowledge_maintenance_runs_pkey PRIMARY KEY (id);
 
 --
+-- Name: knowledge_project_files knowledge_project_files_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.knowledge_project_files
+    ADD CONSTRAINT knowledge_project_files_pkey PRIMARY KEY (project_id, id);
+
+--
 -- Name: local_auth_attempts local_auth_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6421,6 +6524,13 @@ ALTER TABLE ONLY public.media_links
 
 ALTER TABLE ONLY public.media
     ADD CONSTRAINT media_pkey PRIMARY KEY (id);
+
+--
+-- Name: media_project_clocks media_project_clocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_project_clocks
+    ADD CONSTRAINT media_project_clocks_pkey PRIMARY KEY (project_id);
 
 --
 -- Name: media_share_links media_share_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6740,6 +6850,13 @@ ALTER TABLE ONLY public.project_build_connections
 
 ALTER TABLE ONLY public.project_dependency_preparations
     ADD CONSTRAINT project_dependency_preparations_pkey PRIMARY KEY (project_id, repository_id, platform, workspace, ecosystem);
+
+--
+-- Name: project_file_paging project_file_paging_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_file_paging
+    ADD CONSTRAINT project_file_paging_pkey PRIMARY KEY (singleton);
 
 --
 -- Name: project_repositories project_repositories_base_branch_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -7561,6 +7678,13 @@ ALTER TABLE public.users
     ADD CONSTRAINT users_preferred_coding_agent_check CHECK ((preferred_coding_agent = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text]))) NOT VALID;
 
 --
+-- Name: verdict_refresh_jobs verdict_refresh_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.verdict_refresh_jobs
+    ADD CONSTRAINT verdict_refresh_jobs_pkey PRIMARY KEY (submission_id);
+
+--
 -- Name: vocabulary_changes vocabulary_changes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7888,6 +8012,12 @@ CREATE INDEX chat_events_due ON public.chat_events USING btree (received_at) WHE
 CREATE INDEX chat_events_finished ON public.chat_events USING btree (updated_at) WHERE (state = ANY (ARRAY['done'::text, 'ignored'::text, 'failed'::text]));
 
 --
+-- Name: chat_events_slack_dm_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_events_slack_dm_recent ON public.chat_events USING btree (install_id, (((envelope -> 'event'::text) ->> 'channel'::text)), received_at DESC, event_id DESC) WHERE ((((envelope -> 'event'::text) ->> 'type'::text) = 'message'::text) AND (((envelope -> 'event'::text) ->> 'channel_type'::text) = 'im'::text) AND (((envelope -> 'event'::text) ->> 'bot_id'::text) IS NULL) AND (COALESCE(((envelope -> 'event'::text) ->> 'subtype'::text), ''::text) <> ALL (ARRAY['message_changed'::text, 'message_deleted'::text])));
+
+--
 -- Name: chat_installs_one_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8188,6 +8318,12 @@ CREATE INDEX knowledge_maintenance_runs_recent ON public.knowledge_maintenance_r
 CREATE INDEX knowledge_maintenance_undone ON public.knowledge_maintenance_reviews USING btree (project_id, undone_revision) WHERE (undone_revision IS NOT NULL);
 
 --
+-- Name: knowledge_project_changes; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX knowledge_project_changes ON public.knowledge_project_files USING btree (project_id, version, id);
+
+--
 -- Name: mcp_card_approvals_expires_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8234,6 +8370,12 @@ CREATE INDEX media_links_expiry ON public.media_links USING btree (expires_at);
 --
 
 CREATE INDEX media_poster ON public.media USING btree (poster_id) WHERE (poster_id IS NOT NULL);
+
+--
+-- Name: media_project_changes; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_project_changes ON public.media USING btree (project_id, change_revision, id);
 
 --
 -- Name: media_share_links_expiry_idx; Type: INDEX; Schema: public; Owner: -
@@ -9035,6 +9177,34 @@ ALTER TABLE ONLY public.agent_conversation_outputs
     ADD CONSTRAINT agent_conversation_outputs_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
 
 --
+-- Name: agent_conversation_readers agent_conversation_readers_added_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_readers
+    ADD CONSTRAINT agent_conversation_readers_added_by_fkey FOREIGN KEY (added_by) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: agent_conversation_readers agent_conversation_readers_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_readers
+    ADD CONSTRAINT agent_conversation_readers_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id) ON DELETE CASCADE;
+
+--
+-- Name: agent_conversation_readers agent_conversation_readers_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_readers
+    ADD CONSTRAINT agent_conversation_readers_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: agent_conversation_readers agent_conversation_readers_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_readers
+    ADD CONSTRAINT agent_conversation_readers_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
 -- Name: agent_conversations agent_conversations_creator_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9369,6 +9539,20 @@ ALTER TABLE ONLY public.chat_ask_audiences
 
 ALTER TABLE ONLY public.chat_ask_audiences
     ADD CONSTRAINT chat_ask_audiences_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_origins chat_ask_origins_agent_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_origins
+    ADD CONSTRAINT chat_ask_origins_agent_conversation_id_fkey FOREIGN KEY (agent_conversation_id) REFERENCES public.agent_conversations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_origins chat_ask_origins_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_origins
+    ADD CONSTRAINT chat_ask_origins_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_ask_participants chat_ask_participants_install_id_conversation_id_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -12036,6 +12220,13 @@ ALTER TABLE ONLY public.thread_subscriptions
 
 ALTER TABLE ONLY public.thread_subscriptions
     ADD CONSTRAINT thread_subscriptions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: verdict_refresh_jobs verdict_refresh_jobs_submission_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.verdict_refresh_jobs
+    ADD CONSTRAINT verdict_refresh_jobs_submission_id_fkey FOREIGN KEY (submission_id) REFERENCES public.source_submissions(id) ON DELETE CASCADE;
 
 --
 -- Name: vocabulary_changes vocabulary_changes_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

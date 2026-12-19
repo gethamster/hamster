@@ -128,6 +128,7 @@ async fn git(command: &mut Command) -> Result<String> {
         command
             .kill_on_drop(true)
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output(),

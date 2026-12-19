@@ -238,6 +238,8 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.suspend"
             | "team.coding"
             | "team.validation"
+            | "team.verdict_refresh.claim"
+            | "team.verdict_refresh.complete"
             | "team.code_checkpoint"
             | "team.code_checkpoint.read"
             | "team.source.list"
@@ -309,6 +311,7 @@ fn minion_authority_excludes_chief_operations() {
         "threads.handoff",
         "threads.close",
         "threads.reopen",
+        "conversation.readers",
         "team.retry",
         "team.answer",
         "organization.list",
@@ -640,6 +643,8 @@ pub(crate) const THREAD_ONLY_CAPABILITIES: &[&str] = &[
     "team.preview",
     "team.coding",
     "team.validation",
+    "team.verdict_refresh.claim",
+    "team.verdict_refresh.complete",
     "team.code_checkpoint",
     "team.code_checkpoint.read",
     "team.source.list",
@@ -680,6 +685,8 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.suspend",
         "team.coding",
         "team.validation",
+        "team.verdict_refresh.claim",
+        "team.verdict_refresh.complete",
         "team.code_checkpoint",
         "team.code_checkpoint.read",
         "team.source.list",
@@ -766,6 +773,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "guidance.delete",
         "guidance.package",
         "people.list",
+        "conversation.readers",
         "connection.request",
         "connection.get",
         "outbound.list",
@@ -1248,6 +1256,13 @@ pub async fn execute(
     if capability == "threads.handoff" {
         return crate::thread_conversation::local_handoff::native(state, context, &args).await;
     }
+    // The starter of a Chief conversation lets a named teammate open it, or asks why they cannot.
+    if capability == "conversation.readers" {
+        return crate::integrations::conversations::reader_tool::execute_native(
+            state, context, args,
+        )
+        .await;
+    }
     if capability == "threads.close" {
         return workspace::close_thread(state, context, args).await;
     }
@@ -1293,7 +1308,15 @@ pub async fn execute(
         return crate::knowledge_files::execute_native(state, context, capability, &args).await;
     }
     match capability.split('.').next().unwrap_or("") {
-        "context" => Ok(serde_json::to_value(context).map_err(anyhow::Error::from)?),
+        "context" => {
+            // Negotiate in the ordinary context reply. Older agents reject extra
+            // fields, and older Studios ignore the opt-in and return no marker.
+            let mut result = serde_json::to_value(context).map_err(anyhow::Error::from)?;
+            if args["projectFiles"] == 1 {
+                result["projectFiles"] = serde_json::json!(1);
+            }
+            Ok(result)
+        }
         "workspace" => workspace::execute(state, context, capability, args).await,
         "signals" if capability == "signals.investigate" => {
             crate::telemetry_investigation::execute(state, context, args).await

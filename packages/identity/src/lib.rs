@@ -36,6 +36,8 @@ pub mod private_tls;
 pub const RUNTIME_CAPABILITIES: &[&str] = &[
     "web.search",
     "web.fetch",
+    "team.verdict_refresh.claim",
+    "team.verdict_refresh.complete",
     "team.preview",
     "team.code_checkpoint",
     "team.suspend",

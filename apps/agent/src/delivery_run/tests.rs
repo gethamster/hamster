@@ -1170,6 +1170,12 @@ async fn a_dependency_no_repository_has_is_the_members_question() {
     );
     assert!(result["question"].as_str().unwrap().chars().count() <= 140);
     assert_eq!(result["options"].as_array().unwrap().len(), 3);
+    // Continuing without the repository is offered first; an unknown cause blames no host.
+    assert_eq!(result["options"][0], "Continue without it (recommended)");
+    assert!(
+        !result["context"].as_str().unwrap().contains("administrator"),
+        "{result}"
+    );
 
     // What is not a commit never reaches Git.
     let unusable = Report::parse(
@@ -5077,4 +5083,20 @@ async fn a_line_or_answers_still_showing_the_sandbox_are_replaced_with_plain_one
         json!(["Recreate it", "Skip the live check"])
     );
     assert!(!result.to_string().contains("/sandbox/"), "{result}");
+}
+
+#[test]
+fn a_checkout_question_ends_gits_text_before_the_fix() {
+    let context = |error: &str| {
+        checkout_blocked("acme/web", error)["context"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let bare = context("fatal: Remote branch release not found in upstream origin");
+    assert!(bare.contains("upstream origin. "), "{bare}");
+    let stopped = context("fatal: repository not found.");
+    assert!(stopped.contains("not found. ") && !stopped.contains(".."), "{stopped}");
+    let long = context(&"x".repeat(2000));
+    assert!(long.chars().count() <= 600, "{}", long.len());
 }

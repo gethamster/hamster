@@ -1240,6 +1240,20 @@ fn comment_milestone(p: &Value) -> AppResult<Option<&'static str>> {
     crate::thread_conversation::parse_milestone(Some(raw))
 }
 
+/// A well-formed `{install, channel, ts}` Slack message location, kept to those fields.
+fn slack_message(at: &Value) -> Option<Value> {
+    let install = at["install"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())?;
+    let short = |key: &str| {
+        at[key]
+            .as_str()
+            .filter(|value| !value.is_empty() && value.len() <= 64)
+            .map(str::to_owned)
+    };
+    Some(json!({"install": install, "channel": short("channel")?, "ts": short("ts")?}))
+}
+
 /// A comment's data: its media; `via` when a person wrote it by hand, in Studio or as a chat
 /// reply (a chat reply is not posted back into the chat it came from, `chat::origin_mirror`);
 /// and the agent connection it came over, which never hears it back.
@@ -1259,6 +1273,12 @@ fn comment_data(media: &[Uuid], p: &Value) -> Value {
     // Set only by Studio's own chat worker after the chat proved who replied (`chat::worker`).
     if data["via"] == "slack" && p["chatProven"] == true {
         data["chatProven"] = json!(true);
+    }
+    // Also set only by the chat worker: the Slack message a running build's receipt reacts to.
+    if data["via"] == "slack"
+        && let Some(at) = slack_message(&p["slackMessage"])
+    {
+        data["slackMessage"] = at;
     }
     // A help entry (`thread_conversation::help`); a plain comment's data is unchanged.
     if p["kind"] == crate::thread_conversation::help::KIND {
@@ -1659,6 +1679,25 @@ mod external_human_tests {
         assert_eq!(both, expected);
         // Email address and mid-word @ do not match; partial word after name does not match.
         assert!(super::parse_mentions("email sam@example.com or @Samuel", &members).is_empty());
+    }
+
+    #[test]
+    fn a_slack_reply_keeps_where_it_sits_and_nothing_else() {
+        use super::{comment_data, json};
+        let install = uuid::Uuid::new_v4();
+        let at = json!({"install": install, "channel": "C1", "ts": "1700.0002", "extra": "x"});
+        let data = comment_data(
+            &[],
+            &json!({"text": "t", "via": "slack", "slackMessage": at}),
+        );
+        assert_eq!(
+            data["slackMessage"],
+            json!({"install": install, "channel": "C1", "ts": "1700.0002"})
+        );
+        let studio = comment_data(&[], &json!({"text": "t", "slackMessage": at}));
+        assert!(studio.get("slackMessage").is_none());
+        let broken = json!({"text": "t", "via": "slack", "slackMessage": {"channel": "C1"}});
+        assert!(comment_data(&[], &broken).get("slackMessage").is_none());
     }
 
     #[test]

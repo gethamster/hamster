@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agentDeliveryError, agentFailureReason, agentResponseError, turnFailure } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentFailureReason, agentResponseError, failureParts, latestTurnFailure, namedModel, turnFailure } from "./agent-delivery.mjs";
 import refusals from "./model-refusals.json" with { type: "json" };
 import turnFailures from "./turn-failures.json" with { type: "json" };
 
@@ -16,7 +16,7 @@ test("a stopped workflow offers the saved conversation without exposing the usag
     details: { errorId: "9de8bf72-f777-4167-803b-000aaf8cf7ff" } } };
   const shown = agentFailureReason(event);
   console.log(`restart failure replay: ${shown}`);
-  assert.equal(shown, "Chief's conversation stopped unexpectedly. Send a message to continue from the saved conversation. (Error 9de8bf72-f777-4167-803b-000aaf8cf7ff)");
+  assert.equal(shown, "Hamster's conversation stopped unexpectedly. Send a message to continue from the saved conversation. (Error 9de8bf72-f777-4167-803b-000aaf8cf7ff)");
   assert.equal(turnFailure(event).retryable, true);
 });
 
@@ -45,6 +45,74 @@ test("a model call that did not start says Studio failed, that sending again wil
   assert.deepEqual(read, { code: "model_call_not_started", ...turnFailures.failures.model_call_not_started, retryable: false, errorId: "err_7c1" });
   assert.equal(agentResponseError([failure, { type: "session.waiting" }]), `${line(turnFailures.failures.model_call_not_started)} (Error err_7c1)`);
   assert.doesNotMatch(agentFailureReason(failure), /broker|selected model/);
+});
+
+// Foundry, 17 December 2026 (error 20384375-…): OpenRouter rate limited particle-1 until the
+// agent's wait was used up. The agent now names the reason, so the reader learns the provider is
+// rate limiting and that sending again later can help, not that Hamster failed.
+test("a rate-limited call says the provider is rate limiting and can be retried", () => {
+  const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: UPSTREAM,
+    details: { errorId: "20384375-17d9-4942-819e-a9d0dd8b9db8", personFacingReason: "model_provider_rate_limited", retryable: false },
+    failure: { success: false, code: "model_access_refused", reason: "The model call was refused.", effect: "none", retryable: false, next: "Send a message." } } };
+  const read = turnFailure(failure);
+  assert.equal(read.code, "model_provider_rate_limited");
+  assert.equal(read.retryable, true);
+  assert.equal(agentFailureReason(failure),
+    "The model provider is rate limiting the selected model, so the model was not asked. Try again in a few minutes, or choose another model in Settings. (Error 20384375-17d9-4942-819e-a9d0dd8b9db8)");
+  assert.doesNotMatch(agentFailureReason(failure), /people who run|could not start/);
+  // With the turn's events, the sentence names the model the turn asked, as a reply shows it.
+  const step = (turnId, modelId) => ({ type: "step.started", data: { turnId, stepIndex: 0, modelId } });
+  const inTurn = { ...failure, data: { ...failure.data, turnId: "turn_1" } };
+  assert.equal(agentResponseError([{ type: "turn.started", data: { turnId: "turn_1" } }, step("turn_1", "openrouter/particle-ai/particle-1"), inTurn]),
+    "The model provider is rate limiting particle-ai/particle-1, so the model was not asked. Try again in a few minutes, or choose another model in Settings. (Error 20384375-17d9-4942-819e-a9d0dd8b9db8)");
+  for (const events of [[step("turn_0", "openrouter/other/model"), inTurn], [step("turn_1", "openrouter/<b>x</b>"), inTurn], [step("turn_1", "dynamic"), inTurn]])
+    assert.match(agentResponseError(events), /rate limiting the selected model,/);
+});
+
+// Rolling deploy: a Studio before agent-harness level 7 does not know the agent's reason, and
+// reads the harness's own refusal code: a refused call and to send again, never an empty line.
+test("a reason this Studio does not know yet reads as the harness refusal", () => {
+  const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: UPSTREAM,
+    details: { personFacingReason: "a_reason_this_studio_does_not_know", retryable: false },
+    failure: { success: false, code: "model_access_refused", reason: "The model call was refused.", effect: "none", retryable: false, next: "Send a message to continue." } } };
+  assert.equal(agentFailureReason(failure), line(turnFailures.failures.model_access_refused));
+  assert.doesNotMatch(agentFailureReason(failure), /people who run/);
+});
+
+test("a rate limit names the model by the display name Settings shows, without the provider's part", () => {
+  const events = [
+    { type: "step.started", data: { turnId: "turn_1", stepIndex: 0, modelId: "bedrock/us.anthropic.claude-sonnet-4-6" } },
+    { type: "turn.failed", data: { turnId: "turn_1", code: "MODEL_CALL_FAILED", details: { personFacingReason: "model_provider_rate_limited" } } },
+  ];
+  const failure = latestTurnFailure(events);
+  assert.equal(failure.model, "bedrock/us.anthropic.claude-sonnet-4-6");
+  assert.match(failure.reason, /rate limiting us\.anthropic\.claude-sonnet-4-6,/);
+  assert.equal(namedModel(failure.reason, failure.model, "Anthropic: Claude Sonnet 4.6"),
+    "The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or choose another model in Settings.");
+  for (const odd of [null, "", "Anthropic: ", "<b>x</b>", "x".repeat(81)])
+    assert.equal(namedModel(failure.reason, failure.model, odd), failure.reason, String(odd));
+  // An administrator's link opens the instance's model choice.
+  assert.deepEqual(failureParts(failure.reason, "#settings/instance-inference?tab=models")[1],
+    { text: "choose another model in Settings", href: "#settings/instance-inference?tab=models" });
+});
+
+test("a team share that is full says the team is making too many calls, with no Settings step", () => {
+  const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: UPSTREAM,
+    details: { personFacingReason: "team_model_calls_full", retryable: false } } };
+  assert.equal(agentFailureReason(failure),
+    "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.");
+  assert.equal(turnFailure(failure).retryable, true);
+  assert.deepEqual(failureParts(agentFailureReason(failure)), [{ text: agentFailureReason(failure) }]);
+});
+
+test("a rate limit's Settings step is a link to the model choice; other sentences have none", () => {
+  const sentence = `${refusals.sentences.model_provider_rate_limited} (Error e1)`;
+  const parts = failureParts(sentence);
+  assert.deepEqual(parts.map(part => part.href), [undefined, "#settings/personal-inference?tab=models", undefined]);
+  assert.equal(parts.map(part => part.text).join(""), sentence);
+  assert.equal(parts[1].text, "choose another model in Settings");
+  for (const other of Object.entries(refusals.sentences).filter(([code]) => code !== "model_provider_rate_limited"))
+    assert.equal(failureParts(other[1]).length, 1, other[0]);
 });
 
 test("a code Studio does not know yet reads with the envelope's own fixed sentences", () => {

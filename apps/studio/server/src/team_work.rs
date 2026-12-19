@@ -54,6 +54,17 @@ pub(crate) use spend::instance_settings_page;
 mod start_image;
 pub(crate) mod usage;
 mod validation;
+mod verdict_refresh;
+
+/// Wake a completed delivery only for its queued checks-only review work.
+pub(crate) async fn wake_verdict_refresh(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE team_delivery_environments SET phase=CASE WHEN phase='retired' THEN 'requested' ELSE phase END, sandbox_id=CASE WHEN phase='retired' THEN NULL ELSE sandbox_id END, sandbox_name=CASE WHEN phase='retired' THEN NULL ELSE sandbox_name END,route_url=CASE WHEN phase='retired' THEN NULL ELSE route_url END,retire_reason=CASE WHEN phase='retired' THEN NULL ELSE retire_reason END,wake_requested_at=CASE WHEN phase IN ('suspended','lost') THEN COALESCE(wake_requested_at,now()) ELSE wake_requested_at END,updated_at=now() WHERE thread_id=$1 AND phase IN ('retired','suspended','lost')")
+        .bind(thread).execute(&mut **tx).await?;
+    Ok(())
+}
 
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier; a
 // delivered or withdrawn one is settled.
@@ -2133,6 +2144,8 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.preview"
                 | "team.coding"
                 | "team.validation"
+                | "team.verdict_refresh.claim"
+                | "team.verdict_refresh.complete"
                 | "team.code_checkpoint"
                 | "team.code_checkpoint.read"
                 | "team.source.list"
@@ -2181,6 +2194,65 @@ pub(crate) async fn native(
     let binding = minion_binding(state, &args, thread).await?;
     if operation == "team.get" {
         return status(state, context.actor_id, context.organization_id, thread).await;
+    }
+    if operation == "team.verdict_refresh.claim" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        // Only the current sandbox generation and the member's live execute right can
+        // claim a pending review belonging to this thread.
+        let mut tx = state.pool.begin().await?;
+        state
+            .authz
+            .check_in_tx(
+                &mut tx,
+                context.actor_id,
+                context.organization_id,
+                thread,
+                "execute",
+            )
+            .await?;
+        let active: Option<Uuid> = sqlx::query_scalar("SELECT b.id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase='active' FOR SHARE OF b,e")
+            .bind(binding.id).fetch_optional(&mut *tx).await?;
+        if active.is_none() {
+            return Err(AppError::Forbidden);
+        }
+        // A previous generation cannot safely replay an interrupted check. Keep its
+        // failure visible; if the head moved, only the newer target remains eligible.
+        sqlx::query("UPDATE verdict_refresh_jobs j SET failure=CASE WHEN j.desired_head=j.running_head AND j.freeze_id=j.running_freeze_id THEN 'The Verdict check was interrupted. Try again.' ELSE NULL END,running_head=NULL,running_freeze_id=NULL,running_attempt=NULL,running_binding=NULL,updated_at=now() FROM source_submissions s WHERE s.id=j.submission_id AND s.thread_id=$1 AND j.running_binding IS NOT NULL AND j.running_binding<>$2 AND NOT EXISTS(SELECT 1 FROM team_delivery_bindings old WHERE old.id=j.running_binding AND old.state='active')")
+            .bind(thread).bind(binding.id).execute(&mut *tx).await?;
+        let prior: Option<(Uuid, String, String, Uuid)> = sqlx::query_as("SELECT j.submission_id,j.running_head,j.running_freeze_id,j.running_attempt FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=$1 AND j.running_binding=$2 ORDER BY j.updated_at LIMIT 1 FOR UPDATE OF j")
+            .bind(thread).bind(binding.id).fetch_optional(&mut *tx).await?;
+        let mut claimed = prior.map(|(submission, head, freeze, attempt)| json!({"submissionId":submission,"head":head,"freeze":freeze,"attemptId":attempt,"replay":true}));
+        let candidates: Vec<Uuid> = sqlx::query_scalar("SELECT j.submission_id FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=$1 AND j.running_head IS NULL AND j.failure IS NULL ORDER BY j.updated_at,j.submission_id LIMIT 16")
+            .bind(thread).fetch_all(&mut *tx).await?;
+        for submission in candidates {
+            if claimed.is_some() {
+                break;
+            }
+            if let Some((target, attempt)) =
+                crate::source::changes::verdict_refresh::claim(&mut tx, submission, binding.id)
+                    .await?
+            {
+                claimed = Some(
+                    json!({"submissionId":submission,"head":target.head,"freeze":target.freeze,"attemptId":attempt}),
+                );
+                break;
+            }
+        }
+        let response = if let Some(job) = claimed {
+            // Only the pinned freeze is needed to run this job. Do not load the full
+            // thread or its complete history, especially on the idle polling path.
+            let freeze = job["freeze"].as_str().ok_or(AppError::Forbidden)?;
+            let details: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('scopeBinding',w.scope_binding,'verdictMode',v.value,'codingModel',f.environment->'model','codingAgent',COALESCE(to_jsonb(w.coding_agent),f.environment->'harness'),'validationRuns',jsonb_build_array(jsonb_build_object('operationId',f.operation_id,'command',f.command,'exitCode',f.exit_code,'missingToolchain',f.missing_toolchain,'environment',f.environment))) FROM team_work w JOIN project_variables v ON v.project_id=w.project_id AND v.name='VERDICT_MODE' AND v.environment='' AND v.kind='variable' JOIN team_validation_runs f ON f.thread_id=w.thread_id AND f.operation_id=$2 WHERE w.thread_id=$1")
+                .bind(thread).bind(freeze).fetch_optional(&mut *tx).await?;
+            let details = details.ok_or_else(|| {
+                AppError::Conflict("The original frozen contract is unavailable.".into())
+            })?;
+            json!({"job":job,"status":details})
+        } else {
+            json!({"job":null})
+        };
+        tx.commit().await?;
+        return Ok(response);
     }
     if operation == "team.source.authorize_remote" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
@@ -2318,6 +2390,9 @@ pub(crate) async fn native(
         let preview = preview::record(&mut tx, binding, &args).await?;
         tx.commit().await?;
         return Ok(preview);
+    } else if operation == "team.verdict_refresh.complete" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        verdict_refresh::complete(&mut tx, binding, &args).await?;
     } else if operation == "team.validation" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         validation::record(&mut tx, binding, &args).await?;
@@ -2455,7 +2530,17 @@ pub(crate) async fn native(
         let op = text(&args, "operationId", 128)?;
         crate::integrations::operations::validate_operation(op)?;
         let respondent = id(&args, "respondentId")?;
+        // Linked once here, so Studio, Slack and the System MCP all show the same link.
         let question = text(&args, "question", 10000)?;
+        let question = match context.project_id {
+            Some(project) => crate::system_mcp::links::linkify_delivery_question(
+                question,
+                state.config.origin(),
+                project,
+            ),
+            None => crate::system_mcp::links::linkify_settings(question, state.config.origin()),
+        };
+        let question = question.as_str();
         let wait_for_answer = match args.get("waitForAnswer") {
             None => true,
             Some(Value::Bool(value)) => *value,
@@ -4167,8 +4252,9 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         .execute(&mut *tx)
         .await?;
         withdraw_if_stopped(&mut tx, delivery, thread).await?;
-        comments::settle(&mut tx, delivery, thread, comment).await?;
+        let accepted = comments::settle(&mut tx, delivery, thread, comment).await?;
         tx.commit().await?;
+        crate::chat::comment_receipt::acknowledge(state, accepted).await;
         return Ok(false);
     }
     // A member's Studio message has no client grant: the authority they wrote it under is
@@ -4286,8 +4372,9 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
         record_transient_failure(&mut tx, delivery, thread).await?;
     }
     withdraw_if_stopped(&mut tx, delivery, thread).await?;
-    comments::settle(&mut tx, delivery, thread, comment).await?;
+    let accepted = comments::settle(&mut tx, delivery, thread, comment).await?;
     tx.commit().await?;
+    crate::chat::comment_receipt::acknowledge(state, accepted).await;
     crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
     result.map(|_| true)
 }
@@ -5205,7 +5292,7 @@ mod tests {
         let line = |sentence: &str| Some(format!("Delivery execution failed: {sentence}"));
         let fixed =
             line("A model call failed. The work before it stands. Send a message to continue.");
-        let unknown = line("Chief stopped before it finished. Send a message to continue.");
+        let unknown = line("Hamster stopped before it finished. Send a message to continue.");
         // A provider's upstream text never becomes the thread's failure text.
         assert_eq!(
             failed(
@@ -5622,11 +5709,11 @@ mod continuation_link_tests;
 #[cfg(test)]
 mod delegation_tests;
 #[cfg(test)]
+mod delivery_routing_tests;
+#[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
 mod help_dispatch_tests;
-#[cfg(test)]
-mod delivery_routing_tests;
 pub(crate) mod knowledge_bundle;
 pub mod knowledge_fetches;
 #[cfg(test)]

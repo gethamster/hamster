@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { handleListboxKey } from "../components/listbox-keys";
 import { knowledgeTypeLabel } from "../knowledge.mjs";
+import { markdownLinkLabels } from "../markdown.mjs";
 import { knowledgeUrl, navigate } from "../navigation.mjs";
 import { knowledgeIcon } from "../knowledge-icon";
 import type { ThreadSummary } from "../thread-shapes";
@@ -135,7 +136,7 @@ function WaitingQuestion({ orgId, projectId, conversation, onAnswered }: { orgId
       return { inputs: response.inputs ?? [], records: response.records ?? [] };
     },
   });
-  if (!query.data) return <p className="m-0 text-sm font-medium">{conversation.question?.question}</p>;
+  if (!query.data) return <p className="m-0 text-sm font-medium">{markdownLinkLabels(conversation.question?.question)}</p>;
   return <IntelligenceInbox conversationId={conversation.id} inputs={query.data.inputs.filter(input => input.kind === "question")} onReplied={() => {
     void queryClient.invalidateQueries({ queryKey });
     onAnswered();
@@ -189,7 +190,7 @@ export function GlobalSearchDialog({ open, onOpenChange, orgId, projectId, threa
   const groups = useMemo(() => {
     const conversationResults: Result[] = [];
     for (const item of conversations.items) {
-      const displayTitle = item.waiting > 0 && item.question ? item.question.question : item.title;
+      const displayTitle = item.waiting > 0 && item.question ? markdownLinkLabels(item.question.question) : item.title;
       const score = trimmedQuery
         ? scoreSearchMatch(trimmedQuery, displayTitle, [item.title, item.question?.question ?? "", item.firstAsk ?? "", ...item.produced.map(o => o.title)])
         : 1;

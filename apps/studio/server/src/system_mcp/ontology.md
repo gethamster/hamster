@@ -641,7 +641,8 @@ Offer only `you.grant.role.name` from that server read, on `you.grant.resource`,
 If the text names a different role, say so and offer only the server's role. Before asking for yes, briefly explain
 what else its returned `actions` allow: Contributor also changes content, runs work and releases.
 Only after the person explicitly confirms that actual role and project, call
-`create <sentIn.path>grants?role=<you.grant.role.id>&member=<from.memberId>&resource=<you.grant.resource.id>`.
+`update <sentIn.path>settings/project/access/share` with the body
+`{"subjectType":"user","subjectId":"<from.memberId>","roleId":"<you.grant.role.id>","effect":"allow","delegable":false,"expiresAt":null}`.
 Never broaden the confirmed role or project, or use an identity from the body. Reply only after the grant is saved.
 If the person declines, grant nothing and offer to reply that access was not granted.
 
@@ -760,7 +761,8 @@ Other verbs on `invitations` are refused with `method_not_allowed`; follow the r
 ## members
 
 The people of this instance and their access, as Settings > People and
-Settings > Access show them. Only admins of this instance.
+Settings > Access show them. Only admins of this instance. To change them, use the People and
+Groups settings (see settings); these paths still work.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -781,6 +783,9 @@ it replaces the earlier one on that resource. On a hosted instance the account s
 highest role: {productName} can lower a member, across this instance or on a project, but not raise them
 above it.
 
+To grant or remove a role, use the People or Project access settings (see settings); these paths
+still work.
+
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | create | `grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]` | none | Give exactly one of `member` and `group`. Grants the role on the resource to that member or group, as Settings > Access does. `resource` is this project when not given; `organizationId` from `read members` grants it across this instance. The person must manage access there and be able to delegate each of the role's actions. A tier (`tiers`) is granted only across this instance or on a project, never denied, and replaces the subject's earlier tier there. A guest receives roles on work items only. The same grant again returns the one that exists (`created` false). Returns `grantId`. |
@@ -792,11 +797,22 @@ Search, read or update a setting as the person behind this connection. `scope` i
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| search | `settings/<scope>?q=<words>` | none | Finds settings this connection can discover. |
+| search | `settings/<scope>[?q=<words>]` | none | Finds settings this connection can discover. Without `q`, lists every page the person can open in that scope. |
 | read | `settings/<scope>/<setting>` | none | Reads one setting using its key from search. |
-| update | `settings/<scope>/<setting>?expectedValue=<last value>` | new value as plain text for a single setting; JSON form for a row | Changes one writable setting. If the saved value changed, read it again. |
+| update | `settings/<scope>/<setting>[?expectedValue=<last value or revision>]` | new value as plain text for a single setting; JSON form for a row or a page change | Changes one writable setting. `expectedValue` applies only to a row that carries a `revision` and to a single setting whose `state` is `changeable`; a page change takes none. If the saved value changed, read it again. |
+
+A page entry's `value` is what that Settings page shows this person. When its `state` is `needs_person`, give the person its `url` instead. Each key in its `changes` is a change the page offers this person now: after the person confirms, update that key with no `expectedValue`. When `forms` names the key, the body is that form as a JSON object, filled in from `value`, as the page saves it; a form that already holds values, such as the release an install names, is sent back exactly as the person confirmed it, and is refused if the page shows something else by then. Otherwise send no body. A page change saves as the page does: the last save wins. When the route answers with a request it accepted, such as an update check, the answer's `receipt` names it; the request may still be running. On Telemetry, the incident hand-off, Start work and GitHub intake are switched on only by the person on the page; give them its `url`.
 
 For a Project Variables row, put the last read revision in `expectedValue` and send the whole row form as JSON. Confirm with the person before saving or removing a row. When `canRemove` is true, remove it with `update settings/project/<setting>/removal?expectedValue=<revision>` and no body. Removing a secret revokes it. A stale revision is refused; read the row again. Creation stays on the existing Variables path, and secret values are never sent through Settings.
+
+These settings follow their Settings page and its rules, so use them for these changes. The older paths named after each one still work for clients that call them, with their own requests and answers; not every older request has a setting that does the same.
+
+- Delivery: `settings/project/delivery/general`, change `delivery/general/save` (older: `read delivery`, `update delivery`).
+- Project variables and secrets: the rows `settings/project/variables/<variableId>` (older: `read variables`, `update variables/<variableId>`, its `removal` and `update secrets/<secretId>/removal`). Creating a variable stays `create variables`.
+- Models: `settings/personal/inference/models` and `settings/instance/inference/models`, changes `inference/models/default` and `inference/models/reasoning`, and on the personal page `inference/models/coding-agent` (older: `read models`, `update models/defaults/<job>` and its `removal`). A connection's catalog stays `read models/connections/<connectionId>/catalog`.
+- People: `settings/organization/people` lists members, their roles and pending invitations, with changes `people/suspend`, `people/restore`, `people/set-workspace-role`, `people/reset-workspace-role`, `people/set-project-role` and `people/remove-project-role` (older: `read members`, `members/<memberId>/suspension`, `/restoration`, and `grants` across this instance). The page needs a connection that covers every project; a connection limited to some projects reads `settings/project/access` for a project's people and access, or `read members`.
+- Groups: `settings/organization/groups`, changes `groups/add-member` and `groups/remove-member` (older: `members/<memberId>/groups`). Those two changes also need a connection that covers every project.
+- Project access: `settings/project/access`, changes `access/share` and `access/revoke` (older: `create grants` and `update grants/<grantId>/removal` on a project).
 
 ## variables
 
@@ -805,7 +821,8 @@ admins of this instance. `kind` is `variable` or `secret`. No read returns a sec
 no body carries one: the person adds or replaces a secret at `connectUrl`. Delivery sandboxes
 read variables whose `consumers` include `delivery`; {productName} reserves some names for them.
 `build`, `publication` and `deployment` are for releases. An empty `environment` means every
-environment.
+environment. To read, change or remove a row, use the Project Variables settings rows (see
+settings); the update and removal paths here still work.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -817,7 +834,8 @@ environment.
 ## secrets
 
 Project secrets. A secret's value stays in {productName}'s credential service and never passes
-through this connection. `read variables` lists secrets without values.
+through this connection. `read variables` lists secrets without values. To remove one, use its
+Project Variables settings row (see settings); this path still works.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -833,7 +851,8 @@ command says Docker is off and the work carries on without it). Sizes are `small
 starts at `size` and, if it runs out of memory, moves up one size at a time, never above
 `largestSize`. Changes apply to sandboxes that start after the change. Say "with Docker" or
 "without Docker" to people. `previewLinks` lets the delivery agent start the app it changed and
-send a preview link.
+send a preview link. Use the Delivery setting, `settings/project/delivery/general` (see
+settings); these paths still work.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -1154,7 +1173,8 @@ and comes before the `instance` one. Every member changes their own; only an ins
 administrator changes the instance's (`canManageInstance`). Use the scope the person named;
 ask when unknown. Take `connection` from `connections` whose `state` is `active`, with `selected` and
 `usable` true; any other is refused. Take the model ID from that connection's catalog; when the catalog is empty, use the exact ID the
-person gives.
+person gives. To read or change a choice, use the Inference models settings (see settings); the
+`models` and `models/defaults` paths still work.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|

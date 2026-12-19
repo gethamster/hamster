@@ -7,7 +7,9 @@
     "platform_connection_not_added": "Hamster can’t use this organization’s AI model connection. Ask the people who run this Hamster installation.",
     "conversation_model_budget_used": "This conversation has used its model allowance for now. Try again later.",
     "instance_model_budget_used": "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Hamster installation to raise it.",
-    "model_request_too_large": "This message and the conversation before it are too large for one model call."
+    "model_request_too_large": "This message and the conversation before it are too large for one model call.",
+    "model_provider_rate_limited": "The model provider is rate limiting the selected model, so the model was not asked. Try again in a few minutes, or choose another model in Settings.",
+    "team_model_calls_full": "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes."
   },
   "earlierSentences": [
     "The hosted model budget is exhausted.",
@@ -29,6 +31,8 @@
     "platform_connection_not_added": false,
     "conversation_model_budget_used": true,
     "instance_model_budget_used": true,
-    "model_request_too_large": false
+    "model_request_too_large": false,
+    "model_provider_rate_limited": true,
+    "team_model_calls_full": true
   }
 }

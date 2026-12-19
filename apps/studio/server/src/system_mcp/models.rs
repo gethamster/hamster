@@ -25,7 +25,15 @@ pub(super) async fn execute(
     let member = grant.actor_id;
     let admin = crate::auth::identity::installation_administrator(&state.pool, member).await?;
     match operation {
-        SETTINGS => provider_models::settings_for(state, member, admin).await,
+        // The page names administrators across every organization the member belongs to, which
+        // reach beyond this connection's organization, so they stay with the person.
+        SETTINGS => {
+            let mut settings = provider_models::settings_for(state, member, admin).await?;
+            if let Some(settings) = settings.as_object_mut() {
+                settings.remove("administrators");
+            }
+            Ok(settings)
+        }
         CATALOG => provider_models::catalog_for(state, member, id(args, "connectionId")?).await,
         SAVE | CLEAR => {
             let save = operation == SAVE;

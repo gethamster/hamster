@@ -480,15 +480,14 @@ fn a_delivery_sandbox_writes_on_its_thread_under_the_kits_rules() {
 }
 
 #[test]
-fn chief_lists_knowledge_alone_before_reading_it_from_bash() {
-    // Foundry, 27 November 2026: in a new conversation Chief ran `ls ~/knowledge/published`
-    // in the same step as knowledge_files list. The shell answered in 20 ms, before the
-    // list had created the folder, so Chief reported that no knowledge existed.
-    let chief = flat("agent/instructions.md");
-    let skill = flat("agent/skills/knowledge-authoring/SKILL.md");
-    for text in [&chief, &skill] {
-        assert!(text.contains("action list alone"), "{text}");
-        assert!(text.contains("~/knowledge"), "{text}");
+fn chief_searches_shared_knowledge_and_writes_only_private_drafts() {
+    for text in [
+        flat("agent/instructions.md"),
+        flat("agent/skills/knowledge-authoring/SKILL.md"),
+    ] {
+        assert!(text.contains("action search") && text.contains("action read"));
+        assert!(text.contains("/workspace/knowledge/drafts/"));
+        assert!(!text.contains("knowledge/published/"));
     }
 }
 

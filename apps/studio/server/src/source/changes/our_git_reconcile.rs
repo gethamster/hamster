@@ -1022,6 +1022,9 @@ pub(super) async fn record_pushed(
             let emptied = now
                 .freeze(&mut tx, head, base, commit, tree, landed)
                 .await?;
+            if !emptied {
+                super::super::verdict_refresh::queue_current(&mut tx, now.id, false).await?;
+            }
             tx.commit().await?;
             crate::chat::unfurl::mark_dirty(&state.pool, "change", now.id).await;
             crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;

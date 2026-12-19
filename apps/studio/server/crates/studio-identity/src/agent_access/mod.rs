@@ -9,8 +9,8 @@ mod guard;
 mod oauth;
 mod registration;
 pub use connections::{
-    SETTINGS_CONNECTION_KIND, WEB_CLIENT, WEB_CLIENT_LABEL, WEBHOOK_CLIENT, cover, cover_created,
-    create_internal, end_internal, renew_internal, settings_connections,
+    WEB_CLIENT, WEB_CLIENT_LABEL, WEBHOOK_CLIENT, cover, cover_created, create_internal,
+    end_internal, renew_internal,
 };
 #[cfg(test)]
 pub(crate) use git_connections::new_token as new_git_token;
@@ -833,6 +833,21 @@ async fn project(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Uuid> {
     Ok(org)
 }
 async fn audit(conn: &mut sqlx::PgConnection, grant: &Grant, action: &str) -> AppResult<()> {
+    // Settings can revoke a Slack connection without going through chat_links.
+    if matches!(
+        action,
+        "agent_connection.revoke" | "agent_connection.projects"
+    ) {
+        return crate::authz::Authorization::bump_in_tx(
+            conn,
+            grant.org_id,
+            grant.actor_id,
+            grant.project_id,
+            action,
+            serde_json::json!({"connectionId":grant.id,"clientId":grant.client_id}),
+        )
+        .await;
+    }
     sqlx::query(
         "INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,$4,$5)",
     )

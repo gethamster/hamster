@@ -6,7 +6,7 @@ import {
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
+  changeAct, changeRows, changeStep, proseParts, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
   captureStudioUrl, settleChangeOutcome, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
   connectCall, connectContext, connectOutcome,
   messageReplyPath, questionCard, questionAnswerPath, questionAnswerOutcome, incidentCard,
@@ -1272,4 +1272,14 @@ test("Incident card shapes severity, status, summary, impact, and linked thread"
     messageReplyPath({ messageId: "m-1" }, "op-9"),
     "messages/m-1?key=mcp-app:reply-op-9",
   );
+});
+
+test("a question keeps Studio's own links as links and leaves others as written", () => {
+  const question = "Choose a branch in [the project's Source settings](https://acme.example/#settings/projects/p/source), or read [this](https://evil.example/x).";
+  assert.deepEqual(proseParts(question, "https://acme.example/threads/t1"), [
+    { text: "Choose a branch in " },
+    { text: "the project's Source settings", href: "https://acme.example/#settings/projects/p/source" },
+    { text: ", or read [this](https://evil.example/x)." },
+  ]);
+  assert.deepEqual(proseParts("No links.", ""), [{ text: "No links." }]);
 });

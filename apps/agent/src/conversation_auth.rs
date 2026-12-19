@@ -22,6 +22,11 @@ struct Claims {
     /// The background run this isolated conversation exists for.
     #[serde(default)]
     dream_run: Option<String>,
+    /// The member who sent this turn, when it is not the conversation's owner (a participant
+    /// of a shared conversation). The session stays the owner's (`actor_id`); the turn's tool
+    /// calls act as the speaker (`client::acting_actor`).
+    #[serde(default)]
+    speaker_id: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +120,10 @@ fn verify_key(
             "studio_external_grant_id".into(),
             AuthAttributeValue::One(grant),
         );
+    }
+    if let Some(speaker) = claims.speaker_id {
+        uuid::Uuid::parse_str(&speaker).map_err(|_| denied())?;
+        attributes.insert("studio_speaker_id".into(), AuthAttributeValue::One(speaker));
     }
     Ok(SessionAuthContext {
         attributes,
@@ -253,10 +262,48 @@ pub async fn authenticate_live(request: &ChannelRequest) -> Result<SessionAuthCo
     })
 }
 
+/// Exercise the packaged receiver with a fresh Studio-style proof. No service
+/// credentials or running sandbox are needed, and no proof leaves this process.
+pub fn check_p384_session() -> anyhow::Result<()> {
+    use serde_json::json;
+    use system_identity::{Principal, proof::SigningKey};
+    use uuid::Uuid;
+
+    let org = Uuid::new_v4().to_string();
+    let claims = json!({
+        "organization_id": org, "conversation_id": Uuid::new_v4().to_string(),
+        "actor_id": Uuid::new_v4().to_string(), "tenant_id": "test", "project_id": "chief",
+        "application_id": "system-agent", "application_revision": "test"
+    });
+    let grants = json!({org: {
+        "tenantId": "test", "projectId": "chief", "applicationId": "system-agent", "revision": "test"
+    }}).to_string();
+    let principal = Principal::new("https://identity.example", "studio")?;
+    let root = format!("{}{}", Uuid::new_v4(), Uuid::new_v4());
+    let signer = SigningKey::derive_p384(&root, "system-to-agent")?;
+    let key = signer.public_key();
+    anyhow::ensure!(key.starts_with("p384:"), "Expected a P-384 session key");
+    let now = std::time::UNIX_EPOCH.elapsed()?.as_secs();
+    let token = signer.sign(&principal, "adam-studio", claims, now)?;
+    let accepts = |key| verify_key(&token, key, &principal, "adam-studio", &grants, now).is_ok();
+    anyhow::ensure!(accepts(&key), "The agent refused a valid Studio session");
+    let other = SigningKey::derive_p384(&root, "agent-to-system")?;
+    anyhow::ensure!(
+        !accepts(&other.public_key()),
+        "The agent trusted the wrong session key"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn packaged_session_check_accepts_only_the_studio_key() {
+        check_p384_session().unwrap();
+    }
+
     fn fixture() -> (serde_json::Value, String, String, u64) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -345,6 +392,50 @@ mod tests {
             assert_eq!(scope(&auth, "studio_dream_run").unwrap(), run);
         }
         claims["dream_run"] = json!("anything");
+        assert!(
+            verify(
+                &token(&claims, &secret),
+                &secret,
+                "adam-studio",
+                &grants,
+                now
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_signed_speaker_acts_for_the_turn_and_the_session_stays_the_owners() {
+        let (mut claims, grants, secret, now) = fixture();
+        let owner = claims["actor_id"].as_str().unwrap().to_owned();
+        let plain = verify(
+            &token(&claims, &secret),
+            &secret,
+            "adam-studio",
+            &grants,
+            now,
+        )
+        .unwrap();
+        assert!(!plain.attributes.contains_key("studio_speaker_id"));
+        assert_eq!(crate::client::acting_actor(&plain), Some(owner.as_str()));
+        let speaker = uuid::Uuid::new_v4().to_string();
+        claims["speaker_id"] = json!(speaker);
+        let spoken = verify(
+            &token(&claims, &secret),
+            &secret,
+            "adam-studio",
+            &grants,
+            now,
+        )
+        .unwrap();
+        assert_eq!(scope(&spoken, "studio_actor_id").unwrap(), owner);
+        assert_eq!(crate::client::acting_actor(&spoken), Some(speaker.as_str()));
+        // The session's owner key is the owner's: the harness admits the turn to their session.
+        assert_eq!(
+            adam_harness::provider_safety::invocation_owner_key(Some(&plain)),
+            adam_harness::provider_safety::invocation_owner_key(Some(&spoken))
+        );
+        claims["speaker_id"] = json!("not a member id");
         assert!(
             verify(
                 &token(&claims, &secret),

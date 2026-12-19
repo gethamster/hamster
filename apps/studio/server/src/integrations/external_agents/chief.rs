@@ -525,6 +525,29 @@ pub(super) fn failed_error(failed: &TurnFailure) -> Value {
     json!({"code":-32000,"message":failed.sentence_with_id(),"failure":failed.to_json()})
 }
 
+/// A rate-limited ask's `error`: the model named as Settings names it, and in `failure` the
+/// absolute link (`settings`, `{"label","url"}`) to the model choice its sentence names, so
+/// an agent can give it to the person and Slack can draw it.
+async fn rate_limited_error(
+    state: &AppState,
+    actor: Uuid,
+    origin: &str,
+    mut failed: TurnFailure,
+) -> Value {
+    crate::provider_models::rate_limit_hint::name_model(&mut failed).await;
+    let link =
+        crate::provider_models::rate_limit_hint::settings_link(state, actor, origin, &failed).await;
+    with_settings_link(failed_error(&failed), link)
+}
+
+/// `error` with the failure's Settings link, when it has one.
+fn with_settings_link(mut error: Value, link: Option<Value>) -> Value {
+    if let Some(link) = link {
+        error["failure"]["settings"] = link;
+    }
+    error
+}
+
 /// Tool calls declared by one transcript event: either streaming argument deltas
 /// (`action.input.appended`) or complete tool requests (`actions.requested`, which Adam emits
 /// even for zero-argument tools and non-streaming providers).
@@ -642,6 +665,7 @@ pub(crate) fn activity_for(tool: &str, input: Option<&Value>) -> String {
         | "source_repositories_select"
         | "source_repositories_new" => "checking your project's repositories".into(),
         "people_list" | "teammate_prepare" => "checking who is on your team".into(),
+        "conversation_readers" => "letting a teammate open this conversation".into(),
         "terminology_check" | "vocabulary_correct" => "checking your team's terms".into(),
         "repositories_list" | "repository_checkout" => "looking at your code".into(),
         "team_question" | "ask_question" => "preparing a question for you".into(),
@@ -1294,6 +1318,12 @@ async fn invocation_with(
             value["published"] = json!(published(events));
         }
         ("failed", error) => {
+            let error = match TurnFailure::latest(events) {
+                Some(failed) if failed.model.is_some() => Some(
+                    rate_limited_error(state, grant.actor_id, state.config.origin(), failed).await,
+                ),
+                _ => error,
+            };
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
             }
@@ -1595,7 +1625,19 @@ pub(super) async fn execute(
                 .is_some_and(|v| !v.is_null());
             let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
                 Some(earlier) => {
-                    continuation(state, grant, &json!({ "invocationId": earlier }), &send).await?
+                    let id = continuation(state, grant, &json!({ "invocationId": earlier }), &send)
+                        .await?;
+                    // A follow-up from outside a chat app (MCP) makes a Slack-started
+                    // conversation more than the Slack conversation (`readers`).
+                    if crate::chat::Provider::parse(&grant.client_id).is_none() {
+                        super::super::conversations::readers::record_continued_elsewhere(
+                            &state.pool,
+                            id,
+                            grant.actor_id,
+                        )
+                        .await?;
+                    }
+                    id
                 }
                 None => {
                     let id = super::super::conversations::ensure(
@@ -1635,7 +1677,12 @@ pub(super) async fn execute(
             // Delivery goes through the team workspace route, as any Chief message does. An ask
             // queued while the workspace started (`queue`) is Studio's dispatcher's to send: a
             // repeat with its key only reads it.
-            let send_result = if media_ids.is_empty() {
+            // A chat app says where its message came from (`chat`), kept out of the words.
+            let chat = args
+                .get("chat")
+                .filter(|c| c.is_object())
+                .filter(|_| crate::chat::Provider::parse(&grant.client_id).is_some());
+            let send_result = if media_ids.is_empty() && chat.is_none() {
                 super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
                     .await
             } else {
@@ -1644,17 +1691,34 @@ pub(super) async fn execute(
                 let files =
                     crate::media::agent_parts(state, grant.actor_id, &media_ids, &mut budget)
                         .await?;
-                super::super::conversations::send_with_provenance(
-                    state,
-                    grant.actor_id,
-                    conversation,
-                    &send,
-                    &text,
-                    &files,
-                    &media_ids,
-                    None,
-                )
-                .await
+                match chat {
+                    Some(chat) => {
+                        super::super::conversations::send_chat(
+                            state,
+                            grant.actor_id,
+                            conversation,
+                            &send,
+                            &text,
+                            &files,
+                            &media_ids,
+                            chat,
+                        )
+                        .await
+                    }
+                    None => {
+                        super::super::conversations::send_with_provenance(
+                            state,
+                            grant.actor_id,
+                            conversation,
+                            &send,
+                            &text,
+                            &files,
+                            &media_ids,
+                            None,
+                        )
+                        .await
+                    }
+                }
             };
             if let Err(error) = send_result {
                 let queued = matches!(error, AppError::Unavailable(_))
@@ -2763,7 +2827,7 @@ mod tests {
         assert_eq!(state, "failed");
         assert_eq!(
             error.unwrap()["message"],
-            "Chief stopped before it finished. Send a message to continue."
+            "Hamster stopped before it finished. Send a message to continue."
         );
     }
 
@@ -2794,7 +2858,7 @@ mod tests {
         ];
         assert_eq!(
             status(&failed, &[]).1.unwrap()["message"],
-            "Chief stopped before it finished. Send a message to continue."
+            "Hamster stopped before it finished. Send a message to continue."
         );
     }
 
@@ -3070,5 +3134,30 @@ mod tests {
             json!({"text":"{\"ok\":1}"}),
             "a reply that looks like JSON stays text, whatever the body asked for"
         );
+    }
+
+    /// A rate-limited ask's error names the model as Settings names it and carries the absolute
+    /// link to the model choice, so an agent (or Slack) can give it to the person.
+    #[test]
+    fn a_rate_limited_ask_names_the_model_and_carries_the_settings_link() {
+        let mut failed = TurnFailure::latest(&[
+            json!({"type":"step.started","data":{"turnId":"t","modelId":"bedrock/us.anthropic.claude-sonnet-4-6"}}),
+            json!({"type":"turn.failed","meta":{"id":"e1"},"data":{"turnId":"t","code":"MODEL_CALL_FAILED",
+                "details":{"personFacingReason":"model_provider_rate_limited","errorId":"e1"}}}),
+        ])
+        .unwrap();
+        failed.name_model("Anthropic: Claude Sonnet 4.6");
+        let link = crate::provider_models::rate_limit_hint::link_on("https://studio.example", true);
+        let error = with_settings_link(failed_error(&failed), Some(link));
+        assert_eq!(
+            error["message"],
+            "The model provider is rate limiting Claude Sonnet 4.6, so the model was not asked. Try again in a few minutes, or choose another model in Settings. (Error e1)"
+        );
+        assert_eq!(
+            error["failure"]["settings"],
+            json!({"label":"choose another model in Settings",
+                "url":"https://studio.example/#settings/instance-inference?tab=models"})
+        );
+        assert!(with_settings_link(failed_error(&failed), None)["failure"]["settings"].is_null());
     }
 }

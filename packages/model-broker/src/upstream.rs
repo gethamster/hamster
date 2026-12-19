@@ -9,9 +9,12 @@
 use reqwest::header::HeaderMap;
 use std::time::{Duration, SystemTime};
 
-/// The longest provider wait the broker passes on. A larger value is cut to this; the
-/// client fails the call rather than wait that long.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// The longest provider wait the broker passes on, just over the native client's whole
+/// rate-limit budget of 120 seconds (`apps/agent/src/model_rate_limit.rs`). A larger value is
+/// cut to this, so a wait the client can never fit (a reset an hour away) still reaches it as
+/// one longer than its budget, and it fails the call at once instead of waiting two minutes
+/// for a certain failure.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(121);
 /// How much of a provider's error body the broker reads for its id and error code.
 const ERROR_BODY_LIMIT: usize = 16 * 1024;
 /// How long the broker waits for a provider's error body before it answers without it.
@@ -40,12 +43,101 @@ pub(crate) fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Durati
     Some(wait.min(MAX_RETRY_AFTER))
 }
 
-/// Whether a provider's error status is a rate limit the client should wait out: a 429,
-/// or a 503 that says how long to wait. OpenRouter answers 503 when no provider meets the
-/// routing requirements and sends `Retry-After` with it when providers gave a retry hint.
-/// A 503 without one is an ordinary provider error.
-pub(crate) fn rate_limited(status: u16, retry_after: Option<Duration>) -> bool {
-    status == 429 || (status == 503 && retry_after.is_some())
+/// The wait a provider asks for: its `Retry-After`, else the reset of the limit it reports
+/// as used up in `X-RateLimit-Remaining` and `X-RateLimit-Reset`.
+///
+/// OpenRouter answers its own limits (free models, key management) with a 429 that carries
+/// `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, the reset in
+/// milliseconds since the Unix epoch, and no `Retry-After`
+/// (https://openrouter.ai/docs/api-reference/limits). Before this, the broker read only
+/// `Retry-After`, so such a 429 reached the agent with no wait and it backed off on its own
+/// schedule, not the provider's.
+pub(crate) fn provider_wait(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+    retry_after(headers, now).or_else(|| rate_limit_reset(headers, now))
+}
+
+/// The wait until `X-RateLimit-Reset` when `X-RateLimit-Remaining` says nothing is left (or
+/// is absent). The reset is a Unix time in milliseconds, as OpenRouter sends it, or in
+/// seconds, as some providers do; any other value, a repeated header, or a limit with calls
+/// left is no wait. A reset in the past is no wait left.
+fn rate_limit_reset(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+    let single = |name: &str| {
+        let mut values = headers.get_all(name).iter();
+        let value = values.next()?.to_str().ok()?.trim().to_owned();
+        values.next().is_none().then_some(value)
+    };
+    if headers.contains_key("x-ratelimit-remaining") {
+        // A count that is not a whole number (`NaN` among them) says nothing is used up.
+        if single("x-ratelimit-remaining")?.parse::<u64>().ok()? > 0 {
+            return None;
+        }
+    }
+    let reset = single("x-ratelimit-reset")?.parse::<u64>().ok()?;
+    let at = match reset {
+        1_000_000_000_000.. => std::time::UNIX_EPOCH + Duration::from_millis(reset),
+        1_000_000_000.. => std::time::UNIX_EPOCH + Duration::from_secs(reset),
+        _ => return None,
+    };
+    Some(
+        at.duration_since(now)
+            .unwrap_or_default()
+            .min(MAX_RETRY_AFTER),
+    )
+}
+
+/// The rate-limit headers of a provider's error answer, as the broker logs them, so an
+/// incident shows whether the provider said how long to wait. Each is its value when it is a
+/// short plain number or HTTP date, `-` when it is absent, and `?` when it is anything else;
+/// no other header and none of the body is read.
+pub(crate) struct RateLimitHeaders {
+    pub retry_after: String,
+    pub limit: String,
+    pub remaining: String,
+    pub reset: String,
+}
+
+impl RateLimitHeaders {
+    pub(crate) fn read(headers: &HeaderMap) -> Self {
+        let value = |name: &str| match headers.get(name) {
+            None => "-".to_owned(),
+            Some(value) => value
+                .to_str()
+                .ok()
+                .map(str::trim)
+                .filter(|value| {
+                    !value.is_empty()
+                        && value.len() <= 40
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b" .,:-".contains(&b))
+                })
+                .map_or_else(|| "?".to_owned(), str::to_owned),
+        };
+        Self {
+            retry_after: value("retry-after"),
+            limit: value("x-ratelimit-limit"),
+            remaining: value("x-ratelimit-remaining"),
+            reset: value("x-ratelimit-reset"),
+        }
+    }
+}
+
+/// OpenRouter's error code for a 402 whose calls in flight hold the account's whole
+/// balance: a wait helps, unlike a 402 for credit used up.
+const IN_FLIGHT_BUDGET: &str = "openrouter_in_flight_budget";
+
+/// Whether a provider's error status is a rate limit the client should wait out: a 429; a
+/// 503 that sent `Retry-After` (OpenRouter's answer when no provider meets the routing
+/// requirements and providers gave a retry hint); or a 402 that sent `Retry-After` or is
+/// `openrouter_in_flight_budget`. Rate-limit headers alone never make a 402 or a 503 a rate
+/// limit: a 402 for credit used up must read as that, not as a limit a wait clears.
+pub(crate) fn rate_limited(status: u16, sent_retry_after: bool, code: Option<&str>) -> bool {
+    match status {
+        429 => true,
+        503 => sent_retry_after,
+        402 => sent_retry_after || code == Some(IN_FLIGHT_BUDGET),
+        _ => false,
+    }
 }
 
 /// The provider's id for the call from its response headers (OpenRouter's
@@ -70,13 +162,94 @@ pub(crate) fn valid_id(value: &str) -> Option<String> {
     .then(|| value.to_owned())
 }
 
-/// What a provider's error body says about the call: its id and the provider's error code
-/// (OpenRouter's `error.metadata.provider_code`, or else `error.metadata.error_type`).
-/// Never the message, which can quote the request.
+/// What a provider's error body says about the call: its id, the provider's error code
+/// (OpenRouter's `error.metadata.provider_code`, or else `error.metadata.error_type`), the
+/// provider that answered (`error.metadata.provider_name`), and the message, cut to
+/// [`MESSAGE_LIMIT`] plain characters. The broker logs the message only for a rate limit:
+/// any other provider message can quote the request.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ErrorBody {
     pub id: Option<String>,
     pub code: Option<String>,
+    pub provider_name: Option<String>,
+    pub message: Option<String>,
+}
+
+/// The most characters of a provider's message the broker keeps.
+const MESSAGE_LIMIT: usize = 160;
+/// How OpenRouter's temporary limit for new accounts begins
+/// (https://openrouter.ai/docs/api-reference/limits).
+const NEW_ACCOUNT_LIMIT: &str = "Rate limit reached: new accounts are limited to";
+
+impl ErrorBody {
+    /// Whether the message is OpenRouter's limit for new accounts, which a bigger plan or
+    /// an invoiced account lifts, unlike a provider's own limit.
+    pub(crate) fn new_account_limit(&self) -> bool {
+        self.message
+            .as_deref()
+            .is_some_and(|message| message.starts_with(NEW_ACCOUNT_LIMIT))
+    }
+}
+
+/// A provider's message as one short line: printable ASCII only, whitespace collapsed,
+/// at most [`MESSAGE_LIMIT`] characters. Empty is none.
+fn plain_message(message: &str) -> Option<String> {
+    let line = message
+        .chars()
+        .map(|c| if c.is_ascii_graphic() { c } else { ' ' })
+        .collect::<String>();
+    let mut words: Vec<String> = Vec::new();
+    for word in line.split_whitespace() {
+        // The word after `Bearer` is a token, whatever its shape.
+        let after_bearer = words
+            .last()
+            .is_some_and(|last| last.eq_ignore_ascii_case("bearer"));
+        words.push(if after_bearer {
+            "***".to_owned()
+        } else {
+            masked(word)
+        });
+    }
+    let line: String = words.join(" ").chars().take(MESSAGE_LIMIT).collect();
+    (!line.is_empty()).then_some(line)
+}
+
+/// The prefixes of the keys a provider may quote back: OpenRouter's, OpenAI's and
+/// Anthropic's (`sk-`), Stripe-style live keys (`sk_live_`) and Google's (`AIza`).
+const KEY_PREFIXES: [&str; 3] = ["sk-", "sk_live_", "AIza"];
+/// The URL parameters whose value is a credential.
+const SECRET_PARAMETERS: [&str; 4] = ["key=", "token=", "api_key=", "access_token="];
+
+/// A word of a provider's message with any credential in it masked: a key (a prefix of
+/// [`KEY_PREFIXES`] and at least 8 more key characters) becomes `<prefix>***`, and the value
+/// of a `key=` or `token=` URL parameter becomes `***`.
+fn masked(word: &str) -> String {
+    let key_char = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    for prefix in KEY_PREFIXES {
+        if word.match_indices(prefix).any(|(at, _)| {
+            word[at + prefix.len()..]
+                .bytes()
+                .take_while(key_char)
+                .count()
+                >= 8
+        }) {
+            return format!("{prefix}***");
+        }
+    }
+    let lower = word.to_ascii_lowercase();
+    for parameter in SECRET_PARAMETERS {
+        let found = lower.match_indices(parameter).find(|(at, _)| {
+            *at == 0 || matches!(lower.as_bytes()[at - 1], b'?' | b'&' | b'(' | b'"' | b'\'')
+        });
+        if let Some((at, _)) = found {
+            let start = at + parameter.len();
+            let end = word[start..]
+                .find(|c: char| matches!(c, '&' | '"' | '\'' | ')' | ','))
+                .map_or(word.len(), |end| start + end);
+            return format!("{}***{}", &word[..start], &word[end..]);
+        }
+    }
+    word.to_owned()
 }
 
 /// Reads at most [`ERROR_BODY_LIMIT`] bytes of an error body, for at most
@@ -113,7 +286,10 @@ pub(crate) fn parse_error_body(body: &[u8]) -> ErrorBody {
         code: metadata["provider_code"]
             .as_str()
             .or_else(|| metadata["error_type"].as_str())
+            .or_else(|| value["error"]["code"].as_str())
             .and_then(valid_id),
+        provider_name: metadata["provider_name"].as_str().and_then(valid_id),
+        message: value["error"]["message"].as_str().and_then(plain_message),
     }
 }
 
@@ -143,6 +319,9 @@ mod tests {
         );
         assert_eq!(wait("Wed, 02 Dec 2026 21:00:00 GMT"), Some(Duration::ZERO));
         assert_eq!(wait("99999999"), Some(MAX_RETRY_AFTER));
+        // Just over the agent's whole rate-limit budget, so it fails such a wait at once.
+        assert!(MAX_RETRY_AFTER > Duration::from_secs(120));
+        assert!(MAX_RETRY_AFTER <= Duration::from_secs(125));
         assert_eq!(wait("-1"), None);
         assert_eq!(wait("soon"), None);
         assert_eq!(retry_after(&HeaderMap::new(), now), None);
@@ -152,15 +331,175 @@ mod tests {
         );
     }
 
+    /// OpenRouter's own 429 (https://openrouter.ai/docs/api-reference/limits) has no
+    /// `Retry-After`: its wait is the reset of the limit it reports used up, in milliseconds.
+    #[test]
+    fn reads_the_reset_of_a_used_up_rate_limit_when_there_is_no_retry_after() {
+        let now = std::time::UNIX_EPOCH + Duration::from_millis(1_797_542_400_000);
+        let openrouter = |remaining: &str, reset: &str| {
+            provider_wait(
+                &headers(&[
+                    ("x-ratelimit-limit", "20"),
+                    ("x-ratelimit-remaining", remaining),
+                    ("x-ratelimit-reset", reset),
+                ]),
+                now,
+            )
+        };
+        assert_eq!(
+            openrouter("0", "1797542430000"),
+            Some(Duration::from_secs(30))
+        );
+        // A reset an hour away passes on as a wait just over the agent's budget, which the
+        // agent fails at once (`model_rate_limit::RateLimitWait::next` gives `None`).
+        assert_eq!(openrouter("0", "1797546000000"), Some(MAX_RETRY_AFTER));
+        assert!(MAX_RETRY_AFTER > Duration::from_secs(120));
+        // Seconds since the epoch, as some providers send it.
+        assert_eq!(openrouter("0", "1797542405"), Some(Duration::from_secs(5)));
+        // A reset already past: no wait left.
+        assert_eq!(openrouter("0", "1797542300000"), Some(Duration::ZERO));
+        // Calls left on this limit: it is not the one that was hit.
+        assert_eq!(openrouter("3", "1797542430000"), None);
+        // Not a time.
+        assert_eq!(openrouter("0", "30"), None);
+        assert_eq!(openrouter("0", "soon"), None);
+        // A remaining count that is not a whole number says nothing is used up.
+        for remaining in ["NaN", "-0", "0.0", "lots"] {
+            assert_eq!(openrouter(remaining, "1797542430000"), None, "{remaining}");
+        }
+        // No remaining count: the reset alone is the wait.
+        assert_eq!(
+            provider_wait(&headers(&[("x-ratelimit-reset", "1797542460000")]), now),
+            Some(Duration::from_secs(60))
+        );
+        // `Retry-After` wins when both are sent.
+        assert_eq!(
+            provider_wait(
+                &headers(&[
+                    ("retry-after", "7"),
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset", "1797542430000"),
+                ]),
+                now,
+            ),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(provider_wait(&HeaderMap::new(), now), None);
+    }
+
+    /// A rate limit's message is kept as one short plain line, so the broker's log says
+    /// whose limit it was; OpenRouter's new-account limit is flagged.
+    #[test]
+    fn keeps_a_short_plain_message_and_flags_the_new_account_limit() {
+        let body = parse_error_body(
+            br#"{"error":{"code":429,"message":"Rate limit reached: new accounts are limited to 20 requests per minute.\n\t<b>x</b>","metadata":{"error_type":"rate_limit_exceeded","provider_name":"Particle AI"}}}"#,
+        );
+        assert_eq!(
+            body.message.as_deref(),
+            Some(
+                "Rate limit reached: new accounts are limited to 20 requests per minute. <b>x</b>"
+            )
+        );
+        assert!(body.new_account_limit());
+        // A name with a space is not an id-shaped value, so it is not kept.
+        assert_eq!(body.provider_name, None);
+        let named = parse_error_body(
+            br#"{"error":{"code":429,"message":"Provider returned error","metadata":{"provider_name":"particle-ai"}}}"#,
+        );
+        assert_eq!(named.provider_name.as_deref(), Some("particle-ai"));
+        assert!(!named.new_account_limit());
+        let long = format!(r#"{{"error":{{"message":"{}"}}}}"#, "é a".repeat(200));
+        let kept = parse_error_body(long.as_bytes()).message.unwrap();
+        assert!(kept.len() <= MESSAGE_LIMIT && kept.is_ascii(), "{kept}");
+        // An API key a provider quotes back never reaches the log.
+        let quoted = parse_error_body(
+            br#"{"error":{"message":"Key sk-or-v1-abcdef0123456789 (sk-ant-api03-XYZXYZXYZ) is limited; sk-1 ok"}}"#,
+        );
+        assert_eq!(
+            quoted.message.as_deref(),
+            Some("Key sk-*** sk-*** is limited; sk-1 ok")
+        );
+        let more = parse_error_body(
+            br#"{"error":{"message":"Authorization: Bearer abc.def-ghi refused for sk_live_0123456789abc and AIzaSyA0123456789xyz at https://x.example/v1?alt=sse&key=SECRET123&n=1 (token=t0ps3cret)"}}"#,
+        );
+        assert_eq!(
+            more.message.as_deref(),
+            Some(
+                "Authorization: Bearer *** refused for sk_live_*** and AIza*** at https://x.example/v1?alt=sse&key=***&n=1 (token=***)"
+            )
+        );
+        // Words that only look alike stay.
+        let plain =
+            parse_error_body(br#"{"error":{"message":"monkey=1 tokens=5 Bearer-less ask-me"}}"#);
+        assert_eq!(
+            plain.message.as_deref(),
+            Some("monkey=1 tokens=5 Bearer-less ask-me")
+        );
+        assert_eq!(
+            parse_error_body(br#"{"error":{"message":" \n\t "}}"#).message,
+            None
+        );
+    }
+
+    #[test]
+    fn logs_only_plain_rate_limit_header_values() {
+        let read = RateLimitHeaders::read(&headers(&[
+            ("x-ratelimit-limit", "20"),
+            ("x-ratelimit-remaining", "0"),
+            ("x-ratelimit-reset", "1797542430000"),
+            ("authorization", "Bearer sk-or-secret"),
+        ]));
+        assert_eq!(
+            [read.retry_after, read.limit, read.remaining, read.reset],
+            ["-", "20", "0", "1797542430000"]
+        );
+        let odd = RateLimitHeaders::read(&headers(&[
+            ("retry-after", "Wed, 02 Dec 2026 21:28:37 GMT"),
+            ("x-ratelimit-reset", "secret=abc\"x"),
+        ]));
+        assert_eq!(odd.retry_after, "Wed, 02 Dec 2026 21:28:37 GMT");
+        assert_eq!(odd.reset, "?");
+    }
+
     #[test]
     fn a_429_or_a_503_with_a_wait_is_a_rate_limit() {
-        let wait = Some(Duration::from_secs(1));
-        assert!(rate_limited(429, None));
-        assert!(rate_limited(429, wait));
-        assert!(rate_limited(503, wait));
-        assert!(!rate_limited(503, None));
-        assert!(!rate_limited(502, wait));
-        assert!(!rate_limited(408, None));
+        assert!(rate_limited(429, false, None));
+        assert!(rate_limited(429, true, None));
+        assert!(rate_limited(503, true, None));
+        assert!(!rate_limited(503, false, None));
+        // OpenRouter's in-flight budget 402 says to wait, by Retry-After or by its code.
+        assert!(rate_limited(402, true, None));
+        assert!(rate_limited(
+            402,
+            false,
+            Some("openrouter_in_flight_budget")
+        ));
+        assert!(!rate_limited(502, true, None));
+        assert!(!rate_limited(408, false, None));
+    }
+
+    /// A 402 for credit used up must not read as rate limiting, even when the answer carries
+    /// OpenRouter's rate-limit headers: only `Retry-After` or the in-flight budget code says
+    /// a wait helps.
+    #[test]
+    fn a_402_with_only_a_rate_limit_reset_is_not_a_rate_limit() {
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(1_797_542_400);
+        let reset_only = headers(&[
+            ("x-ratelimit-limit", "20"),
+            ("x-ratelimit-remaining", "0"),
+            ("x-ratelimit-reset", "1797542430000"),
+        ]);
+        assert!(provider_wait(&reset_only, now).is_some());
+        let sent = retry_after(&reset_only, now).is_some();
+        let credits = parse_error_body(
+            br#"{"error":{"code":402,"message":"Insufficient credits","metadata":{"error_type":"insufficient_credits"}}}"#,
+        );
+        assert!(!rate_limited(402, sent, credits.code.as_deref()));
+        assert!(!rate_limited(503, sent, None));
+        let in_flight = parse_error_body(
+            br#"{"error":{"code":"openrouter_in_flight_budget","message":"Calls in flight hold your balance."}}"#,
+        );
+        assert!(rate_limited(402, sent, in_flight.code.as_deref()));
     }
 
     #[test]
@@ -188,7 +527,9 @@ mod tests {
             ),
             ErrorBody {
                 id: Some("gen-9".into()),
-                code: Some("rate_limited".into())
+                code: Some("rate_limited".into()),
+                provider_name: None,
+                message: Some("Rate limit exceeded: secret prompt".into()),
             }
         );
         assert_eq!(
@@ -197,7 +538,9 @@ mod tests {
             ),
             ErrorBody {
                 id: None,
-                code: Some("rate_limit_exceeded".into())
+                code: Some("rate_limit_exceeded".into()),
+                provider_name: None,
+                message: None,
             }
         );
         assert_eq!(parse_error_body(b"<html>"), ErrorBody::default());

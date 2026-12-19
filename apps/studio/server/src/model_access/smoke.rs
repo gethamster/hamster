@@ -323,6 +323,18 @@ async fn model_refusals_answer_their_code_and_sentence() {
             false,
             "This message and the conversation before it are too large for one model call.",
         ),
+        (
+            ModelProviderRateLimited,
+            "model_provider_rate_limited",
+            true,
+            "The model provider is rate limiting the selected model, so the model was not asked. Try again in a few minutes, or choose another model in Settings.",
+        ),
+        (
+            TeamModelCallsFull,
+            "team_model_calls_full",
+            true,
+            "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
+        ),
     ];
     assert_eq!(
         pinned.iter().map(|row| row.0).collect::<Vec<_>>(),

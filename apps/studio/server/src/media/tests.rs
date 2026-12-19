@@ -395,6 +395,8 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
         let (status, headers, body) = as_reader.get(&format!("/api/v1/media/{}", video.id), None).await;
         assert_eq!((status, body), (StatusCode::OK, clip));
         assert_eq!(headers["content-type"], "video/mp4");
+        assert!(headers.get("content-security-policy").is_none(), "Chrome plays no video opened as its own tab under `sandbox`");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
         let (status, headers, _) = as_reader.get(&format!("/api/v1/media/{}/preview", video.id), None).await;
         assert_eq!((status, &headers["content-type"]), (StatusCode::OK, &"image/jpeg".parse()?));
         assert!(matches!(create(&state, NewMedia { poster: Some(video.id), ..new(org, project, owner, &mp4(), "video/mp4", vec![]) }).await, Err(AppError::Invalid(_))), "a poster is an image");
@@ -674,3 +676,6 @@ mod layout_db;
 
 #[path = "delivery_tests.rs"]
 mod delivery_db;
+
+#[path = "chief_layout_tests.rs"]
+mod chief_layout_db;

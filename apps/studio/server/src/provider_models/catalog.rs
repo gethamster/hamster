@@ -413,6 +413,36 @@ pub(crate) async fn set_for_test(models: Value) {
     state.refreshing = false;
     state.in_flight = None;
 }
+/// The display name Settings shows for a model, for an agent provider name and model id:
+/// ChatGPT's own list for `chatgpt`, else OpenRouter's index under the model's advertised id
+/// (`bedrock`, `us.anthropic.claude-sonnet-4-6` is `Anthropic: Claude Sonnet 4.6`). `None`
+/// when the index is unavailable or lists no name of its own for the model.
+pub(crate) async fn advertised_name(provider: &str, model: &str) -> Option<String> {
+    if provider == "chatgpt" {
+        return name_in(&crate::providers::codex_models(), model);
+    }
+    name_in(&openrouter().await.ok()?, &named_id(provider, model)?)
+}
+/// The catalog entry a model's name is read from. An Anthropic model is read with its dotted
+/// version, as a Bedrock id is: the hosted broker serves a Bedrock model under the Anthropic
+/// API, so a turn can record `anthropic/us.anthropic.claude-sonnet-4-6`, and Anthropic's own
+/// ids (`claude-sonnet-4-6`) use dashes where the catalog uses a dot.
+fn named_id(provider: &str, model: &str) -> Option<String> {
+    if provider != "anthropic" {
+        return advertised_id(provider, model);
+    }
+    let bare = model.strip_prefix("us.").unwrap_or(model);
+    let bare = bare.strip_prefix("anthropic.").unwrap_or(bare);
+    advertised_id("bedrock", &format!("anthropic.{bare}"))
+}
+fn name_in(models: &[Value], id: &str) -> Option<String> {
+    models
+        .iter()
+        .find(|model| model["id"] == id)
+        .and_then(|model| model["name"].as_str())
+        .filter(|name| *name != id)
+        .map(str::to_owned)
+}
 /// The context window the model advertises, for an agent provider name and model id.
 pub(crate) async fn advertised_window(provider: &str, model: &str) -> Option<u64> {
     if provider == "chatgpt" {
@@ -447,6 +477,30 @@ mod advertised_tests {
         );
         assert_eq!(window("openai", "unadvertised"), None);
         assert_eq!(advertised_id("chatgpt", "gpt-6.1-sol"), None);
+    }
+    #[test]
+    fn a_model_is_named_as_its_advertised_entry_names_it() {
+        let models = parse(&json!({"data":[
+            {"id":"anthropic/claude-sonnet-4.6","name":"Anthropic: Claude Sonnet 4.6"},
+            {"id":"particle-ai/particle-1"},
+        ]}))
+        .unwrap();
+        for (provider, model) in [
+            ("bedrock", "us.anthropic.claude-sonnet-4-6"),
+            ("anthropic", "us.anthropic.claude-sonnet-4-6"),
+            ("anthropic", "claude-sonnet-4-6"),
+            ("anthropic", "claude-sonnet-4.6"),
+        ] {
+            let id = named_id(provider, model).unwrap();
+            assert_eq!(
+                name_in(&models, &id).as_deref(),
+                Some("Anthropic: Claude Sonnet 4.6"),
+                "{provider}/{model}"
+            );
+        }
+        // An entry without a name of its own (its id) is no name.
+        assert_eq!(name_in(&models, "particle-ai/particle-1"), None);
+        assert_eq!(name_in(&models, "other/model"), None);
     }
     #[test]
     fn a_model_advertises_its_reasoning_levels_least_first() {
