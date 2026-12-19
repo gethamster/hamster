@@ -4366,6 +4366,7 @@ CREATE TABLE public.team_messages (
     digest_version bigint DEFAULT 0 NOT NULL,
     thread_id uuid,
     media_ids uuid[],
+    kind text DEFAULT 'message'::text NOT NULL,
     CONSTRAINT team_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT team_messages_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT team_messages_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))

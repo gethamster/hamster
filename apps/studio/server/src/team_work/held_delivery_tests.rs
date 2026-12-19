@@ -713,6 +713,78 @@ async fn claim(pool: PgPool, url: String) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_a_lapsed_delegate_claim_is_taken_over() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("held_claim_lapse", move |pool| lapse(pool, url)).await
+}
+
+/// 6b. A running call renews its claim. Once its lease lapses (the call stalled past it),
+/// another call takes the chat over, and the first call can neither renew nor release it.
+async fn lapse(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(false).await?;
+    let (state, chief, _platform, _system) = fixture(&pool, url).await?;
+    let context = chat(&state, &chief, "held-claim-lapse").await?;
+    let (org, conversation) = (context.organization_id, context.conversation_id.unwrap());
+    let lease = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT lease_until FROM backend_operations WHERE org_id=$1 AND operation_id=$2 AND state='dispatching'",
+        )
+        .bind(org)
+        .bind(format!("team-delegate:{conversation}"))
+        .fetch_optional(&pool)
+        .await
+    };
+    let first = delegate_claim::take(&pool, org, conversation).await?;
+    let before = lease(pool.clone()).await?.flatten().expect("claimed");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(first.renew_now().await?, "the holder renews its own claim");
+    first.fenced(async {
+        let mut tx = pool.begin().await?;
+        delegate_claim::fence(&mut tx).await?;
+        tx.rollback().await?;
+        anyhow::Ok(())
+    })
+    .await?;
+    let after = lease(pool.clone()).await?.flatten().expect("still claimed");
+    assert!(after > before, "renewal moves the lease on");
+    // The first call stalls past its lease.
+    sqlx::query("UPDATE backend_operations SET lease_until=now()-interval '1 second' WHERE org_id=$1 AND operation_id=$2")
+        .bind(org)
+        .bind(format!("team-delegate:{conversation}"))
+        .execute(&pool)
+        .await?;
+    let second = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        delegate_claim::take(&pool, org, conversation),
+    )
+    .await??;
+    assert!(!first.renew_now().await?, "a lapsed claim does not renew over the new one");
+    // The lapsed call's decision write is refused; the new holder's goes through.
+    let write = |pool: PgPool| async move {
+        let mut tx = pool.begin().await?;
+        let fenced = delegate_claim::fence(&mut tx).await;
+        tx.rollback().await?;
+        anyhow::Ok(fenced)
+    };
+    match first.fenced(write(pool.clone())).await? {
+        Err(AppError::Unavailable(message)) => assert!(message.contains("Try again"), "{message}"),
+        other => panic!("a lapsed claim must not write its decision: {other:?}"),
+    }
+    second.fenced(write(pool.clone())).await??;
+    first.release().await?;
+    assert!(
+        lease(pool.clone()).await?.flatten().is_some(),
+        "the lapsed call's release leaves the new claim in place"
+    );
+    assert!(second.renew_now().await?);
+    second.release().await?;
+    assert!(lease(pool.clone()).await?.is_none(), "the holder's release frees the chat");
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
 async fn postgres_a_routing_outage_says_so_when_home_cannot_take_the_thread() -> anyhow::Result<()>
 {
     let url = std::env::var("TEST_DATABASE_URL")?;
@@ -738,6 +810,9 @@ async fn routing_down(pool: PgPool, url: String) -> anyhow::Result<()> {
     match delegate(&state, &down, &ask).await {
         Err(AppError::Unavailable(message)) => {
             assert!(message.contains("Try again"), "{message}");
+            // A note-only ask hears that the note was not saved, never about a build.
+            assert!(message.contains("could not save this note"), "{message}");
+            assert!(!message.contains("Delivery"), "{message}");
         }
         other => panic!("a routing outage must say so: {other:?}"),
     }

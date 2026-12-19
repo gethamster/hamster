@@ -314,20 +314,31 @@ const MESSAGES: i64 = 100;
 /// shows the first line of what was written to them. Studio marks a message replied when the
 /// member writes back to its sender in the same project, on the same thread (or directly, when
 /// neither names a thread), so a pending one still waits; one older than [`DAYS`] is folded. Mark all seen reads this same list.
+/// An access request stays pending after a reply and leaves the list once its sender holds the
+/// access it asks for in its project, or is no longer a member; its button opens that project's
+/// access page for them.
 pub(super) async fn messages(
     pool: &sqlx::PgPool,
     origin: &str,
     grant: &Grant,
 ) -> AppResult<Vec<Row>> {
     use sqlx::Row as _;
+    // A granted access request is marked seen here; the filter below stays as a fallback.
+    if let Err(error) =
+        crate::team_messages::settle_granted(&mut *pool.acquire().await?, grant.org_id, grant.actor_id).await
+    {
+        tracing::warn!(%error, "Slack Home could not mark granted access requests seen");
+    }
     let waiting = sqlx::query(
         "WITH waiting AS MATERIALIZED (
-            SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at,t.body,t.body_sealed,t.key_version
+            SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at,t.body,t.body_sealed,t.key_version,t.kind
             FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id
             WHERE r.recipient_id=$2 AND r.state='pending' AND t.org_id=$1
-        ) SELECT w.id,w.thread_id,w.created_at,w.body,w.body_sealed,w.key_version,u.id AS sender,u.name,wt.title
+        ) SELECT w.id,w.project_id,w.thread_id,w.created_at,w.body,w.body_sealed,w.key_version,w.kind,u.id AS sender,u.name,wt.title
           FROM waiting w JOIN users u ON u.id=w.sender_id LEFT JOIN workspace_threads wt ON wt.id=w.thread_id
-          WHERE w.project_id IN (
+          WHERE (w.kind='message' OR (authz_member_valid($1,w.sender_id)
+              AND NOT authz_permission_valid($1,w.sender_id,w.project_id,split_part(w.kind,':',2),false,ARRAY[]::uuid[])))
+            AND w.project_id IN (
             SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT project_id FROM waiting),'read') allowed(id))
             AND (w.thread_id IS NULL OR w.thread_id IN (
               SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT thread_id FROM waiting WHERE thread_id IS NOT NULL),'read') allowed(id)))
@@ -375,7 +386,13 @@ pub(super) async fn messages(
             row.at = Some(at);
             row.older = at < cutoff;
             row.thread = thread;
+            let access = found.get::<String, _>("kind") != crate::team_messages::PLAIN;
             match (thread, found.get::<Option<String>, _>("title")) {
+                _ if access => {
+                    row.tag = Some("asks for access");
+                    row.url = give_access(origin, found.get("project_id"), found.get("sender"));
+                    row.primary = Some(Primary::Link(GIVE_ACCESS));
+                }
                 (Some(thread), title) => {
                     row.on = Some((
                         title.unwrap_or_else(|| "a thread".to_owned()),
@@ -391,6 +408,29 @@ pub(super) async fn messages(
             row
         })
         .collect())
+}
+
+/// The button an access request's row carries.
+pub(super) const GIVE_ACCESS: &str = "Give access";
+
+/// The project's access page, with the person who asked chosen in its Add access form.
+fn give_access(origin: &str, project: Uuid, member: Uuid) -> String {
+    let page = links::project_settings(origin, project, links::ProjectSettingsPage::Access);
+    format!("{page}?member={member}")
+}
+
+/// Who a review row names: the change's author, who raised it, not the owner of its thread.
+/// The owner stands in only for a change that names no author.
+fn change_author(change: &Value, owner: Option<Person>) -> Option<Person> {
+    let Some(name) = word(&change["author"]) else {
+        return owner;
+    };
+    // The change names its author by name; the owner's id is kept only when it is that person.
+    let id = owner.filter(|o| o.name == name).and_then(|o| o.id);
+    Some(Person {
+        id,
+        name: name.to_owned(),
+    })
 }
 
 fn owner(thread: &Value) -> Option<Person> {
@@ -551,12 +591,7 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
         row.change = Some(id.to_owned());
         row.thread = thread;
         let t = thread.and_then(|t| by_id.get(&t));
-        row.person = t.and_then(|t| owner(t)).or_else(|| {
-            word(&change["author"]).map(|name| Person {
-                id: None,
-                name: name.to_owned(),
-            })
-        });
+        row.person = change_author(change, t.and_then(|t| owner(t)));
         row.at = t.and_then(|t| moved(t));
         row.stage = Some(2);
         row.facts = change_facts(
