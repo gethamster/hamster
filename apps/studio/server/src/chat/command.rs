@@ -381,7 +381,7 @@ const DM_PROJECT_MIGRATION: i64 = 20261218180511;
 /// project was the old default, not a choice, and stays NULL; so does a link on an install with
 /// no project. Only links made before the column existed count: a later link's grant project is
 /// not a choice. Safe to run again: a link already carried over is left alone.
-pub(crate) async fn carry_over_dm_projects(pool: &sqlx::PgPool) -> AppResult<u64> {
+pub async fn carry_over_dm_projects(pool: &sqlx::PgPool) -> AppResult<u64> {
     Ok(sqlx::query(
         "UPDATE chat_links l SET dm_project_id = c.project_id \
          FROM agent_connections c, chat_installs i, _sqlx_migrations m \
