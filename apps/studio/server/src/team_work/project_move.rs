@@ -81,6 +81,7 @@ pub(crate) async fn guessed_record(
     to: Uuid,
 ) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
+    delegate_claim::fence(&mut tx).await?;
     let from: Uuid = sqlx::query_scalar(
         "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread' FOR UPDATE",
     )

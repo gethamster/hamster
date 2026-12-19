@@ -615,6 +615,16 @@ async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Res
         let reviewer = give("Reviewer").await?;
         assert!(row_of(asked).await?.is_none(), "granting approve clears it");
         assert_eq!(state_of(asked).await?, "acknowledged");
+        // Vic's sent box says the access was given, not that Ana saw it.
+        let sent_to = |id: Uuid| {
+            let (state, vic) = (state.clone(), vic.clone());
+            async move {
+                let read = crate::team_messages::execute(&state, &vic, "messages.get", &json!({"messageId": id})).await?;
+                anyhow::Ok(read["to"][0].clone())
+            }
+        };
+        let to = sent_to(asked).await?;
+        assert_eq!((to["state"].as_str(), to["accessGiven"].as_bool()), (Some("acknowledged"), Some(true)), "{to}");
         // A later revoke does not bring it back.
         sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(reviewer).execute(&pool).await?;
         assert!(row_of(asked).await?.is_none(), "a revoke after the grant leaves it handled");
@@ -627,13 +637,20 @@ async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Res
         crate::team_messages::execute(&state, &ana, "messages.respond", &json!({
             "operationId": "dismiss", "messageId": other})).await?;
         assert!(row_of(other).await?.is_none(), "Dismiss clears it");
+        let to = sent_to(other).await?;
+        assert!(to.get("accessGiven").is_none() && to["connectionId"].is_string(), "a dismissed request is seen, not given: {to}");
 
         // The inbox settles a granted request too: Vic gets merge rights, and Ana's agent no
         // longer lists the request as pending.
         let merge = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
             "operationId": "ask-merge-2", "body": "Merge rights?", "memberId": ana.actor_id, "access": "git_merge"})).await?;
         let merge: Uuid = merge["messageId"].as_str().expect("id").parse()?;
+        // The session-start count does not count a request whose access was given.
+        crate::team_messages::delivery::tell(&pool, &ana).await?;
+        let merge_late = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-merge-3", "body": "Merge rights, again?", "memberId": ana.actor_id, "access": "git_merge"})).await?;
         let merger = give("Contributor").await?;
+        assert_eq!(crate::team_messages::delivery::tell(&pool, &ana).await?.count, 0, "{merge_late}");
         let inbox = crate::team_messages::execute(&state, &ana, "messages.list", &json!({"state": "pending"})).await?;
         assert!(!inbox.to_string().contains(&merge.to_string()), "{inbox}");
         assert_eq!(state_of(merge).await?, "acknowledged");

@@ -925,8 +925,7 @@ pub(crate) fn body_matches_query(body: &str, q: &str) -> bool {
         .all(|word| body.contains(&word.to_lowercase()))
 }
 
-/// The member's received messages (`box=inbox`, the default) or sent ones, newest first, from
-/// every project of the organization they can still read.
+/// The list asks for the sent box.
 fn sent_box(input: &List) -> bool {
     input.mailbox.as_deref() == Some("sent")
 }
@@ -953,6 +952,8 @@ pub(crate) async fn settle_granted(
     .rows_affected())
 }
 
+/// The member's received messages (`box=inbox`, the default) or sent ones, newest first, from
+/// every project of the organization they can still read.
 async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<Value> {
     if !sent_box(&input) {
         settle_granted(conn, grant.org_id, grant.actor_id).await?;
@@ -1085,6 +1086,7 @@ async fn summaries_batch(
         if sender != grant.actor_id && yours.is_none() {
             continue;
         }
+        let access_request = row.get::<String, _>("kind") != PLAIN;
         let to: Vec<Value> = recipients
             .iter()
             .map(|r| {
@@ -1094,6 +1096,7 @@ async fn summaries_batch(
                     &r.get::<String, _>("state"),
                     r.get("responded_at"),
                     r.get("acknowledged_connection"),
+                    access_request,
                 )
             })
             .collect();
@@ -1138,13 +1141,16 @@ async fn summaries_batch(
 }
 
 /// One recipient as a message read shows them. `connection` is set only when that
-/// connection acknowledged the message.
+/// connection acknowledged the message. Every acknowledgement a recipient makes records its
+/// connection, so an access request acknowledged without one was settled by the grant it asked
+/// for: `accessGiven` tells the sender so, and the recipient never opened it.
 pub(crate) fn recipient_json(
     member_id: Uuid,
     name: &str,
     state: &str,
     responded_at: Option<DateTime<Utc>>,
     connection: Option<Uuid>,
+    access_request: bool,
 ) -> Value {
     let mut recipient = json!({
         "memberId": member_id,
@@ -1152,8 +1158,10 @@ pub(crate) fn recipient_json(
         "state": state,
         "respondedAt": responded_at,
     });
-    if let Some(connection) = connection {
-        recipient["connectionId"] = json!(connection);
+    match connection {
+        Some(connection) => recipient["connectionId"] = json!(connection),
+        None if access_request && state == "acknowledged" => recipient["accessGiven"] = json!(true),
+        None => {}
     }
     recipient
 }
@@ -1381,10 +1389,38 @@ mod tests {
     fn an_acknowledgement_names_the_connection_that_sent_it() {
         let member = Uuid::nil();
         let connection = Uuid::from_u128(7);
-        let seen = recipient_json(member, "Jeremiah", "acknowledged", None, Some(connection));
+        let seen = recipient_json(
+            member,
+            "Jeremiah",
+            "acknowledged",
+            None,
+            Some(connection),
+            false,
+        );
         assert_eq!(seen["connectionId"], json!(connection));
-        let pending = recipient_json(member, "Jeremiah", "pending", None, None);
+        let pending = recipient_json(member, "Jeremiah", "pending", None, None, false);
         assert!(pending.get("connectionId").is_none(), "{pending}");
+    }
+
+    #[test]
+    fn an_access_request_settled_by_its_grant_says_access_given() {
+        let member = Uuid::nil();
+        let given = recipient_json(member, "Ana", "acknowledged", None, None, true);
+        assert_eq!(given["accessGiven"], true, "{given}");
+        assert_eq!(given["state"], "acknowledged", "{given}");
+        let dismissed = recipient_json(
+            member,
+            "Ana",
+            "acknowledged",
+            None,
+            Some(Uuid::from_u128(7)),
+            true,
+        );
+        assert!(dismissed.get("accessGiven").is_none(), "{dismissed}");
+        let waiting = recipient_json(member, "Ana", "pending", None, None, true);
+        assert!(waiting.get("accessGiven").is_none(), "{waiting}");
+        let plain = recipient_json(member, "Ana", "acknowledged", None, None, false);
+        assert!(plain.get("accessGiven").is_none(), "{plain}");
     }
 
     #[test]

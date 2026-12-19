@@ -785,6 +785,77 @@ async fn lapse(pool: PgPool, url: String) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_a_lapsed_claim_cannot_move_a_guessed_thread() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("held_lapsed_move", move |pool| lapsed_move(pool, url)).await
+}
+
+/// 6c. Moving a guessed thread to the named project is a decision write: a call whose claim
+/// lapsed leaves the thread where it is, and the current holder moves it.
+async fn lapsed_move(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(false).await?;
+    let (state, chief, platform, system) = fixture(&pool, url).await?;
+    let context = chat(&state, &chief, "held-lapsed-move").await?;
+    let (org, conversation) = (context.organization_id, context.conversation_id.unwrap());
+    says(&pool, &context, "Fix the stale avatar.", 30).await?;
+    let held = delegate(
+        &state,
+        &context,
+        &json!({"title": "Stale avatar", "message": "It flickers on load. [unsure]"}),
+    )
+    .await?;
+    assert_eq!(held["delivery"]["reason"], "project_unsure", "{held}");
+    let thread = thread_of(&held);
+    let project_of = || async {
+        sqlx::query_scalar::<_, Uuid>("SELECT project_id FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await
+    };
+    let first = delegate_claim::take(&pool, org, conversation).await?;
+    sqlx::query("UPDATE backend_operations SET lease_until=now()-interval '1 second' WHERE org_id=$1 AND operation_id=$2")
+        .bind(org)
+        .bind(format!("team-delegate:{conversation}"))
+        .execute(&pool)
+        .await?;
+    let moved = first
+        .fenced(project_move::guessed_record(
+            &state,
+            context.actor_id,
+            org,
+            thread,
+            system,
+        ))
+        .await;
+    assert!(matches!(moved, Err(AppError::Unavailable(_))), "{moved:?}");
+    assert_eq!(
+        project_of().await?,
+        platform,
+        "a lapsed claim leaves the thread where it is"
+    );
+    let second = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        delegate_claim::take(&pool, org, conversation),
+    )
+    .await??;
+    second
+        .fenced(project_move::guessed_record(
+            &state,
+            context.actor_id,
+            org,
+            thread,
+            system,
+        ))
+        .await?;
+    assert_eq!(project_of().await?, system, "the holder moves it");
+    first.release().await?;
+    second.release().await?;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
 async fn postgres_a_routing_outage_says_so_when_home_cannot_take_the_thread() -> anyhow::Result<()>
 {
     let url = std::env::var("TEST_DATABASE_URL")?;

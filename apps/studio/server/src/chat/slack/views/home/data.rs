@@ -309,6 +309,22 @@ async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult
 /// Most messages Needs you reads, folded ones included.
 const MESSAGES: i64 = 100;
 
+/// Marks seen the member's granted access requests. A failure is logged and Home goes on: the
+/// Needs you filter hides a granted request anyway.
+async fn settle_granted(pool: &sqlx::PgPool, grant: &Grant) {
+    let settled = match pool.acquire().await {
+        Ok(mut conn) => {
+            crate::team_messages::settle_granted(&mut conn, grant.org_id, grant.actor_id)
+                .await
+                .map(drop)
+        }
+        Err(error) => Err(error.into()),
+    };
+    if let Err(error) = settled {
+        tracing::warn!(%error, "Slack Home could not mark granted access requests seen");
+    }
+}
+
 /// Teammates' messages that wait for the member, from every project of the organization they can
 /// read: a message is for its member, not a project. Home is the member's own view, so a row
 /// shows the first line of what was written to them. Studio marks a message replied when the
@@ -324,11 +340,7 @@ pub(super) async fn messages(
 ) -> AppResult<Vec<Row>> {
     use sqlx::Row as _;
     // A granted access request is marked seen here; the filter below stays as a fallback.
-    if let Err(error) =
-        crate::team_messages::settle_granted(&mut *pool.acquire().await?, grant.org_id, grant.actor_id).await
-    {
-        tracing::warn!(%error, "Slack Home could not mark granted access requests seen");
-    }
+    settle_granted(pool, grant).await;
     let waiting = sqlx::query(
         "WITH waiting AS MATERIALIZED (
             SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at,t.body,t.body_sealed,t.key_version,t.kind
@@ -874,6 +886,23 @@ fn team(threads: &[Value], merged: &[Merge]) -> Vec<Teammate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn home_goes_on_when_it_cannot_settle_granted_access_requests() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/none")
+            .expect("lazy pool");
+        pool.close().await;
+        let grant = Grant {
+            id: Uuid::nil(),
+            actor_id: Uuid::nil(),
+            org_id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            client_id: "slack".into(),
+        };
+        // A closed pool cannot lend a connection: the step logs and returns.
+        settle_granted(&pool, &grant).await;
+    }
 
     #[test]
     fn split_threads_preserves_order_joined_locally_and_14d_cutoff() {
