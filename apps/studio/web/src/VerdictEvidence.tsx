@@ -1,4 +1,5 @@
-import { VerdictBehavior } from './VerdictBehavior';
+import { firstCheck } from './verdict-intent.mjs';
+import { VerdictBehavior, currentReports } from './VerdictBehavior';
 import { useState } from 'react';
 import { BookOpen, Circle, CircleAlert, CircleCheck, CircleX, FileText, Gavel, LockKeyhole, MessageCircle, Scale } from 'lucide-react';
 import { StatusPill } from './components/StatusPill';
@@ -10,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { knowledgeUrl } from './navigation.mjs';
 import type { ReleaseChange, VerdictCheck as Check } from './release-changes';
+import { ChangeStatus } from './release-parts';
 import { latencyComparison } from './verdict-measurement.mjs';
 import { result, verdictDisplay } from './verdict-display';
 import { Findings } from './VerdictFindings';
@@ -30,7 +32,11 @@ function color(label: string) {
 
 export function VerdictFooter({ change, stale }: { change: ReleaseChange; stale: boolean }) {
   const { footer } = verdictDisplay(change, stale);
-  const tone = footer === 'Passed' ? 'done' : ['Running', 'In progress', 'Out of date', 'Not run'].includes(footer) ? 'waiting' : 'attention';
+  if (footer === 'Passed') return <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 align-middle @max-2xl/table:justify-end">
+    <ChangeStatus state={change.state} />
+    <span className="text-xs text-muted-foreground">{change.checks.every(check => result(check) === 'Passed') ? 'Checks passed' : 'Verdict passed'}</span>
+  </span>;
+  const tone = ['Running', 'In progress', 'Out of date', 'Not run'].includes(footer) ? 'waiting' : 'attention';
   return <StatusPill tone={tone}>{footer}</StatusPill>;
 }
 
@@ -50,7 +56,7 @@ export function VerdictMode({ project, enforce }: { project: string; enforce: bo
 function Dots({ checks }: { checks: Check[] }) {
   const labels = checks.map(result);
   const summary = [...new Set(labels)].map(label => `${labels.filter(s => s === label).length} ${label.toLowerCase()}`).join(', ');
-  return <Tooltip><TooltipTrigger aria-label={summary} className="flex min-h-3 flex-wrap items-center gap-1.5">
+  return <Tooltip><TooltipTrigger aria-label={summary} className="flex min-h-8 flex-wrap items-center gap-1.5">
     {labels.map((label, i) => <span key={i} className={`size-2 rounded-full ${color(label)} ${label === 'Not run' ? 'border border-current' : label === 'Running' ? 'bg-info motion-safe:animate-pulse' : 'bg-current'}`} />)}
   </TooltipTrigger><TooltipContent>{summary}</TooltipContent></Tooltip>;
 }
@@ -76,15 +82,19 @@ function Obligation({ check, project, focus, suffix, ask }: {
   const title = source && `${from}: ${source.title || source.id}`;
   return <Collapsible defaultOpen={focus} className="min-w-0 border-t">
     <CollapsibleTrigger className="flex min-h-11 w-full cursor-pointer items-center gap-2 py-2 text-left sm:min-h-9">
-      <span className={`inline-flex items-center gap-1.5 text-xs ${color(label)}`}><ResultIcon label={label} />{label}{check.mandatory === false ? ' · Optional' : ''}</span>
+      <span className={`inline-flex items-center gap-1.5 text-xs ${label==='Passed'?'text-muted-foreground':color(label)}`}><ResultIcon label={label} />{label}{check.mandatory === false ? ' · Optional' : ''}</span>
       <span className="min-w-0 flex-1 text-sm wrap-anywhere">{check.displayName || check.name}</span>
       {['Fixing', 'Running'].includes(label) && <HamsterLogo size={11} className="shrink-0 text-muted-foreground motion-safe:animate-spin" />}
     </CollapsibleTrigger>
+    {source?.kind==='decision' && !details && <a className="mb-2 inline-flex max-w-full items-center gap-1 text-xs underline decoration-border underline-offset-2"
+      href={knowledgeUrl({project,doc:source.id,version:source.revision})}><Gavel size={13} aria-hidden />
+      <span className="truncate">{title}</span>{source.revision && <span className="shrink-0">· {source.revision.slice(0,7)}</span>}
+    </a>}
     <CollapsibleContent className="mb-2.5 ml-1.5 grid min-w-0 gap-1 border-l pl-3 text-xs text-muted-foreground wrap-anywhere">
       {!details && value && <p>{value}</p>}
       {!details && check.limitations && <p><strong>Limits</strong> · {check.limitations}</p>}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        {source && <a href={knowledgeUrl({ project, doc: source.id, version: source.revision })} title={title}
+        {source && (source.kind!=='decision'||details) && <a href={knowledgeUrl({ project, doc: source.id, version: source.revision })} title={title}
           className="inline-flex min-w-0 flex-1 items-center gap-1 underline decoration-border underline-offset-3 hover:decoration-current max-sm:min-h-11">
           <Icon size={12} className="shrink-0" aria-hidden /><span className="truncate">{title}</span>
         </a>}
@@ -110,7 +120,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
   const editable = !stale && canRequest(change);
   const retry = canRequest(change) && !!change.verdict?.actions?.includes('try_again');
   const revise = editable && !!locked.length && !retry && label !== 'Running';
-  const [request, setRequest] = useState<{ kind: VerdictRequestKind; obligation?: string; requirementId?: string; initialRevision?: string; example?: string; pair?: string } | null>(() => {
+  const [prompt, setRequest] = useState<{ kind: VerdictRequestKind; obligation?: string; requirementId?: string } | null>(() => {
     const action = query.get('action');
     if (action === 'refresh' && retry) return { kind: 'refresh' };
     if (action === 'revise_contract' && revise) return { kind: 'revise_contract' };
@@ -118,22 +128,26 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
     return null;
   });
   if (!first) return null;
-  const showBehavior = !stale && !history && label !== 'Out of date';
-  const pair = JSON.stringify([change.id, change.baseSha, change.headSha, change.verdict?.behavior]);
+  const showBehavior = !stale && !history && ['Passed','Failed','Merged with failures','Insufficient evidence','Needs evidence'].includes(label);
+  const reports = showBehavior ? currentReports(change) : [];
   const propose = showBehavior && revise && change.verdict?.actions?.includes('revise_contract');
-  const prompt = request?.pair && (!propose || request.pair !== pair) ? null : request;
   if (onOpen) return <section className="grid min-w-0 gap-3 px-2" aria-label="Verdict">
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
       <span className="inline-flex items-center gap-1.5"><ResultIcon label={label} />Verdict: {label}</span>
-      {showBehavior && <VerdictBehavior change={change} compact />}
       {screenshots > 0 && <span className="inline-flex items-center gap-1.5"><CircleCheck size={14} aria-hidden className="text-success" />Screenshots: {screenshots}</span>}
       <Button size="sm" variant="outline" className="ml-auto max-sm:min-h-11" onClick={onOpen}>View evidence</Button>
     </div>
+    {showBehavior && <VerdictBehavior change={change} project={project} compact />}
     <VerdictMode project={project} enforce={enforce} />
   </section>;
-  const attention = obligations.filter(c => c.state !== 'passed');
+  const attention = obligations.filter(c => result(c) !== 'Passed');
   const preview = attention.length || history ? attention : obligations.filter(c => c.limitations);
-  const visible = all ? obligations : preview.slice(0, 3);
+  const priority: Check | undefined = !history && !attention.length && label === 'Passed' ? firstCheck(obligations,reports) : undefined;
+  const visible = all ? obligations : priority ? [priority] : preview.slice(0,3);
+  const hiddenLimits = obligations.filter(c=>c.limitations && !visible.includes(c)).length;
+  const countLabel = label !== 'Passed' || !obligations.length ? label
+    : !attention.length ? `${obligations.length} of ${obligations.length} passed`
+    : attention.every(c=>c.mandatory===false) ? 'Required checks passed' : label;
   const checkedAt = first.checkedAt && new Date(first.checkedAt);
   const description = label === 'Out of date'
     ? first.verdictStatus === 'stale_contract' ? 'The contract has changed since this result.'
@@ -144,11 +158,12 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
     : label === 'Unavailable' ? (first.missingToolchain || first.verdictStatus === 'not_installed' ? "Verdict isn't installed on this instance." : 'The Verdict service is unavailable.')
     : null;
   const lockText = chief ? "Chief wrote this contract. The thread can't change it." : 'This contract is frozen.';
-  return <Card size="sm" className="min-w-0 px-3" role="region" aria-label="Verdict contract">
+  return <>
+  <Card size="sm" className="min-w-0 px-3" role="region" aria-label="Verdict contract">
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="inline-flex items-center gap-2 font-medium">Checks on this change</h3>
       {!!locked.length && <Popover open={showLock} onOpenChange={setShowLock}>
-        <PopoverTrigger aria-label="Frozen contract" title={lockText} openOnHover className="cursor-pointer text-muted-foreground"><LockKeyhole size={12} /></PopoverTrigger>
+        <PopoverTrigger aria-label="Frozen contract" title={lockText} openOnHover className="inline-flex size-8 cursor-pointer items-center justify-center text-muted-foreground max-sm:size-11"><LockKeyhole size={14} /></PopoverTrigger>
         <PopoverContent className="grid gap-2 text-xs">
           <p>{lockText}</p>
           {revise && !prompt && <button className={`${link} w-fit`} type="button" onClick={() => { setShowLock(false); setRequest({ kind: 'revise_contract' }); }}>Revise contract</button>}
@@ -156,16 +171,14 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
       </Popover>}
       <div className="ml-auto flex items-center gap-2.5 text-xs">
         {retry && !prompt && <button type="button" title="Chief checks the change through Verdict again." className={link} onClick={() => setRequest({ kind: 'refresh' })}>Try again</button>}
-        <span className={label === 'Failed' && !fixes ? 'text-warning' : color(label)}>{label === 'Passed' && obligations.length > 0 && obligations.every(c => result(c) === 'Passed') ? obligations.length + ' of ' + obligations.length + ' passed' : label}</span>
+        <span className={label === 'Passed' ? 'font-medium text-foreground' : label === 'Failed' && !fixes ? 'text-warning' : color(label)}>{countLabel}</span>
       </div>
     </div>
-    {prompt && (prompt.kind === 'refresh' ? retry : editable) && <VerdictRequest key={'request-' + (prompt.pair ?? prompt.kind)} project={project} change={change} {...prompt} close={() => setRequest(null)} />}
+    {prompt && (prompt.kind === 'refresh' ? retry : editable) && <VerdictRequest key={JSON.stringify([change.id,change.headSha,prompt.kind])} project={project} change={change} {...prompt} close={() => setRequest(null)} />}
     {description && <p className="text-xs text-muted-foreground">{description}</p>}
     {history && first.previousDecision && <p className="text-xs text-muted-foreground">Previous result: {first.previousDecision}.</p>}
-    {showBehavior && <VerdictBehavior key={'comparison-' + pair} change={change} draft={propose && !prompt
-      ? (initialRevision, example) => setRequest({ kind: 'revise_contract', initialRevision, example, pair }) : undefined} />}
     {!!obligations.length && <>
-      <div className={history ? 'opacity-60' : undefined}><Dots checks={obligations} /></div>
+      {!reports.length && !history && obligations.length>1 && <Dots checks={obligations} />}
       <div className="min-w-0">
         {visible.map((c, i) => history ? <div key={i} className="flex min-h-9 items-center gap-2 border-t py-2 opacity-60">
           <span className={`inline-flex items-center gap-1.5 text-xs ${color(result(c))}`}><ResultIcon label={result(c)} />{result(c)}</span>
@@ -173,10 +186,12 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
         </div> : <Obligation key={c.requirementId ?? `${c.contractHash}:${c.verdictId}:${c.name}`} check={c} project={project}
           focus={c === selected} suffix={visible.slice(0, i).some(prev => prev.verdictId === c.verdictId && !!prev.verdictFreeze === !!c.verdictFreeze) ? '-' + i : ''}
           ask={editable && !prompt && !retry ? () => setRequest({ kind: 'request_evidence', obligation: c.name, requirementId: c.requirementId }) : undefined} />)}
-        {(all || visible.length < obligations.length) && <button type="button" className="min-h-11 w-full cursor-pointer border-t text-left text-xs text-muted-foreground hover:text-foreground sm:min-h-9" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${obligations.length}`}</button>}
+        {(all || visible.length < obligations.length) && <button type="button" className="min-h-11 w-full cursor-pointer border-t text-left text-xs text-muted-foreground hover:text-foreground sm:min-h-9" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${obligations.length}`}{!all && !!hiddenLimits && priority && <span> · {hiddenLimits} with limits</span>}</button>}
         {checkedAt && Number.isFinite(checkedAt.getTime()) && !description && <p className="border-t pt-2.5 text-xs text-muted-foreground">{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} at {checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>}
       </div>
     </>}
     {!stale && !obligations.length && first.output && <details className="min-w-0 text-xs"><summary className="cursor-pointer">Open evidence</summary><Findings check={first} suffix="" /></details>}
-  </Card>;
+  </Card>
+  {reports.length>0 && <VerdictBehavior change={change} project={project} editable={!!propose && !prompt} />}
+  </>;
 }

@@ -29,6 +29,12 @@ function ChangeIcon({ change }: { change: ReleaseChange }) {
   return <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />;
 }
 
+function ChangeRowStatus({ change }: { change: ReleaseChange }) {
+  return (change.state === 'pending' || change.state === 'available') && change.checks?.some(check => check.reportOnly)
+    ? <VerdictFooter change={change} stale={!!change.latestChangeId} />
+    : <ChangeStatus state={change.state} />;
+}
+
 export function ChangeCollection({ changes, loading, hideLoadingIndicator = false, error, projectId, orgId, actions, selectedId, onPrefetch }: {
   changes: ReleaseChange[]; loading: boolean; hideLoadingIndicator?: boolean; error: boolean; projectId: string; orgId: string; actions?: ReactNode; selectedId?: string | null; onPrefetch?: (change: ReleaseChange) => void;
 }) {
@@ -67,7 +73,7 @@ function ChangeTable({ changes, onOpen, selectedId, onPrefetchEnter, onPrefetchL
 }) {
   return <Table aria-label="Changes" surface="plain" className="table-fixed">
     <TableHeader><TableRow>
-      <TableHead>Name</TableHead><TableHead className="w-36 @2xl/table:w-40">Status</TableHead>
+      <TableHead>Name</TableHead><TableHead className="w-38 @2xl/table:w-64">Status</TableHead>
     </TableRow></TableHeader>
     <TableBody>{changes.map(change => {
       const named = releaseTitle(change);
@@ -84,8 +90,7 @@ function ChangeTable({ changes, onOpen, selectedId, onPrefetchEnter, onPrefetchL
             <ChangeIcon change={change} /><TableTitleText>{named.title}</TableTitleText>
           </TableTitle>
         </TableCell>
-        <TableCell>{(change.state === 'pending' || change.state === 'available') && change.checks?.some(c => c.reportOnly)
-          ? <VerdictFooter change={change} stale={!!change.latestChangeId} /> : <ChangeStatus state={change.state} />}</TableCell>
+        <TableCell><ChangeRowStatus change={change} /></TableCell>
       </TableRow>;
     })}</TableBody>
   </Table>;
@@ -114,7 +119,7 @@ function ChangeBoard({ changes, onOpen, onPrefetchEnter, onPrefetchLeave }: {
           <ItemContent className="min-w-0 gap-1">
             <ItemTitle className="list-row-title line-clamp-none w-full wrap-anywhere" dir="auto">{named.title}</ItemTitle>
           </ItemContent>
-          <div className="basis-full pl-7.5"><ChangeStatus state={change.state} /></div>
+          <div className="basis-full pl-7.5"><ChangeRowStatus change={change} /></div>
         </Item>;
       })}
     </section>)}

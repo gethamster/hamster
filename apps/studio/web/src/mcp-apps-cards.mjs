@@ -1,6 +1,6 @@
 // MCP Apps card models: each card tool's structuredContent, shaped for the view in src/mcp-apps.
 // The server declares each result's kind and title in `_meta["supabuild/card"]` and sorts its lists.
-import { groupsFor } from "./verdict-rule.mjs";
+import { wording } from "./verdict-intent.mjs";
 import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./knowledge.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
@@ -714,9 +714,12 @@ function verdictPanel(data, studioOrigin) {
       const [before, after] = list(report.subjects);
       if (before !== data.baseSha || after !== data.headSha || report.changed !== list(report.differences).length
           || !Array.isArray(report.unresolved) || report.compared !== report.changed + report.unchanged) continue;
-      const count = groupsFor(report).length;
-      if (count < report.changed) summary = [summary, count + (count === 1 ? " rule" : " rules") + " to review."].filter(Boolean).join(" ");
-      summary = [summary, `Observed behavior: ${report.changed} changed, ${report.unchanged} unchanged, ${report.unresolved.length} unresolved.`].filter(Boolean).join(" ");
+      const example = report.changed === 1 && report.differences[0];
+      const result = example && example.before && example.after ? wording([example]) : null;
+      const detail = result?.resource && result.summary.length < 180 ? result.summary : "";
+      const changed = report.compared ? `${report.changed} of ${report.compared} examples changed.` : "";
+      const missing = report.unresolved.length ? `${report.unresolved.length} unresolved.` : "";
+      summary = [summary, detail, changed, missing, report.limit_reached && "Some inputs were not tested."].filter(Boolean).join(" ");
     }
   }
   if (mode === "enforce" && merge.allowed === false) summary = [summary, words.waits].filter(Boolean).join(" ");

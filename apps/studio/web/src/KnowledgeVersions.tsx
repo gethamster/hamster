@@ -31,7 +31,8 @@ function statusOf(view: DocumentView, entry: HistoryEntry) {
 }
 
 /** Read-only versions inside the document pane, with the selected text or its changes below the list. */
-export function KnowledgeVersions({ view, projectId, initial }: {
+export function KnowledgeVersions({ view, projectId, initial, uses }: {
+  uses?: (revision: string) => React.ReactNode;
   view: DocumentView; projectId: string; initial?: string | null;
 }) {
   const history = view.history;
@@ -63,6 +64,8 @@ export function KnowledgeVersions({ view, projectId, initial }: {
 
   if (!history.length) return <Empty className="min-h-full"><EmptyDescription className="text-base">No versions yet.</EmptyDescription></Empty>;
   return <div className="knowledge-versions min-w-0">
+        {initial && !history.some(item=>item.revision===initial) &&
+          <p role="status" className="mb-3 text-sm">The linked revision is missing from this history. Check the version you select.</p>}
         <ol role="list" className="m-0 mb-4 max-h-60 min-w-0 list-none divide-y overflow-y-auto border-b p-0" aria-label="Versions">
           {history.map((item, index) => {
             const status = statusOf(view, item);
@@ -94,6 +97,7 @@ export function KnowledgeVersions({ view, projectId, initial }: {
             : !at.data ? <LoadingPulse label="Loading version…" />
             : showChanges && comparable ? <VersionDiff before={titled(before.data)} after={titled(at.data)} />
             : <MarkdownView content={body(at.data)} frontmatter={false} />}
+          {at.data && !at.error && !showChanges && uses?.(entry.revision)}
         </section>}
   </div>;
 }

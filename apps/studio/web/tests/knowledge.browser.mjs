@@ -246,8 +246,11 @@ try{
   assert.equal(await page.locator('.knowledge-document footer').count(),0,'versions keep their own selected-version status');
   await page.getByRole('list',{name:'Versions',exact:true}).getByRole('button',{name:/v1/}).click();
   await page.getByRole('region',{name:'Selected version'}).getByText('Previous guidance.',{exact:true}).waitFor();
+  await contracts.getByText('Check private access',{exact:true}).waitFor();
+  assert.equal(await contracts.getByRole('link',{name:'v1'}).count(),0,'a version does not link to itself');
   await page.getByRole('list',{name:'Versions',exact:true}).getByRole('button',{name:/v2/}).click();
   await page.getByRole('region',{name:'Selected version'}).getByText('Only the authenticated, user-facing host is exposed publicly.',{exact:true}).waitFor();
+  assert.equal(await contracts.count(),0,'a different decision revision does not inherit this citation');
   assert.equal(await page.getByRole('button',{name:'Full text',exact:true}).count(),0,'versions open directly to the document without a second set of tabs');
   await page.getByRole('button',{name:'Compare with previous',exact:true}).click();
   await page.getByLabel('Changes from the previous version').waitFor();

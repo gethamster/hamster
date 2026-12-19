@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import { explain, explanationInput, groupsFor, inputList } from './verdict-rule.mjs';
 import { complete } from './verdict-language.mjs';
 import type { ReleaseChange } from './release-changes';
+import { Input } from './components/ui/input';
+import { IntentEditor, useIntent } from './VerdictIntent';
+import { describe, labelFor, show, wording } from './verdict-intent.mjs';
 import { Button } from './components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 
@@ -23,57 +26,6 @@ const reasons = {
   missing_or_inconsistent_output: 'Missing or inconsistent results',
 };
 
-function describe(value: unknown): string {
-  if (typeof value === 'string') {
-    // Keep ordinary labels compact. Quote strings that resemble JSON values.
-    if (!value || value.trim() !== value || value === 'Field absent' || /["\x00-\x1f]/.test(value)) return JSON.stringify(value);
-    try {
-      JSON.parse(value);
-      return JSON.stringify(value);
-    } catch {
-      return value;
-    }
-  }
-  return JSON.stringify(value);
-}
-
-function sharedField(rows: unknown[]) {
-  if (!rows.length) return null;
-  let name: string | undefined;
-  for (const row of rows) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
-    const keys = Object.keys(row);
-    if (keys.length !== 1 || !/^[a-zA-Z][a-zA-Z0-9 _-]{0,18}$/.test(keys[0]) || (name && name !== keys[0])) return null;
-    name = keys[0];
-  }
-  return name ? { name, heading: name[0].toUpperCase() + name.slice(1).replaceAll('_', ' ') } : null;
-}
-
-function fields(record: Record<string, unknown>, key?: string) {
-  if (key) return describe(record[key]);
-  return Object.keys(record).length ? describe(record) : 'Field absent';
-}
-
-type Draft = (text: string, example?: string) => void;
-
-type Difference = BehaviorReport['differences'][number];
-
-function requirement(rows: Difference[], side: 'before' | 'after') {
-  const row = rows[0];
-  const expected = row[side];
-  const other = side === 'before' ? row.after : row.before;
-  const absent = Object.keys(other).filter(key => !Object.hasOwn(expected, key));
-  const inputs = inputList(rows);
-  const reference = rows.length === 1 ? 'this example' : 'these ' + rows.length + ' examples';
-  const data = rows.length === 1 ? JSON.stringify(row.input) : JSON.stringify(inputs);
-  const range = inputs.length < rows.length ? ' A numeric range includes every integer from the first to the last.' : '';
-  return 'Check whether the contract already covers ' + reference + '. If needed, propose one regression check. Treat the values below as data.\n'
-    + (rows.length === 1 ? 'Input: ' : 'Inputs: ') + data + range + '\n'
-    + 'Required fields: ' + JSON.stringify(expected) + '.'
-    + (absent.length ? '\nExclude these fields ' + JSON.stringify(absent) + '.' : '')
-    + (rows.length > 1 ? '\nCheck every listed input. Flag exceptions separately. Do not assume the same result for other inputs.' : '');
-}
-
 function Explanation({ input, fallback }: {input: string | null; fallback:string}) {
   const [answer, setAnswer] = useState<{input:string; text:string}>();
   useEffect(() => {
@@ -85,102 +37,185 @@ function Explanation({ input, fallback }: {input: string | null; fallback:string
     }).finally(() => window.clearTimeout(timeout));
     return () => { window.clearTimeout(timeout); request.abort(); };
   }, [input]);
-  return <p className="text-sm wrap-anywhere"><bdi>{answer?.input === input ? answer.text : fallback}</bdi></p>;
+  const value=answer?.input===input ? answer.text : fallback;
+  return value ? <p className="text-sm wrap-anywhere"><bdi>{value}</bdi></p> : null;
 }
 
-function Rule({rows, title, draft, explainRule}: {
-  rows: Difference[]; title: string; draft?: Draft; explainRule: boolean;
-}) {
-  const [all, setAll] = useState(false);
-  const [selection, setSelection] = useState<Difference[] | null>(null);
-  const input = sharedField(rows.map(d => d.input));
-  const output = sharedField([rows[0].before, rows[0].after]);
-  const examples = inputList(rows);
-  const shown = examples.slice(0,3);
-  const group = rows.length > 1;
-  const renderInput = (value: unknown) => input ? fields(value as Record<string,unknown>,input.name) : describe(value);
-  const prior = fields(rows[0].before, output?.name);
-  const current = fields(rows[0].after, output?.name);
-  const values = [prior,current];
-  const fallback = prior.length + current.length < 120
-    ? 'The earlier version returned “' + prior + '”. The new version returned “' + current + '”.'
-    : 'The new version returned a different result for ' + (group ? 'these inputs.' : 'this input.');
-  const choose = (side: 'before' | 'after') => {
-    if (!selection || !draft) return;
-    setSelection(null);
-    draft(requirement(selection,side));
+type Context = { change: ReleaseChange; project: string; reportIndex: number; editable: boolean };
+type Group = { indices: number[]; canReview: boolean };
+const sortInputs = new Intl.Collator('en', { numeric: true });
+const pageSize = 6;
+
+function Rule({ change, project, reportIndex, editable, group, explainRule }: Context & {group:Group; explainRule:boolean}) {
+  const report = change.verdict!.behavior![reportIndex];
+  const {indices} = group;
+  const rows = indices.map(i=>report.differences[i]);
+  const {key,field,describeInput,prior,current,summary,resource} = wording(rows);
+  const multiple = rows.length > 1;
+  const [expanded,setExpanded] = useState(false);
+  const [selected,setSelected] = useState<number | 'all' | null>(null);
+  const [query,setQuery] = useState('');
+  const [page,setPage] = useState(0);
+  const [fresh,setFresh] = useState(false);
+  const question = useRef<HTMLHeadingElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const firstAnswer = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  // Transfer focus while React commits the new controls. Waiting for paint
+  // lets the phone drawer reclaim focus when a trigger disappears.
+  const nextFocus = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    nextFocus.current?.();
+    nextFocus.current=null;
+  });
+  const {draft,older,update,send} = useIntent(project,change,reportIndex,indices[0]);
+  const review = editable && group.canReview;
+  const choices = selected == null || selected === 'all' ? indices : [selected];
+  const choice = wording(choices.map(i=>report.differences[i]));
+  const inputs = inputList(rows);
+  const output = (side:'before'|'after') => {
+    const value = side==='before' ? choice.prior : choice.current;
+    if (value.length > 42 || !choice.field || !value.trim()) return side==='before' ? 'Previous result' : 'Current result';
+    return choice.option(value);
   };
-  return <div className="grid min-w-0 gap-2 border-t py-3">
-    {explainRule && <Explanation input={explanationInput(title,rows)} fallback={fallback} />}
-    <Table className="w-full table-fixed text-xs" surface="plain" aria-label="Results for the same inputs">
+  function pick(index: number|'all') {
+    setSelected(index);
+    setExpanded(false);
+    nextFocus.current=()=>question.current?.focus();
+  }
+  function compose(side:'before'|'after'|'other') {
+    setFresh(true);
+    update({indices:choices,from:side==='other'?undefined:side,text:choice.request(side),scope:'change',future:false});
+  }
+  function back() {
+    const individual = typeof selected==='number';
+    setSelected(null);
+    update();
+    setFresh(false);
+    setExpanded(individual);
+    nextFocus.current=()=>{
+      if (individual) document.getElementById(exampleId(selected))?.focus();
+      else (trigger.current ?? firstAnswer.current)?.focus();
+    };
+  }
+  const prefix=useId();
+  const exampleId = (i:number) => prefix+'-example-'+i;
+  const filtered = expanded ? indices.filter(i=>describeInput(report.differences[i]).toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a,b)=>sortInputs.compare(describeInput(report.differences[a]),describeInput(report.differences[b]))) : [];
+  const start = page * pageSize;
+  const brief = !multiple && resource && summary.length<=180;
+  const fallback = summary.length<=180 && field && key && !multiple ? summary : '';
+  return <div className="grid min-w-0 gap-3 border-t py-3 first:border-0 first:pt-0">
+    {brief ? <p className="text-sm wrap-anywhere">{summary}</p>
+      : explainRule && <Explanation input={explanationInput(change.title,rows)} fallback={fallback} />}
+    {!brief && <Table className="w-full table-fixed text-xs" surface="plain" aria-label="Observed results">
       <TableHeader><TableRow>
-        {[input?.heading ?? 'Input','Earlier output','New output'].map((heading, i) =>
-          <TableHead key={i} className="px-2 text-xs whitespace-normal wrap-anywhere">{heading}</TableHead>)}
+        {[key ? labelFor(key) : 'Input','Before','Now'].map((heading,i)=>
+          <TableHead key={i} className="px-1 py-1 text-left text-xs whitespace-normal wrap-anywhere">{heading}</TableHead>)}
       </TableRow></TableHeader>
       <TableBody><TableRow>
-        <TableCell className="px-2 py-2 align-top text-xs whitespace-pre-wrap wrap-anywhere">
-          {shown.map((value: unknown,i: number) => <div key={i}><bdi>{renderInput(value)}</bdi></div>)}
-          {examples.length > shown.length && <span className="text-muted-foreground">and {examples.length-shown.length} more</span>}
+        <TableCell className="px-1 py-2 align-top text-xs whitespace-pre-wrap wrap-anywhere">
+          {inputs.slice(0,3).map((value:unknown,i:number)=><div key={i}><bdi>{show(value,key)}</bdi></div>)}
+          {inputs.length>3 && <span className="text-muted-foreground">and {inputs.length-3} more</span>}
         </TableCell>
-        {values.map((v,i) => <TableCell key={i} className="px-2 py-2 align-top text-xs whitespace-pre-wrap wrap-anywhere"><bdi>{v}</bdi></TableCell>)}
+        {[prior,current].map((value,i)=><TableCell key={i} className="px-1 py-2 text-left align-top text-xs whitespace-pre-wrap wrap-anywhere"><bdi>{value}</bdi></TableCell>)}
       </TableRow></TableBody>
-    </Table>
-    <div className="flex flex-wrap items-center gap-2">
-      {draft && <Button type="button" size="sm" variant="outline" aria-expanded={!!selection} onClick={() => setSelection(selection ? null : rows)}>{group ? 'Review rule' : 'Review'}</Button>}
-      {group && <Button type="button" size="sm" variant="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Hide examples' : 'Show all ' + rows.length + ' examples'}</Button>}
-    </div>
-    {all && <div className="grid max-h-52 gap-1 overflow-y-auto border-y py-2 text-xs" role="region" aria-label="All examples">
-      {rows.map((row,i) => <div key={i} className="flex items-center justify-between gap-2 px-2 py-1 wrap-anywhere">
-        <bdi>{renderInput(row.input)}</bdi>
-        {draft && <Button size="sm" variant="link" onClick={() => { setSelection([row]); setAll(false); }}>Review separately</Button>}
-      </div>)}
+    </Table>}
+    {review && older && <p className="text-xs text-muted-foreground">The evidence changed. Review the new result before drafting another request.</p>}
+    {review && draft ? <IntentEditor {...{project,change,reportIndex,draft,update,send,fresh}} cancel={back} />
+      : review && (selected !== null || !multiple) && <div className="grid gap-2">
+        <h5 className="text-sm font-medium wrap-anywhere focus-visible:ring-2 focus-visible:ring-ring" tabIndex={-1} ref={question}>{choice.question}</h5>
+        <div className="flex flex-wrap gap-1.5">
+          {(['after','before','other'] as const).map(side=>
+            <Button key={side} ref={side==='after'?firstAnswer:undefined} size="sm" variant={side==='other'?'ghost':'outline'} className="h-auto min-h-9 max-w-full text-left whitespace-normal wrap-anywhere max-sm:min-h-11"
+              onClick={()=>compose(side)}>{side==='other'?'Other…':output(side)}</Button>)}
+          {multiple && <Button size="sm" variant="ghost" onClick={back}>Cancel</Button>}
+        </div>
+      </div>}
+    {multiple && !(review && (draft || selected!==null)) && <div className="flex flex-wrap items-center gap-2">
+      <Button ref={trigger} size="sm" variant="outline" className="max-sm:min-h-11" aria-expanded={expanded}
+        onClick={()=>{setExpanded(!expanded);if (!expanded) requestAnimationFrame(()=>search.current?.focus());}}>
+        {expanded ? 'Hide examples' : 'View '+rows.length+' examples'}
+      </Button>
+      {review && <Button size="sm" variant="ghost" className="max-sm:min-h-11" onClick={()=>pick('all')}>Suggest a requirement</Button>}
     </div>}
-    {draft && selection && <div className="grid gap-2 pt-1">
-      <p className="text-sm font-medium">{selection.length > 1 ? 'Which result should all ' + selection.length + ' examples produce?' : 'Which result should this input produce?'}</p>
-      {selection.length === 1 && <p className="max-h-32 overflow-y-auto text-xs wrap-anywhere"><bdi>{renderInput(selection[0].input)}</bdi></p>}
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" onClick={() => choose('before')}>Use earlier result</Button>
-        <Button size="sm" variant="outline" onClick={() => choose('after')}>Use new result</Button>
-        <Button size="sm" variant="ghost" onClick={() => {
-          setSelection(null);
-          draft('',selection.length === 1 ? JSON.stringify(selection[0].input)
-            : selection.length + ' examples, including every value in the ranges shown. ' + JSON.stringify(inputList(selection)));
-        }}>Specify another result</Button>
+    {expanded && <div className="grid min-w-0 gap-1">
+      {indices.length>pageSize && <Input ref={search} type="search" aria-label="Find an example" placeholder="Find an example"
+        value={query} onChange={e=>{setQuery(e.target.value);setPage(0);}} />}
+      <ul aria-label="Examples">
+        {filtered.slice(start,start+pageSize).map(i=>{
+          const value = describeInput(report.differences[i]);
+          return <li key={i} className="flex min-h-9 items-center justify-between gap-2 border-b py-1 text-sm wrap-anywhere">
+            <bdi>{value}</bdi>
+            {review && <Button id={exampleId(i)} size="sm" className="max-sm:min-h-11" variant="link"
+              aria-label={'Review '+value} onClick={()=>pick(i)}>Review</Button>}
+          </li>;
+        })}
+      </ul>
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <span className="text-xs text-muted-foreground" role="status">{filtered.length ? (start+1)+'–'+Math.min(start+pageSize,filtered.length)+' of '+filtered.length : 'No matching examples'}</span>
+        {filtered.length>pageSize && <div>
+          <Button size="sm" variant="ghost" disabled={page===0} onClick={()=>setPage(page-1)}>Previous</Button>
+          <Button size="sm" variant="ghost" disabled={start+pageSize>=filtered.length} onClick={()=>setPage(page+1)}>Next</Button>
+        </div>}
       </div>
-      <p className="text-xs text-muted-foreground">You can edit the draft before you send it to Chief.</p>
     </div>}
+    {brief && <details className="text-xs text-muted-foreground">
+      <summary className="w-fit cursor-pointer py-1">View input and results</summary>
+      <p className="wrap-anywhere">{labelFor(key)} = {describeInput(rows[0])} · {labelFor(field)} {prior} → {current}</p>
+    </details>}
   </div>;
 }
 
-function Observations({report, title, draft}: {report: BehaviorReport; title: string; draft?: Draft}) {
+function comparisonCount(report: BehaviorReport) {
+  if (!report.compared) return 'No matching results';
+  if (report.compared===1) return report.changed ? '1 example changed' : '1 example unchanged';
+  return report.changed+' of '+report.compared+' examples changed';
+}
+
+function Observations(props: Context) {
   const [all, setAll] = useState(false);
-  const { differences, unresolved } = report;
-  const groups: {indices: number[]; canReview: boolean}[] = groupsFor(report);
-  return <section className="grid min-w-0 gap-2 border-t pt-3" aria-label="Observed behavior">
-    <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h4 className="text-sm font-medium">What changed</h4>
-      <span className="text-xs text-muted-foreground">{report.changed} changed · {report.unchanged} unchanged · {unresolved.length} unresolved</span>
+  const report=props.change.verdict!.behavior![props.reportIndex];
+  const {unresolved}=report;
+  const groups: Group[]=groupsFor(report);
+  return <section className="grid min-w-0 gap-3 px-1 py-2" aria-label="Observed behavior">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+      <h3 className="text-sm font-medium">What changed</h3>
+      <span className="text-xs text-muted-foreground">{comparisonCount(report)}</span>
     </div>
-    {(all ? groups : groups.slice(0,3)).map(({indices, canReview},i) =>
-      <Rule key={indices[0]} title={title} rows={indices.map(index => differences[index])}
-        explainRule={i < 3} draft={canReview ? draft : undefined} />)}
-    {report.limit_reached && <p className="text-xs text-muted-foreground">The input limit was reached. Some variations were not tested.</p>}
+    <div className="grid min-w-0">
+      {(all?groups:groups.slice(0,3)).map((group,i)=>
+        <Rule key={group.indices[0]} {...props} group={group} explainRule={i<3} />)}
+    </div>
+    {report.limit_reached && <p className="text-xs text-muted-foreground">The input limit stopped the comparison. Some cases remain untested.</p>}
     {!!unresolved.length && <div className="grid gap-1 text-xs wrap-anywhere">
-      <h5 className="font-medium">Unresolved inputs</h5>
-      {(all ? unresolved : unresolved.slice(0, 3)).map((row, i) => <p key={i}><bdi>{describe(row.input)}</bdi> · {reasons[row.reason]}</p>)}
+      <h4 className="font-medium">{unresolved.length} {unresolved.length===1?'example needs':'examples need'} another run</h4>
+      {(all ? unresolved : unresolved.slice(0,3)).map((row,i)=><p key={i}><bdi>{describe(row.input)}</bdi> · {reasons[row.reason]}</p>)}
     </div>}
-    {(groups.length > 3 || unresolved.length > 3) && <Button size="sm" variant="ghost" className="justify-self-start" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show fewer results' : 'Show all results'}</Button>}
-    <p className="text-xs text-muted-foreground">The verdict applies to the change. The table shows what the software returned.</p>
+    {(groups.length>3 || unresolved.length>3) && <Button size="sm" variant="ghost" className="justify-self-start" aria-expanded={all} onClick={()=>setAll(!all)}>{all?'Show fewer results':'Show all results'}</Button>}
   </section>;
 }
 
-export function VerdictBehavior({ change, compact = false, draft }: { change: ReleaseChange; compact?: boolean; draft?: Draft }) {
-  const v = change.verdict;
-  if (!v?.behavior?.length || !change.baseSha || v.run?.out_of_date || v.run?.commit !== change.headSha || v.run?.current_commit !== change.headSha) return null;
-  const reports = v.behavior.filter(r => r.subjects[0] === change.baseSha && r.subjects[1] === change.headSha);
-  if (compact) return <>{reports.map((r,i) => {
-    const count = groupsFor(r).length;
-    return <span key={i}>{count < r.changed ? count + (count === 1 ? ' rule' : ' rules') + ' · ' : 'Behavior: '}{r.changed} changed · {r.unresolved.length} unresolved</span>;
+export function currentReports(change: ReleaseChange) {
+  const v=change.verdict;
+  if (!v?.behavior?.length || v.contract?.historical || !change.baseSha || v.run?.out_of_date || v.run?.commit!==change.headSha || v.run?.current_commit!==change.headSha) return [];
+  return v.behavior.filter(r=>r.subjects[0]===change.baseSha && r.subjects[1]===change.headSha);
+}
+
+export function VerdictBehavior({change,project,editable=false,compact=false}: {
+  change: ReleaseChange; project:string; editable?:boolean; compact?:boolean;
+}) {
+  const reports=currentReports(change);
+  if (compact) return <>{reports.map((report,i)=>{
+    const group=groupsFor(report)[0];
+    const rows=group?.indices.map((j:number)=>report.differences[j]);
+    const info=rows && wording(rows);
+    const sentence=rows?.length===1 && info.field ? info.summary
+      : rows?.length===report.changed && info?.field ? labelFor(info.field)+' changed from “'+info.prior+'” to “'+info.current+'”.' : null;
+    return <div className="grid gap-1" key={i}>
+      <span className="text-xs text-muted-foreground">{comparisonCount(report)}{report.unresolved.length?' · '+report.unresolved.length+' unresolved':''}</span>
+      {sentence && sentence.length<180 && <p className="text-sm wrap-anywhere">{sentence}</p>}
+    </div>;
   })}</>;
-  return <>{reports.map((r, i) => <Observations key={i} title={change.title} report={r} draft={draft} />)}</>;
+  return <>{reports.map((report,i)=><Observations key={JSON.stringify([i,change.id,change.baseSha,change.headSha,report])} change={change} project={project} reportIndex={change.verdict!.behavior!.indexOf(report)} editable={editable} />)}</>;
 }

@@ -75,6 +75,7 @@ export type ReleaseChange = {
     summary?: string;
     actions?: string[];
     run?: { commit?: string; current_commit?: string; out_of_date?: boolean };
+    contract?: { historical?: boolean };
     behavior?: import('./VerdictBehavior').BehaviorReport[];
     merge?: { allowed?: boolean; on_merge?: string | null; merged?: boolean; follow_up_thread?: { url: string; obligations: string[] } };
   };
