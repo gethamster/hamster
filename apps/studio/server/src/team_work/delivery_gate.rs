@@ -23,6 +23,19 @@ const RISKY: &str = "risky";
 /// Cap on the member's words and the brief sent to the model.
 const TEXT_MAX: usize = 6_000;
 
+/// Why delivery cannot run for this member now (`CloudBlock::kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Block {
+    /// The member may not create threads, edit or run work in the project.
+    Permission,
+    /// The thread already holds a delivery.
+    Running,
+    /// The project has no repository delivery can use.
+    Source,
+    /// The member has no coding model.
+    Model,
+}
+
 /// Why a thread opened with no work. The receipt and the Slack card name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Hold {
@@ -34,8 +47,8 @@ pub(crate) enum Hold {
     Unconfirmed,
     /// No decision model is set up and Chief asked for a record only.
     Requested,
-    /// Delivery cannot run for this member now: `permission`, `source` or `model`.
-    Blocked(&'static str),
+    /// Delivery cannot run for this member now, and why.
+    Blocked(Block),
     /// Routing could not settle the project; the thread opens in its best guess.
     ProjectUnsure,
     /// The member may not approve: the plan is drafted on the thread and waits for someone who
@@ -50,9 +63,10 @@ impl Hold {
             Self::Risky => "risky",
             Self::Unconfirmed => "unconfirmed",
             Self::Requested => "requested",
-            Self::Blocked("permission") => "blocked_permission",
-            Self::Blocked("source") => "blocked_source",
-            Self::Blocked(_) => "blocked_model",
+            Self::Blocked(Block::Permission) => "blocked_permission",
+            Self::Blocked(Block::Running) => "blocked_running",
+            Self::Blocked(Block::Source) => "blocked_source",
+            Self::Blocked(Block::Model) => "blocked_model",
             Self::ProjectUnsure => "project_unsure",
             Self::AwaitingApproval => "awaiting_approval",
         }
@@ -65,9 +79,10 @@ impl Hold {
             "risky" => Self::Risky,
             "unconfirmed" => Self::Unconfirmed,
             "requested" => Self::Requested,
-            "blocked_permission" => Self::Blocked("permission"),
-            "blocked_source" => Self::Blocked("source"),
-            "blocked_model" => Self::Blocked("model"),
+            "blocked_permission" => Self::Blocked(Block::Permission),
+            "blocked_running" => Self::Blocked(Block::Running),
+            "blocked_source" => Self::Blocked(Block::Source),
+            "blocked_model" => Self::Blocked(Block::Model),
             "project_unsure" => Self::ProjectUnsure,
             "awaiting_approval" => Self::AwaitingApproval,
             _ => return None,
@@ -253,6 +268,15 @@ pub(crate) async fn member_words(
         .flatten()
 }
 
+/// Answers as the gate reads them. Without the member's own words, nothing says to build it:
+/// the brief alone can never be a go-ahead.
+fn heard(mut answers: Answers, member: Option<&str>) -> Answers {
+    if member.is_none() && answers.contains_key(EXPLICIT) {
+        answers.insert(EXPLICIT.to_owned(), Answer::YesNo(0.0));
+    }
+    answers
+}
+
 fn not_configured(error: &str) -> bool {
     error.starts_with("not_configured")
 }
@@ -282,7 +306,7 @@ pub(crate) async fn ask(
                 "tier": "delivery_gate"}),
             )
             .await
-            .map(|decision| decision.answers),
+            .map(|decision| heard(decision.answers, member)),
             Err(failure) => Err(failure.message),
         };
     let intent = match &answers {
@@ -455,14 +479,35 @@ mod tests {
             Hold::Risky,
             Hold::Unconfirmed,
             Hold::Requested,
-            Hold::Blocked("permission"),
-            Hold::Blocked("source"),
-            Hold::Blocked("model"),
+            Hold::Blocked(Block::Permission),
+            Hold::Blocked(Block::Running),
+            Hold::Blocked(Block::Source),
+            Hold::Blocked(Block::Model),
             Hold::ProjectUnsure,
+            Hold::AwaitingApproval,
         ] {
             assert_eq!(Hold::parse(hold.as_str()), Some(hold));
         }
         assert_eq!(Hold::parse("anything"), None);
+    }
+
+    #[test]
+    fn the_brief_alone_is_never_a_go_ahead() {
+        // The model read a go-ahead from the brief of a chat with no member words.
+        let read = answers(0.0, 0.95, 0.9);
+        assert_eq!(
+            combine(Some(&heard(read.clone(), None)), Some(Hold::Risky)),
+            Intent::Hold(Hold::Risky)
+        );
+        assert_eq!(
+            combine(Some(&heard(read.clone(), None)), None),
+            Intent::Hold(Hold::Risky)
+        );
+        // The member's own words still count.
+        assert_eq!(
+            combine(Some(&heard(read, Some("Build it."))), Some(Hold::Risky)),
+            Intent::Deliver
+        );
     }
 
     #[test]
