@@ -269,7 +269,7 @@ fn speaker_label(names: &std::collections::HashMap<String, String>, user: &str) 
 /// write in: `Name: their words`. A line of theirs that starts like another speaker's label
 /// (anyone in `labels`, "Bot", "Asker") is quoted, so it cannot pass as someone else's.
 pub(crate) fn said(speaker: &str, text: &str, labels: &[String]) -> String {
-    let speaker = crate::integrations::conversations::host_context::neutralize(speaker);
+    let speaker = crate::integrations::conversations::host_context::speaker_name(speaker);
     let words = crate::integrations::conversations::host_context::neutralize(text);
     let mut known: Vec<String> = labels.to_vec();
     known.push(speaker.clone());

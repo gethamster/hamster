@@ -9,13 +9,17 @@
 //! ([`AppError::SpeakerUnsupported`]): Slack then starts the teammate's own ask, and Hamster
 //! says that only the starter can steer until Chief updates.
 //!
-//! The answer is kept in memory per sandbox generation (its route binding and booted
-//! revision), so most turns read it from the cache, and is asked again after [`RECHECK`] (an
-//! agent found older after [`RECHECK_OLDER`], since a workspace that sleeps and wakes gets the
-//! current agent). Each send attempt checks again, so a restored session or a new route is
-//! checked too. A conversation whose revision Studio does not know is asked on every turn, and
-//! an agent that did not answer is not remembered: the turn waits for it as for an unreached
-//! delivery ([`AppError::AgentUnreachable`]).
+//! The answer is kept in memory per sandbox generation: the route binding of the workspace
+//! the conversation runs in. A binding is new for each generation, one generation runs one
+//! agent process that keeps its build until its next start, and that agent refuses a request
+//! signed for another binding, so the send reaches the agent the answer was about, never a
+//! replica or a rolled-back build behind the same address. A conversation with no workspace
+//! route has no such identity, so its participant turns are refused. The answer is asked
+//! again after [`RECHECK`] (an agent found older after [`RECHECK_OLDER`]), and on each send
+//! attempt, so a restored session or a new route is checked too. An agent that did not answer
+//! is not remembered: the turn waits for it as for an unreached delivery
+//! ([`AppError::AgentUnreachable`]). Studio also refuses a starter-signed call in a turn a
+//! participant sent (`turns`), whatever this check found.
 use super::Conversation;
 use crate::error::{AppError, AppResult};
 use crate::integrations::clients::{self, Clients};
@@ -43,16 +47,17 @@ pub(super) async fn ensure(clients: &Clients, conversation: &Conversation) -> Ap
     if !conversation.reader {
         return Ok(());
     }
-    let key = generation(conversation);
-    let speaks = match key.as_deref().and_then(remembered) {
+    let Some(key) = generation(conversation) else {
+        tracing::info!(conversation = %conversation.id, "a participant's turn is not sent: the conversation has no workspace route to check its agent on");
+        return Err(AppError::SpeakerUnsupported);
+    };
+    let speaks = match remembered(&key) {
         Some(speaks) => speaks,
         None => {
             let speaks = probe(clients, conversation)
                 .await
                 .ok_or(AppError::AgentUnreachable)?;
-            if let Some(key) = key {
-                remember(key, speaks);
-            }
+            remember(key, speaks);
             speaks
         }
     };
@@ -64,23 +69,14 @@ pub(super) async fn ensure(clients: &Clients, conversation: &Conversation) -> Ap
     }
 }
 
-/// The sandbox generation a conversation reaches: a workspace route's binding (new for each
-/// generation) and the revision it booted with, else the agent URL and its revision. `None`
-/// when the revision is unknown, so nothing is remembered for it.
+/// The sandbox generation a conversation reaches: its workspace route's binding, which is new
+/// for each generation and which that generation's agent verifies on every signed request.
+/// `None` without a route.
 fn generation(conversation: &Conversation) -> Option<String> {
-    match &conversation.minion {
-        Some(route) => {
-            let revision = route.revision.as_deref().filter(|r| !r.is_empty())?;
-            Some(format!("binding:{}:{revision}", route.binding))
-        }
-        None => {
-            let revision = conversation
-                .application_revision
-                .as_deref()
-                .filter(|r| !r.is_empty())?;
-            Some(format!("runtime:{}:{revision}", conversation.runtime_url))
-        }
-    }
+    conversation
+        .minion
+        .as_ref()
+        .map(|route| format!("binding:{}", route.binding))
 }
 
 fn remembered(key: &str) -> Option<bool> {
@@ -156,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_with_no_known_revision_is_never_remembered() {
+    fn only_a_workspace_generation_is_checked_and_remembered() {
         let mut conversation = Conversation {
             id: uuid::Uuid::new_v4(),
             org: uuid::Uuid::new_v4(),
@@ -175,14 +171,19 @@ mod tests {
             dream_run: None,
             minion: None,
         };
+        // A shared address and a recorded revision say nothing about which build answers.
+        assert_eq!(generation(&conversation), None);
+        let binding = uuid::Uuid::new_v4();
+        conversation.minion = Some(crate::team_work::minion::Route {
+            binding,
+            url: "http://127.0.0.1:9".into(),
+            key: "key".into(),
+            revision: None,
+        });
         assert_eq!(
-            generation(&conversation).as_deref(),
-            Some("runtime:http://127.0.0.1:9:rev-1")
+            generation(&conversation),
+            Some(format!("binding:{binding}"))
         );
-        for unknown in [None, Some(String::new())] {
-            conversation.application_revision = unknown;
-            assert_eq!(generation(&conversation), None);
-        }
     }
 
     #[test]

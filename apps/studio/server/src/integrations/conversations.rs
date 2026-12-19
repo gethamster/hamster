@@ -41,6 +41,7 @@ pub(crate) mod summary;
 #[cfg(test)]
 mod summary_smoke;
 pub mod transcripts;
+pub(crate) mod turns;
 #[cfg(test)]
 mod workspace_reads_smoke;
 
@@ -738,7 +739,11 @@ async fn ensure_internal(
 }
 /// The sender's name when the Chief conversation `id` came from a Slack channel thread
 /// whose app is still connected (`readers`); `None` for any other conversation.
-async fn from_slack_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Option<String>> {
+pub(crate) async fn from_slack_thread(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+) -> AppResult<Option<String>> {
     Ok(sqlx::query_scalar(
         "SELECT u.name FROM chat_ask_origins o JOIN chat_installs i ON i.id=o.install_id AND i.revoked_at IS NULL JOIN users u ON u.id=$2 WHERE o.agent_conversation_id=$1 AND o.continued_elsewhere_at IS NULL AND btrim(u.name)<>''",
     )
@@ -802,8 +807,14 @@ async fn message(
         .await
         .map(|value| Json(value).into_response())
     };
-    if slack.is_some() && result.is_ok() {
-        crate::chat::worker::follow_hamster_turn(&state, id, &input.operation_id).await?;
+    // The message is already with Chief: a failure to follow its answer into the Slack
+    // thread is logged, never reported as a failed send.
+    if slack.is_some()
+        && result.is_ok()
+        && let Err(error) =
+            crate::chat::worker::follow_hamster_turn(&state, id, &input.operation_id).await
+    {
+        tracing::warn!(%error, conversation = %id, operation = %input.operation_id, "the answer to a Hamster message will not post in its Slack thread");
     }
     if crate::tenant_activity::admitted(&result) {
         let state = state.clone();
@@ -1983,12 +1994,22 @@ async fn history_from(
     if conversation.reader {
         projection["starterName"] = json!(starter.filter(|n| !n.trim().is_empty()));
     }
+    // A conversation from a Slack channel thread stays that thread's: Chief's answers to
+    // messages typed here post there too, so the page says so beside the composer.
+    let posts_to_slack: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_ask_origins o JOIN chat_installs i ON i.id=o.install_id AND i.revoked_at IS NULL WHERE o.agent_conversation_id=$1 AND o.continued_elsewhere_at IS NULL)",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+    projection["postsToSlackThread"] = json!(posts_to_slack);
     // Who sent each message, from Studio's own record of the sender (the turn it signed),
     // never from the message's words: a message here may read `Name: words`, as a chat app
     // sends a person's words, and the page shows it under its recorded sender only. The most
-    // recent 500, which covers every message a page shows.
+    // recent 500, which covers every message a page shows. Only messages sent on to Chief:
+    // a refused or withdrawn one stays its sender's.
     let said: Vec<(Option<String>, Option<String>, Uuid)> = sqlx::query_as(
-        "SELECT b.request->>'text',u.name,b.actor_id FROM backend_operations b LEFT JOIN users u ON u.id=b.actor_id WHERE b.org_id=$1 AND b.resource_id=$2 AND b.action='agent_message' ORDER BY b.updated_at DESC LIMIT 500",
+        "SELECT b.request->>'text',u.name,b.actor_id FROM backend_operations b LEFT JOIN users u ON u.id=b.actor_id WHERE b.org_id=$1 AND b.resource_id=$2 AND b.action='agent_message' AND b.state IN ('dispatching','unknown','complete') ORDER BY b.updated_at DESC LIMIT 500",
     )
     .bind(conversation.org)
     .bind(id)
@@ -2000,7 +2021,9 @@ async fn history_from(
             .filter_map(|(text, name, sender)| {
                 Some(json!({
                     "text": text?,
-                    "speaker": name.filter(|n| !n.trim().is_empty()),
+                    "speaker": name
+                        .map(|n| host_context::speaker_name(&n))
+                        .filter(|n| !n.is_empty()),
                     "own": sender == actor,
                 }))
             })

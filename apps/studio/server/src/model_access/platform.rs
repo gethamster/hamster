@@ -150,6 +150,14 @@ async fn policy(
     cfg: &Config,
     context: &crate::intelligence::ExecutionContext,
 ) -> AppResult<Value> {
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let participant = crate::integrations::conversations::readers::model_participant(
+        state,
+        context.actor_id,
+        context.organization_id,
+        conversation,
+    )
+    .await?;
     let mut tx = state.pool.begin().await?;
     admission_pool::bound_waits(&mut tx).await?;
     crate::integrations::conversations::readers::may_use_models(
@@ -157,7 +165,8 @@ async fn policy(
         &mut tx,
         context.actor_id,
         context.organization_id,
-        context.conversation_id.ok_or(AppError::Forbidden)?,
+        conversation,
+        participant,
     )
     .await?;
     connections::ensure_platform(

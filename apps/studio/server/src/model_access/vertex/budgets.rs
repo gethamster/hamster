@@ -17,6 +17,13 @@ pub(super) async fn policy(
         (&owned_scope.0, &owned_scope.1)
     };
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let participant = crate::integrations::conversations::readers::model_participant(
+        scoped,
+        context.actor_id,
+        context.organization_id,
+        conversation,
+    )
+    .await?;
     let mut tx = state.pool.begin().await?;
     super::super::admission_pool::bound_waits(&mut tx).await?;
     crate::integrations::conversations::readers::may_use_models(
@@ -25,6 +32,7 @@ pub(super) async fn policy(
         context.actor_id,
         context.organization_id,
         conversation,
+        participant,
     )
     .await?;
     let connection = selected(scoped, &mut tx, cfg, context.organization_id).await?;

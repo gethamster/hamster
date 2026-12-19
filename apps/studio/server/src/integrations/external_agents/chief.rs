@@ -1674,16 +1674,6 @@ pub(super) async fn execute(
                     (id, participant) =
                         continuation(state, grant, &json!({ "invocationId": earlier }), &send)
                             .await?;
-                    // A follow-up from outside a chat app (MCP) makes a Slack-started
-                    // conversation more than the Slack conversation (`readers`).
-                    if crate::chat::Provider::parse(&grant.client_id).is_none() {
-                        super::super::conversations::readers::record_continued_elsewhere(
-                            &state.pool,
-                            id,
-                            grant.actor_id,
-                        )
-                        .await?;
-                    }
                     id
                 }
                 None => {
@@ -1733,6 +1723,23 @@ pub(super) async fn execute(
                 .get("chat")
                 .filter(|c| c.is_object())
                 .filter(|_| crate::chat::Provider::parse(&grant.client_id).is_some());
+            // A follow-up from outside the chat app (another agent, over MCP) in a conversation
+            // from a Slack channel thread stays that thread's, as one typed in Hamster does:
+            // it reads `Name: words`, and Chief's answer posts in the thread too.
+            let from_slack = if chat.is_none() && continued {
+                super::super::conversations::from_slack_thread(state, grant.actor_id, conversation)
+                    .await?
+            } else {
+                None
+            };
+            let hamster_chat = from_slack
+                .as_deref()
+                .map(|speaker| json!({"place":"hamster","speaker":speaker}));
+            let text = match from_slack.as_deref() {
+                Some(speaker) => crate::chat::addressee::said(speaker, &text, &[]),
+                None => text,
+            };
+            let chat = chat.or(hamster_chat.as_ref());
             let send_result = if media_ids.is_empty() && chat.is_none() {
                 super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
                     .await
@@ -1783,6 +1790,11 @@ pub(super) async fn execute(
                 if !queued {
                     return Err(error);
                 }
+            } else if from_slack.is_some()
+                && let Err(error) =
+                    crate::chat::worker::follow_hamster_turn(state, conversation, &send).await
+            {
+                tracing::warn!(%error, %conversation, "the answer to an agent's follow-up will not post in its Slack thread");
             }
             invocation(state, grant, conversation, Some(&send)).await
         }

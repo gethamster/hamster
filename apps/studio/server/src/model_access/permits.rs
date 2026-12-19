@@ -217,6 +217,14 @@ async fn reserve_steps(
         (&owned_scope.0, &owned_scope.1)
     };
     step.at("check the caller's authorization and the connection");
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let participant = crate::integrations::conversations::readers::model_participant(
+        scoped,
+        context.actor_id,
+        context.organization_id,
+        conversation,
+    )
+    .await?;
     let mut tx = state.pool.begin().await?;
     admission_pool::bound_waits(&mut tx).await?;
     crate::integrations::conversations::readers::may_use_models(
@@ -224,7 +232,8 @@ async fn reserve_steps(
         &mut tx,
         context.actor_id,
         context.organization_id,
-        context.conversation_id.ok_or(AppError::Forbidden)?,
+        conversation,
+        participant,
     )
     .await?;
     if class == BudgetClass::Coding {
@@ -738,11 +747,23 @@ fn aggregate_limits(
 async fn context(state: &AppState, row: &PgRow) -> AppResult<(AppState, ExecutionContext)> {
     budgets::scoped(state, &row.get::<Value, _>("scope")).await
 }
+/// Whether `context`'s caller takes part in its shared Chief conversation; ask before
+/// opening the transaction [`authorized`] runs in.
+async fn participant(state: &AppState, context: &ExecutionContext) -> AppResult<bool> {
+    crate::integrations::conversations::readers::model_participant(
+        state,
+        context.actor_id,
+        context.organization_id,
+        context.conversation_id.ok_or(AppError::Forbidden)?,
+    )
+    .await
+}
 async fn authorized(
     state: &AppState,
     context: &ExecutionContext,
     conn: &mut PgConnection,
     row: &PgRow,
+    participant: bool,
 ) -> AppResult<()> {
     crate::integrations::conversations::readers::may_use_models(
         state,
@@ -750,6 +771,7 @@ async fn authorized(
         context.actor_id,
         context.organization_id,
         context.conversation_id.ok_or(AppError::Forbidden)?,
+        participant,
     )
     .await?;
     if row.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
@@ -963,10 +985,11 @@ async fn take(
     } else {
         None
     };
+    let participant = participant(&scoped, &context).await?;
     step.at("open the claim's transaction");
     let mut tx = state.pool.begin().await?;
     step.at("check the caller's authorization and the connection");
-    authorized(&scoped, &context, &mut tx, &row).await?;
+    authorized(&scoped, &context, &mut tx, &row, participant).await?;
     let budget = row.get::<Option<Uuid>, _>("interactive_budget_id");
     let aggregate = row.get::<Uuid, _>("aggregate_budget_id");
     // The windows' counts change only when the claim takes more than its reservation, or
@@ -1111,8 +1134,9 @@ pub(super) async fn authorize(
         .ok_or(AppError::Forbidden)?;
     binding(cfg, &row, args)?;
     let (scoped, context) = context(state, &row).await?;
+    let participant = participant(&scoped, &context).await?;
     let mut tx = state.pool.begin().await?;
-    authorized(&scoped, &context, &mut tx, &row).await?;
+    authorized(&scoped, &context, &mut tx, &row, participant).await?;
     let current = sqlx::query(
         "SELECT completion,deadline FROM model_call_permits WHERE call_id=$1 FOR SHARE",
     )

@@ -498,6 +498,21 @@ async fn native_context(
     // whatever the conversation's length or its number of participants, then their own
     // context, not narrowed to the starter's.
     let participant = participant_turn(state, claims, &row).await?;
+    // A call signed as the starter in a turn a participant sent comes from an agent that does
+    // not act as the speaker: refuse it (`conversations::turns`).
+    if !participant
+        && row.get::<Option<Uuid>, _>("thread_id").is_none()
+        && claims.actor_id == row.get::<Uuid, _>("creator_id")
+    {
+        crate::integrations::conversations::turns::refuse_starter_call_in_participant_turn(
+            state,
+            claims.organization_id,
+            id,
+            claims.actor_id,
+            claims.turn_id.as_deref(),
+        )
+        .await?;
+    }
     if !participant {
         state
             .authz
@@ -567,12 +582,24 @@ pub(crate) async fn turn_context(
     conversation: Uuid,
     actor: Uuid,
 ) -> AppResult<ExecutionContext> {
+    turn_context_in(state, org, conversation, actor, None).await
+}
+
+/// [`turn_context`] for a call the agent signs with its turn `turn`.
+#[cfg(test)]
+pub(crate) async fn turn_context_in(
+    state: &AppState,
+    org: Uuid,
+    conversation: Uuid,
+    actor: Uuid,
+    turn: Option<&str>,
+) -> AppResult<ExecutionContext> {
     let claims = Claims {
         organization_id: org,
         conversation_id: conversation,
         actor_id: actor,
         session_id: "turn".into(),
-        turn_id: None,
+        turn_id: turn.map(str::to_owned),
         external_grant_id: None,
         root_session_id: None,
         parent_session_id: None,

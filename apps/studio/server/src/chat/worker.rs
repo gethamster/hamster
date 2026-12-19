@@ -10217,6 +10217,34 @@ pub(in crate::chat) mod tests {
                 assert_eq!(signed[2]["actor_id"], json!(member.actor.to_string()), "{signed:?}");
                 assert_eq!(signed[2]["speaker_id"], json!(other.to_string()), "{signed:?}");
                 assert!(signed[1].get("speaker_id").is_none(), "the starter's own turn has no speaker");
+                // Studio's second line: a call signed as the starter in the other member's
+                // turn (as an agent from before the speaker would sign it) is refused, and
+                // the starter's own turn keeps working.
+                let conversation = conversations[0].0;
+                let session: String =
+                    sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
+                        .bind(conversation)
+                        .fetch_one(&pool)
+                        .await?;
+                let events = harness.events(&session);
+                let turn_of = |needle: &str| {
+                    events
+                        .iter()
+                        .find(|e| e["type"] == "message.received" && e["data"]["message"].to_string().contains(needle))
+                        .map(|e| {
+                            e["data"]["turnId"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| e["data"]["turnId"].to_string())
+                        })
+                        .expect("the turn")
+                };
+                let (theirs, starters) = (turn_of("Beta question"), turn_of("Alpha first"));
+                assert!(matches!(
+                    crate::intelligence::turn_context_in(&state, org, conversation, member.actor, Some(&theirs)).await,
+                    Err(crate::error::AppError::Forbidden)
+                ));
+                crate::intelligence::turn_context_in(&state, org, conversation, member.actor, Some(&starters)).await?;
                 Ok(())
             })
             .await

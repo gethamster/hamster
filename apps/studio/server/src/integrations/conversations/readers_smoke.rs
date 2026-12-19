@@ -142,6 +142,19 @@ impl Fixture {
     }
 }
 
+/// A model call's admission check for `member`, as model access runs it: the participant
+/// check first, then the permission check inside the admission transaction (`conn`).
+async fn model_admission(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    member: Uuid,
+    org: Uuid,
+    conversation: Uuid,
+) -> crate::error::AppResult<()> {
+    let participant = readers::model_participant(state, member, org, conversation).await?;
+    readers::may_use_models(state, conn, member, org, conversation, participant).await
+}
+
 /// Average time of `turns` tool-call contexts for `actor`'s turn in `conversation`.
 async fn turn_cost(
     f: &Fixture,
@@ -287,8 +300,7 @@ async fn steering(
     // participant alike; an outsider's never start.
     let mut conn = pool.acquire().await?;
     for (member, admitted) in [(f.starter, true), (participant, true), (outsider, false)] {
-        let result =
-            super::readers::may_use_models(&f.state, &mut conn, member, f.org, conversation).await;
+        let result = model_admission(&f.state, &mut conn, member, f.org, conversation).await;
         assert_eq!(
             result.is_ok(),
             admitted,
@@ -479,6 +491,32 @@ async fn postgres_slack_thread_members_open_chief_conversations_and_chief_adds_r
         for id in [from_dm, from_web] {
             assert!(matches!(follow(id).await, Err(AppError::NotFound)), "{id}");
         }
+        // A direct message's ask is verified only for the link that started it.
+        let (started, starter_connection): (Uuid, Uuid) = sqlx::query_as(
+            "SELECT id,connection_id FROM chat_links WHERE actor_id=$1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(f.starter)
+        .fetch_one(&f.state.pool)
+        .await?;
+        sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) VALUES($1,'D_STARTER','1700.2',$2,$3,'dm')")
+            .bind(f.install.id).bind(started).bind(from_dm).execute(&f.state.pool).await?;
+        for (actor, link, verified) in [
+            (f.starter, starter_connection, true),
+            (reader, reader_link, false),
+        ] {
+            assert_eq!(
+                crate::agent_access::is_verified_chat_link(
+                    &f.state.pool,
+                    from_dm,
+                    link,
+                    actor,
+                    f.org
+                )
+                .await?,
+                verified,
+                "direct message link of {actor}"
+            );
+        }
         let outsider_grant = crate::agent_access::Grant {
             actor_id: outsider,
             ..grant.clone()
@@ -527,7 +565,7 @@ async fn postgres_slack_thread_members_open_chief_conversations_and_chief_adds_r
         ));
         let mut conn = f.state.pool.acquire().await?;
         assert!(matches!(
-            readers::may_use_models(&f.state, &mut conn, reader, f.org, from_web).await,
+            model_admission(&f.state, &mut conn, reader, f.org, from_web).await,
             Err(AppError::Forbidden)
         ));
         drop(conn);
