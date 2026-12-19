@@ -1849,6 +1849,7 @@ async fn read_changes(
                             None
                         }
                     };
+                    change.evidence_check = evidence_of(member, &change).await;
                     let mut summary = summary(change, access, name_ref);
                     if let Some(verdict) = verdict {
                         summary["verdict"] = verdict;
@@ -2039,6 +2040,12 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     }
     if let Some(url) = change.url {
         out["url"] = json!(url);
+    }
+    // The evidence check is recomputed from what the change holds on every read, so each
+    // thread event carries the current head's check. `headSha` only records the head it was read at.
+    if let Some(check) = change.evidence_check {
+        out["evidenceCheck"] =
+            json!({"state": check["state"], "label": check["label"], "headSha": change.head_sha});
     }
     out
 }
@@ -2776,6 +2783,17 @@ mod tests {
         );
         assert_eq!(ours["access"], json!({"review": true, "approve": false}));
         assert_eq!(ours["canApprove"], false, "no git_merge, no approval");
+        assert!(ours.get("evidenceCheck").is_none(), "{ours}");
+        // The evidence check for the current head travels with the summary, so a thread's
+        // change event can show it; its per-file detail stays on `read changes`.
+        let mut checked = change("our_git");
+        checked.evidence_check = Some(json!({"state":"attached","label":"Evidence attached",
+            "needs":["runtime"],"required":1,"attached":1,"runtime":"slack.rs"}));
+        let checked = summary(read_only_github.apply(checked), read_only_github, "Shop");
+        assert_eq!(
+            checked["evidenceCheck"],
+            json!({"state":"attached","label":"Evidence attached","headSha":"a".repeat(40)})
+        );
     }
 }
 
