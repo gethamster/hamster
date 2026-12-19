@@ -275,6 +275,8 @@ export const CARD_WORDS = {
   messageSent: "Your message",
   messageStates: { pending: "Waiting for you", replied: "Replied", acknowledged: "Got it" },
   recipientStates: { pending: "Waiting", replied: "Replied", acknowledged: "Got it" },
+  /** An access request its recipient settled by giving the access. */
+  accessGiven: "Access given",
   gotIt: "Got it",
   gettingIt: "Sending…",
   reply: "Reply",
@@ -461,7 +463,7 @@ function messageBody(value) {
   return {
     messageId: text(source.messageId),
     from: messagePerson(source.from),
-    recipients: list(source.to).map(object).map(item => ({ ...messagePerson(item), state: messageState(item.state) || "pending", respondedAt: text(item.respondedAt) })),
+    recipients: list(source.to).map(object).map(item => ({ ...messagePerson(item), state: messageState(item.state) || "pending", respondedAt: text(item.respondedAt), accessGiven: item.accessGiven === true })),
     body: text(source.body),
     replyTo: text(source.replyTo),
     sentAt: text(source.sentAt),

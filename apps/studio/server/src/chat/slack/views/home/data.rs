@@ -309,6 +309,23 @@ async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult
 /// Most messages Needs you reads, folded ones included.
 const MESSAGES: i64 = 100;
 
+/// Marks seen the member's granted access requests. Home never waits for a connection for this
+/// step: with none free it skips it, and a failure is logged. Either way Home goes on, and the
+/// Needs you filter hides a granted request anyway; the next read settles it.
+async fn settle_granted(pool: &sqlx::PgPool, grant: &Grant) {
+    let Some(mut conn) = pool.try_acquire() else {
+        tracing::debug!(
+            "Slack Home skipped marking granted access requests seen: no free connection"
+        );
+        return;
+    };
+    if let Err(error) =
+        crate::team_messages::settle_granted(&mut conn, grant.org_id, grant.actor_id).await
+    {
+        tracing::warn!(%error, "Slack Home could not mark granted access requests seen");
+    }
+}
+
 /// Teammates' messages that wait for the member, from every project of the organization they can
 /// read: a message is for its member, not a project. Home is the member's own view, so a row
 /// shows the first line of what was written to them. Studio marks a message replied when the
@@ -324,11 +341,7 @@ pub(super) async fn messages(
 ) -> AppResult<Vec<Row>> {
     use sqlx::Row as _;
     // A granted access request is marked seen here; the filter below stays as a fallback.
-    if let Err(error) =
-        crate::team_messages::settle_granted(&mut *pool.acquire().await?, grant.org_id, grant.actor_id).await
-    {
-        tracing::warn!(%error, "Slack Home could not mark granted access requests seen");
-    }
+    settle_granted(pool, grant).await;
     let waiting = sqlx::query(
         "WITH waiting AS MATERIALIZED (
             SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at,t.body,t.body_sealed,t.key_version,t.kind
