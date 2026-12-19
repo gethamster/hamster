@@ -12,8 +12,9 @@ fn refused(why: &str) -> AppError {
 }
 
 /// What Chief tells the member who named project `project`, where they may read but not open
-/// threads: the thread stays where it is, and the project's access page names who can help.
-pub(crate) async fn cannot_create(state: &AppState, project: Uuid) -> AppError {
+/// threads. `moving`: a guessed thread stays where it is; otherwise no thread opened. The
+/// project's access page names who can help.
+pub(crate) async fn cannot_create(state: &AppState, project: Uuid, moving: bool) -> AppError {
     let name: Option<String> = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1")
         .bind(project)
         .fetch_optional(&state.pool)
@@ -26,12 +27,25 @@ pub(crate) async fn cannot_create(state: &AppState, project: Uuid) -> AppError {
         project,
         crate::system_mcp::links::ProjectSettingsPage::Access,
     );
+    let (message, other) = if moving {
+        (
+            format!(
+                "Hamster cannot move this thread to {name}: you cannot open threads in {name}. The thread stays where it is."
+            ),
+            "ask Hamster to build it in the project it is in",
+        )
+    } else {
+        (
+            format!(
+                "Hamster cannot open this thread in {name}: you cannot open threads in {name}. No thread was opened."
+            ),
+            "name a project you can open threads in",
+        )
+    };
     AppError::ConflictWithRecovery {
-        message: format!(
-            "Hamster cannot move this thread to {name}: you cannot open threads in {name}. The thread stays where it is."
-        ),
+        message,
         recovery: format!(
-            "Ask an admin of {name} for access on [its access page]({access}), or ask Hamster to build it in the project it is in."
+            "Ask an admin of {name} for access on [its access page]({access}), or {other}."
         ),
     }
 }
@@ -107,7 +121,9 @@ pub(crate) async fn guessed_record(
     // Checked while the thread is locked, so the move and the rights agree.
     match state.authz.check(actor, org, to, "create").await {
         Ok(()) => {}
-        Err(AppError::Forbidden | AppError::NotFound) => return Err(cannot_create(state, to).await),
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            return Err(cannot_create(state, to, true).await);
+        }
         Err(error) => return Err(error),
     }
     match state.authz.check(actor, org, from, "read").await {

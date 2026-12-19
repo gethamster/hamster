@@ -3195,20 +3195,28 @@ pub(crate) async fn delegate(
         }
         Err(error) => return Err(error),
     };
-    // A held thread in a project the member may read but not open threads in stays home, as
-    // record threads did before routing; nothing is offered from there.
+    // A held thread routing put in a project the member may read but not open threads in stays
+    // home, as record threads did before routing; nothing is offered from there. A project the
+    // member named takes the thread there or nowhere: never to a project nobody named.
+    let named = args
+        .get("projectId")
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse::<Uuid>().ok());
     let (routed_state, routed_context, offer, alternates) = match routed_context.project_id {
-        Some(project) if !deliver && routed_context.project_id != context.project_id => {
+        Some(project)
+            if (!deliver || named == Some(project))
+                && routed_context.project_id != context.project_id =>
+        {
             match routed_state
                 .authz
                 .check(context.actor_id, context.organization_id, project, "create")
                 .await
             {
                 Ok(()) => (routed_state, routed_context, offer, alternates),
-                // A project the member named moves the thread there or nowhere: never to a
-                // project nobody named.
-                Err(AppError::Forbidden | AppError::NotFound) if renamed => {
-                    return Err(project_move::cannot_create(state, project).await);
+                Err(AppError::Forbidden | AppError::NotFound)
+                    if renamed || named == Some(project) =>
+                {
+                    return Err(project_move::cannot_create(state, project, renamed).await);
                 }
                 Err(AppError::Forbidden | AppError::NotFound) => {
                     (state.clone(), context.clone(), false, Vec::new())
@@ -3302,11 +3310,10 @@ pub(crate) async fn delegate(
         &replayed
     } else {
         if renamed && let (Some(thread), Some(project)) = (before.earlier, context.project_id) {
-            let named = args["projectId"]
-                .as_str()
-                .and_then(|id| id.parse::<Uuid>().ok());
             if named != Some(project) {
-                return Err(project_move::cannot_create(state, named.unwrap_or(project)).await);
+                return Err(
+                    project_move::cannot_create(state, named.unwrap_or(project), true).await,
+                );
             }
             project_move::guessed_record(
                 state,

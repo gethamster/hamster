@@ -493,6 +493,33 @@ async fn named_without_create(pool: PgPool, url: String) -> anyhow::Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(project, platform);
+
+    // A new ask that names such a project refuses the same way and opens no thread there or at
+    // home.
+    let fresh = chat(&state, &chief, "review-named-fresh").await?;
+    says(&pool, &fresh, "Build it in the cloud, in System.", 10).await?;
+    let mut ask = json!({"title": "Login button overlaps the logo",
+        "message": "The login button overlaps the logo in gethamster/oss-system."});
+    ask["projectId"] = json!(system);
+    match delegate(&state, &fresh, &ask).await {
+        Err(AppError::ConflictWithRecovery { message, recovery }) => {
+            assert!(
+                message.contains("cannot open threads in System"),
+                "{message}"
+            );
+            assert!(message.contains("No thread was opened"), "{message}");
+            assert!(
+                recovery.contains(&format!("#settings/projects/{system}/access")),
+                "{recovery}"
+            );
+        }
+        other => panic!("a new ask naming a project without create must refuse: {other:?}"),
+    }
+    assert!(
+        started_by(&pool, fresh.organization_id, fresh.conversation_id.unwrap())
+            .await?
+            .is_empty()
+    );
     server.abort();
     Ok(())
 }
