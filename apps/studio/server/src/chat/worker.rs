@@ -11282,6 +11282,8 @@ pub(in crate::chat) mod tests {
 #[cfg(test)]
 mod followup_tests;
 #[cfg(test)]
+mod post_once_tests;
+#[cfg(test)]
 #[allow(unsafe_code)]
 mod slack_fixture;
 #[cfg(test)]

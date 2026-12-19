@@ -16,6 +16,28 @@ pub(super) async fn blocker(
     project: Uuid,
     thread: Option<Uuid>,
 ) -> AppResult<Option<CloudBlock>> {
+    blocked(state, grant, org, project, thread, true).await
+}
+
+/// [`blocker`] for a chat ask (`team.delegate`). A member without approve is not blocked
+/// there: the ask drafts its scope for an approver to accept, as before this check.
+pub(crate) async fn delivery_blocker(
+    state: &AppState,
+    grant: &Grant,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Option<CloudBlock>> {
+    blocked(state, grant, org, project, None, false).await
+}
+
+async fn blocked(
+    state: &AppState,
+    grant: &Grant,
+    org: Uuid,
+    project: Uuid,
+    thread: Option<Uuid>,
+    approve: bool,
+) -> AppResult<Option<CloudBlock>> {
     // `git_merge` is what changing the project's Source settings needs; one read for all four.
     let rights = state
         .authz
@@ -32,9 +54,10 @@ pub(super) async fn blocker(
         &["create", "edit", "execute"]
     };
     if !needed.iter().all(|right| rights.allows(right))
-        || crate::knowledge_files::acceptance::member_may(state, grant, "approve")
-            .await?
-            .is_none()
+        || (approve
+            && crate::knowledge_files::acceptance::member_may(state, grant, "approve")
+                .await?
+                .is_none())
     {
         return Ok(Some(CloudBlock::Permission));
     }

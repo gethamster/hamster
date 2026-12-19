@@ -873,6 +873,7 @@ CREATE TABLE public.backend_operations (
     state text NOT NULL,
     lease_until timestamp with time zone,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT backend_operations_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'unknown'::text, 'complete'::text, 'rejected'::text])))
 );
 
