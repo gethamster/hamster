@@ -4,7 +4,7 @@ mod decision;
 mod flexpane;
 mod home;
 mod mention;
-pub(in crate::chat) mod prototype_handoff;
+pub(crate) mod prototype_handoff;
 pub(in crate::chat) mod question;
 pub(in crate::chat) mod share;
 mod shortcut;

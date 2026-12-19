@@ -1104,6 +1104,45 @@ pub(crate) async fn propose(
     }
 }
 
+/// Brings a scope drafted from `grant`'s member's own request to its thread for a decision,
+/// naming `deciders`, who hear of it. They are named on the proposal only, not in the file, so
+/// a replay of the request drafts the same content.
+pub(crate) async fn propose_drafted(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    file: Uuid,
+    revision: Uuid,
+    deciders: &[Uuid],
+) -> AppResult<()> {
+    let snapshot = load_unchecked(
+        state,
+        grant.project_id,
+        Some(revision),
+        &Storage::configured()?,
+    )
+    .await?;
+    let content = snapshot
+        .files
+        .iter()
+        .find(|f| f.0 == file)
+        .ok_or(AppError::NotFound)?;
+    let mut concept = okf::parse(&content.2).map_err(invalid)?;
+    concept.deciders = deciders.iter().map(Uuid::to_string).collect();
+    let mut tx = state.pool.begin().await?;
+    insert_proposal(
+        &mut tx,
+        &Authority::from(grant),
+        thread,
+        file,
+        revision,
+        &concept,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Brings proposed file `file` at `revision` to `thread` for its decision, as `actor` in `org`.
 pub(super) async fn insert_proposal(
     conn: &mut Transaction<'_, Postgres>,

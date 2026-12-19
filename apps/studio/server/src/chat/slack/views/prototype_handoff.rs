@@ -26,6 +26,8 @@ use studio_core::PRODUCT_NAME;
 
 mod cloud;
 pub(super) use cloud::submit_cloud;
+// A chat ask's delivery (team_work) uses the same readiness check, without the approve right.
+pub(crate) use cloud::delivery_blocker;
 
 pub(crate) const SEND_PROTOTYPE_LOCAL: &str = "hamster_send_prototype_local";
 const NOTE_FIELD: &str = "note";
@@ -159,7 +161,7 @@ fn context(text: &str) -> Value {
 
 /// Why a cloud sandbox build cannot start for this member and prototype.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CloudBlock {
+pub(crate) enum CloudBlock {
     /// The member may not create threads, edit or run work in the project.
     Permission,
     /// The prototype's thread already holds a delivery, which a thread holds at most one of.
@@ -174,7 +176,7 @@ enum CloudBlock {
 /// What the project's stored Source rows show is missing for a cloud build
 /// (`source::readiness::build_source`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SourceGap {
+pub(crate) enum SourceGap {
     /// No repository is chosen, and the organization has a GitHub installation or none is needed.
     NoRepository,
     /// No repository is chosen, and GitHub is not connected to the organization.
@@ -203,13 +205,24 @@ impl SourceGap {
 }
 
 impl CloudBlock {
+    /// Why delivery cannot run, as the thread's held reason stores it.
+    pub(crate) fn kind(self) -> crate::team_work::delivery_gate::Block {
+        use crate::team_work::delivery_gate::Block;
+        match self {
+            Self::Permission => Block::Permission,
+            Self::Running { .. } => Block::Running,
+            Self::Source { .. } => Block::Source,
+            Self::Model => Block::Model,
+        }
+    }
+
     /// For Block Kit mrkdwn: the modal's blocks.
     fn text(self, origin: &str, project: Uuid) -> String {
         self.render(origin, project, |label, url| format!("<{url}|{label}>"))
     }
 
-    /// For a direct message, which `api::post` sends as Markdown.
-    fn markdown(self, origin: &str, project: Uuid) -> String {
+    /// For a direct message, which `api::post` sends as Markdown, and a chat reply.
+    pub(crate) fn markdown(self, origin: &str, project: Uuid) -> String {
         self.render(origin, project, |label, url| format!("[{label}]({url})"))
     }
 
