@@ -1430,23 +1430,19 @@ fn personal_inference_models(read: &mut Value) {
         .as_object_mut()
         .and_then(|settings| settings.remove("providers"))
         .unwrap_or_default();
-    let connected: Vec<&str> = [
-        ("claude", "claude-code"),
-        ("codex", "codex"),
-        ("cursor", "cursor"),
-    ]
-    .into_iter()
-    .filter(|(_, library)| {
-        providers["connections"]
-            .as_array()
-            .is_some_and(|connections| {
-                connections.iter().any(|connection| {
-                    connection["libraryId"] == *library && connection["state"] == "active"
+    let connected: Vec<&str> = crate::providers::SUBSCRIPTIONS
+        .into_iter()
+        .filter(|(_, library, _)| {
+            providers["connections"]
+                .as_array()
+                .is_some_and(|connections| {
+                    connections.iter().any(|connection| {
+                        connection["libraryId"] == *library && connection["state"] == "active"
+                    })
                 })
-            })
-    })
-    .map(|(agent, _)| agent)
-    .collect();
+        })
+        .map(|(agent, ..)| agent)
+        .collect();
     read["connectedCodingAgents"] = json!(connected);
 }
 
@@ -2825,7 +2821,7 @@ const OVERVIEW: &str = "/api/v1/admin/organizations/{org}";
 const IDENTITY: &str = "/api/v1/identity/{org}";
 
 const WHOLE_ORGANIZATION: &str = "This page covers every project in the organization, and this connection reaches only some of them. Open it in signed-in Studio.";
-const SIGN_IN: &str = "This needs a recent sign-in. Open the page in signed-in Studio.";
+pub(super) const SIGN_IN: &str = "This needs a recent sign-in. Open the page in signed-in Studio.";
 const OWN_SESSION: &str = "This page shows the person's own sign-in methods and opens only in their own signed-in Studio.";
 const NOT_SET_UP: &str = "This part of the page isn't set up on this installation.";
 
@@ -2980,20 +2976,31 @@ pub(super) async fn update(
                 .into(),
         )));
     }
-    // A change that needs the person's sign-in answers as the page's read does.
-    Some(match change(state, caller, key, page, write, value).await {
+    Some(change(state, caller, key, page, write, value).await)
+}
+
+/// The page's own write, as the person's button sends it: the route decides, exactly as it
+/// does when the person presses the button again. It answers with the page as it now reads,
+/// or, when the page or its route needs the person's recent sign-in, as the read does then.
+async fn change(
+    state: &AppState,
+    caller: Caller<'_>,
+    key: &str,
+    page: &Page,
+    write: &Write,
+    value: Option<&str>,
+) -> AppResult<Value> {
+    match send(state, caller, key, page, write, value).await {
         Err(AppError::ReauthenticationRequired) => {
             let mut entry = entry(state, caller, page);
             needs_person(&mut entry, SIGN_IN);
             Ok(entry)
         }
         answer => answer,
-    })
+    }
 }
 
-/// The page's own write, as the person's button sends it: the route decides, exactly as it
-/// does when the person presses the button again. It answers with the page as it now reads.
-async fn change(
+async fn send(
     state: &AppState,
     caller: Caller<'_>,
     key: &str,
@@ -3730,11 +3737,8 @@ mod tests {
                 None,
             )
             .await;
-            assert!(
-                matches!(changed, Err(AppError::ReauthenticationRequired)),
-                "{:?}",
-                changed.map(|_| ())
-            );
+            let changed = changed?;
+            assert!(crate::settings::needs_sign_in(&changed), "{changed}");
             let gated = page(refusing_router, "/api/v1/fixture/sign-in", &[]);
             let changed = change(
                 &state,
@@ -3745,10 +3749,10 @@ mod tests {
                 None,
             )
             .await;
+            let changed = changed?;
             assert!(
-                matches!(changed, Err(AppError::ReauthenticationRequired)),
-                "a page whose read needs the sign-in asks for it: {:?}",
-                changed.map(|_| ())
+                crate::settings::needs_sign_in(&changed),
+                "a page whose read needs the sign-in asks for it: {changed}"
             );
             Ok(())
         })
