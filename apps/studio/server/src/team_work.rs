@@ -3326,7 +3326,17 @@ pub(crate) async fn delegate(
         }
         args
     };
-    let receipt = delegate_thread(state, context, args, gate).await;
+    let mut receipt = delegate_thread(state, context, args, gate).await;
+    // A bare refusal in a project the member cannot open threads in, the conversation's own
+    // included (a Slack DM whose project is that one), becomes the plain one with its access page.
+    if let (Err(AppError::Forbidden), Some(project)) = (&receipt, context.project_id)
+        && let Err(AppError::Forbidden | AppError::NotFound) = state
+            .authz
+            .check(context.actor_id, context.organization_id, project, "create")
+            .await
+    {
+        receipt = Err(project_move::cannot_create(state, project, false).await);
+    }
     lock.commit().await?;
     let mut receipt = receipt?;
     if context.project_id != answer_project {

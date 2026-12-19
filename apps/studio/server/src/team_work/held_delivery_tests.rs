@@ -443,7 +443,7 @@ async fn deny(
     sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
         .bind(role)
         .bind(chief.grant.org_id)
-        .bind(format!("Denied {}", actions.join(" ")))
+        .bind(format!("Denied {} on {project}", actions.join(" ")))
         .bind(actions)
         .execute(pool)
         .await?;
@@ -520,6 +520,26 @@ async fn named_without_create(pool: PgPool, url: String) -> anyhow::Result<()> {
             .await?
             .is_empty()
     );
+
+    // The conversation's own project refuses the same way when the member cannot open threads
+    // there (a Slack DM whose project is that one), instead of a bare refusal.
+    deny(&pool, &chief, platform, &["create"]).await?;
+    let home = chat(&state, &chief, "review-named-home").await?;
+    says(&pool, &home, "Open a thread for the stale banner.", 10).await?;
+    match delegate(&state, &home, &unsure).await {
+        Err(AppError::ConflictWithRecovery { message, recovery }) => {
+            assert!(
+                message.contains("cannot open threads in Platform"),
+                "{message}"
+            );
+            assert!(message.contains("No thread was opened"), "{message}");
+            assert!(
+                recovery.contains(&format!("#settings/projects/{platform}/access")),
+                "{recovery}"
+            );
+        }
+        other => panic!("the home project without create must refuse plainly: {other:?}"),
+    }
     server.abort();
     Ok(())
 }
