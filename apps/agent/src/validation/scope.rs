@@ -170,32 +170,88 @@ pub(super) async fn execute(
     Ok(record)
 }
 
+fn diagnostic_tail(text: &str) -> String {
+    static HOME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"/(?:Users|home)/[^/\s]+").expect("home directory pattern")
+    });
+    let safe = system_secret_redact::redact_log(&crate::redaction::text(text));
+    report_tail(&HOME.replace_all(&safe, "~"))
+}
+
 fn failure_tail(stderr: &str, error: &anyhow::Error) -> String {
     // Keep the CLI diagnostic and the reason we refused the result in the bounded log.
     let detail = format!(
         "{}\nVerdict could not validate the accepted scope. {error:#}",
         stderr.trim_end()
     );
-    report_tail(&crate::redaction::text(detail.trim_start()))
+    diagnostic_tail(detail.trim_start())
 }
 
 fn task_judgment(code: Option<i32>, stdout: &str) -> anyhow::Result<Value> {
-    match code {
-        Some(0..=2) => {}
-        Some(code) => bail!("Verdict stopped with exit code {code} before it gave a judgment."),
+    let expected = match code {
+        Some(0) => "accept",
+        Some(1) => "reject",
+        Some(2) => "gather_evidence",
+        Some(code) => bail!("Verdict stopped with exit code {code}. Review the check output."),
         None => bail!("The Verdict process stopped without an exit code."),
-    }
+    };
     ensure!(!stdout.trim().is_empty(), "Verdict returned no judgment.");
     let judgment: Value = serde_json::from_str(stdout)
         .map_err(|_| anyhow::anyhow!("Verdict returned an unreadable judgment."))?;
     ensure!(
         judgment["artifact_digest"]
             .as_str()
-            .is_some_and(|s| !s.is_empty())
-            && judgment["decision"].is_string(),
-        "The judgment lacks a decision or a file digest."
+            .is_some_and(|s| !s.trim().is_empty())
+            && judgment["decision"] == expected,
+        "The judgment has no file digest or its decision conflicts with the exit code."
     );
     Ok(judgment)
+}
+
+fn confirm_evidence(verdict: &Value, reports: &Value) -> anyhow::Result<()> {
+    ensure!(
+        reports.as_array().is_some_and(|r| r.len() == 1)
+            && reports[0]["verdict"]["decision"] == verdict["decision"]
+            && reports[0]["verdict"]["artifact_digest"] == verdict["artifact_digest"],
+        "Task judgment and evidence disagree"
+    );
+    Ok(())
+}
+
+fn scope_output(
+    record: &mut Record,
+    output: Option<Captured>,
+    scope: &str,
+) -> anyhow::Result<String> {
+    let out = output.context("Verdict timed out. Check how long each command takes.")?;
+    record.exit_code = out.status.code();
+    let (
+        Stream::Verdict {
+            text: stdout,
+            truncated: false,
+        },
+        Stream::Verdict {
+            text: stderr,
+            truncated: false,
+        },
+    ) = (out.stdout, out.stderr)
+    else {
+        bail!("Verdict output was incomplete")
+    };
+    record.output_tail = diagnostic_tail(&stderr);
+    ensure!(
+        verdict_hash_matches(&stderr, Some(scope)),
+        "Verdict did not confirm the accepted scope."
+    );
+    // Preserve the attestation even when progress lines outgrow the output tail.
+    if !verdict_hash_matches(&record.output_tail, Some(scope)) {
+        let source = stderr
+            .lines()
+            .find(|l| l.starts_with("oss-verdict: contract source: "))
+            .context("Missing scope hash")?;
+        record.output_tail = diagnostic_tail(&format!("{}\n{source}", record.output_tail));
+    }
+    Ok(stdout)
 }
 
 async fn judge(
@@ -277,38 +333,10 @@ async fn judge(
     if !freeze {
         cmd.args(["--format", "json", "--no-reuse"]);
     }
-    let out = capture(&mut cmd, TIMEOUT, Purpose::Verdict)
-        .await?
-        .context("Verdict timed out")?;
-    record.exit_code = out.status.code();
-    let (
-        Stream::Verdict {
-            text: stdout,
-            truncated: false,
-        },
-        Stream::Verdict {
-            text: stderr,
-            truncated: false,
-        },
-    ) = (out.stdout, out.stderr)
-    else {
-        bail!("Verdict output was incomplete")
-    };
-    record.output_tail = report_tail(&stderr);
-    ensure!(
-        verdict_hash_matches(&stderr, Some(scope)),
-        "Verdict did not confirm the accepted scope."
-    );
-    // Preserve the attestation even when progress lines outgrow the output tail.
-    if !verdict_hash_matches(&record.output_tail, Some(scope)) {
-        let source = stderr
-            .lines()
-            .find(|l| l.starts_with("oss-verdict: contract source: "))
-            .context("Missing scope hash")?;
-        record.output_tail = report_tail(&format!("{}\n{source}", record.output_tail));
-    }
+    let output = capture(&mut cmd, TIMEOUT, Purpose::Verdict).await?;
+    let stdout = scope_output(record, output, scope)?;
     if freeze {
-        ensure!(out.status.success(), "Verdict refused the contract");
+        ensure!(record.exit_code == Some(0), "Verdict refused the contract");
         checkpoint(&database).await?;
         ensure!(
             !database
@@ -323,24 +351,13 @@ async fn judge(
         let mut staged = tempfile::NamedTempFile::new_in(root)?;
         std::io::Write::write_all(&mut staged, &bytes)?;
         staged.persist(&frozen_path)?;
-        record.output_tail = report_tail(&format!("{}\n{}", stdout.trim(), record.output_tail));
+        record.output_tail = diagnostic_tail(&format!("{}\n{}", stdout.trim(), record.output_tail));
     } else {
         let verdict = task_judgment(record.exit_code, &stdout)?;
         let reports = read_reports(&database)
             .await
             .context("Missing task evidence")?;
-        ensure!(
-            reports.as_array().is_some_and(|r| r.len() == 1)
-                && reports[0]["verdict"]["decision"] == verdict["decision"]
-                && reports[0]["verdict"]["artifact_digest"] == verdict["artifact_digest"]
-                && matches!(
-                    (record.exit_code, verdict["decision"].as_str()),
-                    (Some(0), Some("accept"))
-                        | (Some(1), Some("reject"))
-                        | (Some(2), Some("gather_evidence"))
-                ),
-            "Task judgment and evidence disagree"
-        );
+        confirm_evidence(&verdict, &reports)?;
         let payload = json!({"verdicts":[verdict],"reports":reports});
         ensure!(
             payload.to_string().len() <= 900_000,
@@ -463,6 +480,73 @@ mod tests {
                 assert!(task_judgment(Some(code), bad).is_err());
             }
         }
+    }
+
+    #[test]
+    fn judgment_must_match_exit_code_and_saved_evidence() {
+        for (code, decision) in [(0, "accept"), (1, "reject"), (2, "gather_evidence")] {
+            let verdict = json!({"decision":decision,"artifact_digest":"sha256:current"});
+            let text = verdict.to_string();
+            let parsed = task_judgment(Some(code), &text).unwrap();
+            assert!(task_judgment(Some((code + 1) % 3), &text).is_err());
+            let mut reports = json!([{"verdict":verdict}]);
+            confirm_evidence(&parsed, &reports).unwrap();
+            reports[0]["verdict"]["artifact_digest"] = json!("sha256:older");
+            assert!(confirm_evidence(&parsed, &reports).is_err());
+        }
+        let unknown = json!({"decision":"other","artifact_digest":"sha256:current"});
+        assert!(task_judgment(Some(0), &unknown.to_string()).is_err());
+    }
+
+    #[tokio::test]
+    async fn scope_confirmation_and_safe_diagnostics_are_required() -> anyhow::Result<()> {
+        let pin = "b".repeat(64);
+        let mut record = Record {
+            operation_id: "probe".into(),
+            command: vec![PROGRAM.into(), "run".into()],
+            exit_code: None,
+            missing_toolchain: None,
+            revisions: BTreeMap::new(),
+            environment: json!({"verdictTrusted":false}),
+            verdict_payload: None,
+            output_tail: String::new(),
+            started_at: 0,
+            finished_at: 0,
+        };
+        let timeout = scope_output(&mut record, None, &pin).unwrap_err();
+        assert!(timeout.to_string().contains("timed out"));
+        let token = format!("ghp_{}", "A".repeat(36));
+        let log = format!(
+            "{token}\nAPI_TOKEN=private-example\n/home/alice/build /Users/sam/file\ncheck failed"
+        );
+        let source = format!("oss-verdict: contract source: /sandbox/task.md sha256:{pin}");
+        for header in ["", source.as_str()] {
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args([
+                "-c",
+                "printf '%s\\n' \"$1\" \"$2\" >&2",
+                "test",
+                header,
+                &log,
+            ]);
+            let captured = capture(&mut command, VERSION_TIMEOUT, Purpose::Verdict).await?;
+            let result = scope_output(&mut record, captured, &pin);
+            let tail = if header.is_empty() {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("did not confirm"));
+                assert!(!record.passed());
+                failure_tail(&record.output_tail, &error)
+            } else {
+                result?;
+                assert!(verdict_hash_matches(&record.output_tail, Some(&pin)));
+                record.output_tail.clone()
+            };
+            assert!(tail.contains("check failed"));
+            for private in [&token[..], "private-example", "alice", "/Users/sam"] {
+                assert!(!tail.contains(private));
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
