@@ -1,9 +1,11 @@
 export const MISSING_CHANNEL_LABEL = 'Saved channel the app is not in';
+/** A saved channel whose name is unknown because Slack did not answer. */
+export const SAVED_CHANNEL_LABEL = 'Saved channel';
 
 /** Formats a Slack channel option label with a leading `#` unless it is the fallback missing label. */
 export function formatChannelLabel(option) {
   const name = (option.name ?? '').trim();
-  if (!name || name === MISSING_CHANNEL_LABEL || name.startsWith('#')) return name;
+  if (!name || name === MISSING_CHANNEL_LABEL || name === SAVED_CHANNEL_LABEL || name.startsWith('#')) return name;
   return `#${name}`;
 }
 

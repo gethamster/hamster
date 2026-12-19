@@ -5710,6 +5710,7 @@ pub(super) fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>
 }
 
 pub(super) async fn validate_slack_list_channel(
+    pool: &PgPool,
     install: &super::Install,
     channel_id: &str,
 ) -> AppResult<()> {
@@ -5722,6 +5723,18 @@ pub(super) async fn validate_slack_list_channel(
     {
         Err(error) => match save_refusal_from_error(&error.to_string()) {
             Some(reason) => return Err(AppError::Invalid(reason.into())),
+            // A refused token marks the install, so the Slack row above shows the warning.
+            None if setup::token_refused(&error) => {
+                setup::note_refused_token(pool, install.id, &error).await;
+                return Err(AppError::Unavailable(
+                    "Slack no longer accepts this app. Reconnect it from the Slack row above."
+                        .into(),
+                ));
+            }
+            // Slack's other refusals are `Unavailable`; other failures keep their own error.
+            None if matches!(error, AppError::Unavailable(_)) => {
+                return Err(AppError::Unavailable(channel_load_problem(&error, false).0));
+            }
             None => return Err(error),
         },
         Ok(info) => info,
@@ -5790,16 +5803,9 @@ async fn show(
                 AppResult::Ok(pairs.into_iter().collect::<HashMap<_, _>>())
             };
             let (channels_res, notices_res) = tokio::join!(channels_fut, notices_fut);
-            // A refused token marks the install broken; Settings says so once, above this list.
-            let notices = match notices_res {
-                Err(error) if setup::token_refused(&error) => {
-                    setup::note_refused_token(&state.pool, install.id, &error).await;
-                    token_refused = true;
-                    HashMap::new()
-                }
-                other => other?,
-            };
-            let (options, options_error) = match channels_res {
+            // A refused token marks the install, and Settings says so once on the install row.
+            // Any other Slack refusal shows once, in plain words, and the saved channels still show.
+            let (options, failed) = match channels_res {
                 Ok(channels) => {
                     // A refresh skips the cache, so Slack just listed channels with this token.
                     if query.refresh {
@@ -5815,14 +5821,16 @@ async fn show(
                         None,
                     )
                 }
-                Err(error) if setup::token_refused(&error) => {
-                    setup::note_refused_token(&state.pool, install.id, &error).await;
-                    token_refused = true;
-                    (json!([]), Some(refused_token_note(&state.config.origin())))
-                }
-                Err(error) => (json!([]), Some(error.to_string())),
+                Err(error) => (json!([]), Some(error)),
             };
-            (options, options_error, notices)
+            let (notices, notices_failed) = match notices_res {
+                Ok(notices) => (notices, None),
+                Err(error) => (HashMap::new(), Some(error)),
+            };
+            let (failed, refused) =
+                channel_read_failures(&state, &install, failed, notices_failed).await?;
+            token_refused = refused;
+            (options, failed, notices)
         }
         None => (json!([]), None, HashMap::new()),
     };
@@ -5867,8 +5875,11 @@ async fn show(
         // Settings reloads the install row, which then shows the reconnect warning.
         body["tokenRefused"] = json!(true);
     }
-    if let Some(error) = options_error {
+    if let Some((error, action)) = options_error {
         body["optionsError"] = json!(error);
+        if let Some(action) = action {
+            body["optionsAction"] = json!(action);
+        }
     }
     if let Some(problem) = problem {
         body["problem"] = json!(problem);
@@ -5924,6 +5935,104 @@ pub(super) async fn channel_notice_cached(
             async move { channel_notice(&state, &install, Some(&channel)).await }
         })
         .await
+}
+
+/// What a channel settings read shows when its channel list (`list`) or channel notices
+/// (`notices`) read failed. A refused token in either marks the install (see
+/// `channel_read_failure`). Any failure that is not a Slack refusal is returned as it is;
+/// otherwise the channel list's refusal is the one shown.
+pub(crate) async fn channel_read_failures(
+    state: &AppState,
+    install: &super::Install,
+    list: Option<AppError>,
+    notices: Option<AppError>,
+) -> AppResult<(Option<(String, Option<&'static str>)>, bool)> {
+    match pick_read_failure(list, notices)? {
+        Some(error) => channel_read_failure(state, install, error).await,
+        None => Ok((None, false)),
+    }
+}
+
+/// The one failure of two channel settings reads to show: a refused token first. Otherwise a
+/// failure that is not a Slack refusal (the database, for one) is `Err`, else the first refusal.
+fn pick_read_failure(
+    list: Option<AppError>,
+    notices: Option<AppError>,
+) -> AppResult<Option<AppError>> {
+    let mut errors: Vec<AppError> = list.into_iter().chain(notices).collect();
+    if let Some(at) = errors.iter().position(setup::token_refused) {
+        return Ok(Some(errors.swap_remove(at)));
+    }
+    if let Some(at) = errors
+        .iter()
+        .position(|error| !matches!(error, AppError::Unavailable(_)))
+    {
+        return Err(errors.swap_remove(at));
+    }
+    Ok(errors.into_iter().next())
+}
+
+/// What a channel settings read shows when it failed. A refused token marks the install, so
+/// Settings shows the reconnect warning on the install row: the second value is then `true`, and
+/// the sentence is the one the list's own errors use. Another Slack refusal becomes one plain
+/// sentence and the action that helps. Any other failure (the database, for one) is returned.
+pub(crate) async fn channel_read_failure(
+    state: &AppState,
+    install: &super::Install,
+    error: AppError,
+) -> AppResult<(Option<(String, Option<&'static str>)>, bool)> {
+    if setup::token_refused(&error) {
+        setup::note_refused_token(&state.pool, install.id, &error).await;
+        return Ok((
+            Some((refused_token_note(&state.config.origin()), None)),
+            true,
+        ));
+    }
+    match error {
+        AppError::Unavailable(_) => {
+            let update_available =
+                install.managed && install.app_version < install.provider.app_version();
+            let (text, action) = channel_load_problem(&error, update_available);
+            Ok((Some((text, Some(action))), false))
+        }
+        other => Err(other),
+    }
+}
+
+/// The plain sentence and action for a Slack refusal of a channel read, other than a refused
+/// token (`setup::token_refused`): `update` (the app Hamster made needs a newer manifest),
+/// `permissions` (add the permission in the app's Slack settings) or `refresh`. The Slack method
+/// and code go to the log only.
+pub(crate) fn channel_load_problem(
+    error: &AppError,
+    update_available: bool,
+) -> (String, &'static str) {
+    tracing::warn!(%error, "Slack refused a channel settings read");
+    let text = error.to_string();
+    let code = |code: &str| text.contains(&format!("({code})"));
+    if code("missing_scope") && update_available {
+        (
+            "The Slack app needs a new permission. Update the Slack app to allow it.".into(),
+            "update",
+        )
+    } else if code("missing_scope") {
+        (
+            "The Slack app does not have a permission it needs. Add it under OAuth & Permissions \
+             in the app's Slack settings and reinstall the app. Then refresh channels."
+                .into(),
+            "permissions",
+        )
+    } else if code("ratelimited") {
+        (
+            "Slack is busy. Wait a minute, then refresh channels.".into(),
+            "refresh",
+        )
+    } else {
+        (
+            "Slack did not send the channel list. Refresh channels to try again.".into(),
+            "refresh",
+        )
+    }
 }
 
 /// The settings sentence for the selected channel, and how many people there are not linked.
@@ -6173,7 +6282,7 @@ async fn set(
             return Err(AppError::NotFound);
         };
         for channel_id in &channels_to_validate {
-            validate_slack_list_channel(&install, channel_id).await?;
+            validate_slack_list_channel(&state.pool, &install, channel_id).await?;
         }
         Some(install)
     } else {
@@ -6760,6 +6869,44 @@ pub(crate) mod tests {
             ),
             "Edwin commented: <https://studio.example/m/video|Saving it>"
         );
+    }
+
+    #[test]
+    fn channel_load_problems_are_plain_and_name_one_action() {
+        let problem =
+            |text: &str| channel_load_problem(&AppError::Unavailable(text.into()), false);
+        let scope = "Slack refused conversations.list (missing_scope).";
+        assert_eq!(
+            channel_load_problem(&AppError::Unavailable(scope.into()), true).1,
+            "update"
+        );
+        let (message, action) = problem(scope);
+        assert_eq!(action, "permissions");
+        assert!(message.contains("OAuth & Permissions"), "{message}");
+        for (message, action) in [
+            problem("Slack refused conversations.info (ratelimited)."),
+            problem("error sending request"),
+        ] {
+            assert_eq!(action, "refresh");
+            assert!(message.contains("refresh channels") || message.contains("Refresh channels"), "{message}");
+            assert!(!message.contains("conversations.") && !message.contains('_'), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_refused_token_in_either_read_wins_and_other_errors_are_not_slack_problems() {
+        let slack = |code: &str| AppError::Unavailable(format!("Slack refused conversations.list ({code})."));
+        let picked = |list, notices| pick_read_failure(list, notices).map(|e| e.map(|e| e.to_string()));
+        assert_eq!(
+            picked(Some(slack("ratelimited")), Some(slack("invalid_auth"))).unwrap(),
+            Some(slack("invalid_auth").to_string())
+        );
+        assert_eq!(
+            picked(Some(slack("ratelimited")), None).unwrap(),
+            Some(slack("ratelimited").to_string())
+        );
+        assert!(picked(Some(slack("ratelimited")), Some(AppError::NotFound)).is_err());
+        assert_eq!(picked(None, None).unwrap(), None);
     }
 
     #[test]
