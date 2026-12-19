@@ -18,7 +18,7 @@ import { kindLabels, personLabel, permissions, type Access, type AccessPageProps
 import { failedReadOutcome, isAccessRefusal, userMessage } from "../api-errors.mjs";
 import { ProjectInvite } from './InviteAccess';
 import { AccessGrants } from './AccessGrants';
-import { settingsMemberFromHash } from '../settings-route';
+import { clearSettingsMember, settingsMemberFor } from '../settings-route';
 
 export function resourceAccessQueryKey(orgId: string, resourceId: string, userId: string) {
   return settingsQueryKey(orgId, resourceId, userId, 'resource-access');
@@ -117,7 +117,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
   projectId: string; orgId?: string; access: Access | null; loading: boolean; error: string; retryable: boolean; reload: () => Promise<void>;
 }) {
   // A "Give access" link names the person who asked: Add access opens with them chosen.
-  const [asked] = useState(() => settingsMemberFromHash());
+  const [asked] = useState(() => settingsMemberFor(projectId));
   const [adding, setAdding] = useState(!!asked);
   const [inviting, setInviting] = useState(false);
   const form = useAdminForm(mutate);
@@ -156,7 +156,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
       resourceId: selected, subjectType, subjectId, roleId: role.id,
       effect: isTier ? 'allow' : effect, delegable: !isTier && values.has('delegable'), expiresAt: expiry ? new Date(expiry).toISOString() : null,
     });
-    if (success) { setAdding(false); await reload(); }
+    if (success) { clearSettingsMember(); setAdding(false); await reload(); }
   }
   async function changeInheritance() {
     if (current?.canChangeInheritance && await mutate(`${base}/resources/${selected}/access`, { private: !current.resource.private }, { toastId: 'admin:inheritance' })) {
@@ -171,7 +171,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
   return <>
     <PanelContentHeader title="Access" actions={current && <div className="flex flex-wrap gap-2">
       {canManageOrganization && orgId && chosen?.kind === 'project' && <Button size="sm" variant="secondary" aria-expanded={inviting} disabled={busy} onClick={() => { setInviting(!inviting); setAdding(false); }}>Invite people</Button>}
-      {canAdd && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInviting(false); setInheritance(false); setMoving(false); form.clear(); }} />}
+      {canAdd && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { clearSettingsMember(); setAdding(!adding); setInviting(false); setInheritance(false); setMoving(false); form.clear(); }} />}
     </div>} />
     {!selected && <SettingsStatus label={data.projects.length ? 'Open a project to manage its access.' : 'No projects available'} />}
     {loading && <LoadingPulse label="Loading access…" />}

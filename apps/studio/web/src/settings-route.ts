@@ -41,6 +41,27 @@ export function settingsMemberFromHash(hash = window.location.hash): string | nu
   return member && /^[0-9a-f-]{36}$/i.test(member) ? member : null;
 }
 
+// The app rewrites settings links once it opens them, so the person a link names is kept here
+// from the moment it arrives, for the project it names, until Add access is used or closed.
+let askedMember: { project: string; member: string } | null = null;
+function rememberSettingsMember() {
+  const member = settingsMemberFromHash();
+  const project = settingsProjectFromHash();
+  if (member && project) askedMember = { project, member };
+}
+if (typeof window !== "undefined") {
+  rememberSettingsMember();
+  window.addEventListener("hashchange", rememberSettingsMember);
+}
+
+export function settingsMemberFor(project: string): string | null {
+  return askedMember?.project === project ? askedMember.member : null;
+}
+
+export function clearSettingsMember() {
+  askedMember = null;
+}
+
 // Hash of the page beneath the open panel. One panel per app, so module state is enough.
 let beneathHash = "";
 let pendingLinkReturn: string | null = null;
