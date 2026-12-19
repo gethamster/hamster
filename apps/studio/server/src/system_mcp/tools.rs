@@ -1181,7 +1181,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "messages.send",
             object(
-                json!({"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"memberId":uuid(),"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"threadId":uuid(),"mediaIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MEDIA_MAX,"items":uuid()}}),
+                json!({"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"memberId":uuid(),"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"threadId":uuid(),"mediaIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MEDIA_MAX,"items":uuid()},"access":{"type":"string","enum":["approve","git_merge"]}}),
                 &["operationId", "body"],
             ),
         ),

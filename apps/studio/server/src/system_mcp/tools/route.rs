@@ -1670,6 +1670,7 @@ pub(super) static ROUTES: [Route; 161] = [
         query: &[
             Query::Text("thread", "threadId"),
             Query::List("media", "mediaIds"),
+            Query::Text("access", "access"),
         ],
         ..base(&[Seg::Lit("teammates"), MEMBER], "messages.send")
     },
@@ -1681,6 +1682,7 @@ pub(super) static ROUTES: [Route; 161] = [
             Query::List("to", "recipientIds"),
             Query::Text("thread", "threadId"),
             Query::List("media", "mediaIds"),
+            Query::Text("access", "access"),
         ],
         requires: Some("to"),
         ..base(&[Seg::Lit("teammates")], "messages.send")

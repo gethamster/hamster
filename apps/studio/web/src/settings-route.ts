@@ -34,6 +34,13 @@ export function settingsTabFromHash(hash = window.location.hash): SettingsTab | 
   return tab === "connections" || tab === "models" ? tab : null;
 }
 
+// The person a project's Access link asks to give access to (`?member=<id>`), so Add access opens with them chosen.
+export function settingsMemberFromHash(hash = window.location.hash): string | null {
+  if (settingsPageFromHash(hash) !== "access" || !settingsProjectFromHash(hash)) return null;
+  const member = new URLSearchParams(hash.slice(hash.indexOf("?") + 1)).get("member");
+  return member && /^[0-9a-f-]{36}$/i.test(member) ? member : null;
+}
+
 // Hash of the page beneath the open panel. One panel per app, so module state is enough.
 let beneathHash = "";
 let pendingLinkReturn: string | null = null;

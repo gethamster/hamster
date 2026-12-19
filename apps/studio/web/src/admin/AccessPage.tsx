@@ -18,6 +18,7 @@ import { kindLabels, personLabel, permissions, type Access, type AccessPageProps
 import { failedReadOutcome, isAccessRefusal, userMessage } from "../api-errors.mjs";
 import { ProjectInvite } from './InviteAccess';
 import { AccessGrants } from './AccessGrants';
+import { settingsMemberFromHash } from '../settings-route';
 
 export function resourceAccessQueryKey(orgId: string, resourceId: string, userId: string) {
   return settingsQueryKey(orgId, resourceId, userId, 'resource-access');
@@ -115,11 +116,13 @@ export function useResourceAccess(base: string, resourceId: string, orgId = '') 
 export function AccessView({ data, busy, base, mutate, canManageOrganization = false, projectId, orgId, access, loading, error, retryable, reload }: AccessPageProps & {
   projectId: string; orgId?: string; access: Access | null; loading: boolean; error: string; retryable: boolean; reload: () => Promise<void>;
 }) {
-  const [adding, setAdding] = useState(false);
+  // A "Give access" link names the person who asked: Add access opens with them chosen.
+  const [asked] = useState(() => settingsMemberFromHash());
+  const [adding, setAdding] = useState(!!asked);
   const [inviting, setInviting] = useState(false);
   const form = useAdminForm(mutate);
   const [subjectType, setSubjectType] = useState('user');
-  const [subjectId, setSubjectId] = useState('');
+  const [subjectId, setSubjectId] = useState(asked ?? '');
   const [roleId, setRoleId] = useState('');
   const [effect, setEffect] = useState('allow');
   const [inheritance, setInheritance] = useState(false);

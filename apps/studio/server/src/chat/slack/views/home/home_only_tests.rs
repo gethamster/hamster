@@ -523,3 +523,95 @@ async fn postgres_mark_all_seen_marks_only_what_home_lists() -> anyhow::Result<(
     })
     .await
 }
+
+/// An access request waits in Needs you after a reply, with "Give access" linking the
+/// project's access page for the person who asked. Granting that access clears it, and so does
+/// Dismiss. A plain message keeps the `message` kind and today's reply rule.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_access_request", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, ana.org_id).await?;
+        let vic = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Vic')").bind(vic).execute(&pool).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(ana.org_id).bind(vic).execute(&pool).await?;
+        let give = |role: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$3,'user',$4,id,'allow',false FROM authz_roles WHERE org_id=$2 AND name=$5")
+                    .bind(Uuid::new_v4()).bind(ana.org_id).bind(ana.project_id).bind(vic).bind(role)
+                    .execute(&pool).await?;
+                anyhow::Ok(())
+            }
+        };
+        give("Viewer").await?;
+        let vic = Grant { id: Uuid::new_v4(), actor_id: vic, ..ana.clone() };
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Vic',$5,now()+interval '1 hour')")
+            .bind(vic.id).bind(vic.actor_id).bind(vic.org_id).bind(vic.project_id).bind(Uuid::new_v4().to_string()).execute(&pool).await?;
+        let ask = |key: &'static str| {
+            let (state, vic) = (state.clone(), vic.clone());
+            async move {
+                let sent = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+                    "operationId": key, "body": "Can I approve plans in System?",
+                    "memberId": ana.actor_id, "access": "approve"})).await?;
+                anyhow::Ok(sent["messageId"].as_str().expect("id").parse::<Uuid>()?)
+            }
+        };
+        let asked = ask("ask-approve").await?;
+        let plain = message(&state, &vic, &ana, "Plain hello").await?;
+        let kinds: Vec<(Uuid, String)> = sqlx::query_as("SELECT id,kind FROM team_messages WHERE id=ANY($1)")
+            .bind(vec![asked, plain]).fetch_all(&pool).await?;
+        assert!(kinds.contains(&(asked, "access:approve".into())) && kinds.contains(&(plain, "message".into())), "{kinds:?}");
+        let refused = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-bad", "body": "x", "memberId": ana.actor_id, "access": "owner"})).await;
+        assert!(matches!(refused, Err(crate::error::AppError::Invalid(_))), "{refused:?}");
+        let read = crate::team_messages::execute(&state, &ana, "messages.get", &json!({"messageId": asked})).await?;
+        assert_eq!(read["access"], "approve", "the reader's agent sees what is asked: {read}");
+
+        let row_of = |id: Uuid| {
+            let (state, ana) = (state.clone(), ana.clone());
+            async move {
+                anyhow::Ok(data::read(&state, &ana).await?.snapshot.needs.into_iter().find(|r| r.key == format!("i:{id}")))
+            }
+        };
+        let row = row_of(asked).await?.expect("access request row");
+        assert_eq!(row.primary, Some(model::Primary::Link(data::GIVE_ACCESS)));
+        assert_eq!(row.url, format!("{}/#settings/projects/{}/access?member={}",
+            state.config.origin().trim_end_matches('/'), ana.project_id, vic.actor_id));
+        assert_eq!(row.tag, Some("asks for access"));
+
+        // A plain reply answers the plain message, never the access request.
+        message(&state, &ana, &vic, "hi").await?;
+        crate::team_messages::execute(&state, &ana, "messages.respond", &json!({
+            "operationId": "reply-to-ask", "messageId": asked, "body": "Looking now"})).await?;
+        let state_of = |id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                anyhow::Ok(sqlx::query_scalar::<_, String>("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=$2")
+                    .bind(ana.actor_id).bind(id).fetch_one(&pool).await?)
+            }
+        };
+        assert_eq!((state_of(asked).await?, state_of(plain).await?), ("pending".into(), "replied".into()));
+        assert!(row_of(asked).await?.is_some(), "a reply leaves the access request in Needs you");
+
+        // Access for another action does not clear it; the asked-for access does.
+        give("Editor").await?;
+        assert!(row_of(asked).await?.is_some(), "Editor does not grant approve");
+        give("Reviewer").await?;
+        assert!(row_of(asked).await?.is_none(), "granting approve clears it");
+
+        // Dismiss clears an access request that was never granted.
+        let other = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-merge", "body": "And merge?", "memberId": ana.actor_id, "access": "git_merge"})).await?;
+        let other: Uuid = other["messageId"].as_str().expect("id").parse()?;
+        assert!(row_of(other).await?.is_some());
+        crate::team_messages::execute(&state, &ana, "messages.respond", &json!({
+            "operationId": "dismiss", "messageId": other})).await?;
+        assert!(row_of(other).await?.is_none(), "Dismiss clears it");
+        Ok(())
+    })
+    .await
+}

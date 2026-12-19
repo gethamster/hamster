@@ -24,10 +24,12 @@ fn link(url: &str, text: &str) -> String {
     format!("<{url}|{}>", escape(text).replace('|', "¦"))
 }
 
-/// The one label a group's buttons carry. A teammate message with no thread is an FYI.
+/// The one label a group's buttons carry. A teammate message with no thread is an FYI, and an
+/// access request opens the access page.
 fn label(row: &Row) -> &'static str {
     match &row.primary {
         Some(Primary::GotIt) => "Got it",
+        Some(Primary::Link(label)) if is_access(row) => label,
         _ => Group::of(row.kind).button(),
     }
 }
@@ -54,11 +56,19 @@ fn button(row: &Row, project: Uuid) -> Value {
     }
 }
 
+/// A teammate message that asks for access: its button gives it, and a reply leaves it waiting.
+fn is_access(row: &Row) -> bool {
+    row.key.starts_with("i:") && row.primary == Some(Primary::Link(super::data::GIVE_ACCESS))
+}
+
 /// View first, then what the row allows. Slack shows at most five options.
 pub(super) fn menu(row: &Row) -> Value {
     let option = |text: &str, verb: &str| json!({"text":plain(text),"value":cut(&format!("{verb}:{}", row.key), 150)});
     let mut options = vec![option("View", "view")];
-    if row.primary == Some(Primary::GotIt) {
+    if is_access(row) {
+        options.push(option("Reply", "reply"));
+        options.push(option("Dismiss", "ack"));
+    } else if row.primary == Some(Primary::GotIt) {
         options.push(option("Reply", "reply"));
     } else if row.key.starts_with("i:") {
         options.push(option("Got it", "ack"));
