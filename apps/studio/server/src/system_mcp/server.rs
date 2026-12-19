@@ -1926,7 +1926,12 @@ impl SystemMcp {
     ) -> Result<Result<Value, AppError>, ErrorData> {
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
         let outcome = self.setting(call, &access.grant).await;
-        if call.operation() == crate::settings::UPDATE && outcome.is_err() {
+        if call.operation() == crate::settings::UPDATE
+            && (outcome.is_err()
+                || outcome
+                    .as_ref()
+                    .is_ok_and(|answer| crate::settings::needs_sign_in(answer)))
+        {
             let subject = crate::settings::audit_subject(
                 call.arguments["scope"].as_str().unwrap_or_default(),
                 call.arguments["setting"].as_str().unwrap_or_default(),

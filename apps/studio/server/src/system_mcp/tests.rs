@@ -6011,6 +6011,18 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
         let chosen = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": "codex"}).to_string())).await?;
         assert_eq!(chosen["changed"], true, "{chosen}");
         assert_eq!(chosen["answer"]["codingAgent"], "codex", "{chosen}");
+        // The picker lists Automatic and the coding agents the person connected, so only Codex here.
+        let models = connection.call("read", models_key, None).await?;
+        assert_eq!(models["value"]["connectedCodingAgents"], json!(["codex"]), "{models}");
+        let refused = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": "cursor"}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        assert_eq!(connection.call("read", models_key, None).await?["value"]["codingAgent"], "codex");
+        // A saved choice whose subscription was disconnected stays in the picker, so it saves again.
+        sqlx::query("UPDATE users SET preferred_coding_agent='cursor' WHERE id=$1").bind(owner.actor_id).execute(&pool).await?;
+        let kept = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": "cursor"}).to_string())).await?;
+        assert_eq!(kept["answer"]["codingAgent"], "cursor", "{kept}");
+        let automatic = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": null}).to_string())).await?;
+        assert_eq!(automatic["changed"], true, "{automatic}");
 
         // Use provider and Disconnect act on a connection the page shows beside them, at the
         // revision the person saw.
