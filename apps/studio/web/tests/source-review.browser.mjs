@@ -431,6 +431,44 @@ try {
   assert.ok(message.includes(revision) && message.includes(decision.id) && message.includes('decision_ref'));
   assert.match(message,/standing guarantee/);
   assert.ok(message.includes('"connection":""'));
+  // Use a real submission shape so this exercises the same media lookup as Releases.
+  const mediaChange='submission:416825a2-ec69-4699-bfc8-88ded21b8912';
+  change={...change,id:mediaChange};
+  const image=await panel.screenshot({animations:'disabled'});
+  const media=['before','after','unbound'].map((id,i)=>({
+    media:{id,caption:'Screen '+id,kind:'image',mediaType:'image/png'},
+    attachment:{id,side:i<2?id:null,pair:i<2?'example':null,headSha:i<2?change.headSha:null}
+  }));
+  await page.route('**/api/v1/media/**',route=>route.fulfill({contentType:'image/png',body:image}));
+  await page.route('**/media?target=*',route=>{
+    assert.equal(new URL(route.request().url()).searchParams.get('target'),'change:'+mediaChange);
+    return reply(route,{media,canAdd:false});
+  });
+  await page.goto(`${base}tests/managed-releases.html?tab=evidence#releases?project=project-1&change=${encodeURIComponent(mediaChange)}`);
+  const gallery=panel.getByRole('region',{name:'Evidence',exact:true});
+  await gallery.getByRole('heading',{name:'Screenshots'}).waitFor();
+  await gallery.getByText('Unbound',{exact:true}).waitFor();
+  assert.equal(await gallery.getByText('Current',{exact:true}).count(),2);
+  await gallery.locator('img').evaluateAll(nodes=>Promise.all(nodes.map(img=>img.decode())));
+  const [checksBox, galleryBox, behaviorBox]=await Promise.all([
+    panel.getByRole('region',{name:'Verdict contract'}),gallery,comparison
+  ].map(el=>el.boundingBox()));
+  if (page.viewportSize().width>1000) {
+    assert.ok(Math.abs(checksBox.y-galleryBox.y)<3 && checksBox.x+checksBox.width<=galleryBox.x);
+    assert.ok(behaviorBox.width >= checksBox.width+galleryBox.width);
+  } else {
+    assert.ok(checksBox.y+checksBox.height<=galleryBox.y);
+  }
+  assert.ok(behaviorBox.y>=Math.max(checksBox.y+checksBox.height,galleryBox.y+galleryBox.height));
+  await gallery.getByRole('button',{name:'Open Screen before'}).click();
+  const enlarged=page.locator('img[src$="/api/v1/media/before"]');
+  await enlarged.waitFor();
+  await page.keyboard.press('Escape');
+  await enlarged.waitFor({state:'hidden'});
+  await panel.getByRole('button',{name:'Overview',exact:true}).click();
+  await panel.getByText('Screenshots: 2',{exact:true}).waitFor();
+  assert.equal(requests.length,sentBefore+1);
+
   assert.deepEqual(errors,[]);
   console.log('Source settings exclude review; discovered source changes freeze exact revisions and source/import retries preserve approval identity.');
 } catch (error) { console.error('PAGE ERRORS',errors); console.error((await page.locator('body').innerText()).slice(0,6000)); throw error; } finally { await browser.close(); await server.close(); }

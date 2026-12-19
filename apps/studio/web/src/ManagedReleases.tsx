@@ -304,6 +304,10 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const updated = detail && changes.find(item => item.id === detail.id);
   const ordinaryChecks = detail?.checks.filter(c => !c.reportOnly) ?? [];
   const verdict = detail?.checks.find(c => c.reportOnly);
+  const mediaTarget = detail && changeTarget(detail.id);
+  const media = detail && mediaTarget && <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId}
+    target={mediaTarget} headSha={detail.headSha} onAdded={() => setDetailCycle(value => value + 1)}
+    onScreenshots={verdict ? setScreenshots : undefined} />;
   const newerRevision = updated && (updated.headSha !== detail?.headSha || updated.baseSha !== detail?.baseSha);
   const stale = !!(detail?.latestChangeId || (updated && updated.headSha !== detail?.headSha));
   // A held change moves on without its reader (Studio merges the base, or its thread resolves a conflict), so the
@@ -352,12 +356,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         <div hidden={section !== 'evidence'} className="@container grid min-w-0 gap-4 [&[hidden]]:hidden">
           {verdict && <h2 className="text-sm font-medium">Release evidence</h2>}
           <EvidenceCheckNotice check={detail.evidenceCheck} />
-          <div className={verdict ? 'grid min-w-0 items-start gap-3 p-0.5 @xl:has-[>[data-media]:not(:empty)]:grid-cols-2' : 'min-w-0'}>
-            {verdict && <VerdictEvidence deepLink key={detail.id + detail.headSha} change={detail} project={projectId} screenshots={screenshots} stale={stale} />}
-            {changeTarget(detail.id) && <div data-media className={verdict ? 'min-w-0 rounded-xl border p-3 empty:hidden' : 'min-w-0'}>
-              <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId} target={changeTarget(detail.id)!} headSha={detail.headSha} onAdded={() => setDetailCycle(value => value + 1)} onScreenshots={verdict ? setScreenshots : undefined} />
-            </div>}
-          </div>
+          {verdict ? <VerdictEvidence deepLink key={detail.id + detail.headSha} change={detail} project={projectId}
+            screenshots={screenshots} stale={stale}>{media}</VerdictEvidence> : media}
           {verdict && <VerdictMode project={projectId} enforce={verdict.verdictMode === 'enforce'} />}
         </div>
         <div hidden={section !== 'diff'} className="grid gap-4 [&[hidden]]:hidden">

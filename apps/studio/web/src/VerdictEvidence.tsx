@@ -106,8 +106,8 @@ function Obligation({ check, project, focus, suffix, ask }: {
   </Collapsible>;
 }
 
-export function VerdictEvidence({ change, project, onOpen, screenshots, stale, deepLink = false }: {
-  change: ReleaseChange; project: string; onOpen?: () => void; screenshots: number; stale: boolean; deepLink?: boolean;
+export function VerdictEvidence({ change, project, onOpen, screenshots, stale, children, deepLink = false }: {
+  change: ReleaseChange; project: string; onOpen?: () => void; screenshots: number; stale: boolean; children?: React.ReactNode; deepLink?: boolean;
 }) {
   const query = new URLSearchParams(deepLink ? window.location.search : '');
   const focus = query.get('obligation');
@@ -127,7 +127,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
     if (action === 'request_evidence' && editable && selected && result(selected) === 'Passed') return { kind: 'request_evidence', obligation: selected.name, requirementId: selected.requirementId };
     return null;
   });
-  if (!first) return null;
+  if (!first) return children ?? null;
   const showBehavior = !stale && !history && ['Passed','Failed','Merged with failures','Insufficient evidence','Needs evidence'].includes(label);
   const reports = showBehavior ? currentReports(change) : [];
   const propose = showBehavior && revise && change.verdict?.actions?.includes('revise_contract');
@@ -162,8 +162,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
     : null;
   const showTime = checkedAt && Number.isFinite(checkedAt.getTime()) && !description;
   const lockText = chief ? "Chief wrote this contract. The thread can't change it." : 'This contract is frozen.';
-  return <>
-  <Card size="sm" className="min-w-0 px-3" role="region" aria-label="Verdict contract">
+  const checks = <Card size="sm" className="min-w-0 px-3" role="region" aria-label="Verdict contract">
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="inline-flex items-center gap-2 font-medium">Checks on this change</h3>
       {!!locked.length && <Popover open={showLock} onOpenChange={setShowLock}>
@@ -201,7 +200,12 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
       </div>
     </>}
     {!stale && !obligations.length && first.output && <details className="min-w-0 text-xs"><summary className="cursor-pointer">Open evidence</summary><Findings check={first} suffix="" /></details>}
-  </Card>
-  {reports.length>0 && <VerdictBehavior change={change} project={project} editable={!!propose && !prompt} />}
+  </Card>;
+  return <>
+    <div className="grid min-w-0 items-start gap-3 p-0.5 @xl:has-[>[data-media]]:grid-cols-2">
+      {checks}
+      {children}
+    </div>
+    {reports.length>0 && <VerdictBehavior change={change} project={project} editable={!!propose && !prompt} />}
   </>;
 }

@@ -57,11 +57,12 @@ export function EvidenceSection({ orgId, projectId, target, headSha, of = 'chang
     return () => controller.abort();
   }, [orgId, projectId, target, cycle]);
   useEffect(() => {
-    onScreenshots?.(listing?.media?.filter(item => item.media.kind === 'image' && !takenAt(item.attachment, headSha)).length ?? 0);
+    onScreenshots?.(listing?.media?.filter(item => item.media.kind === 'image' && headSha && item.attachment.headSha && !takenAt(item.attachment, headSha)).length ?? 0);
     return () => onScreenshots?.(0);
   }, [listing, onScreenshots, headSha]);
   if (!listing && !error) return null;
-  return <EvidenceView screenshots={(asScreenshots || !!onScreenshots) && !!listing?.media?.length && listing.media.every(item => item.media.kind === 'image')} listing={listing ?? { media: [], canAdd: false }} error={error} headSha={headSha} of={of} onAdd={async (file, caption, side) => {
+  const framed = asScreenshots || !!onScreenshots;
+  return <EvidenceView framed={framed} screenshots={framed && !!listing?.media?.length && listing.media.every(item => item.media.kind === 'image')} listing={listing ?? { media: [], canAdd: false }} error={error} headSha={headSha} of={of} onAdd={async (file, caption, side) => {
     await addEvidence(orgId, projectId, target, file, caption, side);
     setCycle(value => value + 1);
     onAdded?.();
@@ -74,9 +75,9 @@ export function EvidenceSection({ orgId, projectId, target, headSha, of = 'chang
  * at" when it was attached at an older head than `headSha`, and Add evidence for a member who may add.
  * `linksFor` names each item's file and still (the session routes by default).
  */
-export function EvidenceView({ listing, error = '', headSha, of = 'change', onAdd, screenshots, adding: startAdding = false, linksFor = mediaLinks }: {
+export function EvidenceView({ listing, error = '', headSha, of = 'change', onAdd, screenshots, framed = false, adding: startAdding = false, linksFor = mediaLinks }: {
   listing: Listing; error?: string; headSha?: string; of?: 'change' | 'build'; onAdd: (file: File, caption: string, side: string) => Promise<void>;
-  screenshots?: boolean; adding?: boolean; linksFor?: (media: Evidence['media']) => { src: string; still: string | null };
+  screenshots?: boolean; framed?: boolean; adding?: boolean; linksFor?: (media: Evidence['media']) => { src: string; still: string | null };
 }) {
   const [adding, setAdding] = useState(startAdding);
   const [open, setOpen] = useState<{ src: string; name: string; kind?: 'image' | 'html' } | null>(null);
@@ -84,7 +85,8 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
   const rows = evidenceRows(listing.media);
   const older = screenshots && listing.media.find(item => takenAt(item.attachment, headSha));
   const previous = older && takenAt(older.attachment, headSha);
-  return <section aria-label="Evidence" className="grid min-w-0 gap-3">
+  return <section aria-label="Evidence" data-media={framed || undefined}
+    className={framed ? 'grid min-w-0 gap-3 rounded-xl border p-3' : 'grid min-w-0 gap-3'}>
     <header className="flex flex-wrap items-center justify-between gap-3">
       <SectionTitle>{screenshots ? 'Screenshots' : 'Evidence'}</SectionTitle>
       {screenshots && previous && <span className="text-xs text-warning">Out of date</span>}
@@ -104,6 +106,13 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
             : media.kind === 'video'
             ? <video controls preload="metadata" playsInline src={videoPreviewSrc(links.src, links.still)} poster={links.still ?? undefined} aria-label={media.caption} className="block max-h-100 w-full rounded-md border bg-muted" />
             : <button type="button" aria-label={`Open ${media.caption}`} onClick={() => setOpen({ src: links.src, name: media.caption })}
+              onKeyDown={event => {
+                // The phone drawer can still have focus while the viewer opens.
+                if (event.key === 'Escape' && open) {
+                  event.stopPropagation();
+                  setOpen(null);
+                }
+              }}
               className="block w-full cursor-zoom-in overflow-hidden rounded-md border bg-muted p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong">
               <img src={links.still ?? links.src} alt={media.caption} loading="lazy" className={screenshots ? `block aspect-8/5 w-full object-cover object-top ${taken ? 'opacity-60' : ''}` : 'block h-auto max-h-100 w-full object-cover object-top'} />
             </button>}
