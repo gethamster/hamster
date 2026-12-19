@@ -1294,6 +1294,7 @@ CREATE TABLE public.chat_links (
     revoked_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     dm_prompts boolean DEFAULT true NOT NULL,
+    dm_project_id uuid,
     CONSTRAINT chat_links_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
 );
 

@@ -467,9 +467,7 @@ async fn try_fast_path(
         cache::evict_key(&key);
         return Ok(None);
     };
-    if is_snooze
-        && let Some(row_key) = selected.strip_prefix("snooze:")
-    {
+    if is_snooze && let Some(row_key) = selected.strip_prefix("snooze:") {
         snooze(install.id, user, row_key);
     }
     let switched_tab = clicked
@@ -530,12 +528,15 @@ async fn revalidate_in_background(
             return;
         }
     };
-    let Ok(projects) =
-        project_routing::readable_rows(&state, person.actor, person.org, None).await
+    let Ok(projects) = project_routing::readable_rows(&state, person.actor, person.org, None).await
     else {
         return;
     };
-    let Some(project) = projects.iter().find(|p| p.id == reval.key.project_id).cloned() else {
+    let Some(project) = projects
+        .iter()
+        .find(|p| p.id == reval.key.project_id)
+        .cloned()
+    else {
         cache::evict_key(&reval.key);
         return;
     };
@@ -554,7 +555,8 @@ async fn revalidate_in_background(
     ) else {
         return;
     };
-    let default_project = person.project;
+    // Only the member's own choice: the project of their Slack grant is not a default.
+    let default_project = person.dm_project;
     let fingerprint = cache::fingerprint(
         &read,
         &projects,
@@ -646,7 +648,7 @@ async fn render_view(
     person: &Member,
     project: &project_routing::ProjectCandidate,
     projects: &[project_routing::ProjectCandidate],
-    default_project: Uuid,
+    default_project: Option<Uuid>,
     snapshot: &model::Snapshot,
     merges: &[data::Merge],
     profile: &str,
@@ -702,7 +704,7 @@ struct Page<'a> {
     connection: Uuid,
     project: &'a project_routing::ProjectCandidate,
     projects: &'a [project_routing::ProjectCandidate],
-    default_project: Uuid,
+    default_project: Option<Uuid>,
     snapshot: &'a model::Snapshot,
     profile: &'a str,
     show_update_notice: bool,
@@ -732,7 +734,7 @@ fn compose(page: &Page<'_>) -> Value {
         controls.push(project_menu(projects, project.id));
     }
     let mut menu = vec![json!({"text":plain("Refresh"),"value":"refresh"})];
-    if project.id != page.default_project && projects.len() > 1 {
+    if Some(project.id) != page.default_project && projects.len() > 1 {
         menu.push(json!({"text":plain("Make this my DM project"),"value":format!("default:{}", project.id)}));
     }
     menu.push(json!({"text":plain("Open Hamster"),"value":"open:hamster","url":page.origin}));
@@ -747,7 +749,7 @@ fn compose(page: &Page<'_>) -> Value {
         ));
     }
     blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn",
-        "text":subtitle(tab, snapshot, project.id == page.default_project, page.now)}]}));
+        "text":subtitle(tab, snapshot, Some(project.id) == page.default_project, page.now)}]}));
     let footer = footer(page);
     let ask = blocks::ask(&project.name, page.question);
     let team = blocks::team_board(&snapshot.team, page.art);
@@ -800,7 +802,7 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     if clicked == MENU && selected == "refresh" {
         cache::evict_connection(person.connection);
     }
-    let mut default_project = person.project;
+    let mut default_project = person.dm_project;
     let make_default = (clicked == MENU)
         .then(|| selected.strip_prefix("default:"))
         .flatten();
@@ -824,12 +826,12 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
             return Err(AppError::Unauthorized);
         }
         cache::evict_connection(person.connection);
-        default_project = target;
+        default_project = Some(target);
     }
     let requested = if clicked == SWITCH {
         selected.parse().ok()
     } else if make_default.is_some() || clicked == SET_DEFAULT_PROJECT {
-        Some(default_project)
+        default_project
     } else if id(&previous["connection"]) == Some(person.connection) {
         id(&previous["project"])
     } else {
@@ -837,7 +839,7 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     };
     let project = projects
         .iter()
-        .find(|p| p.id == requested.unwrap_or(default_project))
+        .find(|p| Some(p.id) == requested.or(default_project))
         .or_else(|| projects.first())
         .ok_or(AppError::Forbidden)?;
     let grant = grant(state, install.id, user, project.id, person.connection).await?;
@@ -1030,13 +1032,45 @@ mod tests {
         let mut all = Snoozes::new();
         let t0 = Instant::now();
         snooze_in(&mut all, install, "U1", "k1", t0, 2, 2);
-        snooze_in(&mut all, install, "U1", "k2", t0 + Duration::from_secs(1), 2, 2);
-        snooze_in(&mut all, install, "U1", "k3", t0 + Duration::from_secs(2), 2, 2);
+        snooze_in(
+            &mut all,
+            install,
+            "U1",
+            "k2",
+            t0 + Duration::from_secs(1),
+            2,
+            2,
+        );
+        snooze_in(
+            &mut all,
+            install,
+            "U1",
+            "k3",
+            t0 + Duration::from_secs(2),
+            2,
+            2,
+        );
         assert_eq!(all[&(install, "U1".into())].len(), 2);
         assert!(!all[&(install, "U1".into())].contains_key("k1"));
 
-        snooze_in(&mut all, install, "U2", "k1", t0 + Duration::from_secs(3), 2, 2);
-        snooze_in(&mut all, install, "U3", "k1", t0 + Duration::from_secs(4), 2, 2);
+        snooze_in(
+            &mut all,
+            install,
+            "U2",
+            "k1",
+            t0 + Duration::from_secs(3),
+            2,
+            2,
+        );
+        snooze_in(
+            &mut all,
+            install,
+            "U3",
+            "k1",
+            t0 + Duration::from_secs(4),
+            2,
+            2,
+        );
         assert_eq!(all.len(), 2);
         assert!(!all.contains_key(&(install, "U1".into())));
 
@@ -1225,7 +1259,7 @@ mod tests {
             connection: Uuid::nil(),
             project: &projects[0],
             projects,
-            default_project: projects[1].id,
+            default_project: Some(projects[1].id),
             snapshot,
             profile: "balanced",
             show_update_notice: true,
@@ -1276,7 +1310,11 @@ mod tests {
                     .iter()
                     .filter(|b| b["accessory"]["action_id"] == REVIEW)
                     .count();
-                let want = if expanded { blocks::MOST } else { blocks::FIRST };
+                let want = if expanded {
+                    blocks::MOST
+                } else {
+                    blocks::FIRST
+                };
                 assert_eq!(rows, want, "{tab:?} {expanded}");
                 assert_eq!(
                     all.iter().filter(|b| b["type"] == "divider").count(),
@@ -1287,7 +1325,10 @@ mod tests {
             }
         }
         let needs = compose(&page(&snapshot, &projects, &art, Tab::Needs, false)).to_string();
-        assert!(needs.contains("\"FE\""), "the newest image shows as a thumbnail");
+        assert!(
+            needs.contains("\"FE\""),
+            "the newest image shows as a thumbnail"
+        );
         let metadata: Value = serde_json::from_str(
             compose(&page(&snapshot, &projects, &art, Tab::Shipped, true))["private_metadata"]
                 .as_str()
@@ -1311,7 +1352,7 @@ mod tests {
         quiet.show_update_notice = false;
         quiet.question = None;
         quiet.pulse = None;
-        quiet.default_project = projects[0].id;
+        quiet.default_project = Some(projects[0].id);
         let view = compose(&quiet);
         let all = view["blocks"].as_array().unwrap();
         let text = view.to_string();
@@ -1328,7 +1369,10 @@ mod tests {
         let snapshot = crowded();
         let now = chrono::Utc::now();
         let needs = subtitle(Tab::Needs, &snapshot, true, now);
-        assert!(needs.starts_with("*60* waiting  ·  oldest *2 d*"), "{needs}");
+        assert!(
+            needs.starts_with("*60* waiting  ·  oldest *2 d*"),
+            "{needs}"
+        );
         assert!(needs.ends_with("your DM project"));
         assert_eq!(
             subtitle(Tab::Mine, &snapshot, false, now),
@@ -1416,7 +1460,6 @@ mod tests {
             provider: Provider::Slack,
             token: "unused".into(),
             app_user_id: "BOT".into(),
-            project_id: Some(owner.project_id),
             app_version: crate::chat::slack::MANIFEST_VERSION,
             managed: true,
         };
@@ -1673,7 +1716,6 @@ mod tests {
                 provider: Provider::Slack,
                 token: "unused".into(),
                 app_user_id: "BOT".into(),
-                project_id: Some(owner.project_id),
                 app_version: 13,
                 managed: true,
             };

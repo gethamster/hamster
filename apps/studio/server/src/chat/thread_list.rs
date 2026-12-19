@@ -5463,7 +5463,16 @@ pub(crate) async fn ensure_list_feed(
     else {
         return Ok(());
     };
-    let home_project = match project {
+    // No project asked for: a live feed keeps its own home project, so a channel save by
+    // any admin does not rebuild it under them. A Slack install has no project of its own.
+    let existing = match (project, list_connection(&state.pool, install_id).await?) {
+        (None, Some(connection)) => crate::agent_access::home_grant(state, connection)
+            .await
+            .ok()
+            .map(|grant| grant.project_id),
+        _ => None,
+    };
+    let home_project = match project.or(existing) {
         Some(project) => Some(project),
         None => {
             let candidates: Vec<Uuid> = sqlx::query_scalar(
@@ -6202,8 +6211,7 @@ async fn set(
 
     let has_active = has_any_list_channel(&state.pool, install_id).await?;
     if has_active {
-        let project = install.as_ref().and_then(|item| item.project_id);
-        ensure_list_feed(&state, install_id, user.user_id, project).await?;
+        ensure_list_feed(&state, install_id, user.user_id, None).await?;
         if let Some(install) = &install {
             for channel_id in &channels_to_validate {
                 if !previous_channels.contains(channel_id) {
@@ -7050,7 +7058,6 @@ pub(crate) mod tests {
                 provider: Provider::Slack,
                 app_user_id: "UBOT".into(),
                 token: "xoxb-test".into(),
-                project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
                 managed: true,
             };
@@ -8988,7 +8995,6 @@ pub(crate) mod tests {
                 provider: Provider::Slack,
                 app_user_id: "UBOT".into(),
                 token: "xoxb-test".into(),
-                project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_FILES,
                 managed: true,
             };
@@ -9433,7 +9439,6 @@ pub(crate) mod tests {
                 provider: Provider::Slack,
                 app_user_id: "UBOT".into(),
                 token: "xoxb-test".into(),
-                project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
                 managed: true,
             };
@@ -11919,7 +11924,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES,
                     managed: true,
                 };
@@ -11957,7 +11961,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES,
                     managed: true,
                 };
@@ -14356,7 +14359,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-native-img".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
                     managed: true,
                 };
@@ -14649,7 +14651,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-native-img".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE - 1,
                     managed: true,
                 };
@@ -15691,7 +15692,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-gif-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
                     managed: true,
                 };
@@ -16165,7 +16165,6 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     provider: Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
                     managed: true,
                 };

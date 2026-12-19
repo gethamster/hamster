@@ -213,7 +213,6 @@ pub(super) fn test_slack_install() -> Install {
         provider: crate::chat::Provider::Slack,
         app_user_id: "U_BOT".into(),
         token: "xoxb-test-token".into(),
-        project_id: None,
         app_version: crate::chat::slack::MANIFEST_VERSION_STREAMS,
         managed: true,
     }

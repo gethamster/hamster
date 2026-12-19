@@ -93,7 +93,6 @@ async fn postgres_inline_prototype_with_an_unlinked_person_offers_the_creators_s
             provider: crate::chat::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
-            project_id: Some(owner.project_id),
             app_version: 1,
             managed: true,
         };
@@ -165,7 +164,6 @@ async fn post_refusing_pictures(
         provider: crate::chat::Provider::Slack,
         app_user_id: "UAPP".into(),
         token: "xoxb-test".into(),
-        project_id: None,
         app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
         managed: true,
     };
