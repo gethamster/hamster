@@ -1038,7 +1038,8 @@ async fn summaries_batch(
     let rows = sqlx::query(
         "SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,\
                 p.id AS project_id,p.name AS project,p.slug AS project_slug,t.thread_id,w.title AS thread_title,t.media_ids,t.kind,\
-                COALESCE(t.kind<>'message' AND authz_permission_valid(t.org_id,t.sender_id,t.project_id,split_part(t.kind,':',2),false,ARRAY[]::uuid[]),false) AS access_held \
+                CASE WHEN t.kind<>'message' AND EXISTS(SELECT 1 FROM team_message_recipients a WHERE a.message_id=t.id AND a.state='acknowledged' AND a.acknowledged_connection IS NULL) \
+                     THEN COALESCE(authz_permission_valid(t.org_id,t.sender_id,t.project_id,split_part(t.kind,':',2),false,ARRAY[]::uuid[]),false) ELSE false END AS access_held \
          FROM team_messages t \
          JOIN users s ON s.id=t.sender_id \
          JOIN projects p ON p.id=t.project_id \
