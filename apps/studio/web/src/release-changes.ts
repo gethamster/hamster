@@ -10,11 +10,26 @@ export type EvidenceCheck = {
   screens?: string; runtime?: string; reason?: string; missing?: string; howToAdd?: string;
 };
 
+export type ModelProof = {
+  scope: 'model';
+  method: 'decision-table-v1';
+  result: 'verified' | 'counterexample';
+  decision: { id: string; revision: string };
+  model_digest: string;
+  rule: string;
+  assumptions: string;
+  limits: string;
+  cases: number;
+  counterexample?: { input: Record<string, unknown>; expected: Record<string, unknown>; actual: Record<string, unknown> };
+};
+
 export type VerdictCheck = {
   name: string;
   requirementId?: string;
   mandatory?: boolean;
   decision?: string;
+  decisionRef?: string;
+  modelProofEvidenceId?: number;
   state: 'pending' | 'passed' | 'failed';
   reportOnly?: boolean;
   output?: string;
@@ -40,6 +55,7 @@ export type VerdictCheck = {
   fixing?: boolean;
   source?: { kind: 'ask' | 'decision' | 'guidance' | 'rule' | 'knowledge'; id: string; title: string; revision?: string };
   evidenceLinks?: string[];
+  evidenceIds?: number[];
   verdictId?: number;
   evidence?: {
     id: number;
@@ -50,9 +66,11 @@ export type VerdictCheck = {
       exit_code?: number | null;
       output_tail?: string;
       note?: string;
+      model_proof?: ModelProof;
       measurement?: { baseline_ms: number; candidate_ms: number; threshold_ratio: number; samples: number; provenance: string };
     };
     collection_status?: string;
+    artifact_match?: boolean | number;
     limitations?: string[];
   }[];
 };

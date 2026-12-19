@@ -6,6 +6,7 @@ import { Checkbox } from './components/ui/checkbox';
 import { NativeSelect } from './components/ui/native-select';
 import { Textarea } from './components/ui/textarea';
 import { VerdictDecisionPicker, type DecisionPin } from './VerdictDecisionPicker';
+import { useDecisionReview, VerdictDecisionReview, type VerifiedDecision } from './VerdictDecisionReview';
 import type { ReleaseChange } from './release-changes';
 import { handoff, wording } from './verdict-intent.mjs';
 
@@ -50,12 +51,17 @@ export function useIntent(project: string, change: ReleaseChange, reportIndex: n
   const draft = useSyncExternalStore(store.subscribe,()=>store.entries.get(key));
   const older = !draft && [...store.entries].some(([k,v])=>k.startsWith(base) && !v.sent);
   function update(next?: Draft) { store.set(key,next); }
-  async function send() {
+  async function send(verified?: VerifiedDecision) {
     if (!draft || store.entries.get(key) !== draft || sessionDrafts() !== store || draft.sending || draft.sent || !draft.text.trim()
-      || (draft.scope === 'decision' && !draft.pin) || !change.threadId) return;
-    const text = handoff(change,reportIndex,draft.indices,draft);
-    update({...draft, sending:true, error:undefined});
+      || (draft.scope === 'decision' && (!verified || verified.pin !== draft.pin)) || !change.threadId) return;
+    const sending = {...draft, sending:true, error:undefined};
+    update(sending);
+    if (verified && (!await verified.confirm() || sessionDrafts() !== store || store.entries.get(key) !== sending)) {
+      if (store.entries.get(key) === sending) update({...draft,error:undefined});
+      return;
+    }
     try {
+      const text = handoff(change,reportIndex,draft.indices,{...draft,decisionReview:verified?.review});
       await command(change.threadId, undefined, 'message', {text});
       update({...draft,sent:true,error:undefined});
     } catch (err) {
@@ -67,12 +73,14 @@ export function useIntent(project: string, change: ReleaseChange, reportIndex: n
 }
 
 export function IntentEditor({ project, draft, update, send, change, reportIndex, cancel, fresh }: {
-  project: string; draft: Draft; update: (draft?: Draft)=>void; send: ()=>Promise<void>; change: ReleaseChange;
+  project: string; draft: Draft; update: (draft?: Draft)=>void; send: (verified?: VerifiedDecision)=>Promise<void>; change: ReleaseChange;
   reportIndex: number; cancel: ()=>void; fresh: boolean;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const receipt = useRef<HTMLParagraphElement>(null);
   const rows = draft.indices.map(i=>change.verdict!.behavior![reportIndex].differences[i]);
+  const pin = !draft.sent && draft.scope === 'decision' ? draft.pin : undefined;
+  const decision = useDecisionReview(project, pin, change.checks, rows[0], draft.from);
   const {describeInput,empty,key} = wording(rows);
   useEffect(() => {
     if (fresh) (draft.sent ? receipt : input).current?.focus();
@@ -98,6 +106,7 @@ export function IntentEditor({ project, draft, update, send, change, reportIndex
       </NativeSelect>
     </label>
     {draft.scope==='decision' && <VerdictDecisionPicker project={project} value={draft.pin} onChange={pin=>patch({pin})} />}
+    {pin && <VerdictDecisionReview {...decision} />}
     {draft.scope==='team' && <p className="text-xs text-muted-foreground">Ask the team to approve the decision before adding a requirement.</p>}
     <label className="flex min-h-9 items-center gap-2">
       <Checkbox checked={draft.future} onCheckedChange={future=>patch({future})} />
@@ -106,8 +115,8 @@ export function IntentEditor({ project, draft, update, send, change, reportIndex
     {draft.future && <p className="text-xs text-muted-foreground">Ask Chief to propose a standing requirement and verify it on each applicable revision.</p>}
     {draft.error && <p role="alert">{draft.error}</p>}
     <div className="flex flex-wrap items-center gap-1.5">
-      <Button type="button" size="sm" className="max-sm:min-h-11" disabled={draft.sending || !draft.text.trim() || (draft.scope==='decision' && !draft.pin)}
-        onClick={()=>void send()}>{draft.sending?'Sending…':'Send to Chief'}</Button>
+      <Button type="button" size="sm" className="max-sm:min-h-11" disabled={draft.sending || !draft.text.trim() || (draft.scope==='decision' && !decision.verified)}
+        onClick={()=>void send(decision.verified)}>{draft.sending?'Sending…':'Send to Chief'}</Button>
       <Button type="button" size="sm" className="max-sm:min-h-11" variant="ghost" disabled={draft.sending} onClick={cancel}>Discard draft</Button>
     </div>
   </fieldset>;

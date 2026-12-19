@@ -67,7 +67,13 @@ pub fn checks(reports: &[Value]) -> Vec<Value> {
                         let revision = report["contract"]["version"].to_string();
                         requirement_id(contract, &revision, id)
                     });
-            checks.push(json!({"requirementId":requirement, "name": id, "decisionRef":obligation["decision_ref"], "state":state, "reportOnly":true, "explanation":obligation["claim"], "falsifier":obligation["falsifier"], "limitations":obligation["limitations"].as_str().filter(|v| !v.is_empty()), "obligationState":row.map(|r| &r["state"]), "exitCode":primary.map(|e| &e["observation"]["exit_code"]), "output":primary.map(|e| &e["observation"]["output_tail"]), "evidence":cited, "evidenceIds":ids, "verdictId":verdict["id"], "contractHash":report["contract"]["digest"], "artifactHash":verdict["artifact_digest"], "decision":verdict["decision"], "mandatory":obligation["mandatory"]}));
+            let mut check = json!({"requirementId":requirement, "name": id, "decisionRef":obligation["decision_ref"], "state":state, "reportOnly":true, "explanation":obligation["claim"], "falsifier":obligation["falsifier"], "limitations":obligation["limitations"].as_str().filter(|v| !v.is_empty()), "obligationState":row.map(|r| &r["state"]), "exitCode":primary.map(|e| &e["observation"]["exit_code"]), "output":primary.map(|e| &e["observation"]["output_tail"]), "evidence":cited, "evidenceIds":ids, "verdictId":verdict["id"], "contractHash":report["contract"]["digest"], "artifactHash":verdict["artifact_digest"], "decision":verdict["decision"], "mandatory":obligation["mandatory"]});
+            // Knowledge authorization removes raw decision refs. Keep only the
+            // matching evidence id, never infer a document link from the model.
+            if let Some(item) = status::model_evidence(&check) {
+                check["modelProofEvidenceId"] = item["id"].clone();
+            }
+            checks.push(check);
         }
     }
     if checks.is_empty() {

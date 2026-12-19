@@ -80,6 +80,10 @@ a coding session. Screenshots still follow the existing evidence workflow.
 
 ## Compare behavior during review
 
+When a reviewer selects an accepted decision, Studio reads its pinned and current text. It drafts requirements and suggests possible existing checks. Sending the draft asks Chief to confirm coverage. It grants no approval. Chief reviews the conditions and proposes a separate contract revision for uncovered intent. The implementer cannot approve a weaker requirement.
+
+Projects with a decision table can add scoped model checks through a compatible Verdict runner. Keep application checks alongside them. A counterexample describes an input that violates a rule in the table. Reproduce it against the application before attributing a production failure. An unreachable output requires investigation. A new contract version needs its own approval and freeze.
+
 An approved check can share one comparison with reviewers. If two trusted, deterministic builds read JSON on standard input, give Verdict a normal public example and let it generate variations. Run the builds in a disposable environment. The check must establish that the builds match the base and reviewed commits. The runner supplies `VERDICT_REVIEW_OUTPUT` and `HAMSTER_VERDICT`. For example, before the required check runs, use the following optional step.
 
 ```sh

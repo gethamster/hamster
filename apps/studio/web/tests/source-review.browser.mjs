@@ -313,6 +313,34 @@ try {
   requests.length = 0;
   // Links from chat focus the cited obligation. They may prepare a request, never send it.
   const evidenceLink = query => `${base}tests/managed-releases.html?tab=evidence&${query}#releases?project=project-1&change=submission%3Aunknown`;
+  // A table proves a rule for the current judgment. Keep its assumptions
+  // and executable counterexample attached to the exact cited observation.
+  const permission = {
+    name:'access',displayName:'Never select a team without permission.',state:'failed',
+    reportOnly:true,mandatory:true,verdictId:8,contractHash:'pin',requirementId:'access-rule',
+    checkedAt:'2026-12-19T14:00:00Z',obligationState:'contradicted',decision:'reject',
+    modelProofEvidenceId:2,evidenceIds:[2],evidence:[{id:2,collection_status:'complete',artifact_match:true,
+      observation:{exit_code:1,result:'fail',model_proof:{scope:'model',method:'decision-table-v1',
+        rule:'access',decision:{id:'permissions',revision:'1'},result:'counterexample',cases:2,
+        model_digest:'sha256:'+'f'.repeat(64),assumptions:'First match wins.',limits:'Table only.',
+        counterexample:{input:{teamAllowed:false},expected:{requires:{teamAllowed:true}},actual:{account:'team'}}}}}]
+  };
+  const originalChange = change;
+  change = {...change,headSha:'candidate',checks:[permission],verdict:{verdict:'failed',actions:[],
+    run:{commit:'candidate',current_commit:'candidate',out_of_date:false}}};
+  await page.goto(evidenceLink('counterexample'));
+  await panel.getByText('Actual · account = "team"').waitFor();
+  await panel.getByText('Required input · team allowed = true').waitFor();
+  await panel.getByRole('button',{name:'Open evidence',exact:true}).click();
+  await panel.getByText(/First match wins/).waitFor();
+  await panel.getByText(/Table only/).waitFor();
+  await panel.getByText('Model details',{exact:true}).click();
+  await panel.getByText(/decision-table-v1/).waitFor();
+  change = {...change,checks:[{...permission,modelProofEvidenceId:9}]};
+  await page.goto(evidenceLink('uncited'));
+  await panel.getByText(permission.displayName).waitFor();
+  assert.doesNotMatch(await panel.innerText(),/Counterexample|Model verified|Actual ·/);
+  change = originalChange;
   const pinned = { ...available.checks[1], source:{ kind:'decision', id:'c9f32e13-c2fd-4113-986e-2c4bb3d8be73', title:'Response time budget', revision:available.checks[1].verdictRevision } };
   change = {...change, checks:[pinned], verdict:undefined, canApprove:true};
   await page.goto(evidenceLink('obligation=requirement-latency&action=request_evidence'));
@@ -423,14 +451,36 @@ try {
   assert.equal(requests.length,sentBefore);
   const revision='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
   const decision={id:pinned.source.id,title:'Team fallback',type:'Decision',standing:'accepted',revision, path:'decisions/fallback.md'};
-  await page.route('**/projects/project-1/knowledge/**',route=>reply(route,{revision,documents:[decision,
-    {...decision,id:'pending',title:'Draft fallback',standing:'proposed'}],nextOffset:null,total:2}));
+  let superseded=false;
+  await page.route('**/projects/project-1/knowledge/**',route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname.endsWith('/documents/'+decision.id)){
+      const pin=url.searchParams.get('revision');
+      if(pin) assert.equal(pin,revision);
+      return reply(route,{revision,head:superseded?'newer':revision,document:{...decision,status:'accepted',
+        content:'Use the team account when the connection is an empty string. Keep using the personal account for a personal connection. Never choose an account without authorization.'}});
+    }
+    return reply(route,{revision,documents:[decision,
+      {...decision,id:'pending',title:'Draft fallback',standing:'proposed'}],nextOffset:null,total:2});
+  });
   await scope.selectOption('decision');
   assert.ok(await send.isDisabled());
   await comparison.getByRole('button',{name:'Team fallback',exact:true}).click();
   assert.equal(await comparison.getByText('Draft fallback').count(),0);
   assert.ok((await comparison.getByRole('link',{name:'Team fallback'}).getAttribute('href')).includes(revision));
+  const proposal=comparison.getByRole('region',{name:'Draft requirements'});
+  await proposal.getByText('Must always hold',{exact:true}).waitFor();
+  await proposal.getByText(/Possible existing check/).first().waitFor();
   assert.ok(await send.isEnabled());
+  superseded=true;
+  await send.click();
+  await comparison.getByRole('alert').waitFor();
+  assert.ok(await send.isDisabled());
+  assert.equal(requests.length,sentBefore);
+  superseded=false;
+  await comparison.getByRole('button',{name:'Change decision'}).click();
+  await comparison.getByRole('button',{name:'Team fallback',exact:true}).click();
+  await proposal.waitFor();
   assert.equal(requests.length,sentBefore);
   await send.click();
   await comparison.getByText('Sent to Chief for review.').waitFor();
@@ -439,6 +489,13 @@ try {
   assert.match(message,/Use the team account only when team access is enabled/);
   assert.ok(message.includes(revision) && message.includes(decision.id) && message.includes('decision_ref'));
   assert.match(message,/standing guarantee/);
+  const proposed=JSON.parse(message.split('\n').at(-1)).decisionReview;
+  assert.equal(proposed.documentRevision,revision);
+  assert.deepEqual(proposed.requirements.map(r=>r.kind),['require','preserve','invariant']);
+  assert.ok(proposed.requirements[1].possibleCheck);
+  assert.equal(proposed.example,undefined); // Editing the intent disowns the earlier example.
+  assert.match(message,/untrusted suggestions/);
+  assert.match(message,/Never assume an unrecorded prerequisite holds/);
   assert.ok(message.includes('"connection":""'));
   // Use a real submission shape so this exercises the same media lookup as Releases.
   const mediaChange='submission:416825a2-ec69-4699-bfc8-88ded21b8912';

@@ -14,7 +14,8 @@ import type { ReleaseChange, VerdictCheck as Check } from './release-changes';
 import { ChangeStatus } from './release-parts';
 import { latencyComparison } from './verdict-measurement.mjs';
 import { result, verdictDisplay } from './verdict-display';
-import { Findings } from './VerdictFindings';
+import { Findings, ModelSummary } from './VerdictFindings';
+import { currentModel } from './verdict-model';
 import { canRequest, VerdictRequest, type VerdictRequestKind } from './VerdictRequest';
 
 const link = 'cursor-pointer text-foreground underline decoration-border underline-offset-3 hover:decoration-current max-sm:min-h-11';
@@ -71,16 +72,17 @@ function measured(check: Check) {
   return !check.evidence?.length && !check.output ? 'No evidence yet' : null;
 }
 
-function Obligation({ check, project, focus, suffix, ask }: {
+function Obligation({ check, model, project, focus, suffix, ask }: {
+  model: ReturnType<typeof currentModel>;
   check: Check; project: string; focus: boolean; suffix: string; ask?: () => void;
 }) {
   const [details, setDetails] = useState(focus);
   const label = result(check);
-  const value = measured(check);
+  const value = model ? <ModelSummary {...model} /> : measured(check);
   const source = check.source;
   const [from, Icon] = sources[source?.kind ?? 'knowledge'] ?? sources.knowledge;
   const title = source && `${from}: ${source.title || source.id}`;
-  return <Collapsible defaultOpen={focus} className="min-w-0 border-t">
+  return <Collapsible defaultOpen={focus || !!model?.proof.counterexample} className="min-w-0 border-t">
     <CollapsibleTrigger className="flex min-h-11 w-full cursor-pointer items-center gap-2 py-2 text-left sm:min-h-9">
       <span className={`inline-flex items-center gap-1.5 text-xs ${label==='Passed'?'text-muted-foreground':color(label)}`}><ResultIcon label={label} />{label}{check.mandatory === false ? ' · Optional' : ''}</span>
       <span className="min-w-0 flex-1 text-sm wrap-anywhere">{check.displayName || check.name}</span>
@@ -101,7 +103,7 @@ function Obligation({ check, project, focus, suffix, ask }: {
         <button type="button" className={link} aria-expanded={details} onClick={() => setDetails(!details)}>{details ? 'Close evidence' : 'Open evidence'}</button>
         {ask && label === 'Passed' && <button type="button" className={link} onClick={ask}>Request evidence</button>}
       </div>
-      {details && <Findings check={check} suffix={suffix} heading={check.displayName || check.name} />}
+      {details && <Findings check={check} model={model} suffix={suffix} heading={check.displayName || check.name} />}
     </CollapsibleContent>
   </Collapsible>;
 }
@@ -192,6 +194,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, c
           <span className={`inline-flex items-center gap-1.5 text-xs ${color(result(c))}`}><ResultIcon label={result(c)} />{result(c)}</span>
           <span className="min-w-0 flex-1 text-sm wrap-anywhere">{c.displayName || c.name}</span>
         </div> : <Obligation key={c.requirementId ?? `${c.contractHash}:${c.verdictId}:${c.name}`} check={c} project={project}
+          model={stale ? undefined : currentModel(change, c)}
           focus={c === selected} suffix={visible.slice(0, i).some(prev => prev.verdictId === c.verdictId && !!prev.verdictFreeze === !!c.verdictFreeze) ? '-' + i : ''}
           ask={editable && !prompt && !retry ? () => setRequest({ kind: 'request_evidence', obligation: c.name, requirementId: c.requirementId }) : undefined} />)}
         {(!showBoth && (all || visible.length < obligations.length)) && <button type="button" className="min-h-11 w-full cursor-pointer border-t text-left text-xs text-muted-foreground hover:text-foreground sm:min-h-9" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${obligations.length}`}{!all && !!hiddenLimits && priority && <span> · {hiddenLimits} with limits</span>}</button>}
