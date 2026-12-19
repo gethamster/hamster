@@ -725,7 +725,9 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         if change["forReviewer"] == true {
             carried_change["forReviewer"] = json!(true);
         }
-        // The evidence label Studio computed for this head, so the reviewer's card shows it.
+        // The evidence label Studio computed on this read, so the reviewer's card shows it.
+        // The check is recomputed on every read; the head comparison only skips a check
+        // stamped for another head.
         let check = &change["evidenceCheck"];
         if check["state"] != "notRequired"
             && check["headSha"] == change["headSha"]
@@ -2698,8 +2700,8 @@ mod tests {
                 .get("sourceChange")
                 .is_none()
         );
-        // The evidence label for the change's current head reaches the reviewer's card; a
-        // check for another head, or one that needs no evidence, does not.
+        // The evidence label read with the change reaches the reviewer's card; a check stamped
+        // for another head, or one that needs no evidence, does not.
         let mut evidenced = delivered(Some(("pending", true)));
         evidenced["sourceChange"]["evidenceCheck"] =
             json!({"state":"attached","label":"Evidence attached","headSha":"a"});

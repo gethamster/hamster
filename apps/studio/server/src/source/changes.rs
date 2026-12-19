@@ -1980,8 +1980,8 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     if let Some(url) = change.url {
         out["url"] = json!(url);
     }
-    // The evidence check is computed from what the change holds at this head, so it names
-    // that head: a card never shows one head's evidence on another.
+    // The evidence check is recomputed from what the change holds on every read, so each
+    // thread event carries the current head's check. `headSha` only records the head it was read at.
     if let Some(check) = change.evidence_check {
         out["evidenceCheck"] =
             json!({"state": check["state"], "label": check["label"], "headSha": change.head_sha});
