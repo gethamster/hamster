@@ -333,6 +333,7 @@ async fn judge(
     if !freeze {
         cmd.args(["--format", "json", "--no-reuse"]);
     }
+    let comparison = (!freeze).then(|| behavior::prepare(&mut cmd)).flatten();
     let output = capture(&mut cmd, TIMEOUT, Purpose::Verdict).await?;
     let stdout = scope_output(record, output, scope)?;
     if freeze {
@@ -358,7 +359,8 @@ async fn judge(
             .await
             .context("Missing task evidence")?;
         confirm_evidence(&verdict, &reports)?;
-        let payload = json!({"verdicts":[verdict],"reports":reports});
+        let mut payload = json!({"verdicts":[verdict],"reports":reports});
+        behavior::attach(comparison, &mut payload);
         ensure!(
             payload.to_string().len() <= 900_000,
             "Task evidence exceeds the recording limit"

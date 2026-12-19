@@ -20,7 +20,7 @@ pub(super) fn pending(binding: &Value, receipt: &Value, checkout: &str, mode: &s
         return vec![];
     }
     binding["verdictContract"]["obligations"].as_array().into_iter().flatten().map(|row|json!({
-        "name":row["id"],"resultKind":"Task verdict","requirementId":row["id"].as_str().map(|id| studio_core::verdict::requirement_id(pin, binding["revision"].as_str().unwrap_or(pin), id)),"mandatory":row["mandatory"],"displayName":row["claim"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],
+        "name":row["id"],"resultKind":"Task verdict","requirementId":row["id"].as_str().map(|id| studio_core::verdict::requirement_id(pin, binding["revision"].as_str().unwrap_or(pin), id)),"mandatory":row["mandatory"],"displayName":row["claim"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],"limitations":row["limitations"].as_str(),
         "decisionRef":row["decisionRef"],"verdictMode":mode,"verdictSource":receipt["verdictSource"],
         "verdictScope":pin,"verdictRevision":binding["revision"],"verdictFreeze":format!("scope-freeze:{pin}")
     })).collect()
@@ -150,7 +150,7 @@ pub(super) async fn project_status(
     };
     let mut status = studio_core::verdict::status(
         &json!({
-            "checks":change.checks,"threadId":change.thread_id,"state":change.state,"headSha":change.head_sha,"retryEligible":retry_eligible,
+            "checks":change.checks,"baseSha":change.base_sha,"threadId":change.thread_id,"state":change.state,"headSha":change.head_sha,"retryEligible":retry_eligible,
             "verdictSettingsUrl":format!("/#settings/projects/{project}/variables")
         }),
         scope,

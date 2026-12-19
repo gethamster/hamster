@@ -486,6 +486,16 @@ test("Verdict keeps the thread’s order and selects a readable source and expli
   assert.equal(status.verdict.label, "In progress");
   assert.deepEqual(status.verdict.rows.map(r => r.label), ["Fixing", "Needs evidence", "Passed"]);
   assert.equal(status.verdict.summary, "1 fix still running.");
+  const initial = structuredClone(sourceChange);
+  const base = 'a'.repeat(40), head = 'b'.repeat(40);
+  Object.assign(sourceChange, {baseSha:base, headSha:head});
+  Object.assign(sourceChange.verdict, {run:{commit:head,current_commit:head,out_of_date:false},
+    behavior:[{subjects:[base,head],compared:2,changed:1,unchanged:1,
+      differences:[{input:"image",before:{label:"Passed"},after:{label:"Current"}}],unresolved:[]}]});
+  assert.match(card().verdict.summary, /1 changed, 1 unchanged, 0 unresolved/);
+  sourceChange.baseSha = "c".repeat(40);
+  assert.equal(card().verdict.summary, status.verdict.summary);
+  data.sourceChange = Object.assign(sourceChange, initial);
   assert.equal(status.verdict.evidence, root);
   assert.equal(changeAct(status), "", "a Verdict action never grants a Git approval");
   const check = card({ obligationId: "offline-export" }).verdict.row;

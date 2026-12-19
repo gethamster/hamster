@@ -248,6 +248,7 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
             _ => None,
         };
         rows.push(json!({"id":id,"name":name,"status":state,"result":result,"claim":check["explanation"],"value":value(check,state),
+            "falsifier":check["falsifier"].as_str(),"limitations":check["limitations"].as_str().filter(|v| !v.is_empty()),
             "source":check["source"],"evidence_url":check["evidenceUrl"],"mandatory":check["mandatory"],"resultKind":check["resultKind"]}));
     }
     if editable && locked {
@@ -316,20 +317,46 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
                 }
             })
     };
-    Some(
-        json!({"scope":scope,"verdict":verdict,"summary":message,"next":next,"counts":counts,"running":running,
+    let mut status = json!({"scope":scope,"verdict":verdict,"summary":message,"next":next,"counts":counts,"running":running,
         "coverageReason":first["coverageReason"],
         "contract":{"written_by":chief.then_some("chief"),"locked":locked,"historical":historical.is_some()},
         "obligations":rows,"previous_result":first["previousDecision"],"screenshots":change["screenshots"].as_array().cloned().unwrap_or_default(),
         "run":{"commit":commit,"current_commit":change["headSha"],"ran_at":first["checkedAt"],"out_of_date":verdict=="out_of_date"},
         "mode":{"setting":if enforce{"enforce"}else{"report_only"},"settings_url":change["verdictSettingsUrl"]},
-        "merge":merge,"actions":actions}),
-    )
+        "merge":merge,"actions":actions});
+    if historical.is_none()
+        && matches!(
+            verdict,
+            "passed" | "failed" | "fixing" | "merged_with_failures" | "needs_evidence"
+        )
+        && let (Some(base), Some(head)) = (change["baseSha"].as_str(), change["headSha"].as_str())
+    {
+        let mut comparisons = Vec::new();
+        for row in &checks {
+            if let Some(c) = super::comparison(&row["behavior"], base, head)
+                && !comparisons.contains(&c)
+            {
+                comparisons.push(c);
+            }
+        }
+        if !comparisons.is_empty() {
+            status["behavior"] = Value::Array(comparisons);
+        }
+    }
+    Some(status)
 }
 
 /// Compact text fallback for clients without cards.
 pub fn text(status: &Value) -> String {
     let mut lines = vec![status["summary"].as_str().unwrap_or_default().to_owned()];
+    for report in status["behavior"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "Behavior: {} changed, {} unchanged, {} unresolved.",
+            report["changed"],
+            report["unchanged"],
+            report["unresolved"].as_array().map_or(0, Vec::len)
+        ));
+    }
     for (key, label) in [
         ("fixing", "FIXING"),
         ("failed", "FAILED"),

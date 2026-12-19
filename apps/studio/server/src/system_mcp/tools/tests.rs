@@ -4425,7 +4425,16 @@ fn the_agent_kit_names_only_paths_the_ontology_serves() {
             // A shortened mention (`create threads/<threadId>/participants`) names the path
             // without its query values; a wrong path, verb or query name is still refused.
             let routed = [None, Some("x")].into_iter().any(|body| {
-                match route(*verb, &args(&sample, body)) {
+                // The server resolves project selection before dispatching a
+                // project-local path. The project list ends at this step.
+                let arguments = args(&sample, body);
+                let local = match project_scope(*verb, &arguments) {
+                    Ok(Scope::Projects) => return true,
+                    Ok(Scope::Project { arguments, .. }) => arguments,
+                    Ok(Scope::Home) => arguments,
+                    Err(_) => return false,
+                };
+                match route(*verb, &local) {
                     Ok(_) => true,
                     Err(refused) => refused["structuredContent"]["error"]["message"]
                         .as_str()

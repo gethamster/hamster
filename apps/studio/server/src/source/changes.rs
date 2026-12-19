@@ -1110,6 +1110,17 @@ fn append_verdict(
     let reports = check["verdictPayload"]["reports"].as_array();
     if let Some(reports) = reports.filter(|reports| !reports.is_empty()) {
         let mut checks = studio_core::verdict::checks(reports);
+        if (check["verdictStatus"].is_null() || check["verdictStatus"] == "insufficient_evidence")
+            && let Some(base) = change.base_sha.as_deref()
+            && let Some(comparison) = studio_core::verdict::comparison(
+                &check["verdictPayload"]["behavior"],
+                base,
+                &change.head_sha,
+            )
+            && let Some(first) = checks.first_mut()
+        {
+            first["behavior"] = comparison;
+        }
         for obligation in &mut checks {
             for key in [
                 "verdictSource",

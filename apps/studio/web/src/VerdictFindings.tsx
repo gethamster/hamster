@@ -7,7 +7,8 @@ export function Findings({ check, suffix }: { check: Check; suffix: string }) {
       {check.verdictSource === 'chief_request' ? 'Chief handoff' : 'Accepted scope'} · Frozen before coding
     </p>}
     {check.explanation && <p><strong>Claim</strong> · {check.explanation}</p>}
-    {check.state === 'failed' && check.falsifier && <p><strong>Falsifier</strong> · {check.falsifier}</p>}
+    {check.falsifier && <p><strong>Failure condition</strong> · {check.falsifier}</p>}
+    {check.limitations && <p><strong>Limits</strong> · {check.limitations}</p>}
     {check.output && !check.evidence?.length && <pre className="whitespace-pre-wrap rounded-md bg-muted p-3">{check.output}</pre>}
     {check.evidence?.map(item => {
       const id = `verdict-evidence-${check.verdictFreeze ? 'scope-' : ''}${check.verdictId}-${item.id}${suffix}`;

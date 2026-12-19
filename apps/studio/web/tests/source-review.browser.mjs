@@ -16,6 +16,17 @@ const painted = () => page.evaluate(() => new Promise(r => requestAnimationFrame
 const submitted = [], approvals = [], imports = [], rejections = [], refreshes = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
 const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[{name:'Verdict',state:'failed',reportOnly:true,output:'unique failing log tail',verdictId:7,evidenceLinks:['/api/raw#/checks/0/evidence/0'],evidence:[{id:12,observation:{result:'failed',output_tail:'unique failing log tail'}}]},{name:'Latency',requirementId:'requirement-latency',state:'passed',reportOnly:true,verdictId:8,verdictSource:'chief_request',verdictRevision:'4d1c950c-05aa-441a-a2e7-401ef43b2579',verdictFreeze:'scope-freeze:'+'e'.repeat(64),verdictScope:'e'.repeat(64),contractHash:'sha256:'+'f'.repeat(64),evidence:[{id:13,observation:{result:'pass',measurement:{baseline_ms:100,candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}},{id:15,observation:{result:'pass',measurement:{candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}}]},{name:'Controls',state:'pending',reportOnly:true,verdictId:9,evidence:[{id:14,observation:{result:'skip',reason_code:'evidence_unavailable',note:'The check could not obtain required evidence.'}}]}],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
+available.checks[1].limitations = 'This check uses synthetic requests only.';
+available.checks[1].falsifier = 'Latency did not decrease by at least 10%.';
+available.verdict = {
+  actions:['revise_contract'],
+  run:{commit:available.headSha,current_commit:available.headSha,out_of_date:false},
+  behavior:[{subjects:[available.baseSha, available.headSha],compared:4,changed:2,unchanged:2,
+    proposals:[{example_index:0,question:'Which result should this input produce?'}],
+    differences:[{input:{screenshot:'unbound'},before:{label:'Passed'},after:{label:'Unbound'}},
+      {input:{screenshot:'numeric'},before:{label:1},after:{label:'1'}}],
+    unresolved:[{input:{screenshot:'previous'},reason:'only_before'}]}],
+};
 let change = {...available, id:'submission:stale', state:'pending', headSha:'c'.repeat(40), canReview:false,
   latestChangeId:available.id, blockers:['Source changed since this review was submitted. Review the new revision.']};
 const heldPatch = '@@ -1 +1 @@\n-Native default pronoun\n+Native default pronoun: they';
@@ -90,9 +101,53 @@ try {
   const panel = page.getByRole('region',{name:'Change review',exact:true});
   await panel.getByText('Verdict: Failed', {exact:true}).waitFor();
   assert.doesNotMatch(await panel.innerText(), /unique failing log tail|100 ms baseline/);
+  await panel.getByText('Behavior: 2 changed · 1 unresolved', { exact:true }).waitFor();
   if (process.env.VERDICT_OVERVIEW) await page.screenshot({path:process.env.VERDICT_OVERVIEW,animations:'disabled'});
   await panel.getByRole('button',{name:'View evidence'}).click();
   await panel.getByRole('heading',{name:'Release evidence'}).waitFor();
+  const comparison = panel.getByRole('region',{name:'Observed behavior'});
+  await comparison.getByText('Unbound',{exact:true}).waitFor();
+  await comparison.getByText('Passed',{exact:true}).waitFor();
+  await comparison.getByText('1',{exact:true}).waitFor();
+  await comparison.getByText('"1"',{exact:true}).waitFor();
+  await comparison.getByText(/No new result/).waitFor();
+  assert.ok(await comparison.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  const requests = [];
+  await page.route('**/threads/thread-1/commands', route => {
+    requests.push(route.request().postDataJSON());
+    return reply(route, {});
+  });
+  const reviewChoice = comparison.getByRole('button',{name:'Review',exact:true});
+  assert.equal(await reviewChoice.count(),1);
+  await reviewChoice.click();
+  await comparison.getByRole('button',{name:'Use new result'}).click();
+  const draft = panel.getByLabel('What should Chief change?');
+  assert.match(await draft.inputValue(), /"label":"Unbound"/);
+  await panel.getByRole('button',{name:'Cancel',exact:true}).click();
+  await reviewChoice.click();
+  await comparison.getByRole('button',{name:'Use earlier result'}).click();
+  assert.match(await draft.inputValue(), /"label":"Passed"/);
+  await panel.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.equal(requests.length,0);
+  await reviewChoice.click();
+  await comparison.getByRole('button',{name:'Specify another result'}).click();
+  await panel.getByText('{"screenshot":"unbound"}',{exact:true}).waitFor();
+  assert.equal(await draft.inputValue(),'');
+  assert.ok(await panel.getByRole('button',{name:'Request revision'}).isDisabled());
+  await draft.fill('Show that the revision is unknown.');
+  assert.ok(await panel.getByRole('button',{name:'Request revision'}).isEnabled());
+  await panel.getByRole('button',{name:'Cancel',exact:true}).click();
+  await reviewChoice.click();
+  await comparison.getByRole('button',{name:'Use new result'}).click();
+  assert.equal(requests.length,0);
+  await panel.getByRole('button',{name:'Request revision'}).click();
+  await panel.getByText('Contract revision requested on the thread.').waitFor();
+  assert.equal(requests.length,1);
+  assert.ok(requests[0].payload.text.includes('"label":"Unbound"'));
+  assert.ok(requests[0].payload.text.includes(available.headSha));
+  assert.equal(approvals.length,0);
+  requests.length=0;
+  if (process.env.VERDICT_COMPARISON) await comparison.screenshot({path:process.env.VERDICT_COMPARISON,animations:'disabled'});
   await panel.getByRole('button',{name:'Show all 3'}).click();
   await panel.getByRole('button',{name:/Failed.*Verdict/}).click();
   await panel.getByRole('button',{name:/Insufficient evidence.*Controls/}).click();
@@ -101,6 +156,8 @@ try {
   const openEvidence = panel.getByRole('button',{name:'Open evidence',exact:true});
   assert.equal(await openEvidence.count(),3);
   for(let i=0;i<3;i++) await openEvidence.first().click();
+  await panel.getByText('Limits · This check uses synthetic requests only.',{exact:true}).waitFor();
+  await panel.getByText('Failure condition · Latency did not decrease by at least 10%.',{exact:true}).waitFor();
   assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),1);
   await page.getByText('Latency: 100 ms baseline → 80 ms candidate · 20% lower · Required at least 10% lower (ratio ≤ 0.9) · 20 samples · synthetic', {exact:true}).waitFor();
   await panel.getByText('The check could not obtain required evidence.', {exact:true}).waitFor();
@@ -194,11 +251,6 @@ try {
   assert.deepEqual(imports[0],imports[1],'uncertain import approval retains the reviewed tuple');
   assert.deepEqual({...imports[0],operationId:undefined},{operationId:undefined,repositoryId:imported.repositoryId,baseSha:imported.baseSha,commitSha:imported.commitSha,treeSha:imported.treeSha});
   // Requesting evidence uses the pinned head and never calls a review or merge endpoint.
-  const requests = [];
-  await page.route('**/threads/thread-1/commands', route => {
-    requests.push(route.request().postDataJSON());
-    return reply(route, {});
-  });
   const approvalCount = approvals.length;
   change = {...available, id:'submission:unknown', state:'pending', canReview:false, verdict:{actions:['try_again']}, checks:available.checks.slice(1)};
   await page.goto(`${base}tests/managed-releases.html?evidence#releases?project=project-1&change=submission%3Aunknown`);

@@ -29,6 +29,7 @@ export type VerdictCheck = {
   verdictStatus?: 'stale_contract' | 'stale_head' | 'no_contract' | 'running' | 'insufficient_evidence' | 'error' | 'unavailable' | 'not_installed' | null;
   explanation?: string;
   falsifier?: string;
+  limitations?: string | null;
   obligationState?: string;
   contractHash?: string;
   verdictSource?: 'chief_request' | 'accepted_scope';
@@ -73,7 +74,8 @@ export type ReleaseChange = {
     verdict?: string;
     summary?: string;
     actions?: string[];
-    run?: { current_commit?: string };
+    run?: { commit?: string; current_commit?: string; out_of_date?: boolean };
+    behavior?: import('./VerdictBehavior').BehaviorReport[];
     merge?: { allowed?: boolean; on_merge?: string | null; merged?: boolean; follow_up_thread?: { url: string; obligations: string[] } };
   };
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];

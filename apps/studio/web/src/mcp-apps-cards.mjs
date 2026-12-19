@@ -706,6 +706,16 @@ function verdictPanel(data, studioOrigin) {
     summary = mode === "enforce" ? words.sentBack(fixing) : words.fixing(fixing);
     if (merge.on_merge === "chief_stops_fixes_and_opens_follow_up_thread") summary += " " + words.followUp;
   }
+  if (["passed", "failed", "needs_evidence", "merged_with_failures"].includes(state)
+      && text(data.headSha) && text(data.baseSha) && run.commit === data.headSha
+      && run.current_commit === data.headSha && !run.out_of_date && !object(status.contract).historical) {
+    for (const report of list(status.behavior).map(object)) {
+      const [before, after] = list(report.subjects);
+      if (before !== data.baseSha || after !== data.headSha || report.changed !== list(report.differences).length
+          || !Array.isArray(report.unresolved) || report.compared !== report.changed + report.unchanged) continue;
+      summary = [summary, `Observed behavior: ${report.changed} changed, ${report.unchanged} unchanged, ${report.unresolved.length} unresolved.`].filter(Boolean).join(" ");
+    }
+  }
   if (mode === "enforce" && merge.allowed === false) summary = [summary, words.waits].filter(Boolean).join(" ");
   return {
     state, label: fixingNow ? words.inProgress : state === "failed" && status.next === "needs_you" ? words.needsYou : labels[state],

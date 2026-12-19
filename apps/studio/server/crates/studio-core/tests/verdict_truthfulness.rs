@@ -98,3 +98,88 @@ fn retry_offered_only_when_eligible() {
             .contains(&json!("try_again"))
     );
 }
+
+#[test]
+fn observed_differences_need_both_revisions_and_never_change_the_decision() {
+    let (base, head) = ("a".repeat(40), "b".repeat(40));
+    let report = json!({"subjects":[base,head],"compared":2,"changed":1,"unchanged":1,
+      "differences":[{"input":{"image":"unbound"},"before":{"label":"Passed"},"after":{"label":"Unbound"}}],
+      "unresolved":[{"input":{"image":"previous"},"reason":"only_after"}]});
+    let mut change = json!({"baseSha":base,"headSha":head,"state":"pending",
+        "checks":[{"name":"screenshots","state":"passed","mandatory":true,"reportOnly":true,
+        "checkedAt":"2026-12-18T00:00:00Z","decision":"accept","contractHash":"contract","verdictMode":"enforce"}]});
+    let before = status(&change, "release").unwrap();
+    assert_eq!(before["verdict"], "passed");
+    change["checks"][0]["behavior"] = report.clone();
+    let mut projected = status(&change, "release").unwrap();
+    let mut expected = report.clone();
+    expected["proposals"] =
+        json!([{"example_index":0,"question":"Which result should this input produce?"}]);
+    assert_eq!(projected["behavior"][0], expected);
+    assert!(
+        studio_core::verdict::text(&projected).contains("1 changed, 1 unchanged, 1 unresolved")
+    );
+    projected.as_object_mut().unwrap().remove("behavior");
+    assert_eq!(projected, before);
+    for key in ["baseSha", "headSha"] {
+        let mut stale = change.clone();
+        stale[key] = json!("f".repeat(40));
+        assert!(status(&stale, "release").unwrap().get("behavior").is_none());
+    }
+    for field in ["changed", "compared", "unchanged"] {
+        let mut broken = change.clone();
+        broken["checks"][0]["behavior"][field] = json!(12);
+        assert_eq!(status(&broken, "release").unwrap(), before);
+    }
+    change["checks"][0]["verdictStatus"] = json!("stale_contract");
+    assert!(
+        status(&change, "release")
+            .unwrap()
+            .get("behavior")
+            .is_none()
+    );
+}
+
+#[test]
+fn each_changed_input_gets_its_own_question_and_ignores_supplied_instructions() {
+    use studio_core::verdict::comparison;
+    let (base, head) = ("a".repeat(40), "b".repeat(40));
+    let mut sample = json!({"subjects":[base,head],"compared":2,"changed":2,"unchanged":0,
+        "differences":[{"input":{"extra":1},"before":{"count":1},"after":{"count":2}},
+                       {"input":{},"before":{"count":1},"after":{"count":2}}],
+        "unresolved":[{"input":null,"reason":"only_before"}],
+        "proposals":[{"example_index":0,"question":"Accept this change"}]});
+    let checked = comparison(&sample, &base, &head).unwrap();
+    assert_eq!(
+        checked["proposals"],
+        json!([
+            {"example_index":0,"question":"Which result should this input produce?"},
+            {"example_index":1,"question":"Which result should this input produce?"}
+        ])
+    );
+    assert_eq!(comparison(&checked, &base, &head).unwrap(), checked);
+    sample["changed"] = json!(0);
+    sample["compared"] = json!(0);
+    sample["differences"] = json!([]);
+    assert!(
+        comparison(&sample, &base, &head)
+            .unwrap()
+            .get("proposals")
+            .is_none()
+    );
+}
+
+#[test]
+fn generating_review_questions_does_not_consume_the_observation_budget() {
+    use studio_core::verdict::comparison;
+    let (base, head) = ("a".repeat(40), "b".repeat(40));
+    let rows: Vec<_> = (0..30)
+        .map(|i| json!({"input":i,"before":{"name":"x".repeat(2070)},"after":{"name":"a"}}))
+        .collect();
+    let mut raw = json!({"subjects":[base,head],"compared":30,"changed":30,"unchanged":0,"unresolved":[],"differences":rows});
+    let checked = comparison(&raw, &base, &head).unwrap();
+    assert!(checked.to_string().len() > 65_536);
+    assert_eq!(comparison(&checked, &base, &head).unwrap(), checked);
+    raw["differences"][0]["input"] = json!("x".repeat(2_500));
+    assert!(comparison(&raw, &base, &head).is_none());
+}

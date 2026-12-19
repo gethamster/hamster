@@ -6,6 +6,7 @@
 //! running anything, so it surfaces before completion instead of being described
 //! as a pass. Studio accepts a completion only when it cites passing records.
 use crate::client::StudioClient;
+mod behavior;
 pub mod review;
 pub(crate) mod scope;
 use anyhow::{Context, bail, ensure};
@@ -947,13 +948,9 @@ async fn run_report(
         .await;
         match freeze {
             Ok(Some(frozen)) if frozen.status.success() => {
-                match capture(
-                    &mut command(&["run", "--all", "--format", "json"]),
-                    TIMEOUT,
-                    Purpose::Verdict,
-                )
-                .await
-                {
+                let mut judge = command(&["run", "--all", "--format", "json"]);
+                let comparison = behavior::prepare(&mut judge);
+                match capture(&mut judge, TIMEOUT, Purpose::Verdict).await {
                     Ok(Some(out)) => {
                         exit_code = out.status.code();
                         let Stream::Verdict {
@@ -992,7 +989,8 @@ async fn run_report(
                                     !payload.is_empty() && reports.len() == payload.len()
                                 });
                         if !truncated && consistent {
-                            let complete = json!({"verdicts":payload, "reports":reports});
+                            let mut complete = json!({"verdicts":payload, "reports":reports});
+                            behavior::attach(comparison, &mut complete);
                             if complete.to_string().len() <= 900_000 {
                                 verdict_payload = Some(complete);
                             } else {
@@ -1558,6 +1556,7 @@ c.commit()
 PYSQL
 fi
 if [ "$1" = run ]; then
+  printf '%s' '{"subjects":["old","new"],"compared":1,"changed":1,"unchanged":0,"differences":[{"input":"cart","before":{"label":"Passed"},"after":{"label":"Unbound"}}],"unresolved":[]}' > "$HAMSTER_BEHAVIOR_REPORT"
   echo '{"decision":"reject","obligations":[]}' >&2
   exit 1
 fi
@@ -1601,6 +1600,10 @@ fi
             .unwrap();
         assert_eq!(record.exit_code, Some(1));
         let payload = record.verdict_payload.unwrap();
+        assert_eq!(
+            payload["behavior"]["differences"][0]["after"]["label"],
+            "Unbound"
+        );
         assert_eq!(payload["verdicts"][0]["decision"], "reject");
         assert_eq!(
             payload["reports"][0]["contract"]["obligations"][0]["claim"],
