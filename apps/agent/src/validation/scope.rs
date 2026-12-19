@@ -10,7 +10,7 @@ pub(crate) fn required(status: &Value) -> bool {
     verdict_enabled(status) && status["scopeBinding"]["verdictContract"].is_object()
 }
 
-fn pin(status: &Value) -> anyhow::Result<&str> {
+pub(crate) fn pin(status: &Value) -> anyhow::Result<&str> {
     status["scopeBinding"]["scope"]["contentSha256"]
         .as_str()
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -585,6 +585,9 @@ check = "total"
         let scope = format!("{:x}", Sha256::digest(body.as_bytes()));
         let mut status = bound();
         status["scopeBinding"]["scope"]["contentSha256"] = json!(scope);
+        status["scopeBinding"]["verdictContract"]["obligations"] = json!([{
+            "id":"sum","claim":"The sum is 20.","falsifier":"The sum differs or the command fails."
+        }]);
         let commit = |value: &str| {
             use std::os::unix::fs::PermissionsExt;
             let cart = dir.join("cart");
@@ -667,6 +670,7 @@ check="fail"
                 .await
                 .is_err()
         );
+        let mut records = Vec::new();
         for (total, accepted) in [("0", false), ("20", true)] {
             if accepted {
                 commit(total);
@@ -679,6 +683,10 @@ check="fail"
                 result.environment["verdictStoreSha256"],
                 frozen.environment["verdictStoreSha256"]
             );
+            let mut record = serde_json::to_value(&result)?;
+            record["passed"] = json!(result.passed());
+            record["operationId"] = json!(format!("verify:scope:{}", records.len() + 1));
+            records.push(record);
             let payload = result.verdict_payload.unwrap();
             assert_eq!(payload["verdicts"].as_array().unwrap().len(), 1);
             assert_eq!(payload["reports"].as_array().unwrap().len(), 1);
@@ -687,6 +695,7 @@ check="fail"
                 if accepted { "accept" } else { "reject" }
             );
         }
+        crate::delivery_run::tests::replay_task_repair(status.clone(), records).await?;
         std::fs::write(&file, format!("{body}\nEdited."))?;
         assert!(
             judge(root, &dir, root, &[], &status, &mut make("run"))

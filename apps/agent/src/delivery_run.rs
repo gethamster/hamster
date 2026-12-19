@@ -422,6 +422,8 @@ pub(crate) struct Progress {
     /// Turns this round gave the session.
     turns: u32,
     fix_rounds: u32,
+    /// An enforced task cannot change its acceptance scope during a delivery round.
+    enforced_scope: Option<String>,
     process_retries: u32,
     report_retries: u32,
     /// Times this round asked the coding session to merge the base branch and resolve
@@ -469,6 +471,14 @@ fn newest_message(status: &Value) -> i64 {
         .filter_map(|delivery| delivery["sequence"].as_i64())
         .max()
         .unwrap_or(0)
+}
+
+fn waiting_message(progress: &Progress, status: &Value) -> Option<Value> {
+    if newest_message(status) > progress.seen_sequence.unwrap_or(0) {
+        return Some(json!({"state":"messageWaiting",
+            "next":"A member sent a message while the session worked, and the session has not seen it. The work is not complete. Read the message, then call delivery_run with a new operationId and the member's words as message."}));
+    }
+    None
 }
 
 impl Progress {
@@ -580,6 +590,8 @@ pub(crate) trait Effects: Send + Sync {
 enum Step {
     /// Give the session another turn with this message.
     Turn(String),
+    /// Only announce an active contract repair after the session accepts this turn.
+    Repair(String),
     /// The session's harness cannot run: start a session on this one.
     Replace(Harness),
     /// Return this result to the model.
@@ -1600,6 +1612,19 @@ async fn fix<E: Effects>(
     what: &str,
     problem: String,
 ) -> Step {
+    let step = fix_turn(progress, problem);
+    if matches!(step, Step::Turn(_)) {
+        effects
+            .say(&format!(
+                "{what}. The coding session is fixing it ({} of {FIX_ROUNDS}).",
+                progress.fix_rounds
+            ))
+            .await;
+    }
+    step
+}
+
+fn fix_turn(progress: &mut Progress, problem: String) -> Step {
     if progress.fix_rounds >= FIX_ROUNDS {
         return Step::Done(failed(
             format!("The coding session did not fix this in {FIX_ROUNDS} rounds. {problem}"),
@@ -1607,12 +1632,6 @@ async fn fix<E: Effects>(
         ));
     }
     progress.fix_rounds += 1;
-    effects
-        .say(&format!(
-            "{what}. The coding session is fixing it ({} of {FIX_ROUNDS}).",
-            progress.fix_rounds
-        ))
-        .await;
     Step::Turn(format!(
         "{problem}\nFix the cause, commit and push, and write the report again."
     ))
@@ -1988,7 +2007,8 @@ fn blocked(report: Report) -> Value {
 /// unreachable host) gets its own question and fix; continuing without the repository is
 /// offered first.
 fn checkout_blocked(what: &str, error: &str) -> Value {
-    let cause = checkout_failure::Cause::of(error, checkout_failure::egress_proxy_host().as_deref());
+    let cause =
+        checkout_failure::Cause::of(error, checkout_failure::egress_proxy_host().as_deref());
     let fix = cause.fix();
     let mut context = format!("{what} could not be checked out in this sandbox: {error}");
     context.truncate(context.floor_char_boundary(600 - fix.len() - 2));
@@ -2508,24 +2528,13 @@ async fn after<E: Effects>(
         Err(step) => return Ok(step),
     };
     let status = effects.status().await?;
-    if scope::required(&status) {
-        let directories = report
-            .checks
-            .iter()
-            .map(|c| c.directory.clone())
-            .collect::<Vec<_>>();
-        let id = format!("{}:scope:{}", input.operation_id, progress.turns);
-        let judgment = scope::command(&status, &directories, Some(id))?;
-        let verdict = effects.validate(judgment).await?;
-        if status["verdictMode"] == "enforce" && verdict["passed"] != true {
-            return Ok(Step::Done(failed(
-                format!(
-                    "The accepted task contract did not pass. {}",
-                    verdict["outputTail"].as_str().unwrap_or_default()
-                ),
-                "Record the failed verdict and do not complete.",
-            )));
-        }
+    if let Some(stop) = repair::scope_changed(progress, &status) {
+        return Ok(Step::Done(stop));
+    }
+    if scope::required(&status)
+        && let Some(step) = repair::check(effects, input, progress, &report, &status).await?
+    {
+        return Ok(step);
     }
     if status["verdictMode"] == "report" {
         // Report-only verdicts never participate in completion's required runs.
@@ -2637,9 +2646,11 @@ async fn after<E: Effects>(
     // the session worked. The message reached this agent's inbox, but this call completed
     // the thread first, so the session never saw it and the change shipped as first asked.
     let status = effects.status().await?;
-    if newest_message(&status) > progress.seen_sequence.unwrap_or(0) {
-        return Ok(Step::Done(json!({"state":"messageWaiting",
-            "next":"A member sent a message while the session worked, and the session has not seen it. The work is not complete. Read the message, then call delivery_run with a new operationId and the member's words as message."})));
+    if let Some(stop) = repair::scope_changed(progress, &status) {
+        return Ok(Step::Done(stop));
+    }
+    if let Some(message) = waiting_message(progress, &status) {
+        return Ok(Step::Done(message));
     }
     // Before completion: on GitHub, Studio adds the thread's screenshots to the pull request
     // once the thread completes. A retry of this turn's completion sends what the first
@@ -2837,6 +2848,9 @@ pub(crate) async fn run<E: Effects>(
         progress.seen_sequence = Some(newest_message(&status));
         effects.save(&progress)?;
     }
+    if let Some(stop) = repair::scope_changed(&progress, &status) {
+        return Ok(stop);
+    }
     let first_turn = progress.turns == 0;
     let work = work_for_choice(&status, input.message.as_deref());
     let (places, unpushable, added) = match places(effects, input, first_turn, &work).await? {
@@ -2846,6 +2860,10 @@ pub(crate) async fn run<E: Effects>(
     if scope::required(&status) {
         let freeze = scope::command(&status, &places, None)?;
         let result = effects.validate(freeze).await?;
+        if status["verdictMode"] == "enforce" && result["passed"] == true {
+            progress.enforced_scope = Some(scope::pin(&status)?.to_owned());
+            effects.save(&progress)?;
+        }
         if result["passed"] != true {
             return Ok(failed(
                 format!(
@@ -2994,12 +3012,14 @@ pub(crate) async fn run<E: Effects>(
             return Ok(json!({"state":"running","attemptId":attempt_id,
                 "next":"The coding session is still working. Call delivery_run again with the same operationId and no message."}));
         };
-        match after(effects, input, &mut progress, &settled).await? {
+        let step = after(effects, input, &mut progress, &settled).await?;
+        let repairing = matches!(step, Step::Repair(_));
+        match step {
             Step::Done(result) => {
                 effects.save(&progress)?;
                 return Ok(result);
             }
-            Step::Turn(message) => {
+            Step::Turn(message) | Step::Repair(message) => {
                 let message = match outbox::rewrite(&std::mem::take(&mut progress.returned)) {
                     Some(rewrite) => format!("{message}\n\n{rewrite}"),
                     None => message,
@@ -3015,6 +3035,9 @@ pub(crate) async fn run<E: Effects>(
                     )
                     .await?,
                 );
+                if repairing && let Some(result) = &latest {
+                    repair::progress(effects, progress.fix_rounds, result).await;
+                }
             }
             Step::Wait => {
                 effects.save(&progress)?;
@@ -3348,5 +3371,6 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
 mod checkout_failure;
 mod media;
 pub(crate) mod outbox;
+mod repair;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -380,6 +380,7 @@ try {
   await panel.getByText('1 of 1 passed',{exact:true}).waitFor();
   await panel.getByRole('region',{name:'Verdict contract'}).getByText('No rerun needed.',{exact:true}).waitFor();
   assert.equal(await panel.getByRole('button',{name:'Try again'}).count(),0);
+  await comparison.getByRole('heading',{name:'Behavior to review',exact:true}).waitFor();
   await comparison.getByRole('columnheader',{name:'New response'}).waitFor();
   await comparison.getByRole('cell',{name:'Invalid report',exact:true}).waitFor();
   await comparison.getByText('Failed (exit 1–255)',{exact:true}).waitFor();
@@ -473,6 +474,7 @@ try {
   for (const box of [checksBox,behaviorBox]) {
     assert.ok(Math.abs(box.x-galleryBox.x)<=3 && Math.abs(box.width-galleryBox.width)<=6);
   }
+  await comparison.getByRole('heading',{name:'Behavior to review',exact:true}).waitFor();
   const table=comparison.getByRole('table',{name:'Screenshot position'});
   assert.equal(await comparison.getByRole('table').count(),1);
   assert.deepEqual(await table.getByRole('columnheader').allTextContents(),['Screen','Before','Now']);

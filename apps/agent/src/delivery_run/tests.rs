@@ -23,6 +23,7 @@ struct Fake {
     state: Option<&'static str>,
     verdict_mode: Option<&'static str>,
     scope_contract: bool,
+    recorded_scope: Option<Value>,
     offered: Vec<Repository>,
     /// The repositories Studio's decision model chooses; none means it did not decide.
     decided: Option<Vec<&'static str>>,
@@ -214,6 +215,23 @@ impl Effects for Fake {
             status["scopeBinding"]["verdictContract"] =
                 json!({"project":"oss-system","source":"chief_request"});
             status["scopeBinding"]["scope"]["contentSha256"] = json!("a".repeat(64));
+            status["scopeBinding"]["verdictContract"]["obligations"] = json!([
+                {"id":"account","claim":"Use the team account for an empty connection.","falsifier":"No account is selected."},
+                {"id":"personal","claim":"Keep the personal account."}
+            ]);
+            if self.count("validate:scope-freeze:") > 0 {
+                status["validationRuns"] = json!([{
+                    "operationId":format!("scope-freeze:{}","a".repeat(64)),
+                    "command":["/sandbox/.system-agent/bin/oss-verdict","freeze"],
+                    "exitCode":0,
+                    "environment":{"verdictTrusted":true,"verdictScope":"a".repeat(64),
+                       "verdictStoreSha256":"b".repeat(64),"workingDirectory":"/sandbox/repos/oss-system"}
+                }]);
+            }
+        }
+        if let Some(recorded) = &self.recorded_scope {
+            status["scopeBinding"] = recorded["scopeBinding"].clone();
+            status["validationRuns"] = recorded["validationRuns"].clone();
         }
         if let Some(agent) = self.thread_agent {
             status["codingAgent"] = json!(agent);
@@ -351,11 +369,16 @@ impl Effects for Fake {
         if let Some(refusal) = self.unrunnable.lock().unwrap().pop_front() {
             anyhow::bail!(refusal);
         }
-        self.validations
+        let mut result = self
+            .validations
             .lock()
             .unwrap()
             .pop_front()
-            .context("the test queued no more validation results")
+            .context("the test queued no more validation results")?;
+        if result["operationId"].is_null() {
+            result["operationId"] = json!(run.operation_id);
+        }
+        Ok(result)
     }
 
     async fn publishable(&self, _runs: &[String]) -> anyhow::Result<()> {
@@ -1173,7 +1196,10 @@ async fn a_dependency_no_repository_has_is_the_members_question() {
     // Continuing without the repository is offered first; an unknown cause blames no host.
     assert_eq!(result["options"][0], "Continue without it (recommended)");
     assert!(
-        !result["context"].as_str().unwrap().contains("administrator"),
+        !result["context"]
+            .as_str()
+            .unwrap()
+            .contains("administrator"),
         "{result}"
     );
 
@@ -4976,7 +5002,328 @@ fn a_checkout_question_ends_gits_text_before_the_fix() {
     let bare = context("fatal: Remote branch release not found in upstream origin");
     assert!(bare.contains("upstream origin. "), "{bare}");
     let stopped = context("fatal: repository not found.");
-    assert!(stopped.contains("not found. ") && !stopped.contains(".."), "{stopped}");
+    assert!(
+        stopped.contains("not found. ") && !stopped.contains(".."),
+        "{stopped}"
+    );
     let long = context(&"x".repeat(2000));
     assert!(long.chars().count() <= 600, "{}", long.len());
+}
+
+// Delivery tests exercise the normal status, session, validation and completion
+// calls. The records use the same nested shape as validation::scope.
+fn repair_fixture(mode: &'static str, turns: usize) -> Fake {
+    let fake = Fake {
+        offered: one_repository(),
+        verdict_mode: Some(mode),
+        scope_contract: true,
+        ..Fake::default()
+    }
+    .with_sessions(&vec!["idle"; turns])
+    .with_reports((0..turns).map(|_| delivered()).collect());
+    // The first validation is the pre-coding freeze.
+    fake.with_checks(&[true])
+}
+
+fn task_record(code: i32, revision: &str) -> Value {
+    let (decision, state) = match code {
+        0 => ("accept", "supported"),
+        1 => ("reject", "contradicted"),
+        _ => ("gather_evidence", "unknown"),
+    };
+    let judgment = json!({"decision":decision,"artifact_digest":"sha256:submission"});
+    let report = json!({
+        "contract":{"obligations":[
+            {"id":"account","claim":"Use the team account for an empty connection.","mandatory":true,
+             "falsifier":"No account is selected.","limitations":"Empty string only."},
+            {"id":"personal","claim":"Keep the personal account.","mandatory":true}]},
+        "verdict":{"decision":decision,"artifact_digest":"sha256:submission","obligations":[
+            {"obligation_id":"personal","state":"supported","evidence_ids":[2]},
+            {"obligation_id":"account","state":state,"evidence_ids":[1]}]},
+        "evidence":[
+            {"id":3,"obligation_id":"account","observation":{"result":"fail","output_tail":"unrelated private log"}},
+            {"id":1,"obligation_id":"account","artifact_match":1,"collection_status":"complete",
+             "procedure_id":"empty-connection","artifact_digest":"sha256:submission",
+             "observation":{"result":if code==1 {"fail"}else{"pass"},"exit_code":code,"output_tail":"Expected team, received none."}}]
+    });
+    json!({
+        "passed":code==0,"exitCode":code,"outputTail":"unused raw log",
+        "environment":{"verdictTrusted":true,"verdictStoreSha256":"b".repeat(64),"workingDirectory":"/sandbox/repos/oss-system"},
+        "revisions":{"/sandbox/repos/oss-system":{"commit":revision,"dirty":false}},
+        "verdictPayload":{"reports":[report],"verdicts":[judgment]}
+    })
+}
+
+// Replay the real CLI records through the same delivery path as the sandbox.
+// Only the coding session and Studio transport are simulated.
+pub(crate) async fn replay_task_repair(status: Value, records: Vec<Value>) -> anyhow::Result<()> {
+    let fake = Fake {
+        recorded_scope: Some(status),
+        ..repair_fixture("enforce", 2)
+    };
+    for record in records {
+        queue_turn(&fake, record);
+    }
+    let result = run(&fake, &input("verify", None), LONG).await?;
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("validate:scope-freeze:"), 1);
+    assert_eq!(fake.count("steer:"), 1);
+    assert_eq!(fake.count("validate:verify:scope:"), 2);
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|s| s.starts_with("steer:") && s.contains("The sum is 20."))
+    );
+    assert_eq!(result["validationRuns"], json!(["verify:check:2:0"]));
+    Ok(())
+}
+
+fn queue_turn(fake: &Fake, judgment: Value) {
+    let mut queue = fake.validations.lock().unwrap();
+    queue.push_back(json!({"passed":true,"exitCode":0}));
+    queue.push_back(judgment);
+}
+
+#[tokio::test]
+async fn repair_retries_same_session_and_frozen_scope() {
+    let fake = repair_fixture("enforce", 2);
+    queue_turn(&fake, task_record(1, "before"));
+    queue_turn(&fake, task_record(0, "after"));
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(result["validationRuns"], json!(["repair:check:2:0"]));
+    assert_eq!(fake.count("start:"), 1);
+    assert_eq!(fake.count("steer:"), 1);
+    assert_eq!(fake.count("validate:scope-freeze:"), 1);
+    assert_eq!(fake.count("validate:repair:check:"), 2);
+    assert_eq!(fake.count("validate:repair:scope:"), 2);
+    let calls = fake.calls();
+    let prompt = calls
+        .iter()
+        .find(|s| s.starts_with("steer:repair:turn:2:"))
+        .unwrap();
+    for text in [
+        "Use the team account",
+        "Expected team, received none.",
+        "Keep the personal account",
+        "empty-connection",
+        "No account is selected",
+        "Empty string only",
+        "Do not change the contract",
+    ] {
+        assert!(prompt.contains(text), "{text}: {prompt}");
+    }
+    assert!(!prompt.contains("private log") && !prompt.contains("unused raw log"));
+    let ordered = |prefix: &str| calls.iter().position(|s| s.starts_with(prefix)).unwrap();
+    assert!(ordered("validate:repair:scope:1") < ordered("steer:"));
+    assert!(ordered("steer:") < ordered("validate:repair:scope:2"));
+    assert!(ordered("validate:repair:scope:2") < ordered("complete:"));
+    let scopes: Vec<_> = calls
+        .iter()
+        .filter(|s| s.contains("run --contract"))
+        .collect();
+    assert_eq!(scopes.len(), 2);
+    assert_eq!(
+        scopes[0].split("run --contract").last(),
+        scopes[1].split("run --contract").last()
+    );
+}
+
+#[tokio::test]
+async fn repair_stops_at_budget_without_false_pass() {
+    let fake = repair_fixture("enforce", 3);
+    for rev in ["a", "b", "c"] {
+        queue_turn(&fake, task_record(1, rev));
+    }
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert!(
+        result["what"]
+            .as_str()
+            .unwrap()
+            .contains("Use the team account")
+    );
+    assert_eq!(fake.count("steer:"), 2);
+    assert_eq!(fake.count("validate:repair:scope:"), 3);
+    assert_eq!(fake.count("say:The coding session returned"), 2);
+    assert_eq!(fake.count("complete:") + fake.count("submit:"), 0);
+    let fake = repair_fixture("enforce", 3);
+    fake.validations
+        .lock()
+        .unwrap()
+        .push_back(json!({"passed":false,"exitCode":1,"outputTail":"ordinary check failed"}));
+    for rev in ["a", "b"] {
+        queue_turn(&fake, task_record(1, rev));
+    }
+    let result = run(&fake, &input("shared", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(fake.count("steer:"), 2);
+}
+
+#[tokio::test]
+async fn repair_distinguishes_missing_and_infrastructure() {
+    for (second, expected) in [(0, "completed"), (2, "failed")] {
+        let fake = repair_fixture("enforce", 1);
+        queue_turn(&fake, task_record(2, "same"));
+        fake.validations
+            .lock()
+            .unwrap()
+            .push_back(task_record(second, "same"));
+        let result = run(&fake, &input("retry", None), LONG).await.unwrap();
+        assert_eq!(result["state"], expected, "{result}");
+        assert_eq!(fake.count("steer:"), 0);
+        assert_eq!(fake.count("validate:retry:scope:1:evidence:"), 1);
+        if second == 2 {
+            assert!(result["what"].as_str().unwrap().contains("still missing"));
+        }
+    }
+    let fake = repair_fixture("enforce", 1);
+    queue_turn(&fake, task_record(2, "old"));
+    fake.validations
+        .lock()
+        .unwrap()
+        .push_back(task_record(0, "different"));
+    let result = run(&fake, &input("retry", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(fake.count("steer:"), 0);
+
+    let mut bad = task_record(1, "old");
+    bad["environment"]["verdictTrusted"] = json!(false);
+    let mut mismatch = task_record(1, "old");
+    mismatch["environment"]["verdictStoreSha256"] = json!("c".repeat(64));
+    let mut optional = task_record(1, "old");
+    optional["verdictPayload"]["reports"][0]["contract"]["obligations"][0]["mandatory"] =
+        json!(false);
+    let mut unrelated = task_record(1, "old");
+    unrelated["verdictPayload"]["reports"][0]["evidence"][1]["id"] = json!(9);
+    for (bad, reason) in [
+        (
+            json!({"passed":false,"missingToolchain":"oss-verdict"}),
+            "tool is missing",
+        ),
+        (json!({"passed":false,"exitCode":3}), "no trusted result"),
+        (bad, "no trusted result"),
+        (mismatch, "no trusted result"),
+        (optional, "no trusted result"),
+        (unrelated, "no trusted result"),
+    ] {
+        let fake = repair_fixture("enforce", 1);
+        queue_turn(&fake, bad);
+        let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+        assert_eq!(result["state"], "failed");
+        assert!(result["what"].as_str().unwrap().contains(reason));
+        assert_eq!(fake.count("steer:") + fake.count("complete:"), 0);
+    }
+}
+
+#[tokio::test]
+async fn repair_preserves_report_and_check_only() {
+    let fake = repair_fixture("report", 1);
+    queue_turn(&fake, task_record(1, "old"));
+    fake.validations
+        .lock()
+        .unwrap()
+        .push_back(json!({"passed":false,"exitCode":1}));
+    let result = run(&fake, &input("observe", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed");
+    assert_eq!(fake.count("validate:observe:scope:"), 1);
+    assert_eq!(fake.count("validate:observe:verdict:"), 1);
+    assert_eq!(fake.count("steer:"), 0);
+    let fake = repair_fixture("enforce", 1);
+    let mut refresh = task_record(1, "old");
+    refresh["operationId"] = json!("verdict-refresh:prior-review");
+    queue_turn(&fake, refresh);
+    let result = run(&fake, &input("deliver", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(fake.count("steer:") + fake.count("complete:"), 0);
+}
+
+#[tokio::test]
+async fn repair_escalates_ambiguous_intent() {
+    let blocked = Report::parse(
+        r#"{"status":"blocked","blocked":"The scope is unclear. Should an empty connection use a team account or show an error?"}"#,
+    );
+    let fake = repair_fixture("enforce", 2).with_reports(vec![delivered(), blocked]);
+    queue_turn(&fake, task_record(1, "before"));
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "blocked");
+    assert!(
+        result["question"]
+            .as_str()
+            .unwrap()
+            .contains("team account or show an error")
+    );
+    assert!(result["next"].as_str().unwrap().contains("team_question"));
+    assert_eq!(fake.count("steer:"), 1);
+    assert_eq!(fake.count("validate:scope-freeze:"), 1);
+    assert_eq!(fake.count("complete:"), 0);
+}
+
+#[tokio::test]
+async fn repair_defers_to_a_new_message_and_cannot_drop_the_scope() {
+    let fake = Fake {
+        messages: Some((1, 2)),
+        ..repair_fixture("enforce", 1)
+    };
+    queue_turn(&fake, task_record(1, "before"));
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "messageWaiting");
+    assert_eq!(fake.count("steer:") + fake.count("complete:"), 0);
+    let progress = Progress {
+        enforced_scope: Some("a".repeat(64)),
+        ..Progress::default()
+    };
+    let mut status = fake.status().await.unwrap();
+    assert!(repair::scope_changed(&progress, &status).is_none());
+    status["scopeBinding"]["scope"]["contentSha256"] = json!("b".repeat(64));
+    assert!(repair::scope_changed(&progress, &status).is_some());
+    status["verdictMode"] = json!("report");
+    assert!(repair::scope_changed(&progress, &status).is_some());
+}
+
+#[tokio::test]
+async fn repair_checks_the_accepted_list_even_if_a_pass_drops_both_rows() {
+    let fake = repair_fixture("enforce", 1);
+    let mut partial = task_record(0, "same");
+    let report = &mut partial["verdictPayload"]["reports"][0];
+    report["contract"]["obligations"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    report["verdict"]["obligations"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    queue_turn(&fake, partial);
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(fake.count("steer:") + fake.count("complete:"), 0);
+}
+
+#[tokio::test]
+async fn repair_does_not_claim_to_be_fixing_before_the_session_takes_the_turn() {
+    let fake = Fake {
+        steer_refusal: Some("Unavailable"),
+        ..repair_fixture("enforce", 1)
+    };
+    queue_turn(&fake, task_record(1, "before"));
+    assert!(run(&fake, &input("repair", None), LONG).await.is_err());
+    assert_eq!(fake.count("steer:"), 1);
+    assert_eq!(fake.count("say:The coding session"), 0);
+    assert_eq!(fake.count("complete:"), 0);
+}
+
+#[tokio::test]
+async fn repair_reruns_an_undecided_check_without_steering_then_fixes_a_confirmed_failure() {
+    let fake = repair_fixture("enforce", 2);
+    queue_turn(&fake, task_record(2, "before"));
+    fake.validations
+        .lock()
+        .unwrap()
+        .push_back(task_record(1, "before"));
+    queue_turn(&fake, task_record(0, "after"));
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("steer:"), 1);
+    assert_eq!(fake.count("validate:repair:scope:"), 3);
 }

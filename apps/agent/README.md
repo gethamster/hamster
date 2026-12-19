@@ -64,6 +64,20 @@ snapshots, exact SDK/source/platform identities and a hash-verifying launcher.
 See [native packaging](docs/native-package.md) for qualification, private runtime
 state and owning application revision requirements.
 
+## Repair a failed task requirement
+
+During an enforced delivery, the worker sends a confirmed failure of a mandatory
+requirement back to the same coding session. The session receives the requirement,
+the failure condition, the cited observation and a summary of behavior to preserve.
+Ordinary checks and contract repairs share two attempts. The worker checks the
+revised code against the original frozen scope before it can finish.
+
+If the result lacks evidence, the worker repeats the check once on the same
+revision. A tool failure or an untrusted result stops delivery. An unclear
+requirement goes back to a person for a decision. A changed requirement needs a
+new approved version. Report-only results and review-time rechecks cannot start
+a coding session. Screenshots still follow the existing evidence workflow.
+
 ## Compare behavior during review
 
 An approved check can share one comparison with reviewers. If two trusted, deterministic builds read JSON on standard input, give Verdict a normal public example and let it generate variations. Run the builds in a disposable environment. The check must establish that the builds match the base and reviewed commits. The runner supplies `VERDICT_REVIEW_OUTPUT` and `HAMSTER_VERDICT`. For example, before the required check runs, use the following optional step.

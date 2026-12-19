@@ -193,7 +193,10 @@ function Observations(props: Context) {
   const showCount = !columns || report.changed !== report.compared || report.changed !== report.differences.length;
   return <section className="grid min-w-0 gap-3 px-1 py-2" aria-label="Observed behavior">
     <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-      <h3 className="text-sm font-medium wrap-anywhere">{columns ? labelFor(columns.output) : 'What changed'}</h3>
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+        <h3 className="text-sm font-medium">{report.changed ? 'Behavior to review' : 'Behavior comparison'}</h3>
+        {columns && <span className="text-xs text-muted-foreground wrap-anywhere">{labelFor(columns.output)}</span>}
+      </div>
       {showCount && <span className="text-xs text-muted-foreground">{comparisonCount(report)}</span>}
     </div>
     {columns ? <Table className="w-full table-fixed" surface="plain" aria-label={labelFor(columns.output)}>
