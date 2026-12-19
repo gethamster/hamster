@@ -131,6 +131,12 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    /// What waits on the member now: Needs you without messages folded after 14 days. The
+    /// pulse, the tab label and the tab's top line all count this.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = &Row> {
+        self.needs.iter().filter(|r| !r.older)
+    }
+
     /// Returns a view of this snapshot with any snoozed row keys removed, leaving
     /// `team`, `complete`, and the underlying unsnoozed snapshot untouched.
     pub(super) fn without_snoozed(&self, snoozed: &std::collections::HashSet<String>) -> Self {

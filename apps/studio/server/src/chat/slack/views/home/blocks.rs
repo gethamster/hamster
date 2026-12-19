@@ -123,8 +123,11 @@ pub(super) fn tabs(snapshot: &Snapshot, current: Tab) -> Vec<Value> {
     Tab::ALL
         .into_iter()
         .map(|tab| {
-            // Messages folded after 14 days do not count as waiting.
-            let count = tab.rows(snapshot).iter().filter(|r| !r.older).count();
+            // Messages folded after 14 days do not count as waiting, as on the pulse.
+            let count = match tab {
+                Tab::Needs => snapshot.waiting().count(),
+                _ => tab.rows(snapshot).len(),
+            };
             let mut button = json!({"type":"button","action_id":format!("{TAB}:{}", tab.key()),
                 "text":plain(&format!("{} · {count}", tab.label())),"value":tab.key()});
             if tab == current {
@@ -383,6 +386,21 @@ pub(super) fn team_board(team: &[Teammate], art: &Art) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_needs_tab_counts_what_the_pulse_counts_without_folded_messages() {
+        let mut needs = rows(4);
+        needs[3].older = true;
+        let snapshot = Snapshot {
+            needs,
+            ..Snapshot::default()
+        };
+        assert_eq!(snapshot.waiting().count(), 3);
+        assert_eq!(
+            tabs(&snapshot, Tab::Needs)[0]["text"]["text"],
+            "Needs you · 3"
+        );
+    }
 
     fn rows(n: usize) -> Vec<Row> {
         (0..n)

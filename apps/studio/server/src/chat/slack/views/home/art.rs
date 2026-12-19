@@ -218,8 +218,7 @@ pub(super) async fn pulse(
     let now = Utc::now();
     let today = local(now, header.offset);
     let oldest = snapshot
-        .needs
-        .iter()
+        .waiting()
         .filter_map(|r| r.at)
         .min()
         .map(|at| chart_age(at, now));
@@ -240,7 +239,7 @@ pub(super) async fn pulse(
     let week_total: usize = week.iter().map(|d| d.1).sum();
     let alt = format!(
         "{} need you{}, {} building now, {} merged today, {} merged in the last 7 days",
-        snapshot.needs.len(),
+        snapshot.waiting().count(),
         oldest
             .as_deref()
             .map(|o| format!(" (oldest {o})"))
@@ -253,7 +252,7 @@ pub(super) async fn pulse(
         project: header.project.to_owned(),
         person: header.person.to_owned(),
         date,
-        needs: snapshot.needs.len(),
+        needs: snapshot.waiting().count(),
         oldest,
         building: snapshot.building.len(),
         freshest,

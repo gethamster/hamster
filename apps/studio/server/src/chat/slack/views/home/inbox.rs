@@ -18,8 +18,9 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// The most characters a reply carries, as a teammate message allows.
-const REPLY_MAX: usize = 4000;
+/// The most characters a reply carries: Slack refuses an input longer than 3,000, below the
+/// 4,000 a teammate message allows.
+const REPLY_MAX: usize = 3000;
 
 fn mrkdwn(text: &str) -> Value {
     json!({"type":"mrkdwn","text":system_secret_redact::redact_secrets(text),"verbatim":true})
