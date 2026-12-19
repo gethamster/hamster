@@ -114,7 +114,7 @@ put the report text in the body (see `feedback`).
   Check `read decisions`, a Source change's `access.approve`, or the action's `forbidden` result.
   Name the missing action and project. For `approve` or `git_merge`, read `teammates?grantors=<action>`.
   Name a returned person and role, and offer to ask them. Send nothing until the person says yes.
-  Then send one plain-word teammate message naming who asks, the action, project and work; a role name is context only.
+  Then send one plain-word teammate message, with `access=<action>`, naming who asks, the action, project and work; a role name is context only.
   Show the delivery guidance: saved is not read. If the list is empty, show its `guidance`.
   Re-read actual rights before saying access was granted. Approve only on the person's instruction, at the current revision.
   For Our Git this route covers a missing project right only, with no separate repository access project.
@@ -603,8 +603,10 @@ that belongs to one project.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `teammates[?grantors=approve\|git_merge]` | none | Lists messageable members with `memberId`, `name`, `connected`, `notified` and delivery guidance. `grantors` searches all readable teammates before limiting eligible results to 200. Each adds `grant: { role: { id, name }, resource: { id, kind, name } }`. If you can delegate, top-level `you.grant` gives your eligible role with `actions` and the project resource. Choose fewest actions, ties by role name then id; only the Contributor and Admin roles qualify, never Owner, cutover or custom roles. Other actions are refused; an empty list is normal, and without `you` it carries `guidance` with the next step: show it. Use `<sentIn.path>teammates?grantors=<action>` for a message's project; a project this connection does not cover, or one you cannot read, is refused. |
-| message | `teammates/<memberId>?key=<key>[&thread=<threadId>][&media=<mediaId>,<mediaId>]` | required: the message, up to 4,000 characters | Sends the message to that teammate. |
-| message | `teammates?key=<key>&to=<memberId>,<memberId>[&thread=<threadId>][&media=<mediaId>,<mediaId>]` | required: the message, up to 4,000 characters | Sends one message to 1 to 20 teammates. If one is not a member of this project, nothing is sent. |
+| message | `teammates/<memberId>?key=<key>[&thread=<threadId>][&media=<mediaId>,<mediaId>][&access=approve\|git_merge]` | required: the message, up to 4,000 characters | Sends the message to that teammate. |
+| message | `teammates?key=<key>&to=<memberId>,<memberId>[&thread=<threadId>][&media=<mediaId>,<mediaId>][&access=approve\|git_merge]` | required: the message, up to 4,000 characters | Sends one message to 1 to 20 teammates. If one is not a member of this project, nothing is sent. |
+
+Add `access=<action>` when the message asks for that access in this project: it then waits for the recipient until the access is granted or they mark it seen, and a reply does not end it.
 
 A send returns `messageId`, `replayed`, `guidance`, and `recipients` as `read teammates`
 gives them. `notified: true` means only that the teammate's update receiver accepted the
