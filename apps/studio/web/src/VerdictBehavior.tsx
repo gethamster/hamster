@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Sparkles } from 'lucide-react';
 import { explain, explanationInput, groupsFor, inputList } from './verdict-rule.mjs';
 import { complete } from './verdict-language.mjs';
 import type { ReleaseChange } from './release-changes';
@@ -86,11 +85,7 @@ function Explanation({ input, fallback }: {input: string | null; fallback:string
     }).finally(() => window.clearTimeout(timeout));
     return () => { window.clearTimeout(timeout); request.abort(); };
   }, [input]);
-  if (!answer || answer.input !== input) return <p className="text-sm wrap-anywhere">{fallback}</p>;
-  return <div className="grid gap-1">
-    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><Sparkles size={13} aria-hidden />AI explanation</span>
-    <p className="text-sm wrap-anywhere"><bdi>{answer.text}</bdi></p>
-  </div>;
+  return <p className="text-sm wrap-anywhere"><bdi>{answer?.input === input ? answer.text : fallback}</bdi></p>;
 }
 
 function Rule({rows, title, draft, explainRule}: {
@@ -166,11 +161,6 @@ function Observations({report, title, draft}: {report: BehaviorReport; title: st
       <h4 className="text-sm font-medium">What changed</h4>
       <span className="text-xs text-muted-foreground">{report.changed} changed · {report.unchanged} unchanged · {unresolved.length} unresolved</span>
     </div>
-    {groups.length > 0 && <p className="text-xs text-muted-foreground">
-      {groups.length < report.changed
-        ? (groups.length === 1 ? 'One rule to review' : groups.length + ' rules to review') + ' across ' + report.changed + ' changed examples.'
-        : 'Compare what each version returned for the same input.'}
-    </p>}
     {(all ? groups : groups.slice(0,3)).map(({indices, canReview},i) =>
       <Rule key={indices[0]} title={title} rows={indices.map(index => differences[index])}
         explainRule={i < 3} draft={canReview ? draft : undefined} />)}
