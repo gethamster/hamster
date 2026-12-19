@@ -66,7 +66,7 @@ impl Tab {
         }
     }
 
-    fn empty(self, complete: bool) -> &'static str {
+    pub(super) fn empty(self, complete: bool) -> &'static str {
         match self {
             Self::Needs if complete => "You're caught up. Nothing waits for you in this project.",
             Self::Needs => "Some items are unavailable. Check Hamster for the latest.",
@@ -100,7 +100,7 @@ pub(super) enum Avatar {
 }
 
 impl Art {
-    fn avatar(&self, name: &str) -> Option<Value> {
+    pub(super) fn avatar(&self, name: &str) -> Option<Value> {
         self.avatars.get(name).map(|a| match a {
             Avatar::Photo(url) => json!({"type":"image","image_url":url,"alt_text":cut(name, 100)}),
             Avatar::File(file) => images::element(file, name),
@@ -113,7 +113,7 @@ fn mrkdwn(text: &str) -> Value {
 }
 
 /// Escapes text for Slack mrkdwn so a title cannot become a link or a mention.
-pub(super) fn escape(text: &str) -> String {
+pub(in crate::chat::slack::views) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -123,7 +123,8 @@ pub(super) fn tabs(snapshot: &Snapshot, current: Tab) -> Vec<Value> {
     Tab::ALL
         .into_iter()
         .map(|tab| {
-            let count = tab.rows(snapshot).len();
+            // Messages folded after 14 days do not count as waiting.
+            let count = tab.rows(snapshot).iter().filter(|r| !r.older).count();
             let mut button = json!({"type":"button","action_id":format!("{TAB}:{}", tab.key()),
                 "text":plain(&format!("{} · {count}", tab.label())),"value":tab.key()});
             if tab == current {
@@ -196,6 +197,10 @@ fn primary(row: &Row) -> Option<Value> {
             "value":cut(&row.key, 150)}),
         Primary::Link(label) => json!({"type":"button","action_id":OPEN,"style":"primary",
             "text":plain(label),"url":row.url,"value":cut(&row.key, 150)}),
+        // Needs you draws these itself; elsewhere they open the item in Hamster.
+        Primary::Decide | Primary::Reply | Primary::GotIt => json!({"type":"button",
+            "action_id":OPEN,"style":"primary","text":plain("Open"),"url":row.url,
+            "value":cut(&row.key, 150)}),
     })
 }
 
@@ -353,7 +358,10 @@ pub(super) fn team_board(team: &[Teammate], art: &Art) -> Vec<Value> {
             doing.push(format!(":large_blue_circle: {} building", mate.building));
         }
         if mate.reviewing > 0 {
-            doing.push(format!(":large_purple_circle: {} in review", mate.reviewing));
+            doing.push(format!(
+                ":large_purple_circle: {} in review",
+                mate.reviewing
+            ));
         }
         if doing.is_empty() {
             doing.push(":white_circle: quiet".to_owned());
@@ -465,7 +473,10 @@ mod tests {
         assert_eq!(blocks[1]["accessory"]["action_id"], ROW);
         let meta = blocks[1]["text"]["text"].as_str().unwrap();
         assert!(meta.starts_with(":large_blue_circle: *Building*"), "{meta}");
-        assert!(meta.contains("checks 2/2") && meta.contains("2 images"), "{meta}");
+        assert!(
+            meta.contains("checks 2/2") && meta.contains("2 images"),
+            "{meta}"
+        );
         let labels: Vec<_> = blocks[1]["accessory"]["options"]
             .as_array()
             .unwrap()
@@ -531,7 +542,10 @@ mod tests {
             .filter(|b| json!(b).to_string().contains("\"F1\""))
             .collect();
         assert_eq!(images.len(), 1);
-        assert_eq!(images[0]["type"], "context", "a thumbnail, not a full image");
+        assert_eq!(
+            images[0]["type"], "context",
+            "a thumbnail, not a full image"
+        );
         assert!(json!(images[0]).to_string().contains("2 more in Review"));
         assert!(!blocks.iter().any(|b| b["type"] == "image"));
         // An image of a row that is not shown is not drawn.

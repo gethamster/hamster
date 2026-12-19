@@ -276,65 +276,115 @@ async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult
                 .as_deref()
                 .map(|text| headline(text.trim_start_matches(['>', ' ', '\n'])).0)
                 .filter(|text| !text.is_empty());
+            let url = links::thread(origin, &entry.thread_id.to_string());
             let mut row = Row::new(
                 format!("m:{}", entry.id),
-                Kind::Thread,
+                Kind::Message,
                 said.as_deref().unwrap_or(&entry.title),
-                links::thread(origin, &entry.thread_id.to_string()),
+                url.clone(),
             );
             row.thread = Some(entry.thread_id);
             row.person = Some(Person {
                 id: Some(entry.author),
                 name: entry.name,
             });
-            row.role = if mention { "mentioned you" } else { "looped you in" };
+            row.role = if mention {
+                "mentioned you"
+            } else {
+                "looped you in"
+            };
+            row.tag = Some(if mention { "mention" } else { "looped you in" });
             row.at = Some(entry.created_at);
             if said.is_some() {
                 row.facts
                     .push(format!("on {}", super::super::cut(&entry.title, 60)));
             }
-            row.primary = Some(Primary::Link("Open thread"));
+            row.on = Some((entry.title, url));
+            row.primary = Some(Primary::Reply);
             row
         })
         .collect())
 }
 
+/// Most messages Needs you reads, folded ones included.
+const MESSAGES: i64 = 100;
+
 /// Teammates' messages that wait for the member, from every project of the organization they can
-/// read: a message is for its member, not a project. The words stay in Hamster, where they are
-/// sealed, so a row names only the sender.
+/// read: a message is for its member, not a project. Home is the member's own view, so a row
+/// shows the first line of what was written to them. A message counts as answered once the
+/// member has written to its sender again, and one older than [`DAYS`] is folded.
 async fn messages(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult<Vec<Row>> {
-    type Waiting = (Uuid, Option<Uuid>, Uuid, String, DateTime<Utc>);
-    let waiting: Vec<Waiting> = sqlx::query_as(
+    use sqlx::Row as _;
+    let waiting = sqlx::query(
         "WITH waiting AS MATERIALIZED (
-            SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at FROM team_message_recipients r
-            JOIN team_messages t ON t.id=r.message_id
+            SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at,t.body,t.body_sealed,t.key_version
+            FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id
             WHERE r.recipient_id=$2 AND r.state='pending' AND t.org_id=$1
-        ) SELECT w.id,w.thread_id,u.id,u.name,w.created_at FROM waiting w JOIN users u ON u.id=w.sender_id
+              AND NOT EXISTS(SELECT 1 FROM team_messages a JOIN team_message_recipients ar ON ar.message_id=a.id
+                WHERE a.org_id=t.org_id AND a.sender_id=$2 AND ar.recipient_id=t.sender_id AND a.created_at>t.created_at)
+        ) SELECT w.id,w.thread_id,w.created_at,w.body,w.body_sealed,w.key_version,u.id AS sender,u.name,wt.title
+          FROM waiting w JOIN users u ON u.id=w.sender_id LEFT JOIN workspace_threads wt ON wt.id=w.thread_id
           WHERE w.project_id IN (
             SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT project_id FROM waiting),'read') allowed(id))
-          ORDER BY w.created_at DESC,w.id LIMIT 30",
+            AND (w.thread_id IS NULL OR w.thread_id IN (
+              SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT thread_id FROM waiting WHERE thread_id IS NOT NULL),'read') allowed(id)))
+          ORDER BY w.created_at DESC,w.id LIMIT $3",
     )
     .bind(grant.org_id)
     .bind(grant.actor_id)
+    .bind(MESSAGES)
     .fetch_all(pool)
     .await?;
+    let cutoff = Utc::now() - chrono::Duration::days(DAYS);
     Ok(waiting
-        .into_iter()
-        .map(|(id, thread, sender, name, at)| {
+        .iter()
+        .map(|found| {
+            let id: Uuid = found.get("id");
+            let thread: Option<Uuid> = found.get("thread_id");
+            let name: String = found.get("name");
+            let at: DateTime<Utc> = found.get("created_at");
+            let body = crate::team_messages::body(id, found).unwrap_or_else(|error| {
+                tracing::info!(%error, "Slack Home shows a message without its words");
+                String::new()
+            });
+            let first = body
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let title = if first.is_empty() {
+                format!("Message from {name}")
+            } else {
+                first.to_owned()
+            };
             let read = json!({"messageId": id, "thread": {"threadId": thread}});
             let mut row = Row::new(
                 format!("i:{id}"),
                 Kind::Message,
-                &format!("Message from {name}"),
+                &title,
                 summary_open(origin, &[read]),
             );
             row.person = Some(Person {
-                id: Some(sender),
+                id: Some(found.get("sender")),
                 name,
             });
             row.role = "wrote to you";
             row.at = Some(at);
-            row.primary = Some(Primary::Link("Reply"));
+            row.older = at < cutoff;
+            row.thread = thread;
+            match (thread, found.get::<Option<String>, _>("title")) {
+                (Some(thread), title) => {
+                    row.on = Some((
+                        title.unwrap_or_else(|| "a thread".to_owned()),
+                        links::thread(origin, &thread.to_string()),
+                    ));
+                    row.primary = Some(Primary::Reply);
+                }
+                (None, _) => {
+                    row.tag = Some("FYI");
+                    row.primary = Some(Primary::GotIt);
+                }
+            }
             row
         })
         .collect())
@@ -493,7 +543,7 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             if item["canDecide"] != true {
                 row.facts.push("you can't decide this one".to_owned());
             }
-            row.primary = Some(Primary::Review);
+            row.primary = Some(Primary::Decide);
             needs.push(row);
         } else if item["kind"] == "question" && item["state"] == "pending" {
             let prompt = title.lines().next().unwrap_or(title);
@@ -559,6 +609,16 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             row.facts
                 .push(format!("{} → {base}", super::super::cut(branch, 40)));
         }
+        if let (Some(added), Some(removed)) =
+            (change["additions"].as_u64(), change["deletions"].as_u64())
+        {
+            row.facts.insert(0, format!("+{added} −{removed}"));
+        }
+        row.head = word(&change["headSha"]).map(str::to_owned);
+        row.on = t
+            .and_then(|t| word(&t["title"]))
+            .zip(thread)
+            .map(|(title, id)| (title.to_owned(), links::thread(origin, &id.to_string())));
         row.primary = Some(Primary::Review);
         covered.extend(thread);
         needs.push(row);
@@ -577,8 +637,8 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
     }
     needs.extend(mentions);
     needs.extend(messages);
-    // The longest wait first: that is the one to clear.
-    needs.sort_by_key(|r| r.at.map_or(i64::MAX, |at| at.timestamp()));
+    // Grouped, and newest first within a group.
+    needs.sort_by_key(|r| (super::model::Group::of(r.kind), std::cmp::Reverse(r.at)));
 
     let mut building: Vec<Row> = threads
         .iter()
@@ -754,7 +814,10 @@ mod tests {
             .collect();
         assert_eq!(project_out, vec![recent_only, shared]);
         assert!(
-            hydrated.project.iter().all(|t| t.get("joinedLocally").is_none()),
+            hydrated
+                .project
+                .iter()
+                .all(|t| t.get("joinedLocally").is_none()),
             "project threads must not get personal joinedLocally flags"
         );
 

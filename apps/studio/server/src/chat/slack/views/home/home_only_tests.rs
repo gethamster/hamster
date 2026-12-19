@@ -91,9 +91,9 @@ async fn waiting(state: &AppState, grant: &Grant) -> anyhow::Result<Vec<(String,
         .snapshot
         .needs
         .into_iter()
-        .filter(|row| row.key.starts_with("m:") || row.key.starts_with("i:"))
+        .filter(|row| (row.key.starts_with("m:") || row.key.starts_with("i:")) && !row.older)
         .map(|row| {
-            assert!(matches!(row.primary, Some(model::Primary::Link(_))));
+            assert!(row.primary.is_some());
             (row.role.to_owned(), row.title, row.facts.join(" "))
         })
         .collect())
@@ -228,7 +228,7 @@ async fn postgres_needs_you_holds_mentions_and_pending_messages_the_member_can_r
         for expected in [
             ("mentioned you", "Is the total right?", "on Checkout"),
             ("looped you in", "You know the tax rules", "on Checkout"),
-            ("wrote to you", "Message from Ana", ""),
+            ("wrote to you", "The secret words", ""),
         ] {
             assert!(
                 rows.iter().any(|(role, title, fact)| (role.as_str(), title.as_str(), fact.as_str()) == expected),
@@ -241,7 +241,8 @@ async fn postgres_needs_you_holds_mentions_and_pending_messages_the_member_can_r
         let after = data::read(&state, &bob).await?;
         let print = |read: &data::Read| cache::fingerprint(read, &[], Some(bob.project_id), "none", false);
         assert_ne!(print(&before), print(&after));
-        assert!(!format!("{:?}", waiting(&state, &bob).await?).contains("secret words"));
+        // Home is the member's own view, so it shows the first line of what was written to them.
+        assert!(format!("{:?}", waiting(&state, &bob).await?).contains("The secret words"));
 
         // Their agent's plain progress note does not answer a mention; their reply to it does.
         entry(bob.actor_id, ana.actor_id, "comment", Some("Agent note"), json!({"via": "mcp"}), None).await?;
@@ -388,4 +389,59 @@ async fn postgres_form_receipts_are_quiet_on_home_only() -> anyhow::Result<()> {
     .await?;
     server.abort();
     Ok(())
+}
+
+/// A teammate's message reads as its first line, names its thread, hides after 14 days, leaves
+/// once the member writes to its sender again, and Mark all seen acknowledges every one.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_needs_you_messages_preview_hide_old_and_clear() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_needs_messages", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = teammate(&state, &ana, "Bob").await?;
+        let cara = teammate(&state, &ana, "Cara").await?;
+        let checkout = thread(&state, &ana, "Checkout").await?;
+        let rows = |grant: Grant| {
+            let state = state.clone();
+            async move { anyhow::Ok(data::read(&state, &grant).await?.snapshot.needs) }
+        };
+        let on_thread = crate::team_messages::execute(&state, &ana, "messages.send", &json!({
+            "operationId": "on-thread", "body": "Can you re-check the install?\nDetails below.",
+            "memberId": bob.actor_id, "threadId": checkout})).await?;
+        let on_thread: Uuid = on_thread["messageId"].as_str().expect("id").parse()?;
+        let fyi = message(&state, &cara, &bob, "Heads-up: host shrinks tonight.").await?;
+        let old = message(&state, &cara, &bob, "Long ago").await?;
+        sqlx::query("UPDATE team_messages SET created_at=now()-interval '15 days' WHERE id=$1")
+            .bind(old).execute(&pool).await?;
+
+        let needs = rows(bob.clone()).await?;
+        let find = |id: Uuid| needs.iter().find(|r| r.key == format!("i:{id}")).cloned();
+        let row = find(on_thread).expect("thread message row");
+        assert_eq!(row.title, "Can you re-check the install?");
+        assert_eq!(row.on.as_ref().map(|(t, _)| t.as_str()), Some("Checkout"));
+        assert_eq!(row.primary, Some(model::Primary::Reply));
+        assert!(!row.older);
+        let row = find(fyi).expect("fyi row");
+        assert_eq!((row.tag, row.primary.clone()), (Some("FYI"), Some(model::Primary::GotIt)));
+        assert!(find(old).expect("old row kept for Show").older, "older than 14 days is folded");
+        assert!(needs.iter().position(|r| r.key == format!("i:{fyi}")) < needs.iter().position(|r| r.key == format!("i:{on_thread}")), "newest first");
+
+        // Bob writes to Ana later: her earlier message counts as answered. Cara's stay.
+        message(&state, &bob, &ana, "Done, looks good").await?;
+        let needs = rows(bob.clone()).await?;
+        assert!(!needs.iter().any(|r| r.key == format!("i:{on_thread}")));
+        assert_eq!(needs.iter().filter(|r| r.key.starts_with("i:")).count(), 2);
+
+        // Mark all seen acknowledges every pending message: the folded one, and the one his later
+        // message already answered, so nothing stays pending for him.
+        assert_eq!(super::inbox::mark_all_seen(&state, &bob).await?, 3);
+        assert!(!rows(bob.clone()).await?.iter().any(|r| r.key.starts_with("i:")));
+        let states: Vec<String> = sqlx::query_scalar("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=ANY($2) ORDER BY state")
+            .bind(bob.actor_id).bind(vec![on_thread, fyi, old]).fetch_all(&pool).await?;
+        assert_eq!(states, ["acknowledged", "acknowledged", "acknowledged"]);
+        Ok(())
+    })
+    .await
 }

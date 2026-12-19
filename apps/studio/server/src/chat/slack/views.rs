@@ -136,6 +136,11 @@ enum Request {
         project: Uuid,
         prompt: Uuid,
     },
+    /// A reply to a teammate message from Home, or none to mark it seen.
+    MessageReply {
+        project: Uuid,
+        message: Uuid,
+    },
     CloseIncident {
         project: Uuid,
         incident: Uuid,
@@ -309,6 +314,7 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
             | super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
     ) && !share::is_share_action(action)
         && !prototype_handoff::is_send_local_action(action)
+        && !home::inbox::opens_form(action, raw)
     {
         home::publish(state, &install, user, event).await?;
         tracing::info!(
@@ -470,6 +476,8 @@ async fn load(
         flexpane::close_incident_form(state, install, user, &person, raw).await
     } else if matches!(action, GLOBAL | MESSAGE) {
         shortcut::form(state, install, user, &person, raw).await
+    } else if home::inbox::opens_form(action, raw) {
+        home::inbox::form(state, install, user, &person, raw).await
     } else if action == home::REVIEW {
         home::review::form(state, install, user, &person, raw).await
     } else {
@@ -605,6 +613,7 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
             flexpane::comment_fields(values)
         }
         Request::CloseIncident { .. } => flexpane::close_incident_fields(values),
+        Request::MessageReply { .. } => home::inbox::fields(values),
     };
     let fields = match fields {
         Ok(fields) => fields,
@@ -665,6 +674,7 @@ pub(crate) async fn submit(
         Request::Decide { project, .. }
         | Request::ThreadComment { project, .. }
         | Request::MentionReply { project, .. }
+        | Request::MessageReply { project, .. }
         | Request::CloseIncident { project, .. } => *project,
         // Only a cloud build is queued; a local send finished when the modal was submitted.
         Request::SendPrototypeLocal { project, .. } if fields["destination"] == "cloud" => *project,
@@ -723,6 +733,9 @@ pub(crate) async fn submit(
         }
         Request::MentionReply { prompt, .. } => {
             mention::submit(state, install, event_id, &grant, user, prompt, fields).await
+        }
+        Request::MessageReply { message, .. } => {
+            home::inbox::submit(state, install, event_id, &grant, user, message, fields).await
         }
         Request::CloseIncident { incident, .. } => {
             flexpane::submit_close_incident(

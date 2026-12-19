@@ -1067,7 +1067,7 @@ pub(crate) fn recipient_json(
 
 /// A message's words: opened from `body_sealed`, or the plain `body` of a message stored
 /// before bodies were sealed.
-fn body(id: Uuid, row: &sqlx::postgres::PgRow) -> AppResult<String> {
+pub(crate) fn body(id: Uuid, row: &sqlx::postgres::PgRow) -> AppResult<String> {
     match row.get::<Option<Vec<u8>>, _>("body_sealed") {
         Some(sealed) => seal::open(row.get("key_version"), id, &sealed),
         None => Ok(row.get::<Option<String>, _>("body").unwrap_or_default()),
