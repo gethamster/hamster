@@ -315,7 +315,8 @@ const MESSAGES: i64 = 100;
 /// member writes back to its sender in the same project, on the same thread (or directly, when
 /// neither names a thread), so a pending one still waits; one older than [`DAYS`] is folded. Mark all seen reads this same list.
 /// An access request stays pending after a reply and leaves the list once its sender holds the
-/// access it asks for in its project; its button opens that project's access page for them.
+/// access it asks for in its project, or is no longer a member; its button opens that project's
+/// access page for them.
 pub(super) async fn messages(
     pool: &sqlx::PgPool,
     origin: &str,
@@ -329,7 +330,8 @@ pub(super) async fn messages(
             WHERE r.recipient_id=$2 AND r.state='pending' AND t.org_id=$1
         ) SELECT w.id,w.project_id,w.thread_id,w.created_at,w.body,w.body_sealed,w.key_version,w.kind,u.id AS sender,u.name,wt.title
           FROM waiting w JOIN users u ON u.id=w.sender_id LEFT JOIN workspace_threads wt ON wt.id=w.thread_id
-          WHERE (w.kind='message' OR NOT authz_permission_valid($1,w.sender_id,w.project_id,split_part(w.kind,':',2),false,ARRAY[]::uuid[]))
+          WHERE (w.kind='message' OR (authz_member_valid($1,w.sender_id)
+              AND NOT authz_permission_valid($1,w.sender_id,w.project_id,split_part(w.kind,':',2),false,ARRAY[]::uuid[])))
             AND w.project_id IN (
             SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT project_id FROM waiting),'read') allowed(id))
             AND (w.thread_id IS NULL OR w.thread_id IN (

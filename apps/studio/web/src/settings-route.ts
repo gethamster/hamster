@@ -42,12 +42,15 @@ export function settingsMemberFromHash(hash = window.location.hash): string | nu
 }
 
 // The app rewrites settings links once it opens them, so the person a link names is kept here
-// from the moment it arrives, for the project it names, until Add access is used or closed.
+// from the moment it arrives, for the project it names, until Add access is used or closed or
+// Settings is left.
 let askedMember: { project: string; member: string } | null = null;
 function rememberSettingsMember() {
   const member = settingsMemberFromHash();
   const project = settingsProjectFromHash();
   if (member && project) askedMember = { project, member };
+  // Leaving Settings ends the link's visit: Access opened later starts as usual.
+  else if (settingsPageFromHash() === null) askedMember = null;
 }
 if (typeof window !== "undefined") {
   rememberSettingsMember();

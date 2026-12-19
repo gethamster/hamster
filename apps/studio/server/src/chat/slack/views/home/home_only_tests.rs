@@ -611,6 +611,15 @@ async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Res
         crate::team_messages::execute(&state, &ana, "messages.respond", &json!({
             "operationId": "dismiss", "messageId": other})).await?;
         assert!(row_of(other).await?.is_none(), "Dismiss clears it");
+
+        // A request from someone who left the organization has nobody left to grant.
+        let left = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-again", "body": "Merge, please", "memberId": ana.actor_id, "access": "git_merge"})).await?;
+        let left: Uuid = left["messageId"].as_str().expect("id").parse()?;
+        assert!(row_of(left).await?.is_some());
+        sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+            .bind(ana.org_id).bind(vic.actor_id).execute(&pool).await?;
+        assert!(row_of(left).await?.is_none(), "a former member's request leaves Needs you");
         Ok(())
     })
     .await
