@@ -254,6 +254,14 @@ async fn gate(pool: PgPool, url: String) -> anyhow::Result<()> {
         "message": "Set the dashboard deploy settings so the client IP is read from the load balancer.",
         "startDelivery": true,
     });
+    // The member's message this ask answers; a retry of it is the same ask.
+    sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'typed-0','agent_message','typed-0',$4,'complete')")
+        .bind(chief.context.organization_id)
+        .bind(chief.context.conversation_id)
+        .bind(chief.context.actor_id)
+        .bind(json!({"text": "Invite codes are refused after three claims.", "sourceKind": "human"}))
+        .execute(&pool)
+        .await?;
     let receipt = delegate(&state, &chief.context, &risky).await?;
     assert_eq!(receipt["startDelivery"], false, "{receipt}");
     assert_eq!(receipt["delivery"]["started"], false, "{receipt}");

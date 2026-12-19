@@ -12,9 +12,12 @@ pub(super) struct Approvers {
     pub(super) ids: Vec<Uuid>,
     pub(super) names: Vec<String>,
     pub(super) more: bool,
+    /// The project, by name, linked to its access page, where approvers are chosen.
+    pub(super) project: String,
 }
 
-pub(super) async fn approvers(pool: &sqlx::PgPool, org: Uuid, project: Uuid) -> Approvers {
+pub(super) async fn approvers(state: &AppState, org: Uuid, project: Uuid) -> Approvers {
+    let pool = &state.pool;
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT u.id,u.name FROM users u JOIN memberships m ON m.user_id=u.id \
          WHERE m.org_id=$1 AND m.active AND u.active AND authz_member_valid($1,u.id) \
@@ -30,7 +33,26 @@ pub(super) async fn approvers(pool: &sqlx::PgPool, org: Uuid, project: Uuid) -> 
     .unwrap_or_default();
     let more = rows.len() > NAMED;
     let (ids, names) = rows.into_iter().take(NAMED).unzip();
-    Approvers { ids, names, more }
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
+            .bind(project)
+            .bind(org)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    let access = crate::system_mcp::links::project_settings(
+        state.config.origin(),
+        project,
+        crate::system_mcp::links::ProjectSettingsPage::Access,
+    );
+    let project = format!("[{}]({access})", name.as_deref().unwrap_or("this project"));
+    Approvers {
+        ids,
+        names,
+        more,
+        project,
+    }
 }
 
 /// " (Ana, Ben or another approver)": who can approve, or nothing when nobody is known.
@@ -50,26 +72,35 @@ fn who(names: &[String], more: bool) -> String {
     format!(" ({listed})")
 }
 
-fn waiting(names: &[String], more: bool) -> String {
+fn waiting(approvers: &Approvers) -> String {
     format!(
-        "The plan is drafted, but the build has not started: it is waiting for someone with approve on this project{} to accept it.",
-        who(names, more)
+        "The plan is drafted, but the build has not started: it is waiting for someone who can approve plans in {}{} to accept it.",
+        approvers.project,
+        who(&approvers.names, approvers.more)
     )
 }
 
 /// What the person who asked hears: the plan waits for an approver, with a link to its thread.
-pub(super) fn reply(names: &[String], more: bool, thread_url: &str) -> String {
+pub(super) fn reply(approvers: &Approvers, thread_url: &str) -> String {
     format!(
         "{} [Review the plan]({thread_url}). When it is accepted, ask here again to start the build.",
-        waiting(names, more)
+        waiting(approvers)
+    )
+}
+
+/// Why a new plan was drafted: the earlier one on the thread was rejected or retired. Ends in a
+/// space, so the waiting reply follows it.
+pub(super) fn replaced(why: &str, thread_url: &str) -> String {
+    format!(
+        "The earlier plan was {why}, so Hamster drafted a new one on [the thread]({thread_url}). "
     )
 }
 
 /// What the thread says, under the plan, so anyone who opens it sees why nothing runs.
-pub(super) fn thread_note(names: &[String], more: bool) -> String {
+pub(super) fn thread_note(approvers: &Approvers) -> String {
     format!(
         "{} When it is accepted, ask Hamster to start the build.",
-        waiting(names, more)
+        waiting(approvers)
     )
 }
 
@@ -85,6 +116,24 @@ pub(super) async fn drafted_scope(pool: &sqlx::PgPool, thread: Uuid) -> AppResul
     .fetch_optional(pool)
     .await?
     .flatten())
+}
+
+/// Whether the plan drafted for `thread` was rejected, retired or removed since, so nobody can
+/// accept it any more.
+pub(super) async fn plan_dropped(state: &AppState, thread: Uuid) -> AppResult<bool> {
+    let Some(file) = drafted_scope(&state.pool, thread).await? else {
+        return Ok(false);
+    };
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&state.pool)
+        .await?;
+    let Some(project) = project else {
+        return Ok(false);
+    };
+    use crate::knowledge_files::okf::Status;
+    let status = crate::knowledge_files::request_scope::status(state, project, file).await?;
+    Ok(!matches!(status, Some(Status::Accepted | Status::Proposed)))
 }
 
 /// Puts the drafted plan on the thread for its decision, naming who may approve, and says on
@@ -105,7 +154,7 @@ pub(super) async fn put_on_thread(
         &approvers.ids,
     )
     .await?;
-    let note = thread_note(&approvers.names, approvers.more);
+    let note = thread_note(approvers);
     let mut conn = state.pool.acquire().await?;
     crate::thread_conversation::record(
         &mut conn,
@@ -131,33 +180,49 @@ mod tests {
     use super::*;
 
     const URL: &str = "https://hamster.example/#thread=7";
+    const ACCESS: &str = "https://hamster.example/#settings/projects/p/access";
 
-    fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(|name| (*name).to_owned()).collect()
+    fn approvers(list: &[&str], more: bool) -> Approvers {
+        Approvers {
+            ids: Vec::new(),
+            names: list.iter().map(|name| (*name).to_owned()).collect(),
+            more,
+            project: format!("[System]({ACCESS})"),
+        }
     }
 
     #[test]
     fn reply_says_nothing_started_names_approvers_and_links_the_thread() {
-        let text = reply(&names(&["Ana", "Ben"]), false, URL);
+        let text = reply(&approvers(&["Ana", "Ben"], false), URL);
         assert_eq!(
             text,
-            "The plan is drafted, but the build has not started: it is waiting for someone with approve on this project (Ana or Ben) to accept it. [Review the plan](https://hamster.example/#thread=7). When it is accepted, ask here again to start the build."
+            "The plan is drafted, but the build has not started: it is waiting for someone who can approve plans in [System](https://hamster.example/#settings/projects/p/access) (Ana or Ben) to accept it. [Review the plan](https://hamster.example/#thread=7). When it is accepted, ask here again to start the build."
         );
-        for word in ["Chief", "Studio", "underway", "working on", "started on"] {
+        for word in [
+            "Chief",
+            "Studio",
+            "underway",
+            "working on",
+            "started on",
+            "approve on",
+        ] {
             assert!(!text.contains(word), "{word} in {text}");
         }
     }
 
     #[test]
     fn reply_without_known_approvers_still_says_who_and_what_next() {
-        let text = reply(&[], false, URL);
-        assert!(text.contains("someone with approve on this project to accept it."));
+        let text = reply(&approvers(&[], false), URL);
+        assert!(text.contains(&format!(
+            "someone who can approve plans in [System]({ACCESS}) to accept it."
+        )));
         assert!(text.contains(&format!("[Review the plan]({URL})")));
         assert!(text.contains("build has not started"));
     }
 
     #[test]
     fn many_approvers_are_capped_with_another_approver() {
+        let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             who(&names(&["Ana", "Ben", "Cy"]), true),
             " (Ana, Ben, Cy or another approver)"
@@ -167,10 +232,11 @@ mod tests {
 
     #[test]
     fn thread_note_says_the_build_waits_and_has_no_self_link() {
-        let text = thread_note(&names(&["Ana"]), false);
+        let text = thread_note(&approvers(&["Ana"], false));
         assert!(text.starts_with("The plan is drafted, but the build has not started"));
         assert!(text.contains("(Ana)"));
+        assert!(text.contains(&format!("[System]({ACCESS})")));
         assert!(text.ends_with("ask Hamster to start the build."));
-        assert!(!text.contains("]("));
+        assert!(!text.contains("Review the plan"));
     }
 }

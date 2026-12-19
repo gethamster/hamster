@@ -35,6 +35,7 @@ pub async fn keep_status_facts(state: AppState) {
 pub(crate) mod status;
 pub(crate) use completion::pull_request as delivery_pull_request;
 mod approval_wait;
+mod delegate_claim;
 pub(crate) mod delivery_gate;
 pub(crate) mod preview;
 pub(crate) mod project_move;
@@ -3131,6 +3132,16 @@ pub(crate) async fn delegate(
             .and_then(Hold::parse)
             .unwrap_or(Hold::Requested)
     });
+    // A plan rejected or retired since it was drafted no longer holds the thread: the ask goes
+    // back to the approval step, which drafts a new plan and says why.
+    let held = match (held, before.earlier) {
+        (Some(Hold::AwaitingApproval), Some(thread))
+            if fresh && approval_wait::plan_dropped(state, thread).await? =>
+        {
+            None
+        }
+        _ => held,
+    };
     // Naming the project answers the only doubt of a record opened in routing's best guess:
     // it moves there (project_move), and the new words are gated as a new ask.
     let renamed = held == Some(Hold::ProjectUnsure)
@@ -3190,6 +3201,21 @@ pub(crate) async fn delegate(
         Err(AppError::Unavailable(error))
             if hold.is_some_and(delivery_gate::Hold::home_when_unsure) =>
         {
+            // A home project the member cannot open threads in is not where they asked for
+            // it: the outage is the reason, so they hear that and can try again.
+            if let Some(home) = context.project_id {
+                match state
+                    .authz
+                    .check(context.actor_id, context.organization_id, home, "create")
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(AppError::Forbidden | AppError::NotFound) => {
+                        return Err(AppError::Unavailable(error));
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
             tracing::warn!(%error, "record thread stays in the home project: routing unavailable");
             (state.clone(), context.clone(), false, Vec::new())
         }
@@ -3216,7 +3242,13 @@ pub(crate) async fn delegate(
                 Err(AppError::Forbidden | AppError::NotFound)
                     if renamed || named == Some(project) =>
                 {
-                    return Err(project_move::cannot_create(state, project, renamed).await);
+                    return Err(project_move::cannot_create(
+                        state,
+                        context.organization_id,
+                        project,
+                        renamed,
+                    )
+                    .await);
                 }
                 Err(AppError::Forbidden | AppError::NotFound) => {
                     (state.clone(), context.clone(), false, Vec::new())
@@ -3231,7 +3263,7 @@ pub(crate) async fn delegate(
     let mut gated = args.clone();
     gated["startDelivery"] = json!(deliver);
     let args = &gated;
-    let mut gate = delivery_gate::Gate {
+    let gate = delivery_gate::Gate {
         hold,
         offer,
         alternates,
@@ -3282,62 +3314,20 @@ pub(crate) async fn delegate(
     }
     // One decision per chat at a time: a call that overlapped another for this chat (a retry,
     // a re-delivered event) replays what the first one decided instead of acting on its own
-    // model sample. The lock is taken after the model calls, so no connection waits on them.
-    let mut lock = state.pool.begin().await?;
-    if let Some(conversation) = context.conversation_id {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("team-delegate:{conversation}"))
-            .execute(&mut *lock)
-            .await?;
-    }
-    let mut replayed;
-    let args = if decided(
-        &state.pool,
-        context.organization_id,
-        context.conversation_id,
-    )
-    .await?
-        != before
-    {
-        tracing::info!(conversation = ?context.conversation_id, "delegate: an overlapping call decided first; replaying it");
-        replayed = args.clone();
-        replayed["startDelivery"] = json!(false);
-        gate = delivery_gate::Gate {
-            hold: Some(Hold::Requested),
-            fresh: false,
-            ..gate
-        };
-        &replayed
-    } else {
-        if renamed && let (Some(thread), Some(project)) = (before.earlier, context.project_id) {
-            if named != Some(project) {
-                return Err(
-                    project_move::cannot_create(state, named.unwrap_or(project), true).await,
-                );
-            }
-            project_move::guessed_record(
-                state,
-                context.actor_id,
-                context.organization_id,
-                thread,
-                project,
-            )
-            .await?;
+    // model sample. The claim is taken after the model calls and holds no connection, so a
+    // burst of retries waits without starving the pool the work needs.
+    let claim = match context.conversation_id {
+        Some(conversation) => {
+            Some(delegate_claim::take(&state.pool, context.organization_id, conversation).await?)
         }
-        args
+        None => None,
     };
-    let mut receipt = delegate_thread(state, context, args, gate).await;
-    // A bare refusal in a project the member cannot open threads in, the conversation's own
-    // included (a Slack DM whose project is that one), becomes the plain one with its access page.
-    if let (Err(AppError::Forbidden), Some(project)) = (&receipt, context.project_id)
-        && let Err(AppError::Forbidden | AppError::NotFound) = state
-            .authz
-            .check(context.actor_id, context.organization_id, project, "create")
-            .await
+    let receipt = Box::pin(claimed(state, context, args, gate, &before, renamed, named)).await;
+    if let Some(claim) = claim
+        && let Err(error) = claim.release().await
     {
-        receipt = Err(project_move::cannot_create(state, project, false).await);
+        tracing::warn!(%error, "delegate claim not released; its lease ends it");
     }
-    lock.commit().await?;
     let mut receipt = receipt?;
     if context.project_id != answer_project {
         let name: String =
@@ -3393,6 +3383,73 @@ pub(crate) async fn delegate(
         .await;
     }
     Ok(receipt)
+}
+
+/// The part of [`delegate`] that runs under the chat's claim: the decision is read again (an
+/// overlapping call may have decided first) and the thread opens or starts.
+async fn claimed(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+    mut gate: delivery_gate::Gate,
+    before: &Decided,
+    renamed: bool,
+    named: Option<Uuid>,
+) -> AppResult<Value> {
+    use delivery_gate::Hold;
+    let mut replayed;
+    let args = if decided(
+        &state.pool,
+        context.organization_id,
+        context.conversation_id,
+    )
+    .await?
+        != *before
+    {
+        tracing::info!(conversation = ?context.conversation_id, "delegate: an overlapping call decided first; replaying it");
+        replayed = args.clone();
+        replayed["startDelivery"] = json!(false);
+        gate = delivery_gate::Gate {
+            hold: Some(Hold::Requested),
+            fresh: false,
+            ..gate
+        };
+        &replayed
+    } else {
+        if renamed && let (Some(thread), Some(project)) = (before.earlier, context.project_id) {
+            if named != Some(project) {
+                return Err(project_move::cannot_create(
+                    state,
+                    context.organization_id,
+                    named.unwrap_or(project),
+                    true,
+                )
+                .await);
+            }
+            project_move::guessed_record(
+                state,
+                context.actor_id,
+                context.organization_id,
+                thread,
+                project,
+            )
+            .await?;
+        }
+        args
+    };
+    let mut receipt = delegate_thread(state, context, args, gate).await;
+    // A bare refusal in a project the member cannot open threads in, the conversation's own
+    // included (a Slack DM whose project is that one), becomes the plain one with its access page.
+    if let (Err(AppError::Forbidden), Some(project)) = (&receipt, context.project_id)
+        && let Err(AppError::Forbidden | AppError::NotFound) = state
+            .authz
+            .check(context.actor_id, context.organization_id, project, "create")
+            .await
+    {
+        receipt =
+            Err(project_move::cannot_create(state, context.organization_id, project, false).await);
+    }
+    receipt
 }
 
 /// The same member-owned connection for web delegation and decision builds.
@@ -3695,7 +3752,7 @@ async fn delegate_thread(
     // retry often rewords the request: keyed by the conversation alone, its scope collided
     // with the one the refused attempt published, and every retry was refused as "already
     // used this request with different content". The same request replays the same scope.
-    let key = format!("{conversation}:{op}:{fingerprint}");
+    let mut key = format!("{conversation}:{op}:{fingerprint}");
     let require_contract = requires_task_contract(
         args,
         crate::source::changes::project_verdict_mode(state, project).await?,
@@ -3708,17 +3765,30 @@ async fn delegate_thread(
             .await?
             .is_none()
     {
+        use crate::knowledge_files::okf::Status;
         let earlier = match existing {
             Some(thread) => approval_wait::drafted_scope(&state.pool, thread).await?,
             None => None,
         };
-        let accepted = match earlier {
+        let status = match earlier {
             Some(file) => {
-                crate::knowledge_files::request_scope::is_accepted(state, project, file).await?
+                crate::knowledge_files::request_scope::status(state, project, file).await?
             }
-            None => false,
+            None => None,
         };
-        if accepted {
+        // A plan someone rejected or retired is not waited on: a new one is drafted under its
+        // own key, and the member hears why.
+        let replaced = earlier
+            .filter(|_| !matches!(status, Some(Status::Accepted | Status::Proposed)))
+            .map(|old| (old, status.map_or("removed", Status::as_str)));
+        let earlier = match replaced {
+            Some((old, _)) => {
+                key = format!("{key}:redraft:{old}");
+                None
+            }
+            None => earlier,
+        };
+        if earlier.is_some() && status == Some(Status::Accepted) {
             scope = earlier;
         } else {
             if require_contract && earlier.is_none() {
@@ -3745,8 +3815,7 @@ async fn delegate_thread(
                 let attached =
                     attach_conversation_media(state, &grant, thread, &validated_media).await?;
                 if let Some(published) = &published {
-                    let approvers =
-                        approval_wait::approvers(&state.pool, grant.org_id, project).await;
+                    let approvers = approval_wait::approvers(state, grant.org_id, project).await;
                     approval_wait::put_on_thread(state, &grant, thread, published, &approvers)
                         .await?;
                 }
@@ -3755,6 +3824,9 @@ async fn delegate_thread(
                 let mut origin = Origin::new(&gate, args);
                 origin.0["delivery"]["scopeId"] =
                     json!(earlier.or(published.as_ref().map(|p| p.file)));
+                if let Some((_, why)) = replaced {
+                    origin.0["delivery"]["replaced"] = json!(why);
+                }
                 return record_origin(
                     state,
                     &grant,
@@ -4653,11 +4725,15 @@ async fn receipt(
             .bind(thread)
             .fetch_one(&state.pool)
             .await?;
-        let approvers = approval_wait::approvers(&state.pool, org, project).await;
+        let approvers = approval_wait::approvers(state, org, project).await;
         receipt["delivery"]["approvers"] = json!(approvers.names);
+        let earlier = receipt["delivery"]["replaced"]
+            .as_str()
+            .map(|why| approval_wait::replaced(why, &studio_url));
         format!(
-            "{APPROVAL_NOTE}\n\n{}",
-            approval_wait::reply(&approvers.names, approvers.more, &studio_url)
+            "{APPROVAL_NOTE}\n\n{}{}",
+            earlier.unwrap_or_default(),
+            approval_wait::reply(&approvers, &studio_url)
         )
     } else {
         RECORD_NOTE.to_owned()

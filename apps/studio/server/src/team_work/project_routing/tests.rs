@@ -410,7 +410,10 @@ fn without_a_decision_model_an_our_git_repository_is_named_by_its_label() {
 
 #[test]
 fn an_unsure_project_is_a_best_guess_never_a_question() {
-    let platform = candidate("Platform", &["gethamster/oss-dashboard", "gethamster/oss-sre"]);
+    let platform = candidate(
+        "Platform",
+        &["gethamster/oss-dashboard", "gethamster/oss-sre"],
+    );
     let system = candidate("System", &["gethamster/oss-system", "gethamster/oss-sre"]);
     let website = candidate("Website", &["gethamster/site"]);
     let (p, s, w) = (platform.id, system.id, website.id);
@@ -429,7 +432,13 @@ fn an_unsure_project_is_a_best_guess_never_a_question() {
         Some((s, vec![p]))
     );
     assert_eq!(
-        best_guess(s, "in Platform: tune the updater", &candidates, &repositories, &shared),
+        best_guess(
+            s,
+            "in Platform: tune the updater",
+            &candidates,
+            &repositories,
+            &shared
+        ),
         Some((p, vec![s]))
     );
     // Nothing identified: home, with no alternate.
@@ -439,7 +448,10 @@ fn an_unsure_project_is_a_best_guess_never_a_question() {
         Some((w, vec![]))
     );
     // A required set no project holds: home again.
-    let split = answers(&repositories, &["gethamster/oss-dashboard", "gethamster/oss-system"]);
+    let split = answers(
+        &repositories,
+        &["gethamster/oss-dashboard", "gethamster/oss-system"],
+    );
     assert_eq!(
         best_guess(s, "Span two", &candidates, &repositories, &split),
         Some((s, vec![]))

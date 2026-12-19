@@ -21,7 +21,7 @@ fn member_words(prompt: &str) -> String {
 /// offer) builds elsewhere; "deploy" is risky; "build it in the cloud", "build it there", or a
 /// "1. yes" after an offer shown in the prompt is explicit, as is "[go]" in the brief, and "[risky]"
 /// in the brief is risky (for a chat with no readable member words). The work needs oss-system unless the
-/// brief says "[unsure]". With `overlap`, the first two gate calls wait for each other, then the
+/// brief says "[unsure]", and the project check fails when it says "[down]". With `overlap`, the first two gate calls wait for each other, then the
 /// first is held and the second delivers.
 async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task::JoinHandle<()>)> {
     use axum::{Json, Router, routing::post};
@@ -44,6 +44,12 @@ async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task:
                 };
                 if gate && overlap && order < 2 {
                     barrier.wait().await;
+                }
+                if !gate && prompt.contains("[down]") {
+                    return (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({})),
+                    );
                 }
                 let said = member_words(&prompt);
                 let offered = prompt.contains("1. build it in the cloud");
@@ -76,7 +82,10 @@ async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task:
                         (key.clone(), json!({"noul": if yes { 1.0 } else { 0.0 }}))
                     })
                     .collect();
-                Json(json!({"answers": answers}))
+                (
+                    axum::http::StatusCode::OK,
+                    Json(json!({"answers": answers})),
+                )
             }
         }),
     );
@@ -598,10 +607,10 @@ async fn blocked_recheck(pool: PgPool, url: String) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 3. A chat with no readable member words decides again on each call, so a held record can
-/// still start there.
+/// 3. A chat with no readable member words decides again on each call, but the brief alone is
+/// never a go-ahead: a held risky ask stays held until a person says to build it.
 async fn without_words(pool: PgPool, url: String) -> anyhow::Result<()> {
-    let (_, server) = broker(false).await?;
+    let (calls, server) = broker(false).await?;
     let (state, chief, _platform, _system) = fixture(&pool, url).await?;
     let silent = chat(&state, &chief, "review-silent").await?;
     let risky = json!({"title": "Deploy banner is stale",
@@ -610,9 +619,135 @@ async fn without_words(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(held["delivery"]["reason"], "risky", "{held}");
     let mut go = risky.clone();
     go["message"] = json!("The deploy banner is stale in gethamster/oss-system. [risky] [go]");
-    let started = delegate(&state, &silent, &go).await?;
-    assert_eq!(started["threadId"], held["threadId"], "{started}");
-    assert_eq!(started["delivery"]["started"], true, "{started}");
+    let still = delegate(&state, &silent, &go).await?;
+    assert_eq!(still["threadId"], held["threadId"], "{still}");
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "it decides again");
+    assert_eq!(still["delivery"]["started"], false, "{still}");
+    assert_eq!(still["delivery"]["reason"], "risky", "{still}");
+    assert!(!has_work(&pool, thread_of(&still)).await?);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_overlapping_calls_hold_no_connection_while_one_decides() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("held_overlap_pool", move |pool| overlap_pool(pool, url)).await
+}
+
+/// 5. Overlapping calls for one chat wait without a database connection: with a pool as small
+/// as the number of calls, the call that decides still gets the connections it needs.
+async fn overlap_pool(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(true).await?;
+    let (state, chief, _platform, _system) = fixture(&pool, url).await?;
+    let context = chat(&state, &chief, "held-overlap-pool").await?;
+    says(&pool, &context, "Fix the misaligned footer.", 10).await?;
+    let small = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await?;
+    let small = AppState {
+        pool: small,
+        ..state.clone()
+    };
+    let ask = json!({"title": "Misaligned footer",
+        "message": "The footer is misaligned in gethamster/oss-system."});
+    let (first, second) = tokio::join!(
+        delegate(&small, &context, &ask),
+        delegate(&small, &context, &ask)
+    );
+    let (first, second) = (first?, second?);
+    assert_eq!(first["threadId"], second["threadId"], "{first} {second}");
+    assert_eq!(
+        first["delivery"]["started"], second["delivery"]["started"],
+        "{first} {second}"
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_one_delegate_claim_per_chat_at_a_time() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("held_claim", move |pool| claim(pool, url)).await
+}
+
+/// 6. Concurrent claims on one chat run one at a time; a dropped claim frees the chat.
+async fn claim(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(false).await?;
+    let (state, chief, _platform, _system) = fixture(&pool, url).await?;
+    let context = chat(&state, &chief, "held-claim").await?;
+    let (org, conversation) = (context.organization_id, context.conversation_id.unwrap());
+    let holding = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let calls = (0..4).map(|_| {
+        let (pool, holding, most) = (pool.clone(), holding.clone(), most.clone());
+        tokio::spawn(async move {
+            let claim = delegate_claim::take(&pool, org, conversation).await?;
+            let now = holding.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            holding.fetch_sub(1, Ordering::SeqCst);
+            claim.release().await
+        })
+    });
+    for call in futures::future::join_all(calls).await {
+        call??;
+    }
+    assert_eq!(most.load(Ordering::SeqCst), 1);
+    // A claim dropped without release (a cancelled request) does not block the next call.
+    drop(delegate_claim::take(&pool, org, conversation).await?);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        delegate_claim::take(&pool, org, conversation),
+    )
+    .await??
+    .release()
+    .await?;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_a_routing_outage_says_so_when_home_cannot_take_the_thread() -> anyhow::Result<()>
+{
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("held_routing_down", move |pool| routing_down(pool, url)).await
+}
+
+/// 7. When routing is down and a record would stay home, but the member cannot open threads
+/// at home, the member hears that routing is down, not that they lack access to a project they
+/// never chose. A project name is read only in the member's own organization.
+async fn routing_down(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(false).await?;
+    let (state, chief, platform, _system) = fixture(&pool, url).await?;
+    deny(&pool, &chief, platform, &["create"]).await?;
+    let down = chat(&state, &chief, "review-routing-down").await?;
+    says(
+        &pool,
+        &down,
+        "Just record it, I will fix it in my local agent.",
+        10,
+    )
+    .await?;
+    let ask = json!({"title": "Stale banner", "message": "It flickers on load. [down]"});
+    match delegate(&state, &down, &ask).await {
+        Err(AppError::Unavailable(message)) => {
+            assert!(message.contains("Try again"), "{message}");
+        }
+        other => panic!("a routing outage must say so: {other:?}"),
+    }
+    let AppError::ConflictWithRecovery { message, .. } =
+        project_move::cannot_create(&state, Uuid::new_v4(), platform, false).await
+    else {
+        panic!("cannot_create refuses with a recovery");
+    };
+    assert!(!message.contains("Platform"), "{message}");
+    assert!(message.contains("that project"), "{message}");
     server.abort();
     Ok(())
 }

@@ -137,16 +137,19 @@ pub(crate) async fn publish(
     }
 }
 
-/// Whether scope `file` in `project` is accepted now.
-pub(crate) async fn is_accepted(state: &AppState, project: Uuid, file: Uuid) -> AppResult<bool> {
+/// The status of scope `file` in `project` now; `None` when it is gone.
+pub(crate) async fn status(
+    state: &AppState,
+    project: Uuid,
+    file: Uuid,
+) -> AppResult<Option<Status>> {
     let snapshot = load_unchecked(state, project, None, &Storage::configured()?).await?;
     Ok(snapshot
         .files
         .iter()
         .find(|f| f.0 == file)
         .and_then(|f| okf::parse(&f.2).ok())
-        .and_then(|c| c.status)
-        == Some(Status::Accepted))
+        .and_then(|c| c.status))
 }
 
 /// Publishes the request's scope and returns its file ID once accepted.

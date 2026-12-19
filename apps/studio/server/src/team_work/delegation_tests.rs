@@ -950,14 +950,60 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert!(message.contains("only its author"), "{message}");
     assert_eq!(threads(pool.clone()).await?, before);
 
-    // Once the owner accepts the plan, the member's go-ahead in the same ask starts the build on
-    // that thread, bound to the accepted plan.
+    // A rejected plan does not leave the thread waiting on it: the next ask says so plainly,
+    // with the thread's link, and drafts a new plan for a decision.
+    knowledge_files::acceptance::decide_as_member(
+        &state,
+        &approver.grant,
+        "reject-drafted-plan",
+        knowledge_files::acceptance::Decide {
+            file_id: drafted.0,
+            revision: still.revision,
+            action: "reject".into(),
+            rationale: "Not this way.".into(),
+        },
+        knowledge_files::acceptance::Channel::Studio,
+    )
+    .await?;
+    let redrafted = delegate_as(&state, &author, separate.clone()).await?;
+    assert_eq!(redrafted["threadId"], pending["threadId"], "{redrafted}");
+    assert_eq!(
+        redrafted["delivery"]["reason"], "awaiting_approval",
+        "{redrafted}"
+    );
+    assert_eq!(redrafted["delivery"]["replaced"], "rejected", "{redrafted}");
+    let plan: Uuid = serde_json::from_value(redrafted["delivery"]["scopeId"].clone())?;
+    assert_ne!(plan, drafted.0, "{redrafted}");
+    let note = redrafted["note"].as_str().unwrap_or_default();
+    assert!(note.contains("The earlier plan was rejected"), "{note}");
+    assert!(note.contains(&format!("]({url})")), "{note}");
+    // Asking again waits on the new plan: no other plan and no notice.
+    let waits = delegate_as(&state, &author, separate.clone()).await?;
+    assert_eq!(waits["threadId"], pending["threadId"], "{waits}");
+    assert_eq!(waits["delivery"]["reason"], "awaiting_approval", "{waits}");
+    assert_eq!(
+        approval_wait::drafted_scope(&pool, waiting).await?,
+        Some(plan)
+    );
+    assert!(waits["delivery"].get("replaced").is_none(), "{waits}");
+    assert!(
+        !waits["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("earlier plan"),
+        "{waits}"
+    );
+    let still = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
+    assert_eq!(scopes(&still.files), 3);
+
+    // Once the owner accepts the new plan, the member's go-ahead in the same ask starts the build
+    // on that thread, bound to the accepted plan.
     knowledge_files::acceptance::decide_as_member(
         &state,
         &approver.grant,
         "accept-drafted-plan",
         knowledge_files::acceptance::Decide {
-            file_id: drafted.0,
+            file_id: plan,
             revision: still.revision,
             action: "accept".into(),
             rationale: "The plan is right.".into(),
@@ -977,7 +1023,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(built["delivery"]["started"], true, "{built}");
     assert_eq!(
         built["scopeBinding"]["scope"]["fileId"],
-        json!(drafted.0),
+        json!(plan),
         "{built}"
     );
     assert_eq!(threads(pool.clone()).await?, before + 1);

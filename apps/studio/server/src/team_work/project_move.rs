@@ -4,23 +4,33 @@
 use super::*;
 
 /// What Chief tells the member when the record cannot move.
-fn refused(why: &str) -> AppError {
+fn refused(origin: &str, thread: Uuid, why: &str) -> AppError {
+    let url = crate::system_mcp::links::thread(origin, &thread.to_string());
     AppError::ConflictWithRecovery {
         message: format!("Hamster cannot move this thread to the project you named: {why}"),
-        recovery: "Ask Hamster to build it in the project it is in, or start a new ask in the right project.".into(),
+        recovery: format!(
+            "Open [the thread in Hamster]({url}) and ask Hamster to build it in the project it is in, or start a new ask in the right project."
+        ),
     }
 }
 
 /// What Chief tells the member who named project `project`, where they may read but not open
 /// threads. `moving`: a guessed thread stays where it is; otherwise no thread opened. The
 /// project's access page names who can help.
-pub(crate) async fn cannot_create(state: &AppState, project: Uuid, moving: bool) -> AppError {
-    let name: Option<String> = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1")
-        .bind(project)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()
-        .flatten();
+pub(crate) async fn cannot_create(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    moving: bool,
+) -> AppError {
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
+            .bind(project)
+            .bind(org)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
     let name = name.unwrap_or_else(|| "that project".into());
     let access = crate::system_mcp::links::project_settings(
         state.config.origin(),
@@ -92,7 +102,11 @@ pub(crate) async fn guessed_record(
     .await?
     .flatten();
     if reason.as_deref() != Some(delivery_gate::Hold::ProjectUnsure.as_str()) {
-        return Err(refused("it was not opened in a guessed project."));
+        return Err(refused(
+            state.config.origin(),
+            thread,
+            "it was not opened in a guessed project.",
+        ));
     }
     let worked: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1) \
@@ -102,7 +116,11 @@ pub(crate) async fn guessed_record(
     .fetch_one(&mut *tx)
     .await?;
     if worked {
-        return Err(refused("work already started on it."));
+        return Err(refused(
+            state.config.origin(),
+            thread,
+            "work already started on it.",
+        ));
     }
     // Only the asking member: no other member, follower, message author or teammate message.
     let shared: bool = sqlx::query_scalar(
@@ -116,20 +134,28 @@ pub(crate) async fn guessed_record(
     .fetch_one(&mut *tx)
     .await?;
     if shared {
-        return Err(refused("other people already follow it where it is."));
+        return Err(refused(
+            state.config.origin(),
+            thread,
+            "other people already follow it where it is.",
+        ));
     }
     // Checked while the thread is locked, so the move and the rights agree.
     match state.authz.check(actor, org, to, "create").await {
         Ok(()) => {}
         Err(AppError::Forbidden | AppError::NotFound) => {
-            return Err(cannot_create(state, to, true).await);
+            return Err(cannot_create(state, org, to, true).await);
         }
         Err(error) => return Err(error),
     }
     match state.authz.check(actor, org, from, "read").await {
         Ok(()) => {}
         Err(AppError::Forbidden | AppError::NotFound) => {
-            return Err(refused("you can no longer read the project it is in."));
+            return Err(refused(
+                state.config.origin(),
+                thread,
+                "you can no longer read the project it is in.",
+            ));
         }
         Err(error) => return Err(error),
     }
@@ -212,5 +238,33 @@ async fn retire_list_cards(state: &AppState, thread: Uuid) {
                 tracing::warn!(%error, %thread, %install, "moved thread: old list card not removed")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_move_links_the_thread_it_stays_in() {
+        let thread = Uuid::nil();
+        let AppError::ConflictWithRecovery { message, recovery } = refused(
+            "https://hamster.example",
+            thread,
+            "work already started on it.",
+        ) else {
+            panic!("a refused move has a recovery");
+        };
+        assert!(
+            message.ends_with("work already started on it."),
+            "{message}"
+        );
+        assert!(
+            recovery.contains(&format!(
+                "[the thread in Hamster](https://hamster.example/threads/{thread})"
+            )),
+            "{recovery}"
+        );
+        assert!(!recovery.contains("Chief"), "{recovery}");
     }
 }
