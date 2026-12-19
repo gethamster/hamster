@@ -219,11 +219,15 @@ try{
   if(process.env.RELEASES_LAYOUT_SCREENSHOT && width===1280)await page.screenshot({path:process.env.RELEASES_LAYOUT_SCREENSHOT,animations:'disabled'});
   if(process.env.RELEASES_LAYOUT_NARROW_SCREENSHOT && width===390)await page.screenshot({path:process.env.RELEASES_LAYOUT_NARROW_SCREENSHOT,animations:'disabled'});
  }
+ // The previous repository's table stays visible until the new response arrives.
+ const appBuild = 'Merge remote-tracking branch into example/app';
+ builds[0] = {...builds[0], change:{...builds[0].change,title:appBuild}};
  await page.getByRole('combobox',{name:'Repository',exact:true}).click();
  await page.getByRole('option',{name:'example/app',exact:true}).click();
  await page.waitForURL(/repository=example%2Fapp$/);
  await page.getByRole('table',{name:'Build history',exact:true}).waitFor();
  const buildsRegion=page.getByRole('region',{name:'Builds',exact:true});
+ await buildsRegion.getByRole('button',{name:new RegExp(appBuild)}).waitFor();
  buildsFailure=true;
  const failedPoll=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/projects/project-1/releases')&&response.status()===503);
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
