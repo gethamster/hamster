@@ -23,6 +23,11 @@ pub(crate) use pages::{OWN_ACCESS, covers_organization};
 pub(crate) const SEARCH: &str = "settings.search";
 pub(crate) const READ: &str = "settings.read";
 pub(crate) const UPDATE: &str = "settings.update";
+
+/// A change answered with the page as needing the person's recent sign-in: nothing changed.
+pub(crate) fn needs_sign_in(answer: &serde_json::Value) -> bool {
+    answer["state"] == "needs_person" && answer["reason"] == pages::SIGN_IN
+}
 pub(crate) const OPERATIONS: &[&str] = &[SEARCH, READ, UPDATE];
 
 pub(crate) fn audit_subject(
