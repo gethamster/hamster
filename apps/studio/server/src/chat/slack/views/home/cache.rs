@@ -364,8 +364,16 @@ fn hash_rows(h: &mut Sha256, rows: &[Row]) {
                 h.update([2]);
                 hash_str(h, label);
             }
+            Some(Primary::Decide) => h.update([3]),
+            Some(Primary::Reply) => h.update([4]),
+            Some(Primary::GotIt) => h.update([5]),
             None => h.update([0]),
         }
+        // Needs you shows these too, so a change to any of them redraws Home.
+        hash_str(h, row.on.as_ref().map_or("", |(title, _)| title.as_str()));
+        hash_str(h, row.tag.unwrap_or(""));
+        hash_bool(h, row.older);
+        hash_str(h, row.head.as_deref().unwrap_or(""));
         hash_opt_uuid(h, row.thread);
         match &row.change {
             Some(change) => {
