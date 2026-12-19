@@ -374,36 +374,6 @@ async fn checkpoint(database: &Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn failed_run_keeps_diagnostic_without_a_judgment() {
-        let diagnostic = "Verdict could not record the result. The disk is full.";
-        let stderr = format!(
-            "{}\nopenshell:resolve:env:example\n{diagnostic}\n",
-            "進".repeat(OUTPUT_TAIL)
-        );
-        let error = task_judgment(Some(3), "").unwrap_err();
-        let tail = failure_tail(&stderr, &error);
-        assert!(tail.contains(diagnostic));
-        assert!(tail.contains("exit code 3"));
-        assert!(!tail.contains("openshell:resolve:"));
-        assert!(!tail.contains("EOF"));
-        assert!(tail.len() <= OUTPUT_BYTES);
-        assert!(tail.chars().count() <= OUTPUT_TAIL);
-    }
-
-    #[test]
-    fn invalid_output_cannot_create_a_trusted_judgment() {
-        let accept = r#"{"decision":"accept","artifact_digest":"sha256:example"}"#;
-        for code in [None, Some(3), Some(137)] {
-            assert!(task_judgment(code, accept).is_err());
-        }
-        for code in 0..=2 {
-            for bad in ["", "   ", "{", "null", "{}", r#"{"decision":"accept"}"#] {
-                assert!(task_judgment(Some(code), bad).is_err());
-            }
-        }
-    }
-
     #[tokio::test]
     async fn checkpoint_preserves_committed_wal_pages_in_the_snapshot() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
@@ -463,6 +433,36 @@ mod tests {
             "frozenContractPath":"/repos/shop/task.md"}))
             .is_err()
         );
+    }
+
+    #[test]
+    fn failed_run_keeps_diagnostic_without_a_judgment() {
+        let diagnostic = "Verdict could not record the result. The disk is full.";
+        let stderr = format!(
+            "{}\nopenshell:resolve:env:example\n{diagnostic}\n",
+            "進".repeat(OUTPUT_TAIL)
+        );
+        let error = task_judgment(Some(3), "").unwrap_err();
+        let tail = failure_tail(&stderr, &error);
+        assert!(tail.contains(diagnostic));
+        assert!(tail.contains("exit code 3"));
+        assert!(!tail.contains("openshell:resolve:"));
+        assert!(!tail.contains("EOF"));
+        assert!(tail.len() <= OUTPUT_BYTES);
+        assert!(tail.chars().count() <= OUTPUT_TAIL);
+    }
+
+    #[test]
+    fn invalid_output_cannot_create_a_trusted_judgment() {
+        let accept = r#"{"decision":"accept","artifact_digest":"sha256:example"}"#;
+        for code in [None, Some(3), Some(137)] {
+            assert!(task_judgment(code, accept).is_err());
+        }
+        for code in 0..=2 {
+            for bad in ["", "   ", "{", "null", "{}", r#"{"decision":"accept"}"#] {
+                assert!(task_judgment(Some(code), bad).is_err());
+            }
+        }
     }
 
     #[tokio::test]
