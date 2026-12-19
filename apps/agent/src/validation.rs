@@ -1113,11 +1113,16 @@ fn verdict_command(command: &[String]) -> bool {
             .is_some_and(|subcommand| matches!(subcommand.as_str(), "freeze" | "run"))
 }
 
+fn verdict_contract_source(line: &str) -> Option<&str> {
+    line.strip_prefix("verdict: contract source: ")
+        .or_else(|| line.strip_prefix("oss-verdict: contract source: "))
+}
+
 fn verdict_hash_matches(output: &str, pin: Option<&str>) -> bool {
     let hashes: Vec<&str> = output
         .lines()
         .filter_map(|line| {
-            line.strip_prefix("oss-verdict: contract source: ")
+            verdict_contract_source(line)
                 .and_then(|line| line.rsplit_once(" sha256:").map(|(_, hash)| hash))
         })
         .collect();
@@ -1503,6 +1508,26 @@ check="check"
                 "match",
                 format!("oss-verdict: contract source: scope.md sha256:{pin}"),
                 true,
+            ),
+            (
+                "public",
+                format!("verdict: contract source: scope.md sha256:{pin}"),
+                true,
+            ),
+            (
+                "duplicate",
+                format!(
+                    "verdict: contract source: scope.md sha256:{pin}\noss-verdict: contract source: scope.md sha256:{pin}"
+                ),
+                false,
+            ),
+            (
+                "wrong_scope",
+                format!(
+                    "verdict: contract source: scope.md sha256:{}",
+                    "b".repeat(64)
+                ),
+                false,
             ),
             ("missing", String::new(), false),
             (

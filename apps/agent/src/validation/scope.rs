@@ -247,7 +247,7 @@ fn scope_output(
     if !verdict_hash_matches(&record.output_tail, Some(scope)) {
         let source = stderr
             .lines()
-            .find(|l| l.starts_with("oss-verdict: contract source: "))
+            .find(|l| verdict_contract_source(l).is_some())
             .context("Missing scope hash")?;
         record.output_tail = diagnostic_tail(&format!("{}\n{source}", record.output_tail));
     }
