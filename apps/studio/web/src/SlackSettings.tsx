@@ -707,7 +707,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
         meta={refused ? <span role="alert" className="text-destructive">Slack no longer accepts this app. <a className="underline" href={install.reinstallUrl ?? SLACK_APPS} target="_blank" rel="noreferrer">Reinstall it in Slack</a>, then choose <b>Replace credentials</b>.</span> : reachable ? undefined : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
         actions={<>{refused && !mode && <Button size="sm" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>}<Button size="sm" variant="secondary" disabled={busy} aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button></>}
         panel={manageForm}>
-        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || (!reachable && !refused) || (reachable && !refused && (install.projectId || projects.length > 0) && install.linkedPeople === 0)))) && <div className="grid gap-3">
+        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || (!reachable && !refused) || (reachable && !refused && projects.length > 0 && install.linkedPeople === 0)))) && <div className="grid gap-3">
           {mode === 'manage' && <div className="flex flex-wrap gap-2">
             {install.updateAvailable && !pending && !updateConsent && <Button size="sm" variant="outline" disabled={busy} onClick={() => open('update')}>Update the Slack app</Button>}
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
@@ -725,7 +725,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
           {!reachable && !refused && !mode && <div role="status" className="grid gap-2 text-sm">
             <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
           </div>}
-          {reachable && !refused && (install.projectId || projects.length > 0) && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
+          {reachable && !refused && projects.length > 0 && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
             <span><b>Next:</b> message {appName} in Slack, or add it to a channel:</span>
             <CopyCode text={`/invite @${appName}`} what="Command" />
           </div>}

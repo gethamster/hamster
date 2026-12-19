@@ -217,7 +217,7 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
         .as_ref()
         .is_some_and(|v| v.should_engage && v.mode == "offer_thread");
     let cite = decided.cite.clone();
-    let resolved_project = decided.project.or(burst.project);
+    let resolved_project = decided.project;
     // Recorded before posting: a crash in between leaves a decision and no post (fail closed),
     // and a burst recorded twice posts once.
     let Some(id) = record(&state.pool, &burst, decided).await? else {
@@ -278,7 +278,6 @@ pub(crate) async fn prune(pool: &sqlx::PgPool) -> AppResult<()> {
 struct Burst {
     install: Uuid,
     org: Uuid,
-    project: Option<Uuid>,
     conversation: String,
     thread: String,
     last_event: String,
@@ -352,7 +351,7 @@ async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
     .bind(CONTEXT_MESSAGES)
     .fetch_all(&mut *tx)
     .await?;
-    let place = sqlx::query("SELECT org_id,project_id FROM chat_installs WHERE id=$1")
+    let place = sqlx::query("SELECT org_id FROM chat_installs WHERE id=$1")
         .bind(install)
         .fetch_one(&mut *tx)
         .await?;
@@ -413,7 +412,6 @@ async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
     Ok(Some(Burst {
         install,
         org: place.get("org_id"),
-        project: place.get("project_id"),
         conversation,
         thread,
         last_event,
@@ -439,7 +437,7 @@ struct Decided {
     failure: Option<String>,
     /// The decision provider and model asked, or that the burst's settings named.
     provider: Option<(String, String)>,
-    /// The project resolved for this burst (overrides `burst.project` when recorded).
+    /// The project resolved for this burst (none when routing was unsure).
     project: Option<Uuid>,
 }
 
@@ -515,7 +513,6 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
         state,
         burst.install,
         burst.org,
-        burst.project,
         &burst.conversation,
         &burst.burst_text,
     )
@@ -525,10 +522,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
         Ok(None) => return Decided::vetoed("no_project", json!({})),
         Err(error) => {
             tracing::warn!(install = %burst.install, %error, "ambient project routing failed");
-            match burst.project {
-                Some(project) => project,
-                None => return Decided::vetoed("no_project", json!({})),
-            }
+            return Decided::vetoed("no_project", json!({}));
         }
     };
     let candidates = match retrieve(state, burst.org, project, &burst.burst_text).await {
@@ -727,7 +721,7 @@ async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<Opt
     .bind(&d.detail)
     .bind(&excerpt)
     .bind(&d.failure)
-    .bind(d.project.or(burst.project))
+    .bind(d.project)
     .bind(d.cost_usd)
     .execute(pool)
     .await?
@@ -1045,7 +1039,7 @@ mod tests {
             );
             // The shadow marker is stored in the decision's detail, as the review page reads it.
             let burst = Burst {
-                install, org: Uuid::nil(), project: None, conversation: "Cshadow".into(), thread: "1.1".into(),
+                install, org: Uuid::nil(), conversation: "Cshadow".into(), thread: "1.1".into(),
                 last_event: "Eshadow2".into(), last_message: "1.1".into(), lines: vec![], burst_text: String::new(),
                 speakers: vec![], raw_messages: vec![],
             };
@@ -1106,7 +1100,6 @@ mod tests {
         Burst {
             install,
             org,
-            project: None,
             conversation: conversation.into(),
             thread: "9.9".into(),
             last_event: "EvX".into(),
@@ -1445,11 +1438,10 @@ mod tests {
                     score: 4.0,
                 };
 
-                // Case 1: burst.project is None (chat_installs.project_id IS NULL), resolved = project_b.
+                // Case 1: resolved = project_b.
                 let burst_null = Burst {
                     install: install_id,
                     org,
-                    project: None,
                     conversation: "C_PLAT".into(),
                     thread: "1.1".into(),
                     last_event: "ev-null".into(),
@@ -1477,9 +1469,8 @@ mod tests {
                         .await?;
                 assert!(posted1, "ambient post must not drop when burst.project is None");
 
-                // Case 2: burst.project is project_a, resolved = project_b -> link must use project_b.
+                // Case 2: a second burst in the same channel, resolved = project_b.
                 let burst_diff = Burst {
-                    project: Some(project_a),
                     last_event: "ev-diff".into(),
                     ..burst_null
                 };

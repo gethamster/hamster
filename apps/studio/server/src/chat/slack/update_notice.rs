@@ -729,7 +729,6 @@ mod tests {
                         client_id: Some("C1"),
                         client_ref: None,
                     }),
-                    project: Some(project_id),
                 },
             )
             .await?;
@@ -920,7 +919,6 @@ mod tests {
                         client_id: Some("C1"),
                         client_ref: None,
                     }),
-                    project: None,
                 },
             )
             .await?;

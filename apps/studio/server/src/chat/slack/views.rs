@@ -379,11 +379,13 @@ struct Member {
     org: Uuid,
     connection: Uuid,
     project: Uuid,
+    /// The member's own direct-message project (`/hamster project` or Home), if they chose one.
+    dm_project: Option<Uuid>,
 }
 
 async fn member(state: &AppState, install: Uuid, user: &str, team: &str) -> AppResult<Member> {
-    let (actor,org,connection,project) = sqlx::query_as(
-        "SELECT l.actor_id,c.org_id,c.id,c.project_id FROM chat_links l
+    let (actor,org,connection,project,dm_project) = sqlx::query_as(
+        "SELECT l.actor_id,c.org_id,c.id,c.project_id,l.dm_project_id FROM chat_links l
          JOIN chat_installs i ON i.id=l.install_id AND i.revoked_at IS NULL AND i.workspace_id=$3
          JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id AND c.org_id=i.org_id
          WHERE i.id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL
@@ -394,6 +396,7 @@ async fn member(state: &AppState, install: Uuid, user: &str, team: &str) -> AppR
         org,
         connection,
         project,
+        dm_project,
     })
 }
 

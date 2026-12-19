@@ -1,4 +1,4 @@
-//! Connect, choose the project, disconnect: an organization admin manages the organization's
+//! Connect and disconnect: an organization admin manages the organization's
 //! own app for each provider (Settings → Organization → Agents). Credentials are taken once, proved with
 //! the provider, and kept in the secret store. Reads only say that they are set.
 use super::{Connected, Provider, ingress::request_url};
@@ -11,24 +11,18 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, put},
+    routing::get,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use studio_identity::auth::CurrentUser;
 use uuid::Uuid;
 
 pub fn router() -> Router<AppState> {
-    Router::new()
-        .route(
-            "/api/v1/admin/organizations/{org}/chat/{provider}",
-            get(status).put(connect).delete(disconnect),
-        )
-        .route(
-            "/api/v1/admin/organizations/{org}/chat/{provider}/project",
-            put(choose_project),
-        )
+    Router::new().route(
+        "/api/v1/admin/organizations/{org}/chat/{provider}",
+        get(status).put(connect).delete(disconnect),
+    )
 }
 
 /// Checks the caller manages `org` and names a provider Studio has.
@@ -246,7 +240,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
     let origin = super::public_origin(state);
     let url = request_url(&origin, provider, org);
     let row = sqlx::query(
-        "SELECT i.app_id,i.app_version,i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,i.token_refused_at IS NOT NULL AS token_refused,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
+        "SELECT i.app_id,i.app_version,i.workspace_id,i.workspace_name,i.app_user_id,i.verified_at,i.created_at,i.token_refused_at IS NOT NULL AS token_refused,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
@@ -276,7 +270,6 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
             // Slack refuses the bot token; only Replace credentials or a reconnect fixes it.
             "tokenRefused": r.get::<bool, _>("token_refused"),
             "appUserId": r.get::<Option<String>, _>("app_user_id"),
-            "projectId": r.get::<Option<Uuid>, _>("project_id"),
             "directMessages": true,
             "verifiedAt": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at"),
             "connectedAt": r.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
@@ -397,7 +390,6 @@ async fn connect(
                         client_id: p.client_id.as_deref(),
                         client_ref: copied_client_ref.as_deref(),
                     }),
-                    project: None,
                 },
             )
             .await?,
@@ -441,10 +433,6 @@ pub(super) struct Swap<'a> {
     pub verification_ref: Option<String>,
     pub connected: &'a Connected,
     pub app: Option<MadeApp<'a>>,
-    /// The default project for asks that name none (a default, not an access limit; see
-    /// `project_routing`). `None` keeps the replaced install's project, else takes the
-    /// organization's first active project by name, the first one the connecting admin sees.
-    pub project: Option<Uuid>,
 }
 
 /// Saves a new active install in place of the old one. A replaced install for the same
@@ -459,7 +447,6 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         verification_ref,
         connected,
         app,
-        project,
     } = new;
     let replaced: Secrets = sqlx::query_as(
         "UPDATE chat_installs SET revoked_at=now(), updated_at=now() WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL RETURNING id,array_remove(ARRAY[token_reference,verification_reference,client_reference],NULL)",
@@ -470,7 +457,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .await?;
     let earlier: Vec<Uuid> = replaced.iter().map(|(id, _)| *id).collect();
     sqlx::query(
-        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,project_id,app_version,client_id,client_reference,update_notified_version) SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$10,COALESCE($11,(SELECT project_id FROM chat_installs WHERE id=ANY($8) LIMIT 1),(SELECT id FROM projects WHERE org_id=$2 AND archived_at IS NULL ORDER BY name,id LIMIT 1)),$12,$13,$14,$15",
+        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,app_version,client_id,client_reference,update_notified_version) SELECT $1,$2,$3,$4,NULLIF($8,''),$5,$6,$7,$9,$10,$11,$12,$13",
     )
     .bind(install)
     .bind(org)
@@ -479,10 +466,8 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(&connected.app_user_id)
     .bind(&verification_ref)
     .bind(&token_ref)
-    .bind(&earlier)
     .bind(&connected.workspace_name)
     .bind(app.as_ref().map(|a| a.id))
-    .bind(project)
     .bind(app.as_ref().map(|a| a.version))
     .bind(app.as_ref().and_then(|a| a.client_id))
     .bind(app.as_ref().and_then(|a| a.client_ref))
@@ -611,49 +596,6 @@ pub(super) async fn revoke_secrets(installs: Secrets) {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProjectChoice {
-    project_id: Uuid,
-}
-
-/// The project asks from this provider run in. Each linked member must also be able to read
-/// it; a member who cannot is told so on their next message.
-async fn choose_project(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((org, provider)): Path<(Uuid, String)>,
-    Json(input): Json<ProjectChoice>,
-) -> AppResult<Json<Value>> {
-    let provider = admin(&state, &user, org, &provider).await?;
-    let updated: Option<(Uuid, Option<String>)> = sqlx::query_as(
-        "UPDATE chat_installs i SET project_id=p.id, updated_at=now() FROM projects p WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL AND p.id=$3 AND p.org_id=$1 AND p.archived_at IS NULL RETURNING i.id, i.thread_list_channel",
-    )
-    .bind(org)
-    .bind(provider.as_str())
-    .bind(input.project_id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some((install_id, thread_list_channel)) = updated else {
-        return Err(AppError::Invalid(format!(
-            "Connect a {} app first, then choose an active project of this organization.",
-            provider.label()
-        )));
-    };
-    if thread_list_channel.is_some()
-        || super::thread_list::has_any_list_channel(&state.pool, install_id).await?
-    {
-        super::thread_list::ensure_list_feed(
-            &state,
-            install_id,
-            user.user_id,
-            Some(input.project_id),
-        )
-        .await?;
-    }
-    view(&state, org, provider).await.map(Json)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,7 +687,6 @@ mod tests {
                 verification_ref: None,
                 connected: &connected,
                 app: None,
-                project: None,
             },
         )
         .await?;
@@ -873,7 +814,6 @@ mod tests {
                     verification_ref: None,
                     connected: &connected,
                     app: None,
-                    project: None,
                 },
             )
             .await?;
@@ -926,7 +866,6 @@ mod tests {
                         client_id: Some("C123"),
                         client_ref: Some("client-ref-1"),
                     }),
-                    project: Some(member.project_id),
                 },
             )
             .await?;
@@ -975,7 +914,6 @@ mod tests {
                         client_id: preserved.client_id.as_deref(),
                         client_ref: Some("copied-client-ref"),
                     }),
-                    project: None,
                 },
             )
             .await?;
@@ -1162,9 +1100,41 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_choose_project_starts_thread_list_feed_when_channel_was_saved_first()
-    -> anyhow::Result<()> {
-        studio_db::test_util::isolated("chat_choose_project_feed", |pool| async move {
+    async fn postgres_swap_gives_the_install_no_project() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_swap_no_project", |pool| async move {
+            // `listed` makes project "P" and an install with no project.
+            let first = listed(&pool, "T1").await?;
+            let project_of = |install: Uuid| {
+                sqlx::query_scalar::<_, Option<Uuid>>(
+                    "SELECT project_id FROM chat_installs WHERE id=$1",
+                )
+                .bind(install)
+                .fetch_one(&pool)
+            };
+            let second = swap_workspace(&pool, first.org, "T1").await?;
+            assert_eq!(project_of(second).await?, None);
+            // An install an older release bound to a project does not pass it on.
+            let p: Uuid =
+                sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND name='P'")
+                    .bind(first.org)
+                    .fetch_one(&pool)
+                    .await?;
+            sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                .bind(second)
+                .bind(p)
+                .execute(&pool)
+                .await?;
+            let third = swap_workspace(&pool, first.org, "T1").await?;
+            assert_eq!(project_of(third).await?, None);
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_channel_save_keeps_the_live_sync_feed() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_list_feed_kept", |pool| async move {
             let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
             let owner = Uuid::new_v4();
             sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Owner',$2)")
@@ -1191,126 +1161,27 @@ mod tests {
                     .await?;
                 projects.push(project);
             }
-            let install_id = Uuid::new_v4();
-            // Channel saved while project_id is still NULL -> no thread_list_connection yet.
-            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT','token-ref',8,NULL,'C9')")
-                .bind(install_id)
+            let install = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT','token-ref',8,'C9')")
+                .bind(install)
                 .bind(org)
                 .execute(&pool)
                 .await?;
-
-            let user = CurrentUser {
-                user_id: owner,
-                session_id: Uuid::new_v4(),
-            };
-            let _ = choose_project(
-                State(state.clone()),
-                user,
-                Path((org, "slack".into())),
-                Json(ProjectChoice {
-                    project_id: projects[0],
-                }),
-            )
-            .await?;
-
-            let conn1: Option<Uuid> = sqlx::query_scalar(
-                "SELECT thread_list_connection FROM chat_installs WHERE id=$1",
-            )
-            .bind(install_id)
-            .fetch_one(&pool)
-            .await?;
-            let conn1 = conn1.expect("choose_project should create thread_list_connection");
-            let conn1_project: Uuid =
-                sqlx::query_scalar("SELECT project_id FROM agent_connections WHERE id=$1")
-                    .bind(conn1)
-                    .fetch_one(&pool)
-                    .await?;
-            assert_eq!(conn1_project, projects[0]);
-            let subs1: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat-thread-list'",
-            )
-            .bind(conn1)
-            .fetch_one(&pool)
-            .await?;
-            assert_eq!(subs1, 2);
-
-            // Switching to a second project replaces the feed connection with one for project 2.
-            let _ = choose_project(
-                State(state.clone()),
-                user,
-                Path((org, "slack".into())),
-                Json(ProjectChoice {
-                    project_id: projects[1],
-                }),
-            )
-            .await?;
-            let conn2: Uuid = sqlx::query_scalar(
-                "SELECT thread_list_connection FROM chat_installs WHERE id=$1",
-            )
-            .bind(install_id)
-            .fetch_one(&pool)
-            .await?;
-            assert_ne!(conn2, conn1);
-            let conn2_project: Uuid =
-                sqlx::query_scalar("SELECT project_id FROM agent_connections WHERE id=$1")
-                    .bind(conn2)
-                    .fetch_one(&pool)
-                    .await?;
-            assert_eq!(conn2_project, projects[1]);
-            let subs2: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat-thread-list'",
-            )
-            .bind(conn2)
-            .fetch_one(&pool)
-            .await?;
-            assert_eq!(subs2, 2);
-            Ok(())
-        })
-        .await
-    }
-
-    #[tokio::test]
-    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_swap_defaults_the_project_without_a_picker() -> anyhow::Result<()> {
-        studio_db::test_util::isolated("chat_swap_default_project", |pool| async move {
-            // `listed` makes project "P" and an install with no project.
-            let first = listed(&pool, "T1").await?;
-            let mut alpha = Uuid::nil();
-            for (name, archived) in [("Alpha", false), ("Aardvark", true)] {
-                let id = Uuid::new_v4();
-                sqlx::query("INSERT INTO projects(id,org_id,name,slug,archived_at) VALUES($1,$2,$3,$4,CASE WHEN $5 THEN now() END)")
-                    .bind(id)
-                    .bind(first.org)
-                    .bind(name)
-                    .bind(format!("p-{id}"))
-                    .bind(archived)
-                    .execute(&pool)
-                    .await?;
-                if !archived {
-                    alpha = id;
-                }
-            }
-            let project_of = |install: Uuid| {
-                sqlx::query_scalar::<_, Option<Uuid>>("SELECT project_id FROM chat_installs WHERE id=$1")
-                    .bind(install)
-                    .fetch_one(&pool)
-            };
-            // No choice and nothing to keep: the first active project by name.
-            let second = swap_workspace(&pool, first.org, "T1").await?;
-            assert_eq!(project_of(second).await?, Some(alpha));
-            // A later default switch, as `choose_project` makes it.
-            let p: Uuid = sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND name='P'")
-                .bind(first.org)
+            let feed = || {
+                sqlx::query_scalar::<_, Option<Uuid>>(
+                    "SELECT thread_list_connection FROM chat_installs WHERE id=$1",
+                )
+                .bind(install)
                 .fetch_one(&pool)
+            };
+            // A feed an older release homed in the second project (its install project).
+            crate::chat::thread_list::ensure_list_feed(&state, install, owner, Some(projects[1]))
                 .await?;
-            sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
-                .bind(second)
-                .bind(p)
-                .execute(&pool)
-                .await?;
-            // A reconnect keeps it instead of falling back to the first project.
-            let third = swap_workspace(&pool, first.org, "T1").await?;
-            assert_eq!(project_of(third).await?, Some(p));
+            let before = feed().await?.expect("the feed starts");
+            // A later channel save asks for no project: the live feed is kept, not rebuilt in
+            // the first project.
+            crate::chat::thread_list::ensure_list_feed(&state, install, owner, None).await?;
+            assert_eq!(feed().await?, Some(before));
             Ok(())
         })
         .await
