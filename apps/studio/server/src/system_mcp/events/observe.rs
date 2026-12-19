@@ -725,6 +725,16 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         if change["forReviewer"] == true {
             carried_change["forReviewer"] = json!(true);
         }
+        // The evidence label Studio computed on this read, so the reviewer's card shows it.
+        // The check is recomputed on every read; the head comparison only skips a check
+        // stamped for another head.
+        let check = &change["evidenceCheck"];
+        if check["state"] != "notRequired"
+            && check["headSha"] == change["headSha"]
+            && let Some(label) = check["label"].as_str().filter(|label| !label.is_empty())
+        {
+            carried_change["evidence"] = json!(label);
+        }
         // Titles, descriptions, people's names and repository names are written by people.
         let titled = ["title", "description", "requestedBy", "repository"]
             .iter()
@@ -2690,6 +2700,21 @@ mod tests {
                 .get("sourceChange")
                 .is_none()
         );
+        // The evidence label read with the change reaches the reviewer's card; a check stamped
+        // for another head, or one that needs no evidence, does not.
+        let mut evidenced = delivered(Some(("pending", true)));
+        evidenced["sourceChange"]["evidenceCheck"] =
+            json!({"state":"attached","label":"Evidence attached","headSha":"a"});
+        let data = thread_payload("submitted", &evidenced);
+        assert_eq!(data["sourceChange"]["evidence"], "Evidence attached");
+        for check in [
+            json!({"state":"attached","label":"Evidence attached","headSha":"old"}),
+            json!({"state":"notRequired","label":"No evidence needed","headSha":"a"}),
+        ] {
+            evidenced["sourceChange"]["evidenceCheck"] = check;
+            let data = thread_payload("submitted", &evidenced);
+            assert!(data["sourceChange"].get("evidence").is_none(), "{data}");
+        }
     }
 
     /// A completed thread's notice names what it left to review: the pull request, or the
