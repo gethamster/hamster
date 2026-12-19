@@ -806,7 +806,6 @@ mod tests {
                     provider: super::Provider::Slack,
                     app_user_id: "U_BOT".into(),
                     token: "xoxb-test-token".into(),
-                    project_id: None,
                     app_version: 13,
                     managed: true,
                 }))

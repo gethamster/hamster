@@ -689,7 +689,6 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             provider: crate::chat::Provider::Slack,
             app_user_id: "UBOT".into(),
             token: String::new(),
-            project_id: None,
             app_version: 5,
             managed: true,
         };
@@ -1609,9 +1608,23 @@ async fn postgres_past_the_hourly_limit_items_go_to_one_live_summary() -> anyhow
 fn texts(blocks: &[Value]) -> String {
     blocks
         .iter()
-        .map(Value::to_string)
+        .map(|block| match block["type"].as_str() {
+            Some("context") => format!("{block}\n{}", context_line(block)),
+            _ => block.to_string(),
+        })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A context block's elements as Slack shows them on one line.
+fn context_line(block: &Value) -> String {
+    block["elements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|element| element["text"].as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[test]
@@ -1754,7 +1767,7 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
         "a card stands apart from the one above"
     );
     assert_eq!(
-        blocks[1]["elements"][0]["text"],
+        context_line(&blocks[1]),
         "*DECISION* For you · proposed by Max"
     );
     let statement_block = blocks[2]["text"]["text"].as_str().expect("statement block");
@@ -1814,7 +1827,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     // Block order mirrors the open card: divider, context header, bold title + why, source, outcome.
     assert_eq!(blocks[0]["type"], "divider");
     assert_eq!(
-        blocks[1]["elements"][0]["text"],
+        context_line(&blocks[1]),
         "*DECISION* For you · proposed by Max"
     );
     assert_eq!(
@@ -1917,7 +1930,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     let (text, blocks) = outcome_blocks(&lead(&bare_detail), &bare_detail);
     assert_eq!(blocks.len(), 4, "{blocks:?}");
     assert_eq!(
-        blocks[1]["elements"][0]["text"],
+        context_line(&blocks[1]),
         "*DECISION* For you · proposed by Max"
     );
     assert_eq!(blocks[2]["text"]["text"], "*Use one queue*");
@@ -1979,9 +1992,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     // Pending card: context line has clickable thread link, button opens doc in thread context.
     let options = item.detail["options"].as_array().unwrap().clone();
     let pending_blocks = prompt_card_blocks(card, Uuid::nil(), &options, &doc_in_thread_url);
-    let ctx = pending_blocks[1]["elements"][0]["text"]
-        .as_str()
-        .expect("context block");
+    let ctx = &context_line(&pending_blocks[1]);
     assert!(
         ctx.starts_with(&format!(
             "*DECISION* For you · proposed by Max · on <{thread_url}|"
@@ -2027,9 +2038,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
         "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
     let (_, resolved_blocks) = outcome_blocks(&lead(&detail), &detail);
-    let resolved_ctx = resolved_blocks[1]["elements"][0]["text"]
-        .as_str()
-        .expect("resolved context");
+    let resolved_ctx = &context_line(&resolved_blocks[1]);
     assert_eq!(resolved_ctx, ctx, "resolved card must keep thread link");
     let outcome_line = resolved_blocks
         .last()
@@ -2047,9 +2056,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     let mut special = card.clone();
     special["thread"]["title"] = json!("Fix A|B & <script>");
     let special_blocks = prompt_card_blocks(&special, Uuid::nil(), &options, &doc_in_thread_url);
-    let special_ctx = special_blocks[1]["elements"][0]["text"]
-        .as_str()
-        .expect("special context");
+    let special_ctx = &context_line(&special_blocks[1]);
     assert!(
         special_ctx.contains(&format!("<{thread_url}|Fix A∣B &amp; &lt;script&gt;>")),
         "escaped thread title link: {special_ctx}"
@@ -2072,7 +2079,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         &standalone_url,
     );
     assert_eq!(
-        fallback_blocks[1]["elements"][0]["text"],
+        context_line(&fallback_blocks[1]),
         "*DECISION* For you · proposed by Max"
     );
     let fallback_els = fallback_blocks
@@ -3553,7 +3560,6 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
             .await?;
         let install = super::super::Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
@@ -3673,7 +3679,6 @@ async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> 
             .await?;
         let install = super::super::Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
@@ -3774,7 +3779,6 @@ async fn postgres_decision_click_keeps_the_outcome_the_sweep_showed_first() -> a
             .await?;
         let install = super::super::Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
@@ -4204,7 +4208,6 @@ async fn postgres_render_outcome_rebuilds_teammate_message_card_and_falls_back_w
         let fake_install = Install {
             id: install_id,
             provider: super::super::Provider::Slack,
-            project_id: Some(bob.project_id),
             app_user_id: "UBOT".into(),
             token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
@@ -4984,7 +4987,6 @@ async fn postgres_cold_start_click_preserves_pending_prompt_and_suppresses_same_
         // still post "This was already answered.".
         let install_val = Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "B1".into(),
             token: "xoxb-test".into(),
@@ -5061,7 +5063,6 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
         let bob_link = link(&pool, install_id, "UBOB", &bob).await?;
         let install = super::super::Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
@@ -5388,7 +5389,6 @@ async fn postgres_message_reply_burst_retry_does_not_duplicate() -> anyhow::Resu
         link(&pool, install_id, "UBOB", &bob).await?;
         let install = super::super::Install {
             id: install_id,
-            project_id: Some(bob.project_id),
             provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
@@ -6571,6 +6571,15 @@ fn approval_merge_preserves_richer_fields_and_ignores_timestamp_only_updates() {
     rich["card"]["source"] = json!("3 files, +40 −5 · Evidence attached · Merges into main");
     let (kept, _) = merge_approval_detail(&rich, &first.detail);
     assert_eq!(kept["card"]["source"], rich["card"]["source"]);
+
+    // Evidence belongs to a head: a new head never carries the old head's evidence line.
+    let (fresh, changed3) = merge_approval_detail(&rich, &pushed.detail);
+    assert!(changed3);
+    assert_eq!(fresh["card"]["source"], "3 files, +55 −5");
+    let mut same_size = pushed.detail.clone();
+    same_size["card"]["source"] = json!("3 files, +40 −5");
+    let (fresh, _) = merge_approval_detail(&rich, &same_size);
+    assert_eq!(fresh["card"]["source"], "3 files, +40 −5");
 }
 
 #[tokio::test]
@@ -7457,7 +7466,7 @@ async fn postgres_decision_stale_click_without_a_new_request_shows_current_butto
             "content":"---\ntype: Decision\ntitle: New proposal\nsupabuild:\n  status: proposed\n---\nNew terms.\n"
         })).await?;
         let install = super::super::Install {
-            id: app_id, project_id: Some(bob.project_id), provider: super::super::Provider::Slack,
+            id: app_id, provider: super::super::Provider::Slack,
             app_user_id: "UAPP".into(), token: "xoxb-test".into(),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
             managed: true,
@@ -8366,7 +8375,7 @@ fn discovery_input_card_renders_project_thread_link_without_internal_context() {
         options,
         item.detail["link"].as_str().unwrap(),
     );
-    let open_json = serde_json::to_string(&open_blocks).unwrap();
+    let open_json = texts(&open_blocks);
     assert!(
         open_json.contains(&format!(
             "Input needed · System · on <{thread_url}|Slack Settings UX cleanup: auto-save channel pickers>"
@@ -8407,7 +8416,7 @@ fn discovery_input_card_renders_project_thread_link_without_internal_context() {
     assert_eq!(settled_detail["outcome"]["answer"], "Keep new thread");
     let (_, settled_blocks) =
         super::super::slack::outcome_blocks(&lead(&settled_detail), &settled_detail);
-    let settled_json = serde_json::to_string(&settled_blocks).unwrap();
+    let settled_json = texts(&settled_blocks);
     assert!(
         settled_json.contains(&format!(
             "Input needed · System · on <{thread_url}|Slack Settings UX cleanup: auto-save channel pickers>"

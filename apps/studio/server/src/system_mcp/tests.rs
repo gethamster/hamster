@@ -6011,6 +6011,18 @@ async fn postgres_inference_settings_show_each_scope_of_the_inference_pages() ->
         let chosen = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": "codex"}).to_string())).await?;
         assert_eq!(chosen["changed"], true, "{chosen}");
         assert_eq!(chosen["answer"]["codingAgent"], "codex", "{chosen}");
+        // The picker lists Automatic and the coding agents the person connected, so only Codex here.
+        let models = connection.call("read", models_key, None).await?;
+        assert_eq!(models["value"]["connectedCodingAgents"], json!(["codex"]), "{models}");
+        let refused = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": "cursor"}).to_string())).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+        assert_eq!(connection.call("read", models_key, None).await?["value"]["codingAgent"], "codex");
+        // A saved choice whose subscription was disconnected stays in the picker, so it saves again.
+        sqlx::query("UPDATE users SET preferred_coding_agent='cursor' WHERE id=$1").bind(owner.actor_id).execute(&pool).await?;
+        let kept = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": "cursor"}).to_string())).await?;
+        assert_eq!(kept["answer"]["codingAgent"], "cursor", "{kept}");
+        let automatic = connection.call("update", &format!("{models_key}/coding-agent"), Some(&json!({"codingAgent": null}).to_string())).await?;
+        assert_eq!(automatic["changed"], true, "{automatic}");
 
         // Use provider and Disconnect act on a connection the page shows beside them, at the
         // revision the person saw.
@@ -6418,7 +6430,8 @@ async fn postgres_personal_agents_settings_show_only_visible_connection_fields()
             assert!(keys.contains(&json!(page)), "{page}: {every}");
         }
         assert!(every["items"].as_array().unwrap().iter().all(|item| item.get("value").is_none() || item["key"].as_str().is_some_and(|key| key.starts_with("profile/"))), "{every}");
-        for (scope, query) in [("personal", "coding%20agent"), ("personal", "decisions%20model"), ("instance", "coding%20agent"), ("instance", "decisions%20model")] {
+        // The coding agent is on the personal Models tab and the Decisions choice on the instance one.
+        for (scope, query) in [("personal", "coding%20agent"), ("instance", "decisions%20model")] {
             let found = client.call("search", &format!("settings/{scope}?q={query}"), None).await?;
             assert_eq!(found["items"][0]["key"], "inference/models", "{scope} {query}: {found}");
         }
@@ -6876,6 +6889,18 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         }
         let refused = reader_connection.call("update", "settings/project/delivery/general/save", Some(r#"{"docker":"always"}"#)).await?;
         assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        assert_eq!(page(format!("{admin}/delivery-settings")).await?["docker"], "off");
+        // The connection's own project fills the path; a project named in the form never moves the save.
+        let sibling = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery sibling','delivery-sibling')")
+            .bind(sibling).bind(org).execute(&pool).await?;
+        let sibling_delivery = format!("/api/v1/admin/organizations/{org}/projects/{sibling}/delivery-settings");
+        let untouched = page(sibling_delivery.clone()).await?;
+        assert!(untouched.is_object(), "the owner manages the sibling in the browser: {untouched}");
+        let form = json!({"docker": "always", "org": org, "project": sibling}).to_string();
+        let refused = connection.call("update", "settings/project/delivery/general/save", Some(&form)).await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        assert_eq!(page(sibling_delivery).await?, untouched);
         assert_eq!(page(format!("{admin}/delivery-settings")).await?["docker"], "off");
 
         let owner_source = connection.call("read", "settings/project/source", None).await?;
@@ -7370,9 +7395,15 @@ async fn postgres_organization_settings_bind_the_connections_organization() -> a
         let other = member(&state, "Other organization").await?;
         assert_ne!(owner.org_id, other.org_id);
         let (home, elsewhere) = (owner.org_id.to_string(), other.org_id.to_string());
-        let key = "settings/organization/probe/organization";
-        let search = "settings/organization?q=organization%20probe";
+        let key = "settings/organization/units";
+        let search = "settings/organization?q=business%20units";
         let app = crate::router(state.clone());
+        for (org, name) in [(owner.org_id, "Home unit"), (other.org_id, "Other unit")] {
+            let unit = uuid::Uuid::new_v4();
+            sqlx::query("INSERT INTO business_units(id,org_id,name) VALUES($1,$2,$3)").bind(unit).bind(org).bind(name).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'business_unit',$3)")
+                .bind(unit).bind(org).bind(owner.actor_id).execute(&pool).await?;
+        }
 
         // The owner also manages the other organization, so only the binding keeps calls home.
         seed_org_manager(&pool, other.org_id).await?;
@@ -7387,23 +7418,23 @@ async fn postgres_organization_settings_bind_the_connections_organization() -> a
         let connection = WebSearchAgent::new(&state, &owner);
         let entry = connection.call("read", key, None).await?;
         assert_eq!(entry["state"], "readable", "{entry}");
-        assert_eq!(entry["value"], home);
+        assert!(entry["value"].to_string().contains("Home unit") && !entry["value"].to_string().contains("Other unit"), "{entry}");
         let found = connection.call("search", search, None).await?;
-        assert_eq!(found["items"][0]["key"], "probe/organization");
-        assert_eq!(found["items"][0]["value"], home);
+        assert_eq!(found["items"][0]["key"], "units");
         assert!(!found.to_string().contains(&elsewhere), "{found}");
         let named = connection.call("read", &format!("{key}?organization={elsewhere}"), None).await?;
         assert_eq!(named["error"]["code"], "invalid_input", "{named}");
         let cookie = smoke_browser_session(&state, owner.actor_id).await?;
-        let page = |org: &str| format!("/api/v1/settings/organization/{org}/probe");
+        let page = |org: &str| format!("/api/v1/admin/organizations/{org}");
         let (status, browser) = browser_get(&app, &page(&home), &cookie).await?;
         assert_eq!(status.as_u16(), 200, "{browser}");
-        assert_eq!(browser["entries"][0]["value"], entry["value"]);
+        assert_eq!(browser["units"], entry["value"]["units"]);
 
         let other_connection = WebSearchAgent::new(&state, &other);
-        assert_eq!(other_connection.call("read", key, None).await?["value"], elsewhere);
+        let other_entry = other_connection.call("read", key, None).await?;
+        assert!(other_entry["value"].to_string().contains("Other unit") && !other_entry["value"].to_string().contains("Home unit"), "{other_entry}");
         let other_cookie = smoke_browser_session(&state, other.actor_id).await?;
-        assert_eq!(browser_get(&app, &page(&home), &other_cookie).await?.1["entries"], json!([]));
+        assert_ne!(browser_get(&app, &page(&home), &other_cookie).await?.0.as_u16(), 200);
 
         let viewer = viewer(&state, &owner, "Organization viewer").await?;
         assert!(state.authz.check(viewer.actor_id, owner.org_id, owner.org_id, "manage_org").await.is_err());
@@ -7411,7 +7442,7 @@ async fn postgres_organization_settings_bind_the_connections_organization() -> a
         assert_eq!(reader.call("search", search, None).await?["items"], json!([]));
         assert_eq!(reader.call("read", key, None).await?["error"]["code"], "not_found");
         let viewer_cookie = smoke_browser_session(&state, viewer.actor_id).await?;
-        assert_eq!(browser_get(&app, &page(&home), &viewer_cookie).await?.1["entries"], json!([]));
+        assert_ne!(browser_get(&app, &page(&home), &viewer_cookie).await?.0.as_u16(), 200);
 
         sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1").bind(owner.id).execute(&pool).await?;
         let revoked = connection.call("read", key, None).await?;
@@ -8430,7 +8461,6 @@ async fn web_search_authority(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .unwrap();
         assert_eq!(browser_entry["value"], agent_entry["value"]);
     }
-    println!("SEARCH {items}\nREAD {provider}");
     let personal = admin
         .call("search", "settings/personal?q=my%20name", None)
         .await?;

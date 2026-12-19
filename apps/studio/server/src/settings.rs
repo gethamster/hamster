@@ -23,6 +23,11 @@ pub(crate) use pages::{OWN_ACCESS, covers_organization};
 pub(crate) const SEARCH: &str = "settings.search";
 pub(crate) const READ: &str = "settings.read";
 pub(crate) const UPDATE: &str = "settings.update";
+
+/// A change answered with the page as needing the person's recent sign-in: nothing changed.
+pub(crate) fn needs_sign_in(answer: &serde_json::Value) -> bool {
+    answer["state"] == "needs_person" && answer["reason"] == pages::SIGN_IN
+}
 pub(crate) const OPERATIONS: &[&str] = &[SEARCH, READ, UPDATE];
 
 pub(crate) fn audit_subject(
@@ -40,17 +45,6 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
         .iter()
         .chain(crate::web_research::settings::definitions())
         .chain([&crate::variables::rows::VARIABLES])
-        .chain(test_definitions())
-}
-
-#[cfg(test)]
-fn test_definitions() -> &'static [Definition] {
-    tests::DEFINITIONS
-}
-
-#[cfg(not(test))]
-fn test_definitions() -> &'static [Definition] {
-    &[]
 }
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
@@ -369,7 +363,6 @@ fn form(kind: ValueKind, value: Option<InputValue>) -> AppResult<studio_identity
                             .len()
                             == values.len()
                 }
-                (ValueKind::Boolean, InputValue::Boolean(_)) => true,
                 _ => false,
             };
             if !valid {

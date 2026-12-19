@@ -5549,7 +5549,6 @@ mod tests {
                     provider: super::super::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION,
                     managed: true,
                 };
@@ -6495,7 +6494,6 @@ mod tests {
                     provider: super::super::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(home_project),
                     app_version: super::super::slack::MANIFEST_VERSION,
                     managed: true,
                 };
@@ -7216,7 +7214,6 @@ mod tests {
                     provider: super::super::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION,
                     managed: true,
                 };
@@ -7959,7 +7956,6 @@ mod tests {
                     provider: super::super::Provider::Slack,
                     app_user_id: "U_BOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_WORK_OBJECTS,
                     managed: true,
                 };
@@ -8762,7 +8758,6 @@ mod tests {
                         provider: super::super::Provider::Slack,
                         app_user_id: "U_BOT".into(),
                         token: "xoxb-test".into(),
-                        project_id: Some(project),
                         app_version: super::super::slack::MANIFEST_VERSION_WORK_OBJECTS,
                         managed: true,
                     };

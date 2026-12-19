@@ -135,6 +135,26 @@ const ssoOnlyConfig = {
   useAnotherAccount: false,
 };
 
+// The Last used tag sits on the button's top edge: the button keeps the height of a plain
+// sign-in button, the label stays centred, and the tag text is in the accessible name.
+async function assertCornerTag(page, tagged, plain) {
+  const tag = tagged.getByText('Last used', { exact: true });
+  assert.equal(await tag.count(), 1);
+  assert.match(await tagged.evaluate(el => el.textContent), /Last used$/);
+  const [button, other, tagBox] = await Promise.all([tagged.boundingBox(), plain.boundingBox(), tag.boundingBox()]);
+  assert.equal(Math.round(button.height), Math.round(other.height), 'tagged button keeps the plain button height');
+  assert.ok(tagBox.y < button.y && tagBox.y + tagBox.height > button.y, 'tag overlaps the top edge');
+  assert.ok(tagBox.x + tagBox.width <= button.x + button.width, 'tag stays inside the right edge');
+  const label = await tagged.evaluate(el => {
+    const range = document.createRange();
+    range.setStartBefore(el.firstChild);
+    range.setEndBefore([...el.children].find(child => child.textContent === 'Last used'));
+    const box = range.getBoundingClientRect();
+    return box.x + box.width / 2;
+  });
+  assert.ok(Math.abs(label - (button.x + button.width / 2)) <= 12, 'label stays centred');
+}
+
 const hybridHostedConfig = {
   instance: { name: 'Example workspace', origin },
   methods: { password: true, passkey: true },
@@ -399,6 +419,7 @@ try {
     assert.equal(await hamsterBtn.evaluate(filled), true);
     assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(filled), false);
     assert.equal(await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).evaluate(filled), false);
+    await assertCornerTag(page, hamsterBtn, page.getByRole('button', { name: 'Sign in with a passkey', exact: true }));
 
     if (screenshotDir) {
       await page.screenshot({ path: path.join(screenshotDir, 'hybrid-hosted-returning-sso.png') });
@@ -427,6 +448,22 @@ try {
     assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).evaluate(filled), false);
     await context.close();
     console.log('PASS (h) Returning visit with lastMethod=passkey promotes passkey button to top primary');
+  }
+
+  // (h2) Returning visit with lastMethod='password' tags the Sign in button without promoting another method
+  {
+    const { context, page } = await openScenario({
+      path: '/',
+      config: hybridHostedConfig,
+      initialLocalStorage: { 'studio:last-sign-in-method': 'password' },
+    });
+    await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
+    const signIn = page.getByRole('button', { name: /^Sign in\b(?! with)/ });
+    await signIn.waitFor();
+    assert.equal(await page.getByText('Last used', { exact: true }).count(), 1);
+    await assertCornerTag(page, signIn, page.getByRole('button', { name: 'Sign in with a passkey', exact: true }));
+    await context.close();
+    console.log('PASS (h2) Returning visit with lastMethod=password tags the Sign in button');
   }
 
   // (i) Returning visit with lastMethod='sso' falls back gracefully when providers=[] or when ?identityError=... is present

@@ -85,7 +85,9 @@ pub(super) async fn pending(
 struct Start {
     /// The provider's one-time token for making apps (Slack: an app configuration token).
     provider_token: String,
-    project_id: Option<Uuid>,
+    /// Sent by older clients and ignored: a Slack install has no project of its own.
+    #[serde(default, rename = "projectId")]
+    _project_id: Option<Uuid>,
 }
 
 /// Makes the app and returns the consent page to send the admin to.
@@ -102,18 +104,6 @@ async fn start(
             provider.label()
         )));
     }
-    if let Some(project) = input.project_id {
-        let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)")
-            .bind(project)
-            .bind(org)
-            .fetch_one(&state.pool)
-            .await?;
-        if !active {
-            return Err(AppError::Invalid(
-                "Choose an active project of this organization.".into(),
-            ));
-        }
-    }
     let address = super::AppAddress::of(&state, provider, org);
     if !address.redirect_url.starts_with("https://") {
         return Err(AppError::Invalid(format!(
@@ -127,7 +117,6 @@ async fn start(
         org,
         provider,
         user.user_id,
-        input.project_id,
         &created,
         &address.redirect_url,
     )
@@ -149,7 +138,6 @@ async fn save(
     org: Uuid,
     provider: Provider,
     by: Uuid,
-    project: Option<Uuid>,
     created: &super::Created,
     redirect: &str,
 ) -> AppResult<String> {
@@ -171,7 +159,6 @@ async fn save(
         client_id: &created.client_id,
         client_ref: &client_ref,
         verification_ref: verification_ref.as_deref(),
-        project,
         verified: false,
         initiated_by: Some(by),
     };
@@ -196,7 +183,6 @@ pub(super) struct Waiting<'a> {
     pub client_id: &'a str,
     pub client_ref: &'a str,
     pub verification_ref: Option<&'a str>,
-    pub project: Option<Uuid>,
     /// The provider already checked the app's request URL.
     pub verified: bool,
     /// The admin who started it, named on the update notices once it is allowed.
@@ -215,7 +201,7 @@ pub(super) async fn wait(
     let mut tx = state.pool.begin().await?;
     let earlier = drop_pending(&mut tx, org, provider).await?;
     sqlx::query(
-        "INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,verification_reference,state_hash,project_id,expires_at,app_version,verified_at,initiated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+make_interval(days=>$10),$11,CASE WHEN $12 THEN now() END,$13)",
+        "INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,verification_reference,state_hash,expires_at,app_version,verified_at,initiated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,now()+make_interval(days=>$9),$10,CASE WHEN $11 THEN now() END,$12)",
     )
     .bind(app.install)
     .bind(org)
@@ -225,7 +211,6 @@ pub(super) async fn wait(
     .bind(app.client_ref)
     .bind(app.verification_ref)
     .bind(digest(&token))
-    .bind(app.project)
     .bind(PENDING_DAYS)
     .bind(provider.app_version())
     .bind(app.verified)
@@ -374,7 +359,7 @@ async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<F
     };
     // An unknown or expired state finds nothing: nothing is installed.
     let Some(row) = sqlx::query(
-        "SELECT install_id,org_id,app_id,app_version,client_id,client_reference,verification_reference,project_id,verified_at,initiated_by FROM chat_setups WHERE state_hash=$1 AND provider=$2 AND expires_at>now()",
+        "SELECT install_id,org_id,app_id,app_version,client_id,client_reference,verification_reference,verified_at,initiated_by FROM chat_setups WHERE state_hash=$1 AND provider=$2 AND expires_at>now()",
     )
     .bind(digest(&token))
     .bind(provider.as_str())
@@ -451,7 +436,6 @@ async fn connect(
                     client_id: Some(&client_id),
                     client_ref: Some(&client_ref),
                 }),
-                project: row.get("project_id"),
             },
         )
         .await?;

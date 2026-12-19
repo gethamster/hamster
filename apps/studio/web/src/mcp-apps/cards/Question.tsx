@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CARD_WORDS, questionAnswerOutcome, questionAnswerPath, type QuestionCard } from "../../mcp-apps-cards.mjs";
+import { markdownLinkLabels } from "../../markdown.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Heading, studioAction, useCardAction } from "./shared";
 
@@ -104,7 +105,7 @@ export function Question({ card, full }: { card: QuestionCard; full: boolean }) 
 
   return <CardFrame full={full} studioUrl={card.studioUrl}>
     {context && <p className="mcp-apps-muted" dir="auto">{context}</p>}
-    <Heading title={card.question || card.threadTitle} pill={pill} href={card.studioUrl || undefined} />
+    <Heading title={markdownLinkLabels(card.question) || card.threadTitle} pill={pill} href={card.studioUrl || undefined} />
     {answered ? (
       <>
         <p className="mcp-apps-prose" dir="auto">{card.answer}</p>

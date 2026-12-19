@@ -4,7 +4,7 @@ import { request } from './api';
 export type ChatProvider = 'slack';
 
 /** An organization's own app for one provider. Studio never sends its credentials back. */
-export type ChatInstall = { appId?: string | null; workspaceId: string | null; workspaceName: string | null; linkedPeople: number; tokenRefused?: boolean; reinstallUrl?: string; verifyUrl: string | null; updateAvailable: boolean; appVersion: number; manifestVersion: number; updateNotes: string[]; appUserId: string | null; projectId: string | null; directMessages: boolean; verifiedAt: string | null; connectedAt: string };
+export type ChatInstall = { appId?: string | null; workspaceId: string | null; workspaceName: string | null; linkedPeople: number; tokenRefused?: boolean; reinstallUrl?: string; verifyUrl: string | null; updateAvailable: boolean; appVersion: number; manifestVersion: number; updateNotes: string[]; appUserId: string | null; directMessages: boolean; verifiedAt: string | null; connectedAt: string };
 /**
  * `available`: whether this instance can store credentials. `requestUrl` is where the provider sends events;
  * `setup` is what the provider's setup page shows (Slack: `{ manifest }`). `cooldownMinutes` is the organization's
@@ -21,9 +21,6 @@ export const loadChat = <Setup,>(org: string, provider: ChatProvider, signal?: A
 export const connectChat = <Setup,>(org: string, provider: ChatProvider, credentials: Record<string, string>) =>
   request<ChatSettings<Setup>>(settingsPath(org, provider), { method: 'PUT', body: JSON.stringify(credentials) });
 export const disconnectChat = (org: string, provider: ChatProvider) => request<void>(settingsPath(org, provider), { method: 'DELETE' });
-/** The project asks from this provider's app run in. */
-export const chooseChatProject = <Setup,>(org: string, provider: ChatProvider, projectId: string) =>
-  request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/project`, { method: 'PUT', body: JSON.stringify({ projectId }) });
 
 /** Minutes the bot stays quiet in a channel after an unprompted post, 0 to 1440 (0 is off). Mentions and direct messages still get answers. */
 export const saveChatCooldown = (org: string, cooldownMinutes: number) =>
@@ -105,8 +102,8 @@ export const saveChatAlignmentChannel = (
   );
 
 /** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
-export const startChatApp = (org: string, provider: ChatProvider, providerToken: string, projectId?: string) =>
-  request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app`, { method: 'PUT', body: JSON.stringify({ providerToken, projectId }) });
+export const startChatApp = (org: string, provider: ChatProvider, providerToken: string) =>
+  request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app`, { method: 'PUT', body: JSON.stringify({ providerToken }) });
 /** Saves this Studio's manifest to the app Studio made. `authorizeUrl` is set when the update added permissions to allow. */
 export const updateChatApp = (org: string, provider: ChatProvider, providerToken: string) =>
   request<{ authorizeUrl: string | null }>(`${settingsPath(org, provider)}/app/update`, { method: 'PUT', body: JSON.stringify({ providerToken }) });
@@ -130,7 +127,6 @@ export type SlackDirectMessages = {
   enabled: boolean;
   adminEnabled?: boolean;
   profile: 'all' | 'balanced' | 'none';
-  projectName?: string | null;
   workspaceName?: string | null;
   appName?: string | null;
   openInSlackUrl?: string | null;

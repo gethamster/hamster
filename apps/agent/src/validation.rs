@@ -823,7 +823,11 @@ async fn read_reports(database: &Path) -> Option<Value> {
     reader
         .arg("-I")
         .arg("-c")
-        .arg(include_str!("validation/verdict_sqlite.py"))
+        // The accepted guard checks this manifest-relative path as well as the embedded reader.
+        .arg(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/validation/verdict_sqlite.py"
+        )))
         .arg(database)
         .env_clear();
 
@@ -837,6 +841,46 @@ async fn read_reports(database: &Path) -> Option<Value> {
         },
         _ => None,
     }
+}
+
+// Only an absent standing file and an absent or empty change directory prove
+// there are no contracts. Treat links, unexpected entries and I/O errors as
+// indetermined so a broken setup never looks like an empty one.
+fn no_contract_roots_with(
+    directory: &Path,
+    read_changes: &impl Fn(&Path) -> std::io::Result<bool>,
+) -> bool {
+    use std::io::ErrorKind;
+    fn absent(path: &Path) -> bool {
+        matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)
+    }
+    fn empty(root: &Path, read_changes: &impl Fn(&Path) -> std::io::Result<bool>) -> bool {
+        match std::fs::symlink_metadata(root) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return true,
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            _ => return false,
+        }
+        if !absent(&root.join("contract.toml")) {
+            return false;
+        }
+        let changes = root.join("changes");
+        match std::fs::symlink_metadata(&changes) {
+            Err(e) if e.kind() == ErrorKind::NotFound => true,
+            Ok(metadata) if metadata.file_type().is_dir() => {
+                read_changes(&changes).unwrap_or(false)
+            }
+            _ => false,
+        }
+    }
+    [".oss-verdict", ".verdict"]
+        .iter()
+        .all(|name| empty(&directory.join(name), read_changes))
+}
+
+fn no_contract_roots(directory: &Path) -> bool {
+    no_contract_roots_with(directory, &|path| {
+        Ok(std::fs::read_dir(path)?.next().is_none())
+    })
 }
 
 /// Run a report against a disposable local store. The recorded argv remains stable.
@@ -973,10 +1017,8 @@ async fn run_report(
                 };
                 output_tail = report_tail(&stderr);
                 if exit_code == Some(3)
-                    && matches!(
-                        directory.join(".oss-verdict/contract.toml").try_exists(),
-                        Ok(false)
-                    )
+                    && input.frozen_contract_path.is_none()
+                    && no_contract_roots(directory)
                 {
                     environment["verdictStatus"] = json!("no_contract");
                 }
@@ -1232,6 +1274,223 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_contract_checkout(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        for (path, content) in files {
+            let file = temp.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, content).unwrap();
+        }
+        for args in [
+            vec!["init", "-q"],
+            vec!["add", "--all"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "fixture",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(temp.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        temp
+    }
+
+    async fn no_contract_run_with_scope(
+        temp: &tempfile::TempDir,
+        frozen_contract_path: Option<PathBuf>,
+    ) -> Record {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let executable = bin.path().join("oss-verdict");
+        std::fs::write(&executable, "#!/bin/sh\nexit 3\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let input = Run {
+            operation_id: "report".into(),
+            command: vec![
+                executable.to_string_lossy().into_owned(),
+                "run".into(),
+                "--all".into(),
+            ],
+            directory: None,
+            frozen_contract_path,
+        };
+        run_report(
+            temp.path(),
+            temp.path(),
+            temp.path(),
+            SANDBOX_PATH,
+            &[],
+            &input,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn no_contract_run(temp: &tempfile::TempDir) -> Record {
+        no_contract_run_with_scope(temp, None).await
+    }
+
+    #[tokio::test]
+    async fn no_contract_frozen_path_cannot_be_labelled_absent() {
+        let temp = no_contract_checkout(&[]);
+        let record =
+            no_contract_run_with_scope(&temp, Some(temp.path().join("missing-scope.md"))).await;
+        assert_eq!(record.exit_code, Some(3));
+        assert_ne!(record.environment["verdictStatus"], "no_contract");
+    }
+
+    const TEST_CONTRACT: &str = r#"project="sample"
+thread="fixture"
+version=1
+[[check]]
+id="check"
+run="true"
+[[obligation]]
+id="works"
+claim="works"
+falsifier="fails"
+check="check"
+"#;
+
+    #[tokio::test]
+    async fn no_contract_scoped_failure_never_uses_report_label() {
+        let temp = no_contract_checkout(&[]);
+        let state = tempfile::tempdir().unwrap();
+        let input = Run {
+            operation_id: "scoped-failure".into(),
+            command: vec![
+                "/sandbox/.system-agent/bin/oss-verdict".into(),
+                "run".into(),
+                "--contract".into(),
+                "/sandbox/knowledge/missing.md".into(),
+            ],
+            directory: None,
+            frozen_contract_path: None,
+        };
+        let status =
+            json!({"scopeBinding":{"scope":{"path":"missing.md","contentSha256":"a".repeat(64)}}});
+        let record = run_with_scope(
+            state.path(),
+            temp.path(),
+            SANDBOX_PATH,
+            &[],
+            &input,
+            Some(&status),
+        )
+        .await
+        .unwrap();
+        assert!(!record.passed());
+        assert_ne!(record.environment["verdictStatus"], "no_contract");
+        assert!(record.output_tail.contains("accepted scope"));
+    }
+
+    #[tokio::test]
+    async fn no_contract_clean_checkout_without_roots() {
+        let temp = no_contract_checkout(&[]);
+        let record = no_contract_run(&temp).await;
+        assert_eq!(record.exit_code, Some(3), "{}", record.output_tail);
+        assert_eq!(record.environment["verdictStatus"], "no_contract");
+    }
+
+    #[tokio::test]
+    async fn no_contract_clean_checkout_with_contracts() {
+        for root in [".oss-verdict", ".verdict"] {
+            for (standing, change) in [(true, false), (false, true), (true, true)] {
+                let standing_path = format!("{root}/contract.toml");
+                let change_path = format!("{root}/changes/example/contract.toml");
+                let mut files = Vec::new();
+                if standing {
+                    files.push((standing_path.as_str(), TEST_CONTRACT));
+                }
+                if change {
+                    files.push((change_path.as_str(), TEST_CONTRACT));
+                }
+                let temp = no_contract_checkout(&files);
+                let record = no_contract_run(&temp).await;
+                assert_ne!(
+                    record.environment["verdictStatus"], "no_contract",
+                    "{root}: {}",
+                    record.output_tail
+                );
+                assert_eq!(record.exit_code, Some(3));
+            }
+        }
+        for root in [".oss-verdict", ".verdict"] {
+            let standing = format!("{root}/contract.toml");
+            let change = format!("{root}/changes/duplicate/contract.toml");
+            let temp =
+                no_contract_checkout(&[(&standing, TEST_CONTRACT), (&change, TEST_CONTRACT)]);
+            assert_ne!(
+                no_contract_run(&temp).await.environment["verdictStatus"],
+                "no_contract"
+            );
+        }
+        let temp = no_contract_checkout(&[
+            (".oss-verdict/contract.toml", TEST_CONTRACT),
+            (".verdict/contract.toml", TEST_CONTRACT),
+        ]);
+        assert_ne!(
+            no_contract_run(&temp).await.environment["verdictStatus"],
+            "no_contract"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_contract_broken_roots_remain_errors() {
+        for root in [".oss-verdict", ".verdict"] {
+            for (suffix, body) in [
+                ("contract.toml", "bad = ["),
+                ("changes/example/contract.toml", "bad = ["),
+                ("changes/example/other", "incomplete"),
+                ("changes/.gitkeep", ""),
+                ("changes", "not a directory"),
+            ] {
+                let path = format!("{root}/{suffix}");
+                let temp = no_contract_checkout(&[(&path, body)]);
+                let record = no_contract_run(&temp).await;
+                assert_ne!(record.environment["verdictStatus"], "no_contract", "{path}");
+                assert_eq!(record.exit_code, Some(3));
+            }
+        }
+    }
+
+    #[test]
+    fn no_contract_rejects_broken_links_and_unreadable_roots() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        for name in [".oss-verdict", ".verdict"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            symlink("missing", root.join("contract.toml")).unwrap();
+            assert!(!no_contract_roots(temp.path()));
+            std::fs::remove_file(root.join("contract.toml")).unwrap();
+            std::fs::create_dir(root.join("changes")).unwrap();
+            std::fs::set_permissions(root.join("changes"), std::fs::Permissions::from_mode(0))
+                .unwrap();
+            let probe = std::fs::read_dir(root.join("changes"));
+            if probe.is_err() {
+                assert!(!no_contract_roots(temp.path()));
+            }
+            assert!(!no_contract_roots_with(temp.path(), &|_| Err(
+                std::io::ErrorKind::PermissionDenied.into()
+            )));
+            std::fs::set_permissions(root.join("changes"), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn verdict_stub_reports_matching_missing_and_mismatched_hashes() {

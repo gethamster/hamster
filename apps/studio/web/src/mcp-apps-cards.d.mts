@@ -247,6 +247,7 @@ export function changeStep(change: SourceChange | null): { act: "" | "submit" | 
 export function changeAct(card: ThreadCard): "" | "submit" | "approve";
 export function threadActionPlan(card: ThreadCard): ThreadAction[];
 export function threadMeta(card: ThreadCard): string;
+export function proseParts(value: unknown, studioUrl: unknown): { text: string; href?: string }[];
 export function changesMerged(card: ThreadCard): boolean;
 export function changesSaidMerged(card: ThreadCard): boolean;
 export function threadNote(card: ThreadCard): string;

@@ -66,8 +66,8 @@ pub(crate) async fn may_inline(
 }
 
 /// Same 4-part private-channel check as [`may_inline`], for callers that already resolved the
-/// thread's `(org_id, project_id)` without a per-user [`Grant`] (such as Slack 2-way sync video
-/// uploads).
+/// thread's `(org_id, project_id)` without a per-user [`Grant`] (such as Slack 2-way sync native
+/// image uploads). Videos never upload to Slack; they post as links to the thread page.
 pub(crate) async fn may_inline_in_project(
     state: &AppState,
     install: &Install,
@@ -915,7 +915,6 @@ mod tests {
             provider: crate::chat::Provider::Slack,
             app_user_id: "UAPP".into(),
             token: "xoxb-test".into(),
-            project_id: None,
             app_version: 0,
             managed: true,
         };
@@ -1132,7 +1131,6 @@ mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UAPP".into(),
                 token: "xoxb-test".into(),
-                project_id: Some(m1.project_id),
                 app_version: 1,
                 managed: true,
             };
@@ -1308,7 +1306,6 @@ mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UAPP".into(),
                 token: "xoxb-test".into(),
-                project_id: Some(owner.project_id),
                 app_version: 1,
                 managed: true,
             };

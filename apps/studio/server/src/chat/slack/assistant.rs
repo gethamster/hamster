@@ -574,7 +574,6 @@ mod tests {
     fn only_the_split_pane_manifest_sets_thread_titles() {
         let install = |app_version| Install {
             id: Uuid::new_v4(),
-            project_id: None,
             provider: Provider::Slack,
             app_user_id: "UBOT".into(),
             app_version,
@@ -838,7 +837,6 @@ mod tests {
 
             let install = Install {
                 id: install_id,
-                project_id: Some(project),
                 provider: Provider::Slack,
                 app_user_id: "UBOT".into(),
                 app_version: MANIFEST_VERSION_ASSISTANT,

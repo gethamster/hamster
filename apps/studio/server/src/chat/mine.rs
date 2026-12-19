@@ -41,7 +41,7 @@ async fn own_link(
     Ok(sqlx::query_as(
         "SELECT i.id,l.external_user_id FROM chat_installs i \
          JOIN chat_links l ON l.install_id=i.id AND l.actor_id=$2 AND l.revoked_at IS NULL \
-         WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL AND i.project_id IS NOT NULL \
+         WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL \
          ORDER BY l.created_at DESC LIMIT 1",
     )
     .bind(org)
@@ -55,16 +55,14 @@ struct SlackInstallMeta {
     workspace_id: String,
     workspace_name: Option<String>,
     app_id: Option<String>,
-    project_name: Option<String>,
 }
 
 /// The organization's live Slack install metadata, used for the member-scoped direct-messages view.
 async fn live_install(pool: &sqlx::PgPool, org: Uuid) -> AppResult<Option<SlackInstallMeta>> {
     Ok(sqlx::query_as(
-        "SELECT i.workspace_id, i.workspace_name, i.app_id, p.name AS project_name \
+        "SELECT i.workspace_id, i.workspace_name, i.app_id \
          FROM chat_installs i \
-         LEFT JOIN projects p ON p.id=i.project_id AND p.archived_at IS NULL \
-         WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL AND i.project_id IS NOT NULL \
+         WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL \
          ORDER BY i.created_at DESC LIMIT 1",
     )
     .bind(org)
@@ -91,7 +89,6 @@ fn open_in_slack_url(app_id: Option<&str>, workspace_id: &str) -> Option<String>
 async fn view(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Value> {
     let install = live_install(&state.pool, org).await?;
     let installed = install.is_some();
-    let project_name = install.as_ref().and_then(|i| i.project_name.clone());
     let workspace_name = install.as_ref().and_then(|i| i.workspace_name.clone());
     let app_name = installed.then(|| super::app_name(state.config.origin()));
     let open_url = install
@@ -111,7 +108,6 @@ async fn view(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Value> {
                 "enabled": profile != "none",
                 "adminEnabled": true,
                 "profile": profile,
-                "projectName": project_name,
                 "workspaceName": workspace_name,
                 "appName": app_name,
                 "openInSlackUrl": open_url,
@@ -124,7 +120,6 @@ async fn view(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Value> {
                 "enabled": false,
                 "adminEnabled": true,
                 "profile": "none",
-                "projectName": project_name,
                 "workspaceName": workspace_name,
                 "appName": app_name,
                 "openInSlackUrl": open_url,
@@ -244,14 +239,15 @@ mod tests {
             let install = Uuid::new_v4();
             // Linked with no saved profile is Balanced: direct messages on.
             // Without app_id (an app not made by Hamster), openInSlackUrl stays null.
-            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','Acme Slack','UBOT','token-ref',5,$3)")
-                .bind(install).bind(bob.org_id).bind(bob.project_id).execute(&pool).await?;
+            // A Slack install has no project of its own.
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','Acme Slack','UBOT','token-ref',5)")
+                .bind(install).bind(bob.org_id).execute(&pool).await?;
             // Not linked yet: a clear refusal, and the view says so.
             let refused = set(&state, bob.org_id, bob.actor_id, false).await;
             assert!(matches!(refused, Err(AppError::Invalid(_))));
             let unlinked = view(&state, bob.org_id, bob.actor_id).await?;
             assert_eq!(unlinked["linked"], false);
-            assert_eq!(unlinked["projectName"], "Events");
+            assert_eq!(unlinked["installed"], true);
             assert_eq!(unlinked["workspaceName"], "Acme Slack");
             assert_eq!(unlinked["appName"], expected_app_name);
             assert_eq!(unlinked["openInSlackUrl"], json!(null));
@@ -270,7 +266,6 @@ mod tests {
                     "enabled": true,
                     "adminEnabled": true,
                     "profile": "balanced",
-                    "projectName": "Events",
                     "workspaceName": "Acme Slack",
                     "appName": expected_app_name,
                     "openInSlackUrl": "https://slack.com/app_redirect?app=A01%2BTEST&team=T1",

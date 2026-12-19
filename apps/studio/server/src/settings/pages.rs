@@ -23,6 +23,8 @@ use studio_identity::{
 use tower::ServiceExt;
 use uuid::Uuid;
 
+mod updates;
+
 pub(super) struct Page {
     pub(super) key: &'static str,
     pub(super) scope: Scope,
@@ -69,6 +71,11 @@ struct Write {
     send: Send,
     /// Whether the page, as its read shows it, shows this change's control to the person now.
     offered: fn(&Value) -> bool,
+    extra: Extra,
+}
+
+/// What a few changes check or pass on beyond the page's own rules; most need none of it.
+struct Extra {
     /// Why a choice, form or confirmed button would change the access of the connection's own
     /// person or of the connection itself, from the page as it reads now and the fields sent. Such a change stays
     /// with the person.
@@ -84,19 +91,35 @@ struct Write {
     receipt: &'static [&'static str],
 }
 
+impl Extra {
+    const NONE: Self = Self {
+        own: None,
+        whole_organization: false,
+        organization_action: None,
+        receipt: &[],
+    };
+}
+
 enum Send {
     /// A button: one fixed request, and the agent sends no value. The change reads the page
     /// again and acts only while the page still offers the button.
     Fixed(Option<&'static str>),
-    /// A form: the agent sends the JSON object the page's form sends, shaped as this shows.
-    /// The route checks it exactly as it checks the page's own save, and as there, the last
-    /// save wins. The change reads the page again and acts only while the page still offers
-    /// it and `fits` finds the fields sent among what it shows. The route runs in-process,
+    /// A form: the agent sends the JSON object the page's form sends, shaped as `form` shows.
+    /// With `whole`, it sends every field `form` names and no other, so a field left out can't
+    /// fall to the route's default; otherwise at least one of them, and the route keeps the
+    /// rest, as the page's own save does, and the body goes to the route as sent. For a whole
+    /// form, `fixed` holds what the page itself sends laid over the agent's fields, and a field
+    /// named in the path's `{name}` goes there and not into the body. The connection alone fills
+    /// `{org}` and `{project}`. The change reads the page again and acts only while the page
+    /// still offers it and `fits` finds the fields among what it shows. The route checks the fields as
+    /// it checks the page's own save, and as there, the last save wins. It runs in-process,
     /// outside the HTTP stack's per-address limit and with no browser session, so a route that
     /// needs either can't be a form.
     Form {
         form: &'static str,
+        fixed: Option<&'static str>,
         fits: fn(&Value, &serde_json::Map<String, Value>) -> bool,
+        whole: bool,
     },
     /// A button whose request carries what the page shows beside it, such as the release an
     /// install button names. The read lists `shown` under `forms`; the agent sends it back as the
@@ -109,7 +132,8 @@ enum Send {
     /// A button the page shows beside each of several items, such as Disconnect beside each
     /// account. The agent sends `{name: id}` with the id of the item the person chose, as
     /// `form` says. The change reads the page again and acts only while the page still offers
-    /// the button beside that item, putting the id into the path's `{name}`. It sends no body.
+    /// the button beside that item, putting the id into the path's `{name}`. It sends a body only
+    /// when `request` names one.
     Choice {
         form: &'static str,
         name: &'static str,
@@ -117,16 +141,6 @@ enum Send {
         /// The body the button sends, with the form's other fields, such as the revision the
         /// person saw, added to it.
         request: Option<&'static str>,
-    },
-    /// A form the agent sends whole, every field `form` names and no other, so a field left
-    /// out can't fall to the route's default. `fixed` holds what the page itself sends, such as
-    /// its scope, laid over the agent's fields. The change reads the page again and acts only
-    /// while the page still offers it and `fits` finds the fields among what it shows. A field
-    /// named in the path's `{name}` goes there and not into the body.
-    Fields {
-        form: &'static str,
-        fixed: Option<&'static str>,
-        fits: fn(&Value, &serde_json::Map<String, Value>) -> bool,
     },
 }
 
@@ -201,10 +215,7 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
             request: Some(r#"{"action":"select"}"#),
         },
         offered: inference_select_offered,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
     Write {
         name: "disconnect",
@@ -218,10 +229,7 @@ const INFERENCE_CONNECTION_WRITES: &[Write] = &[
             request: Some(r#"{"action":"revoke"}"#),
         },
         offered: inference_revoke_offered,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
 ];
 
@@ -233,16 +241,14 @@ const BUILD_PROVIDER_WRITES: &[Write] = &[
         router: crate::providers::infrastructure::router,
         method: Method::PUT,
         path: "/api/v1/infrastructure/builds/{connection}",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"connection":"the id of an active connection in connections","revision":"that connection's revision as the read shows it","concurrency":"concurrent jobs, 1 to 32","platforms":"the whole list of target platforms: linux/amd64, linux/arm64, and darwin/arm64 for a native worker"}"#,
             fixed: None,
             fits: active_infrastructure_fits,
+            whole: true,
         },
         offered: infrastructure_active,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
     Write {
         name: "disconnect",
@@ -256,10 +262,7 @@ const BUILD_PROVIDER_WRITES: &[Write] = &[
             request: Some("{}"),
         },
         offered: infrastructure_disconnect_offered,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
 ];
 
@@ -277,10 +280,7 @@ const NETWORK_WRITES: &[Write] = &[Write {
         request: Some("{}"),
     },
     offered: infrastructure_disconnect_offered,
-    own: None,
-    whole_organization: false,
-    organization_action: None,
-    receipt: &[],
+    extra: Extra::NONE,
 }];
 
 const INFRASTRUCTURE_DISCONNECT: &str = r#"{"connection":"required: the id of the connection the person confirmed disconnecting; this can't be undone","revision":"required: that connection's revision as the read shows it"}"#;
@@ -324,16 +324,14 @@ const UNIT_WRITES: &[Write] = &[Write {
     router: crate::authz::router,
     method: Method::POST,
     path: "/api/v1/admin/organizations/{org}/units",
-    send: Send::Fields {
+    send: Send::Form {
         form: r#"{"name":"the business unit's name","parentId":"an id from units for its parent, or null for the organization"}"#,
         fixed: None,
         fits: unit_parent_fits,
+        whole: true,
     },
     offered: always,
-    own: None,
-    whole_organization: false,
-    organization_action: None,
-    receipt: &[],
+    extra: Extra::NONE,
 }];
 
 /// Add group, as the Groups page shows it, and Add person and Remove beside each person in a
@@ -344,16 +342,14 @@ const GROUP_WRITES: &[Write] = &[
         router: crate::authz::router,
         method: Method::POST,
         path: "/api/v1/admin/organizations/{org}/groups",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"name":"the group's name"}"#,
             fixed: None,
             fits: new_group_name,
+            whole: true,
         },
         offered: always,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
     GROUP_MEMBER_ADD,
     GROUP_MEMBER_REMOVE,
@@ -366,16 +362,14 @@ const ROLE_WRITES: &[Write] = &[Write {
     router: crate::authz::router,
     method: Method::POST,
     path: "/api/v1/admin/organizations/{org}/roles",
-    send: Send::Fields {
+    send: Send::Form {
         form: r#"{"name":"the role's name","actions":"the actions it allows, from actions"}"#,
         fixed: None,
         fits: any_fields,
+        whole: true,
     },
     offered: always,
-    own: None,
-    whole_organization: false,
-    organization_action: None,
-    receipt: &[],
+    extra: Extra::NONE,
 }];
 
 const GROUP_MEMBER_ADD: Write = Write {
@@ -383,16 +377,20 @@ const GROUP_MEMBER_ADD: Write = Write {
     router: crate::authz::router,
     method: Method::POST,
     path: "/api/v1/admin/organizations/{org}/groups/{group}/members",
-    send: Send::Fields {
+    send: Send::Form {
         form: r#"{"group":"an id from groups","userId":"the id of an active member, from the People page's members, who isn't in that group yet; they get the access the group gives"}"#,
         fixed: Some(r#"{"remove":false}"#),
         fits: not_in_group,
+        whole: true,
     },
     offered: has_group,
-    own: Some(|_, fields, grant| same_person(fields.get("userId"), grant).then_some(OWN_ACCESS)),
-    whole_organization: true,
-    organization_action: None,
-    receipt: &[],
+    extra: Extra {
+        own: Some(|_, fields, grant| {
+            same_person(fields.get("userId"), grant).then_some(OWN_ACCESS)
+        }),
+        whole_organization: true,
+        ..Extra::NONE
+    },
 };
 
 fn has_group(read: &Value) -> bool {
@@ -416,16 +414,20 @@ const GROUP_MEMBER_REMOVE: Write = Write {
     router: crate::authz::router,
     method: Method::POST,
     path: "/api/v1/admin/organizations/{org}/groups/{group}/members",
-    send: Send::Fields {
+    send: Send::Form {
         form: r#"{"group":"an id from groups","userId":"the id of a person in that group's members the person confirmed removing; they lose the access the group gives them"}"#,
         fixed: Some(r#"{"remove":true}"#),
         fits: in_group,
+        whole: true,
     },
     offered: group_has_members,
-    own: Some(|_, fields, grant| same_person(fields.get("userId"), grant).then_some(OWN_ACCESS)),
-    whole_organization: true,
-    organization_action: None,
-    receipt: &[],
+    extra: Extra {
+        own: Some(|_, fields, grant| {
+            same_person(fields.get("userId"), grant).then_some(OWN_ACCESS)
+        }),
+        whole_organization: true,
+        ..Extra::NONE
+    },
 };
 
 fn group_members<'a>(read: &'a Value, group: &Value) -> impl Iterator<Item = &'a Value> {
@@ -465,12 +467,12 @@ const PEOPLE_WRITES: &[Write] = &[
             request: Some(r#"{"active":false}"#),
         },
         offered: has_active_member,
-        own: Some(|_, fields, grant| {
-            same_person(fields.get("member"), grant).then_some(OWN_ACCESS)
-        }),
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            own: Some(|_, fields, grant| {
+                same_person(fields.get("member"), grant).then_some(OWN_ACCESS)
+            }),
+            ..Extra::NONE
+        },
     },
     Write {
         name: "restore",
@@ -484,30 +486,31 @@ const PEOPLE_WRITES: &[Write] = &[
             request: Some(r#"{"active":true}"#),
         },
         offered: has_suspended_member,
-        own: Some(|_, fields, grant| {
-            same_person(fields.get("member"), grant).then_some(OWN_ACCESS)
-        }),
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            own: Some(|_, fields, grant| {
+                same_person(fields.get("member"), grant).then_some(OWN_ACCESS)
+            }),
+            ..Extra::NONE
+        },
     },
     Write {
         name: "set-workspace-role",
         router: crate::authz::router,
         method: Method::POST,
         path: "/api/v1/admin/organizations/{org}/grants",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"subjectId":"the id of an active member in members who isn't a guest","roleId":"an id from tiers other than their access.tier.roleId; where the account site sets their role (access.accountSite admin is tier 3, member is tier 2), only that tier or lower"}"#,
             fixed: Some(r#"{"resourceId":"{org}","subjectType":"user"}"#),
             fits: workspace_role_fits,
+            whole: true,
         },
         offered: has_role_holder,
-        own: Some(|_, fields, grant| {
-            same_person(fields.get("subjectId"), grant).then_some(OWN_ACCESS)
-        }),
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            own: Some(|_, fields, grant| {
+                same_person(fields.get("subjectId"), grant).then_some(OWN_ACCESS)
+            }),
+            ..Extra::NONE
+        },
     },
     Write {
         name: "reset-workspace-role",
@@ -521,30 +524,32 @@ const PEOPLE_WRITES: &[Write] = &[
             request: None,
         },
         offered: has_workspace_role_set_here,
-        own: Some(|read, fields, grant| {
-            same_person(workspace_role_holder(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
-        }),
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            own: Some(|read, fields, grant| {
+                same_person(workspace_role_holder(read, fields).as_ref(), grant)
+                    .then_some(OWN_ACCESS)
+            }),
+            ..Extra::NONE
+        },
     },
     Write {
         name: "set-project-role",
         router: crate::authz::router,
         method: Method::POST,
         path: "/api/v1/admin/organizations/{org}/grants",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"resourceId":"an id from projects","subjectId":"the id of an active member in members who isn't a guest","roleId":"an id from tiers, at most the tier the account site sets for them; it replaces their workspace role on that project"}"#,
             fixed: Some(r#"{"subjectType":"user"}"#),
             fits: project_role_fits,
+            whole: true,
         },
         offered: has_role_holder,
-        own: Some(|_, fields, grant| {
-            same_person(fields.get("subjectId"), grant).then_some(OWN_ACCESS)
-        }),
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            own: Some(|_, fields, grant| {
+                same_person(fields.get("subjectId"), grant).then_some(OWN_ACCESS)
+            }),
+            ..Extra::NONE
+        },
     },
     Write {
         name: "remove-project-role",
@@ -558,12 +563,12 @@ const PEOPLE_WRITES: &[Write] = &[
             request: None,
         },
         offered: has_project_role,
-        own: Some(|read, fields, grant| {
-            same_person(project_role_holder(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
-        }),
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            own: Some(|read, fields, grant| {
+                same_person(project_role_holder(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
+            }),
+            ..Extra::NONE
+        },
     },
 ];
 
@@ -743,27 +748,28 @@ const ACCESS_WRITES: &[Write] = &[
         router: crate::authz::router,
         method: Method::POST,
         path: "/api/v1/admin/organizations/{org}/grants",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"subjectType":"user or group","subjectId":"for user, an id from members; for group, an id from groups","roleId":"an id from tiers or roles with canGrant true; a tier replaces the person's workspace role on this project","effect":"allow, or deny to override other allowed permissions here and below; a tier is always allow","delegable":"true to allow further sharing of these permissions; a tier is always false","expiresAt":"an ISO 8601 time in the future, or null"}"#,
             fixed: Some(r#"{"resourceId":"{project}"}"#),
             fits: share_fits,
+            whole: true,
         },
         offered: can_share,
-        own: Some(|_, fields, grant| {
-            (fields.get("subjectType") == Some(&json!("user"))
-                && same_person(fields.get("subjectId"), grant))
-            .then_some(OWN_ACCESS)
-        }),
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            own: Some(|_, fields, grant| {
+                (fields.get("subjectType") == Some(&json!("user"))
+                    && same_person(fields.get("subjectId"), grant))
+                .then_some(OWN_ACCESS)
+            }),
+            ..Extra::NONE
+        },
     },
     Write {
         name: "inheritance",
         router: crate::authz::router,
         method: Method::POST,
         path: "/api/v1/admin/organizations/{org}/resources/{project}/access",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"private":"true to stop inheriting allowed permissions from the parent (direct access and participants remain, parent denials still apply), false to inherit them again; the opposite of access.resource.private"}"#,
             fixed: None,
             fits: |read, fields| {
@@ -772,19 +778,20 @@ const ACCESS_WRITES: &[Write] = &[
                         .as_bool()
                         .map(|private| !private)
             },
+            whole: true,
         },
         offered: |read| read["access"]["canChangeInheritance"] == true,
-        own: Some(private_without_own_access),
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            own: Some(private_without_own_access),
+            ..Extra::NONE
+        },
     },
     Write {
         name: "move",
         router: crate::authz::router,
         method: Method::POST,
         path: "/api/v1/admin/organizations/{org}/resources/{project}/parent",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"parentId":"an id from resources of kind organization or business_unit; inherited permissions and denials follow the new parent"}"#,
             fixed: None,
             fits: |read, fields| {
@@ -792,12 +799,13 @@ const ACCESS_WRITES: &[Write] = &[
                     .get("parentId")
                     .is_some_and(|parent| project_parents(read).contains(parent))
             },
+            whole: true,
         },
         offered: |read| read["access"]["resource"].is_object() && !project_parents(read).is_empty(),
-        own: None,
-        whole_organization: false,
-        organization_action: Some("manage_org"),
-        receipt: &[],
+        extra: Extra {
+            organization_action: Some("manage_org"),
+            ..Extra::NONE
+        },
     },
     Write {
         name: "revoke",
@@ -811,12 +819,12 @@ const ACCESS_WRITES: &[Write] = &[
             request: None,
         },
         offered: has_revocable_grant,
-        own: Some(|read, fields, grant| {
-            same_person(grant_person(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
-        }),
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            own: Some(|read, fields, grant| {
+                same_person(grant_person(read, fields).as_ref(), grant).then_some(OWN_ACCESS)
+            }),
+            ..Extra::NONE
+        },
     },
 ];
 
@@ -981,32 +989,28 @@ const ALERT_WRITES: &[Write] = &[
         router: crate::alerts::router,
         method: Method::POST,
         path: "/api/v1/alerts",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"operationId":"a new UUID for this alert; sending it again is safe","name":"the alert's name","projectId":"an id from projects","destinationId":"an id from destinations","environment":"the environment, such as production","service":"the service name","kind":"log_count or http_status_count","message":"for log_count, the log message to count, else null","statusCode":"for http_status_count, the HTTP status to count, else null","threshold":"the count above which it fires","windowSeconds":"whole minutes in seconds, 60 to 86400","durationSeconds":"how long it stays above, whole minutes in seconds, 0 to 86400","enabled":"true or false"}"#,
             fixed: None,
             fits: alert_fits,
+            whole: true,
         },
         offered: alerts_addable,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
     Write {
         name: "edit",
         router: crate::alerts::router,
         method: Method::PUT,
         path: "/api/v1/alerts/{alert}",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"alert":"the id of an alert in items that notifies a destination","name":"the alert's name","projectId":"an id from projects","destinationId":"an id from destinations","environment":"the environment","service":"the service name","kind":"log_count or http_status_count","message":"for log_count, the log message to count, else null","statusCode":"for http_status_count, the HTTP status to count, else null","threshold":"the count above which it fires","windowSeconds":"whole minutes in seconds, 60 to 86400","durationSeconds":"whole minutes in seconds, 0 to 86400","enabled":"true or false; false pauses it"}"#,
             fixed: None,
             fits: alert_edit_fits,
+            whole: true,
         },
         offered: alerts_editable,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
     Write {
         name: "delete",
@@ -1020,10 +1024,7 @@ const ALERT_WRITES: &[Write] = &[
             request: None,
         },
         offered: alerts_listed,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
     Write {
         name: "test-destination",
@@ -1037,10 +1038,10 @@ const ALERT_WRITES: &[Write] = &[
             request: None,
         },
         offered: |read| !alert_destinations(read).is_empty(),
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &["delivered"],
+        extra: Extra {
+            receipt: &["delivered"],
+            ..Extra::NONE
+        },
     },
 ];
 
@@ -1109,32 +1110,28 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
         router: crate::provider_models::router,
         method: Method::POST,
         path: "/api/v1/models/settings",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"role":"required: system or discovery for that job's default model, or decisions for the Decisions choice","connectionId":"required: an id from connections (for decisions, from decisions.connections or decisions.platformConnectionId), or null with modelId null to clear the choice","modelId":"required: an exact model id that connection offers, or null with connectionId null"}"#,
             fixed: Some(r#"{"scope":"instance"}"#),
             fits: any_fields,
+            whole: true,
         },
         offered: manages_instance_models,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
     Write {
         name: "reasoning",
         router: crate::provider_models::router,
         method: Method::POST,
         path: "/api/v1/models/reasoning",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"effort":"required: a level from reasoningOptions.instance.supported, or null for the model's own default"}"#,
             fixed: Some(r#"{"scope":"instance","role":"discovery"}"#),
             fits: any_fields,
+            whole: true,
         },
         offered: instance_reasoning_adjustable,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
 ];
 
@@ -1145,50 +1142,59 @@ const PERSONAL_MODEL_WRITES: &[Write] = &[
         router: crate::provider_models::router,
         method: Method::POST,
         path: "/api/v1/models/settings",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"role":"required: system or discovery","connectionId":"required: an id from connections, or null with modelId null to inherit the instance's choice","modelId":"required: an exact model id that connection offers, or null with connectionId null"}"#,
             fixed: Some(r#"{"scope":"personal"}"#),
             fits: any_fields,
+            whole: true,
         },
         offered: |_| true,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
     Write {
         name: "reasoning",
         router: crate::provider_models::router,
         method: Method::POST,
         path: "/api/v1/models/reasoning",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"effort":"required: a level from reasoningOptions.personal.supported, or null for the model's own default"}"#,
             fixed: Some(r#"{"scope":"personal","role":"discovery"}"#),
             fits: any_fields,
+            whole: true,
         },
         offered: personal_reasoning_adjustable,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
     Write {
         name: "coding-agent",
         router: crate::provider_models::router,
         method: Method::POST,
         path: "/api/v1/models/coding-agent",
-        send: Send::Fields {
-            form: r#"{"codingAgent":"required: claude, codex or cursor, or null for Automatic"}"#,
+        send: Send::Form {
+            form: r#"{"codingAgent":"required: Automatic as null, an id from connectedCodingAgents, or the saved codingAgent"}"#,
             fixed: None,
-            fits: any_fields,
+            fits: coding_agent_offered,
+            whole: true,
         },
         offered: |_| true,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
 ];
+
+/// The Coding agent picker lists Automatic, the agents the person connected, and the saved
+/// choice after its subscription was disconnected.
+fn coding_agent_offered(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    match fields.get("codingAgent") {
+        Some(Value::Null) => true,
+        Some(agent) => {
+            *agent == read["codingAgent"]
+                || read["connectedCodingAgents"]
+                    .as_array()
+                    .is_some_and(|connected| connected.contains(agent))
+        }
+        None => false,
+    }
+}
 
 fn manages_instance_models(read: &Value) -> bool {
     read["canManageInstance"] == true
@@ -1420,6 +1426,24 @@ fn personal_inference_models(read: &mut Value) {
     }
     keep_scope(&mut read["reasoning"], "personal");
     keep_scope_key(&mut read["reasoningOptions"], "personal");
+    let providers = read
+        .as_object_mut()
+        .and_then(|settings| settings.remove("providers"))
+        .unwrap_or_default();
+    let connected: Vec<&str> = crate::providers::SUBSCRIPTIONS
+        .into_iter()
+        .filter(|(_, library, _)| {
+            providers["connections"]
+                .as_array()
+                .is_some_and(|connections| {
+                    connections.iter().any(|connection| {
+                        connection["libraryId"] == *library && connection["state"] == "active"
+                    })
+                })
+        })
+        .map(|(agent, ..)| agent)
+        .collect();
+    read["connectedCodingAgents"] = json!(connected);
 }
 
 fn keep_scope(items: &mut Value, scope: &str) {
@@ -1465,7 +1489,7 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
         router: crate::agent_access::router,
         method: Method::PATCH,
         path: "/api/v1/agent-connections/{connection}",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"connection":"the id of a connection in connections","label":"its new name"}"#,
             fixed: None,
             fits: |read, fields| {
@@ -1473,19 +1497,20 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
                     .get("connection")
                     .is_some_and(|connection| agent_connections(read).contains(connection))
             },
+            whole: true,
         },
         offered: |read| !agent_connections(read).is_empty(),
-        own: None,
-        whole_organization: true,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            whole_organization: true,
+            ..Extra::NONE
+        },
     },
     Write {
         name: "notifications",
         router: crate::system_mcp::events::updates::router,
         method: Method::PUT,
         path: "/api/v1/organizations/{org}/updates/profiles",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"target":"the id of a connection in connections, or the connectionId of a standalone webhook in updates.destinations","profile":"all, balanced or none, as levels describes them"}"#,
             fixed: None,
             fits: |read, fields| {
@@ -1493,12 +1518,13 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
                     .get("target")
                     .is_some_and(|target| notification_targets(read).contains(target))
             },
+            whole: true,
         },
         offered: |read| !notification_targets(read).is_empty(),
-        own: None,
-        whole_organization: true,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            whole_organization: true,
+            ..Extra::NONE
+        },
     },
     Write {
         name: "revoke",
@@ -1512,12 +1538,13 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
             request: None,
         },
         offered: |read| !agent_connections(read).is_empty(),
-        own: Some(|_, fields, grant| {
-            same_id(fields.get("connection"), grant.id).then_some(OWN_CONNECTION)
-        }),
-        whole_organization: true,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            own: Some(|_, fields, grant| {
+                same_id(fields.get("connection"), grant.id).then_some(OWN_CONNECTION)
+            }),
+            whole_organization: true,
+            ..Extra::NONE
+        },
     },
     Write {
         name: "webhook-remove",
@@ -1531,26 +1558,24 @@ const AGENT_CONNECTION_WRITES: &[Write] = &[
             request: None,
         },
         offered: |read| !webhooks(read).is_empty(),
-        own: None,
-        whole_organization: true,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra {
+            whole_organization: true,
+            ..Extra::NONE
+        },
     },
     Write {
         name: "slack-direct-messages",
         router: crate::chat::mine::router,
         method: Method::PUT,
         path: "/api/v1/organizations/{org}/chat/slack/direct-messages",
-        send: Send::Fields {
+        send: Send::Form {
             form: r#"{"profile":"all, balanced or none (Home only), as levels describes them"}"#,
             fixed: None,
             fits: any_fields,
+            whole: true,
         },
         offered: |read| read["slackDirectMessages"]["linked"] == true,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     },
 ];
 
@@ -1671,15 +1696,6 @@ fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>
             .and_then(|id| Uuid::parse_str(id).ok())
             .is_some_and(|id| covered.contains(&id))
     };
-    let used = |read: &Value| -> Vec<Value> {
-        read["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|alert| alert["destinationId"].clone())
-            .filter(|id| !id.is_null())
-            .collect()
-    };
     if let Some(items) = read["items"].as_array_mut() {
         items.retain(|alert| covers(&alert["projectId"]));
     }
@@ -1701,7 +1717,13 @@ fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>
     }
     // The page's list is capped and leaves out alerts the person can no longer read, so it can't
     // tell an unused destination from one only hidden alerts use: only covered alerts' show.
-    let kept = used(read);
+    let kept: Vec<_> = read["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|alert| alert["destinationId"].clone())
+        .filter(|id| !id.is_null())
+        .collect();
     if let Some(destinations) = read["destinations"].as_array_mut() {
         destinations.retain(|destination| kept.contains(&destination["id"]));
     }
@@ -1712,54 +1734,6 @@ fn dependencies_unavailable(read: &mut Value) {
     if read["available"] != true {
         read["preparations"] = json!([]);
     }
-}
-
-/// The release track and the update policy show while the updater supports them and is idle.
-fn updates_track(read: &Value) -> bool {
-    updates_ready(read, "track")
-}
-
-fn updates_schedule(read: &Value) -> bool {
-    updates_ready(read, "schedule")
-}
-
-/// Use automatic updates: the updater supports it and the policy isn't automatic already.
-fn updates_automatic(read: &Value) -> bool {
-    updates_ready(read, "automatic") && read["status"]["automatic_updates"] != true
-}
-
-/// Check for updates: the updater supports it and is neither busy nor waiting on recovery.
-fn updates_check(read: &Value) -> bool {
-    updates_ready(read, "check")
-}
-
-/// Download and install: the updater supports it, is ready, and shows a newer release.
-fn updates_install(read: &Value) -> bool {
-    let available = &read["status"]["available"];
-    updates_ready(read, "install") && available.is_object() && available["no_change"] != true
-}
-
-/// The release the install button names: the one the page shows as available.
-fn updates_available(read: &Value) -> Value {
-    let available = &read["status"]["available"];
-    json!({
-        "release_id": available["release_id"],
-        "catalog_sha256": available["catalog_sha256"],
-    })
-}
-
-/// While recovery is required the page still offers the track and the policy; only checking
-/// and installing wait for it.
-fn updates_ready(read: &Value, action: &str) -> bool {
-    let supported = read["supported_actions"]
-        .as_array()
-        .is_none_or(|actions| actions.iter().any(|supported| supported == action));
-    let phase = read["status"]["phase"].as_str().unwrap_or_default();
-    let recovering = phase == "recovery_required" && ["check", "install"].contains(&action);
-    supported
-        && read["pending"].is_null()
-        && !recovering
-        && !["checking", "downloading", "restarting", "verifying"].contains(&phase)
 }
 
 /// How search learns that the person can open a page without changing anything.
@@ -2031,13 +2005,12 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/admin/organizations/{org}/chat/slack/thread-list",
                 send: Send::Form {
                     form: r#"{"channel":"required: a channel id from threadList.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
+                    fixed: None,
                     fits: any_fields,
+                    whole: false,
                 },
                 offered: thread_list_shown,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra::NONE,
             },
             Write {
                 name: "alignment-channel",
@@ -2046,13 +2019,12 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/admin/organizations/{org}/chat/slack/alignment-channel",
                 send: Send::Form {
                     form: r#"{"channel":"required: a channel id from alignmentChannel.options, or null to clear the organization's default channel (project channels stay)","projectChannels":"optional array. Leave it out to keep each project's channel; when sent it replaces them all, and [] clears them. Each entry is {\"projectId\": a project id, \"mode\": \"default\", \"channel\" or \"off\", \"channel\": a channel id for channel mode, else null}"}"#,
+                    fixed: None,
                     fits: any_fields,
+                    whole: false,
                 },
                 offered: alignment_channel_shown,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra::NONE,
             },
             Write {
                 name: "external-sharing",
@@ -2061,13 +2033,12 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/admin/organizations/{org}/media/external-sharing",
                 send: Send::Form {
                     form: r#"{"enabled":"required: true or false"}"#,
+                    fixed: None,
                     fits: any_fields,
+                    whole: false,
                 },
                 offered: external_sharing_managed,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra::NONE,
             },
             Write {
                 name: "disconnect",
@@ -2079,10 +2050,10 @@ pub(super) const PAGES: &[Page] = &[
                     shown: slack_workspace,
                 },
                 offered: slack_installed,
-                own: Some(through_slack),
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra {
+                    own: Some(through_slack),
+                    ..Extra::NONE
+                },
             },
             Write {
                 name: "cancel-waiting-app",
@@ -2094,10 +2065,7 @@ pub(super) const PAGES: &[Page] = &[
                     shown: slack_waiting_app,
                 },
                 offered: slack_app_waiting,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra::NONE,
             },
         ],
         withhold: &[],
@@ -2154,10 +2122,7 @@ pub(super) const PAGES: &[Page] = &[
                 request: None,
             },
             offered: github_accounts_shown,
-            own: None,
-            whole_organization: false,
-            organization_action: None,
-            receipt: &[],
+            extra: Extra::NONE,
         }],
         withhold: &["/githubWaitingAuthorizations"],
         hidden: None,
@@ -2192,10 +2157,7 @@ pub(super) const PAGES: &[Page] = &[
             path: "/api/v1/organizations/{org}/projects/{project}/dependency-preparations/retry",
             send: Send::Fixed(None),
             offered: dependencies_retry,
-            own: None,
-            whole_organization: false,
-            organization_action: None,
-            receipt: &[],
+            extra: Extra::NONE,
         }],
         withhold: &["/preparations/*/status/logTail"],
         hidden: Some(dependencies_unavailable),
@@ -2226,13 +2188,12 @@ pub(super) const PAGES: &[Page] = &[
             path: "/api/v1/admin/organizations/{org}/projects/{project}/delivery-settings",
             send: Send::Form {
                 form: r#"{"docker":"optional: automatic, always or off (dockerModes)","size":"optional: a value from sizes, when chooseSize","largestSize":"optional: a value from sizes, not smaller than size","previewLinks":"optional: true or false, when previewLinks.offered. Send at least one; the others keep their value"}"#,
+                fixed: None,
                 fits: delivery_fits,
+                whole: false,
             },
             offered: delivery_shown,
-            own: None,
-            whole_organization: false,
-            organization_action: None,
-            receipt: &[],
+            extra: Extra::NONE,
         }],
         withhold: &[],
         hidden: None,
@@ -2256,13 +2217,12 @@ pub(super) const PAGES: &[Page] = &[
             path: "/api/v1/organizations/{org}/projects/{project}/build-connection",
             send: Send::Form {
                 form: r#"{"connectionIds":"required: the project's whole ordered list, highest priority first, ids from connections. One left out is removed; [] uses the installation default"}"#,
+                fixed: None,
                 fits: any_fields,
+                whole: false,
             },
             offered: build_shown,
-            own: None,
-            whole_organization: false,
-            organization_action: None,
-            receipt: &[],
+            extra: Extra::NONE,
         }],
         withhold: &[],
         hidden: None,
@@ -2303,13 +2263,12 @@ pub(super) const PAGES: &[Page] = &[
             path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection",
             send: Send::Form {
                 form: r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
+                fixed: None,
                 fits: any_fields,
+                whole: false,
             },
             offered: our_git_selectable,
-            own: None,
-            whole_organization: false,
-            organization_action: None,
-            receipt: &[],
+            extra: Extra::NONE,
         }],
         withhold: &[
             "/github/githubWaitingAuthorizations",
@@ -2365,10 +2324,7 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
                 send: Send::Fixed(None),
                 offered: handoff_turn_off,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra::NONE,
             },
             Write {
                 name: "start-work",
@@ -2377,26 +2333,21 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff/start-work",
                 send: Send::Fixed(Some(r#"{"on":false}"#)),
                 offered: handoff_start_work_on,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra::NONE,
             },
             Write {
                 name: "github",
                 router: crate::signal_discovery::router,
                 method: Method::PUT,
                 path: "/api/v1/organizations/{org}/projects/{project}/telemetry/github",
-                send: Send::Fields {
+                send: Send::Form {
                     form: r#"{"repositoryId":"a repositoryId from repositories whose intake is enabled; this switches it off","routes":"that repository's routes object exactly as the read shows it"}"#,
                     fixed: Some(r#"{"enabled":false}"#),
                     fits: github_intake_on_fits,
+                    whole: true,
                 },
                 offered: github_intake_on,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra::NONE,
             },
         ],
         withhold: &[],
@@ -2436,29 +2387,26 @@ pub(super) const PAGES: &[Page] = &[
                 path: "/api/v1/projects/{project}/knowledge/maintenance?permissionOnly=true",
                 send: Send::Form {
                     form: r#"{"enabled":"required: true or false","comparisons":"required: the comparisons the read shows; this switch keeps the stored number"}"#,
+                    fixed: None,
                     fits: any_fields,
+                    whole: false,
                 },
                 offered: knowledge_changeable,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra::NONE,
             },
             Write {
                 name: "comparisons",
                 router: crate::knowledge_files::router,
                 method: Method::PUT,
                 path: "/api/v1/projects/{project}/knowledge/maintenance",
-                send: Send::Fields {
+                send: Send::Form {
                     form: r#"{"enabled":"required: the enabled the read shows","comparisons":"required: 1 to 12 per review"}"#,
                     fixed: None,
                     fits: knowledge_switch_kept,
+                    whole: true,
                 },
                 offered: knowledge_comparisons,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra::NONE,
             },
             Write {
                 name: "run",
@@ -2470,10 +2418,7 @@ pub(super) const PAGES: &[Page] = &[
                     shown: knowledge_last_review,
                 },
                 offered: knowledge_run,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &[],
+                extra: Extra::NONE,
             },
         ],
         withhold: &["/activeRun/id", "/activeRun/deferredReason"],
@@ -2549,7 +2494,6 @@ pub(super) const PAGES: &[Page] = &[
             "default model",
             "model defaults",
             "reasoning",
-            "coding agent",
             "decisions model",
         ],
         who: Who::Anyone,
@@ -2603,13 +2547,18 @@ pub(super) const PAGES: &[Page] = &[
             "model defaults",
             "reasoning",
             "coding agent",
-            "decisions model",
         ],
         who: Who::Anyone,
         router: crate::provider_models::router,
         read: "/api/v1/models/settings",
         fields: &[],
-        also: &[],
+        also: &[Also {
+            name: "providers",
+            service_sign_in: false,
+            router: crate::providers::router,
+            read: "/api/v1/providers",
+            fields: &["connections"],
+        }],
         writes: PERSONAL_MODEL_WRITES,
         withhold: &["/administrators"],
         hidden: Some(personal_inference_models),
@@ -2861,107 +2810,7 @@ pub(super) const PAGES: &[Page] = &[
         reach: Reach::Grant,
         link: Link::Page(SettingsPage::InstanceSource),
     },
-    Page {
-        key: "updates",
-        scope: Scope::Instance,
-        label: "Installation updates",
-        search_words: &[
-            "release track",
-            "update policy",
-            "nightly",
-            "check for updates",
-            "release details",
-            "installed release",
-            "available release",
-            "update status",
-            "version",
-            "upgrade",
-            "releases",
-            "updates",
-        ],
-        who: Who::InstallationAdministrator,
-        router: crate::system_updates::router,
-        read: "/api/v1/system/updates",
-        fields: &[],
-        also: &[],
-        writes: &[
-            Write {
-                name: "check",
-                router: crate::system_updates::router,
-                method: Method::POST,
-                path: "/api/v1/system/updates",
-                send: Send::Fixed(Some(r#"{"action":"check"}"#)),
-                offered: updates_check,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &["requestId"],
-            },
-            Write {
-                name: "install",
-                router: crate::system_updates::router,
-                method: Method::POST,
-                path: "/api/v1/system/updates",
-                send: Send::Shown {
-                    request: r#"{"action":"install"}"#,
-                    shown: updates_available,
-                },
-                offered: updates_install,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &["requestId"],
-            },
-            Write {
-                name: "track",
-                router: crate::system_updates::router,
-                method: Method::POST,
-                path: "/api/v1/system/updates",
-                send: Send::Fields {
-                    form: r#"{"track":"general-release, early-release or developer-preview"}"#,
-                    fixed: Some(r#"{"action":"track"}"#),
-                    fits: any_fields,
-                },
-                offered: updates_track,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &["requestId"],
-            },
-            Write {
-                name: "automatic",
-                router: crate::system_updates::router,
-                method: Method::POST,
-                path: "/api/v1/system/updates",
-                send: Send::Fixed(Some(r#"{"action":"automatic"}"#)),
-                offered: updates_automatic,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &["requestId"],
-            },
-            Write {
-                name: "schedule",
-                router: crate::system_updates::router,
-                method: Method::POST,
-                path: "/api/v1/system/updates",
-                send: Send::Fields {
-                    form: r#"{"schedule":"{\"enabled\": true to install nightly at minute_utc, false for manual updates, \"minute_utc\": the minute of the day in UTC, 0 to 1439}"}"#,
-                    fixed: Some(r#"{"action":"schedule"}"#),
-                    fits: any_fields,
-                },
-                offered: updates_schedule,
-                own: None,
-                whole_organization: false,
-                organization_action: None,
-                receipt: &["requestId"],
-            },
-        ],
-        withhold: &["/status/error"],
-        hidden: None,
-        reach: Reach::Grant,
-        link: Link::Page(SettingsPage::InstanceUpdates),
-    },
+    updates::PAGE,
 ];
 
 /// The organization overview that the Business units, Projects, Groups, Roles, Activity and
@@ -2972,7 +2821,7 @@ const OVERVIEW: &str = "/api/v1/admin/organizations/{org}";
 const IDENTITY: &str = "/api/v1/identity/{org}";
 
 const WHOLE_ORGANIZATION: &str = "This page covers every project in the organization, and this connection reaches only some of them. Open it in signed-in Studio.";
-const SIGN_IN: &str = "This needs a recent sign-in. Open the page in signed-in Studio.";
+pub(super) const SIGN_IN: &str = "This needs a recent sign-in. Open the page in signed-in Studio.";
 const OWN_SESSION: &str = "This page shows the person's own sign-in methods and opens only in their own signed-in Studio.";
 const NOT_SET_UP: &str = "This part of the page isn't set up on this installation.";
 
@@ -3076,12 +2925,15 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
         narrow(&mut value, grant.org_id, &covered, whole);
     }
     withhold_secrets(&mut value);
-    let whole = !page.writes.iter().any(|write| write.whole_organization)
+    let whole = !page
+        .writes
+        .iter()
+        .any(|write| write.extra.whole_organization)
         || covers_organization(state, grant(caller)?).await?;
     let mut offered = Vec::new();
     for write in page.writes {
         if (write.offered)(&value)
-            && (whole || !write.whole_organization)
+            && (whole || !write.extra.whole_organization)
             && organization_allows(state, caller, write).await?
         {
             offered.push(write);
@@ -3093,11 +2945,10 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
         let forms: serde_json::Map<_, _> = offered
             .iter()
             .filter_map(|write| match write.send {
-                Send::Form { form, .. } => Some((key(write), serde_json::from_str(form).ok()?)),
-                Send::Shown { shown, .. } => Some((key(write), shown(&value))),
-                Send::Choice { form, .. } | Send::Fields { form, .. } => {
+                Send::Form { form, .. } | Send::Choice { form, .. } => {
                     Some((key(write), serde_json::from_str(form).ok()?))
                 }
+                Send::Shown { shown, .. } => Some((key(write), shown(&value))),
                 Send::Fixed(_) => None,
             })
             .collect();
@@ -3129,8 +2980,27 @@ pub(super) async fn update(
 }
 
 /// The page's own write, as the person's button sends it: the route decides, exactly as it
-/// does when the person presses the button again. It answers with the page as it now reads.
+/// does when the person presses the button again. It answers with the page as it now reads,
+/// or, when the page or its route needs the person's recent sign-in, as the read does then.
 async fn change(
+    state: &AppState,
+    caller: Caller<'_>,
+    key: &str,
+    page: &Page,
+    write: &Write,
+    value: Option<&str>,
+) -> AppResult<Value> {
+    match send(state, caller, key, page, write, value).await {
+        Err(AppError::ReauthenticationRequired) => {
+            let mut entry = entry(state, caller, page);
+            needs_person(&mut entry, SIGN_IN);
+            Ok(entry)
+        }
+        answer => answer,
+    }
+}
+
+async fn send(
     state: &AppState,
     caller: Caller<'_>,
     key: &str,
@@ -3143,13 +3013,12 @@ async fn change(
         (Send::Fixed(_), Some(_)) => {
             return Err(AppError::Invalid("This change takes no value.".into()));
         }
-        (
-            Send::Form { .. } | Send::Shown { .. } | Send::Choice { .. } | Send::Fields { .. },
-            Some(form),
-        ) if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) => {
+        (Send::Form { .. } | Send::Shown { .. } | Send::Choice { .. }, Some(form))
+            if serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()) =>
+        {
             Some(form.to_owned())
         }
-        (Send::Form { .. } | Send::Fields { .. }, _) => {
+        (Send::Form { .. }, _) => {
             return Err(AppError::Invalid(
                 "Send the page's form as a JSON object, shaped as the read's forms show.".into(),
             ));
@@ -3168,7 +3037,12 @@ async fn change(
     };
     // A form naming none of the page's fields would leave a route to its defaults, which can
     // clear what the page shows.
-    if let (Send::Form { form, .. }, Some(body)) = (&write.send, &body)
+    if let (
+        Send::Form {
+            form, whole: false, ..
+        },
+        Some(body),
+    ) = (&write.send, &body)
         && !names_a_field(form, body)
     {
         return Err(AppError::Invalid(
@@ -3177,7 +3051,7 @@ async fn change(
     }
     let grant = grant(caller)?;
     if !reaches(state, grant, page).await?
-        || (write.whole_organization && !covers_organization(state, grant).await?)
+        || (write.extra.whole_organization && !covers_organization(state, grant).await?)
     {
         return Err(AppError::Forbidden);
     }
@@ -3206,40 +3080,52 @@ async fn change(
                 .map(|request| with_fixed(write, rest, request))
                 .transpose()?
         }
-        Send::Fields { form, fixed, fits } => {
-            let mut fields = whole_form(form, body.as_deref().unwrap_or_default())?;
+        Send::Form {
+            form,
+            fixed,
+            fits,
+            whole,
+        } => {
+            let sent = body.as_deref().unwrap_or_default();
+            let mut fields = if whole {
+                whole_form(form, sent)?
+            } else {
+                serde_json::from_str(sent).map_err(|_| {
+                    AppError::Invalid("Send the page's form as a JSON object.".into())
+                })?
+            };
             let read = offered_now(state, caller, page, write).await?;
             if !fits(&read, &fields) {
                 return Err(AppError::Conflict(
-                    "The page doesn't show that choice now. Read the page again.".into(),
+                    if whole {
+                        "The page doesn't show that choice now. Read the page again."
+                    } else {
+                        "The page doesn't show that part now. Read the page again."
+                    }
+                    .into(),
                 ));
             }
             not_own(grant, write, &read, &fields)?;
-            for name in path_names(write.path) {
-                if let Some(id) = fields.remove(name) {
-                    path = path.replace(&format!("{{{name}}}"), &path_segment(&id)?);
+            if whole {
+                for name in
+                    path_names(write.path).filter(|name| !matches!(*name, "org" | "project"))
+                {
+                    if let Some(id) = fields.remove(name) {
+                        path = path.replace(&format!("{{{name}}}"), &path_segment(&id)?);
+                    }
                 }
+                Some(match fixed {
+                    Some(fixed) => {
+                        let fixed = fixed
+                            .replace("{org}", &grant.org_id.to_string())
+                            .replace("{project}", &project(caller, grant).to_string());
+                        with_fixed(write, fields, &fixed)?
+                    }
+                    None => Value::Object(fields).to_string(),
+                })
+            } else {
+                body
             }
-            Some(match fixed {
-                Some(fixed) => {
-                    let fixed = fixed
-                        .replace("{org}", &grant.org_id.to_string())
-                        .replace("{project}", &project(caller, grant).to_string());
-                    with_fixed(write, fields, &fixed)?
-                }
-                None => Value::Object(fields).to_string(),
-            })
-        }
-        Send::Form { fits, .. } => {
-            let read = offered_now(state, caller, page, write).await?;
-            let fields = serde_json::from_str(body.as_deref().unwrap_or_default())
-                .map_err(|_| AppError::Invalid("Send the page's form as a JSON object.".into()))?;
-            if !fits(&read, &fields) {
-                return Err(AppError::Conflict(
-                    "The page doesn't show that part now. Read the page again.".into(),
-                ));
-            }
-            body
         }
         Send::Fixed(_) => {
             offered_now(state, caller, page, write).await?;
@@ -3284,8 +3170,9 @@ async fn change(
         }
     };
     let mut changed = json!({"key": key, "changed": true, "answer": answer});
-    if !write.receipt.is_empty() {
+    if !write.extra.receipt.is_empty() {
         changed["receipt"] = write
+            .extra
             .receipt
             .iter()
             .map(|field| ((*field).to_owned(), answered[*field].clone()))
@@ -3309,6 +3196,9 @@ async fn offered_now(
             AppError::NotFound => AppError::Forbidden,
             error => error,
         })?;
+    if entry["reason"] == SIGN_IN {
+        return Err(AppError::ReauthenticationRequired);
+    }
     let value = entry.get("value").cloned().unwrap_or(Value::Null);
     if value.is_null()
         || !(write.offered)(&value)
@@ -3405,6 +3295,7 @@ fn not_own(
     fields: &serde_json::Map<String, Value>,
 ) -> AppResult<()> {
     match write
+        .extra
         .own
         .and_then(|own_access| own_access(read, fields, grant))
     {
@@ -3521,7 +3412,7 @@ async fn organization_allows(
     caller: Caller<'_>,
     write: &Write,
 ) -> AppResult<bool> {
-    match write.organization_action {
+    match write.extra.organization_action {
         Some(action) => {
             let grant = grant(caller)?;
             allows(state, grant, grant.org_id, action).await
@@ -3767,10 +3658,7 @@ mod tests {
         path: "/api/v1/fixture/sign-in",
         send: Send::Fixed(None),
         offered: always,
-        own: None,
-        whole_organization: false,
-        organization_action: None,
-        receipt: &[],
+        extra: Extra::NONE,
     }];
 
     /// A route's 401 means the person's recent sign-in: the read sends them to the page, the
@@ -3849,10 +3737,22 @@ mod tests {
                 None,
             )
             .await;
+            let changed = changed?;
+            assert!(crate::settings::needs_sign_in(&changed), "{changed}");
+            let gated = page(refusing_router, "/api/v1/fixture/sign-in", &[]);
+            let changed = change(
+                &state,
+                caller,
+                "fixture/save",
+                &gated,
+                &SIGN_IN_WRITES[0],
+                None,
+            )
+            .await;
+            let changed = changed?;
             assert!(
-                matches!(changed, Err(AppError::ReauthenticationRequired)),
-                "{:?}",
-                changed.map(|_| ())
+                crate::settings::needs_sign_in(&changed),
+                "a page whose read needs the sign-in asks for it: {changed}"
             );
             Ok(())
         })
@@ -4028,29 +3928,57 @@ mod tests {
                 );
                 assert!(keys.insert((page.scope.as_str(), format!("{}/{}", page.key, write.name))));
                 assert!(
-                    write.own.is_none()
+                    write.extra.own.is_none()
                         || matches!(
                             write.send,
-                            Send::Choice { .. } | Send::Fields { .. } | Send::Shown { .. }
+                            Send::Choice { .. }
+                                | Send::Form { whole: true, .. }
+                                | Send::Shown { .. }
                         ),
                     "{}/{} checks its person only on a choice, form or confirmed button",
                     page.key,
                     write.name
                 );
-                if let Send::Form { form, .. }
-                | Send::Choice { form, .. }
-                | Send::Fields { form, .. } = write.send
-                {
+                if let Send::Form { form, .. } | Send::Choice { form, .. } = write.send {
                     assert!(serde_json::from_str::<Value>(form).is_ok_and(|form| form.is_object()));
                 }
-                if let Send::Fields { form, fixed, .. } = write.send {
+                if let Send::Form { form, .. } | Send::Choice { form, .. } = write.send {
+                    let form: Value = serde_json::from_str(form).unwrap();
+                    for scope in ["org", "project"] {
+                        assert!(
+                            form.get(scope).is_none(),
+                            "{}/{} takes {scope} from its form",
+                            page.key,
+                            write.name
+                        );
+                    }
+                }
+                if let Send::Choice { name, .. } = write.send {
+                    assert!(
+                        !matches!(name, "org" | "project"),
+                        "{}/{} chooses {name}",
+                        page.key,
+                        write.name
+                    );
+                }
+                if let Send::Form {
+                    form, fixed, whole, ..
+                } = write.send
+                {
+                    assert!(
+                        whole || fixed.is_none(),
+                        "{}/{} sends its form as is, so nothing fixed is laid over it",
+                        page.key,
+                        write.name
+                    );
                     assert!(fixed.is_none_or(|fixed| {
                         serde_json::from_str::<Value>(fixed).is_ok_and(|fixed| fixed.is_object())
                     }));
                     let form: Value = serde_json::from_str(form).unwrap();
                     for name in path_names(write.path) {
                         assert!(
-                            matches!(name, "org" | "project") || form.get(name).is_some(),
+                            matches!(name, "org" | "project")
+                                || (whole && form.get(name).is_some()),
                             "{}/{} fills {{{name}}} from no field",
                             page.key,
                             write.name

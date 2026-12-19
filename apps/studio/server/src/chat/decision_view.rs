@@ -2299,7 +2299,6 @@ mod tests {
                 provider: super::super::Provider::Slack,
                 app_user_id: "U_BOT".into(),
                 token: "xoxb-test".into(),
-                project_id: Some(project_id),
                 app_version: 14,
                 managed: true,
             };

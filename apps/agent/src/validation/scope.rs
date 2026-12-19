@@ -462,6 +462,27 @@ check = "total"
             .unwrap();
         };
         git(&dir, &["init", "-q"]).unwrap();
+        // Even two conflicting project roots must not affect an explicit task scope.
+        for name in [".verdict", ".oss-verdict"] {
+            let folder = dir.join(name);
+            std::fs::create_dir(&folder)?;
+            std::fs::write(
+                folder.join("contract.toml"),
+                r#"project="shop"
+thread="project-check"
+version=1
+[[check]]
+id="fail"
+run="false"
+[[obligation]]
+id="fails"
+claim="The project check passes"
+falsifier="The project check fails"
+check="fail"
+"#,
+            )?;
+        }
+        git(&dir, &["add", "--all"]).unwrap();
         commit("0");
         let make = |action: &str| Record {
             operation_id: if action == "freeze" {
@@ -515,6 +536,8 @@ check = "total"
                 frozen.environment["verdictStoreSha256"]
             );
             let payload = result.verdict_payload.unwrap();
+            assert_eq!(payload["verdicts"].as_array().unwrap().len(), 1);
+            assert_eq!(payload["reports"].as_array().unwrap().len(), 1);
             assert_eq!(
                 payload["reports"][0]["verdict"]["decision"],
                 if accepted { "accept" } else { "reject" }
