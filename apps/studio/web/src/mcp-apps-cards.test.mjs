@@ -493,6 +493,12 @@ test("Verdict keeps the thread’s order and selects a readable source and expli
     behavior:[{subjects:[base,head],compared:2,changed:1,unchanged:1,
       differences:[{input:"image",before:{label:"Passed"},after:{label:"Current"}}],unresolved:[]}]});
   assert.match(card().verdict.summary, /1 changed, 1 unchanged, 0 unresolved/);
+  Object.assign(sourceChange.verdict.behavior[0], {
+    compared:257, changed:256, differences:Array.from({length:256},(_,i)=>({
+      input:{code:i},before:{value:"accepted"},after:{value:"invalid"}
+    }))
+  });
+  assert.match(card().verdict.summary, /1 rule to review.*256 changed/);
   sourceChange.baseSha = "c".repeat(40);
   assert.equal(card().verdict.summary, status.verdict.summary);
   data.sourceChange = Object.assign(sourceChange, initial);

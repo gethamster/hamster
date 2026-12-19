@@ -360,6 +360,32 @@ try {
   await panel.getByRole('heading',{name:'Release evidence'}).waitFor();
   assert.equal(await panel.getByRole('link',{name:'follow-up thread'}).count(),0);
   assert.equal(await panel.getByText('Merged with failures',{exact:true}).count(),0);
+  // The code change passes. Rejected sample inputs stay separate from that decision.
+  const differences = Array.from({length:255},(_,i)=>({
+    input:{process:'Failed (exit '+(i+1)+')'},before:{result:'Passed'},after:{result:'Invalid report'}
+  }));
+  differences.unshift({...differences[0],input:{process:'Exit code missing'}});
+  change={...available,id:'submission:unknown',state:'pending',checks:[pinned],verdict:{...available.verdict,
+    verdict:'passed',behavior:[{subjects:[available.baseSha,available.headSha],compared:257,changed:256,
+    unchanged:1,unresolved:[],differences,proposals:differences.map((_,example_index)=>({example_index}))}]}};
+  const sentBefore= requests.length;
+  await page.goto(evidenceLink('rule-test'));
+  await panel.getByText('1 of 1 passed',{exact:true}).waitFor();
+  await comparison.getByText('Failed (exit 1–255)',{exact:true}).waitFor();
+  const rule = comparison.getByRole('button',{name:'Review rule',exact:true});
+  assert.equal(await rule.count(),1);
+  await rule.click();
+  await comparison.getByRole('button',{name:'Use new result'}).click();
+  assert.match(await draft.inputValue(), /256 examples.*\n.*Exit code missing.*1–255.*\n.*Invalid report/);
+  await panel.getByRole('button',{name:'Cancel',exact:true}).click();
+  await comparison.getByRole('button',{name:'Show all 256 examples'}).click();
+  const separate=comparison.getByRole('button',{name:'Review separately'});
+  assert.equal(await separate.count(),256);
+  await separate.first().click();
+  await comparison.getByRole('button',{name:'Use earlier result'}).click();
+  assert.match(await draft.inputValue(), /Exit code missing/);
+  assert.doesNotMatch(await draft.inputValue(), /1–255/);
+  assert.equal(requests.length,sentBefore);
   assert.deepEqual(errors,[]);
   console.log('Source settings exclude review; discovered source changes freeze exact revisions and source/import retries preserve approval identity.');
 } catch (error) { console.error('PAGE ERRORS',errors); console.error((await page.locator('body').innerText()).slice(0,6000)); throw error; } finally { await browser.close(); await server.close(); }

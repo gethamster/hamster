@@ -2,7 +2,7 @@
 //! participate in the decision, its counts, or eligibility to merge.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize, Serialize)]
 struct Comparison {
@@ -63,15 +63,50 @@ pub fn comparison(raw: &Value, base: &str, head: &str) -> Option<Value> {
             return None;
         }
     }
-    // Two distinct inputs can have the same output pair for unrelated
-    // reasons. Keep a separate choice for each. Ignore instructions and
-    // approval flags from the producer. Only a person can choose a result.
+    // Preserve every example for replay. Matching outputs alone cannot tell
+    // us that two inputs belong together. Only combine a single varying
+    // scalar field of the same type with the same exact output transition.
     let n = c.differences.len();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut seen = BTreeMap::new();
+    for (index, row) in c.differences.iter().enumerate() {
+        let field = row
+            .input
+            .as_object()
+            .filter(|v| v.len() == 1)
+            .and_then(|v| v.iter().next());
+        let kind = match field.map(|(_, v)| v) {
+            Some(Value::String(_)) => Some("string"),
+            Some(Value::Number(_)) => Some("number"),
+            Some(Value::Bool(_)) => Some("boolean"),
+            _ => None,
+        };
+        let group = if let (Some((name, _)), Some(kind)) = (field, kind) {
+            let key = serde_json::json!([name, kind, &row.before, &row.after]).to_string();
+            *seen.entry(key).or_insert(groups.len())
+        } else {
+            groups.len()
+        };
+        if group == groups.len() {
+            groups.push(Vec::new());
+        }
+        groups[group].push(index);
+    }
     let mut report = serde_json::to_value(c).ok()?;
     // The byte budget covers observations, not questions generated here.
     // A second projection must preserve a valid report near the limit.
     if report.to_string().len() > 65_536 {
         return None;
+    }
+    // Read questions from the projection only. A producer cannot supply
+    // instructions or turn a grouping into a contract or a merge decision.
+    if groups.len() < n {
+        report["review_groups"] = Value::Array(
+            groups
+                .into_iter()
+                .map(|indices| serde_json::json!({"example_indices":indices}))
+                .collect(),
+        );
     }
     if n > 0 {
         report["proposals"] = Value::Array(

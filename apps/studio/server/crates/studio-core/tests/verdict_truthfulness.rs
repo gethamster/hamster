@@ -183,3 +183,35 @@ fn generating_review_questions_does_not_consume_the_observation_budget() {
     raw["differences"][0]["input"] = json!("x".repeat(2_500));
     assert!(comparison(&raw, &base, &head).is_none());
 }
+
+#[test]
+fn review_groups_require_a_shared_field_type_and_transition() {
+    let (base, head) = ("a".repeat(40), "b".repeat(40));
+    let row = |input: Value, outcome: &str| {
+        json!({"input":input,
+        "before":{"result":"accepted"},"after":{"result":outcome}})
+    };
+    let mut rows: Vec<_> = (1..=256)
+        .map(|n| row(json!({"code":n}), "invalid"))
+        .collect();
+    rows.extend([
+        row(json!({"status":1}), "invalid"),
+        row(json!({"code":"1"}), "invalid"),
+        row(json!({"code":0}), "missing"),
+        row(json!({"code":-1,"method":"GET"}), "invalid"),
+        row(json!({"code":-2,"method":"POST"}), "invalid"),
+    ]);
+    let raw = json!({"subjects":[base,head],"compared":262,"changed":261,"unchanged":1,
+        "differences":rows, "unresolved":[{"input":{"code":null},"reason":"only_before"}],
+        "review_groups":[{"example_indices":[0,259],"decision":"accept"}]});
+    let project = |value| studio_core::verdict::comparison(value, &base, &head).unwrap();
+    let result = project(&raw);
+    assert_eq!(result["review_groups"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        result["review_groups"][0],
+        json!({"example_indices":(0..256).collect::<Vec<_>>()})
+    );
+    assert_eq!(result["differences"], raw["differences"]);
+    assert_eq!(result["unresolved"], raw["unresolved"]);
+    assert_eq!(project(&result), result);
+}

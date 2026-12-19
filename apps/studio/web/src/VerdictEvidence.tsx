@@ -146,7 +146,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
   const lockText = chief ? "Chief wrote this contract. The thread can't change it." : 'This contract is frozen.';
   return <Card size="sm" className="min-w-0 px-3" role="region" aria-label="Verdict contract">
     <div className="flex flex-wrap items-center gap-2">
-      <h3 className="inline-flex items-center gap-2 font-medium">Contract</h3>
+      <h3 className="inline-flex items-center gap-2 font-medium">Checks on this change</h3>
       {!!locked.length && <Popover open={showLock} onOpenChange={setShowLock}>
         <PopoverTrigger aria-label="Frozen contract" title={lockText} openOnHover className="cursor-pointer text-muted-foreground"><LockKeyhole size={12} /></PopoverTrigger>
         <PopoverContent className="grid gap-2 text-xs">
@@ -156,7 +156,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
       </Popover>}
       <div className="ml-auto flex items-center gap-2.5 text-xs">
         {retry && !prompt && <button type="button" title="Chief checks the change through Verdict again." className={link} onClick={() => setRequest({ kind: 'refresh' })}>Try again</button>}
-        <span className={label === 'Failed' && !fixes ? 'text-warning' : color(label)}>{label}</span>
+        <span className={label === 'Failed' && !fixes ? 'text-warning' : color(label)}>{label === 'Passed' && obligations.length > 0 && obligations.every(c => result(c) === 'Passed') ? obligations.length + ' of ' + obligations.length + ' passed' : label}</span>
       </div>
     </div>
     {prompt && (prompt.kind === 'refresh' ? retry : editable) && <VerdictRequest key={'request-' + (prompt.pair ?? prompt.kind)} project={project} change={change} {...prompt} close={() => setRequest(null)} />}

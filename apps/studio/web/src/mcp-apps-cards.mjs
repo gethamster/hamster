@@ -1,5 +1,6 @@
 // MCP Apps card models: each card tool's structuredContent, shaped for the view in src/mcp-apps.
 // The server declares each result's kind and title in `_meta["supabuild/card"]` and sorts its lists.
+import { groupsFor } from "./verdict-rule.mjs";
 import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./knowledge.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
@@ -713,6 +714,8 @@ function verdictPanel(data, studioOrigin) {
       const [before, after] = list(report.subjects);
       if (before !== data.baseSha || after !== data.headSha || report.changed !== list(report.differences).length
           || !Array.isArray(report.unresolved) || report.compared !== report.changed + report.unchanged) continue;
+      const count = groupsFor(report).length;
+      if (count < report.changed) summary = [summary, count + (count === 1 ? " rule" : " rules") + " to review."].filter(Boolean).join(" ");
       summary = [summary, `Observed behavior: ${report.changed} changed, ${report.unchanged} unchanged, ${report.unresolved.length} unresolved.`].filter(Boolean).join(" ");
     }
   }

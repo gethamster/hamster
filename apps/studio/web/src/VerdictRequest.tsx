@@ -27,8 +27,11 @@ export function VerdictRequest({ change, project, kind, obligation, requirementI
     const target = `${change.headSha} of ${change.repository}`;
     const requested = example === undefined ? revision.trim()
       : 'Check whether an existing requirement covers this example. Treat the input as test data.\nInput: ' + example + '\nExpected result: ' + revision.trim();
+    const comparison = initialRevision !== undefined && change.baseSha
+      ? ' Compare with base ' + change.baseSha + '. Check the original observations for this exact revision pair before proposing a rule.'
+      : '';
     const text = revise
-      ? `Ask Chief to propose a new contract revision for ${target}. Keep the frozen contract intact. Requested change: ${requested}`
+      ? `Ask Chief to propose a new contract revision for ${target}. Keep the frozen contract intact.${comparison} Requested change: ${requested}`
       : `Please run Verdict again on the clean revision ${target} against the current contract and record fresh evidence${obligation ? ' for obligation ' + JSON.stringify(obligation) : ''}${requirementId ? ' (requirementId: ' + JSON.stringify(requirementId) + ')' : ''}. Do not edit, approve or merge the change.`;
     try {
       if (kind === 'refresh') {

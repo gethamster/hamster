@@ -350,6 +350,11 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
 pub fn text(status: &Value) -> String {
     let mut lines = vec![status["summary"].as_str().unwrap_or_default().to_owned()];
     for report in status["behavior"].as_array().into_iter().flatten() {
+        if let Some(groups) = report["review_groups"].as_array() {
+            let count = groups.len();
+            let noun = if count == 1 { "rule" } else { "rules" };
+            lines.push(format!("{count} {noun} to review. The verdict applies to the contract checks."));
+        }
         lines.push(format!(
             "Behavior: {} changed, {} unchanged, {} unresolved.",
             report["changed"],
