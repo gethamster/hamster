@@ -88,7 +88,12 @@ try {
   assert.equal(await page.getByRole('button',{name:'Submit for review',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Review imported revision',exact:true}).count(),0);
   await page.goto(`${base}tests/managed-releases.html#releases?project=project-1`);
-  await page.getByRole('button',{name:/Fix login/}).click();
+  const firstChange = page.getByRole('button',{name:/Fix login/});
+  await firstChange.waitFor();
+  const changes = page.getByRole('table',{name:'Changes',exact:true});
+  await changes.getByText('Awaiting approval',{exact:true}).first().waitFor();
+  assert.match(await firstChange.getAttribute('aria-description'),/Out of date/);
+  await firstChange.click();
   await page.getByRole('button',{name:'Diff',exact:true}).click();
  await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
   if(process.argv.includes('--narrow')) await page.setViewportSize({width:390,height:844});
@@ -483,6 +488,27 @@ try {
   await panel.getByText('Screenshots: 2',{exact:true}).waitFor();
   assert.equal(requests.length,sentBefore+1);
 
+  // A check result must never replace the release stage or add a second line to it.
+  for (const sample of [
+    {state:'passed', verdict:'passed', expected:null},
+    {state:'failed', verdict:'failed', expected:'Checks failed. This does not block a merge.'},
+    {state:'failed', verdict:'failed', enforce:true, expected:'Checks failed. The contract must pass before merging.'},
+    {state:'failed', verdict:'failed', fixing:true, expected:'A fix is in progress.'},
+    {state:'failed', verdict:'passed', optional:true, expected:'One optional check failed.'},
+  ]) {
+    change = {...available,state:'pending',id:'submission:row-test',checks:[{...pinned,state:sample.state,
+      mandatory:!sample.optional,fixing:sample.fixing,verdictMode:sample.enforce?'enforce':'report'}],verdict:{verdict:sample.verdict}};
+    await page.goto(`${base}tests/managed-releases.html?case=row-${encodeURIComponent(sample.expected)}#releases?project=project-1`);
+    await firstChange.waitFor();
+    assert.equal(await firstChange.getAttribute('aria-description'),sample.expected);
+    const row = changes.getByRole('row').filter({has:firstChange});
+    assert.equal((await row.getByRole('cell').last().innerText()).trim(),'Awaiting approval');
+    if (sample.expected && !process.argv.includes('--narrow')) {
+      await firstChange.locator('svg').first().hover();
+      await page.getByText(sample.expected,{exact:true}).waitFor();
+      await page.mouse.move(0,0);
+    }
+  }
   assert.deepEqual(errors,[]);
   console.log('Source settings exclude review; discovered source changes freeze exact revisions and source/import retries preserve approval identity.');
 } catch (error) { console.error('PAGE ERRORS',errors); console.error((await page.locator('body').innerText()).slice(0,6000)); throw error; } finally { await browser.close(); await server.close(); }
