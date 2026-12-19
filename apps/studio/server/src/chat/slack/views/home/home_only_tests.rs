@@ -459,6 +459,37 @@ async fn postgres_needs_you_messages_preview_hide_old_and_clear() -> anyhow::Res
     .await
 }
 
+/// A reply answers only the replier's own copy: another recipient's message still waits.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_reply_answers_only_the_repliers_copy() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_reply_own_copy", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = teammate(&state, &ana, "Bob").await?;
+        let cara = teammate(&state, &ana, "Cara").await?;
+        let checkout = thread(&state, &ana, "Checkout").await?;
+        let sent = crate::team_messages::execute(&state, &ana, "messages.send", &json!({
+            "operationId": "to-both", "body": "Both of you: re-check the install",
+            "recipientIds": [bob.actor_id.to_string(), cara.actor_id.to_string()], "threadId": checkout})).await?;
+        let sent: Uuid = sent["messageId"].as_str().expect("id").parse()?;
+        crate::team_messages::execute(&state, &bob, "messages.send", &json!({
+            "operationId": "bob-answers", "body": "Done", "memberId": ana.actor_id, "threadId": checkout})).await?;
+        let state_of = |who: Uuid| {
+            let pool = pool.clone();
+            async move {
+                anyhow::Ok(sqlx::query_scalar::<_, String>("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=$2")
+                    .bind(who).bind(sent).fetch_one(&pool).await?)
+            }
+        };
+        assert_eq!(state_of(bob.actor_id).await?, "replied");
+        assert_eq!(state_of(cara.actor_id).await?, "pending", "Cara still owes her own answer");
+        Ok(())
+    })
+    .await
+}
+
 /// Mark all seen marks exactly what Needs you lists: not a snoozed row, not one already
 /// answered, and its count is the confirm's count.
 #[tokio::test]
