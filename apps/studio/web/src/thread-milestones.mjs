@@ -6,7 +6,7 @@ import { timelineEvents } from './thread-timeline.mjs';
 import { timelineIndex } from './timeline-placement.mjs';
 import { GROUP_WINDOW_MS } from './media-card.mjs';
 import { displayTitle } from './display-title.mjs';
-import { splitFrontmatter } from './markdown.mjs';
+import { markdownLinkLabels, splitFrontmatter } from './markdown.mjs';
 import { knowledgeKind } from './knowledge-kind.mjs';
 import { memberName } from './member-name.mjs';
 
@@ -381,7 +381,7 @@ export function threadMilestones(thread) {
       key: `question:${question.id}`,
       kind: 'question',
       stageLabel: MILESTONE_STAGE_LABELS.question,
-      title: cleanLine(question.question, 'Open question'),
+      title: cleanLine(markdownLinkLabels(question.question), 'Open question'),
       meta: `Asked of ${waitingFor}`,
       status: 'open',
       at: null,

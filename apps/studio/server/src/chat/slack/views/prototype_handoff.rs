@@ -22,6 +22,7 @@ use crate::{
 };
 use sqlx::{Postgres, Transaction};
 use std::time::Duration;
+use studio_core::PRODUCT_NAME;
 
 mod cloud;
 pub(super) use cloud::submit_cloud;
@@ -133,10 +134,16 @@ fn disconnected_modal(origin: &str, media_id: Uuid) -> Value {
                 "No local agent is connected for this project. Connect your local agent in <{agents_url}|Settings → Agents>, then try again."
             )),
             mrkdwn_section(&format!(
-                "Or tell your agent to read this prototype directly:\n`read media/{media_id}`"
+                "Meanwhile, <{}|open the prototype in {PRODUCT_NAME}> to review it.",
+                prototype_url(origin, media_id)
             )),
         ]
     })
+}
+
+/// Where a member opens the prototype in Hamster: sign-in first when needed, then the prototype.
+fn prototype_url(origin: &str, media_id: Uuid) -> String {
+    format!("{}/api/v1/media/{media_id}", origin.trim_end_matches('/'))
 }
 
 fn agents_url(origin: &str) -> String {
@@ -157,10 +164,42 @@ enum CloudBlock {
     Permission,
     /// The prototype's thread already holds a delivery, which a thread holds at most one of.
     Running(Uuid),
-    /// The project has no code repository to build in.
-    Source,
+    /// The project's code cannot be checked out, for `gap`. `can_connect` is whether this member
+    /// holds [`SourceGap::right`], so the copy names who acts.
+    Source { gap: SourceGap, can_connect: bool },
     /// Neither the member's coding subscription nor the hosted model is available.
     Model,
+}
+
+/// What the project's stored Source rows show is missing for a cloud build
+/// (`source::readiness::build_source`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SourceGap {
+    /// No repository is chosen, and the organization has a GitHub installation or none is needed.
+    NoRepository,
+    /// No repository is chosen, and GitHub is not connected to the organization.
+    GitHubNotConnected,
+    /// An Our Git repository is chosen, but its connection is not active.
+    OurGitInactive,
+}
+
+impl SourceGap {
+    /// The right that fixes the gap: Merge Git chooses a repository in the project's Source
+    /// settings; installing GitHub (`github::flows`) and connecting Our Git with a token
+    /// (`source::our_git::enroll`) need Manage organization.
+    pub(super) fn right(self) -> &'static str {
+        match self {
+            Self::NoRepository => "git_merge",
+            Self::GitHubNotConnected | Self::OurGitInactive => "manage_org",
+        }
+    }
+
+    fn who_fixes(self) -> &'static str {
+        match self.right() {
+            "git_merge" => "a project admin",
+            _ => "an organization admin",
+        }
+    }
 }
 
 impl CloudBlock {
@@ -179,18 +218,43 @@ impl CloudBlock {
         match self {
             Self::Permission => "Cloud sandbox builds need permission to create threads and run work in this project. Ask a project admin for access.".to_owned(),
             Self::Running(thread) => format!(
-                "This prototype already has a cloud delivery. {}.",
-                link("Open its thread in Hamster", &thread_url(origin, thread))
-            ),
-            Self::Source => format!(
-                "Cloud sandbox builds need a code repository. Connect one in {}.",
+                "This prototype already has a cloud build. {}.",
                 link(
-                    "project Source settings",
-                    &crate::source::readiness::settings_url(origin, project)
+                    &format!("Open its thread in {PRODUCT_NAME}"),
+                    &thread_url(origin, thread)
                 )
             ),
+            Self::Source { gap, can_connect } => {
+                let settings = crate::source::readiness::settings_url(origin, project);
+                let (why, admin_step, member_step) = match gap {
+                    SourceGap::NoRepository => (
+                        "Cloud sandbox builds need a code repository. This project has none yet.",
+                        "Connect a repository",
+                        "connect one",
+                    ),
+                    SourceGap::GitHubNotConnected => (
+                        "Cloud sandbox builds need a code repository. GitHub is not connected to this organization, and this project has no repository.",
+                        "Connect GitHub and choose a repository",
+                        "connect a repository",
+                    ),
+                    SourceGap::OurGitInactive => (
+                        "The project's Our Git connection is not active, so a cloud sandbox cannot check out its code.",
+                        "Reconnect it",
+                        "reconnect it",
+                    ),
+                };
+                if can_connect {
+                    format!("{why} {} in project Source settings.", link(admin_step, &settings))
+                } else {
+                    format!(
+                        "{why} Ask {} to {member_step} in {}.",
+                        gap.who_fixes(),
+                        link("project Source settings", &settings)
+                    )
+                }
+            }
             Self::Model => format!(
-                "Cloud sandbox builds need a coding model. Connect a coding subscription in {}.",
+                "Cloud sandbox builds need a coding model. Connect your coding subscription in {}.",
                 link(
                     "Settings → Inference",
                     &format!("{origin}/#settings/personal-inference")
@@ -209,8 +273,9 @@ struct Offer {
 }
 
 /// The `Build prototype` modal for each readiness state. A cloud build never waits on a local
-/// agent, and a local send never waits on cloud setup. `Err` is the modal shown when neither
-/// can run: it has no submit button.
+/// agent, and a local send never waits on cloud setup. `Err` holds the blocks shown when neither
+/// can run: why, and what the member can do now ([`unavailable_blocks`]).
+#[allow(clippy::too_many_arguments)]
 fn offer(
     origin: &str,
     project: Uuid,
@@ -219,10 +284,11 @@ fn offer(
     existing: Option<(Uuid, Option<&str>)>,
     cloud: Option<CloudBlock>,
     local: bool,
-) -> Result<Offer, Value> {
+    share: bool,
+) -> Result<Offer, Vec<Value>> {
     let cloud_ready = cloud.is_none();
     if !cloud_ready && !local {
-        return Err(unavailable_modal(origin, project, media_id, cloud));
+        return Err(unavailable_blocks(origin, project, media_id, cloud, share));
     }
     let escaped_title = super::super::escaped(title);
     let (fresh, reused) = match (cloud_ready, local) {
@@ -293,28 +359,36 @@ fn offer(
     })
 }
 
-fn unavailable_modal(
+/// Why neither destination can build the prototype now, then what works without either:
+/// sharing it for feedback (`share`: the member created it and the organization allows share
+/// links, so the modal submits as the `Share prototype` modal does), or opening it in Hamster.
+fn unavailable_blocks(
     origin: &str,
     project: Uuid,
     media_id: Uuid,
     cloud: Option<CloudBlock>,
-) -> Value {
+    share: bool,
+) -> Vec<Value> {
     let cloud = cloud.unwrap_or(CloudBlock::Permission).text(origin, project);
-    json!({
-        "type": "modal",
-        "title": plain(BUTTON_LABEL),
-        "close": plain("Close"),
-        "blocks": [
-            mrkdwn_section(&format!("*Cloud sandbox:* {cloud}")),
-            mrkdwn_section(&format!(
-                "*Local agent:* No local agent is connected for this project. Connect your local agent in <{}|Settings → Agents>.",
-                agents_url(origin)
-            )),
-            mrkdwn_section(&format!(
-                "Or tell your agent to read this prototype directly:\n`read media/{media_id}`"
-            )),
-        ]
-    })
+    let mut blocks = vec![
+        mrkdwn_section(&format!("*Cloud sandbox:* {cloud}")),
+        mrkdwn_section(&format!(
+            "*Local agent:* No local agent is connected for this project. Connect your local agent in <{}|Settings → Agents>.",
+            agents_url(origin)
+        )),
+    ];
+    if share {
+        blocks.push(mrkdwn_section(&format!(
+            "*Do this now:* share the prototype for feedback. People open a share link without a {PRODUCT_NAME} account, and it needs no repository or agent."
+        )));
+        blocks.push(share::ttl_input());
+    } else {
+        blocks.push(mrkdwn_section(&format!(
+            "*Do this now:* <{}|open the prototype in {PRODUCT_NAME}> to review it with your team.",
+            prototype_url(origin, media_id)
+        )));
+    }
+    blocks
 }
 
 fn receipt_blocks(
@@ -522,6 +596,11 @@ pub(super) async fn form(
     let cloud = cloud::blocker(state, &grant, org_id, project_id, existing_id).await?;
     let origin = state.config.origin();
     let title = share::prototype_title(&item.caption);
+    // Only when neither destination can run: sharing for feedback is the step left.
+    let share = cloud.is_some()
+        && receiver.is_none()
+        && item.uploader == grant.actor_id
+        && share_link::org_sharing_enabled(&state.pool, org_id).await?;
     let offer = match offer(
         origin,
         project_id,
@@ -530,9 +609,33 @@ pub(super) async fn form(
         existing.as_ref().map(|(id, t)| (*id, t.as_deref())),
         cloud,
         receiver.is_some(),
+        share,
     ) {
         Ok(offer) => offer,
-        Err(unavailable) => return Ok(unavailable),
+        Err(blocks) if share => {
+            return modal(
+                Form {
+                    user: user.to_owned(),
+                    connection: person.connection,
+                    request: Request::SharePrototype {
+                        project: project_id,
+                        media: media_id,
+                        title,
+                    },
+                },
+                BUTTON_LABEL,
+                "Share for feedback",
+                blocks,
+            );
+        }
+        Err(blocks) => {
+            return Ok(json!({
+                "type": "modal",
+                "title": plain(BUTTON_LABEL),
+                "close": plain("Close"),
+                "blocks": blocks,
+            }));
+        }
     };
     modal(
         Form {
@@ -774,7 +877,6 @@ pub(super) async fn submit_view(
             subscription,
             project: project_id,
             entry,
-            media: media_id,
         },
     ));
 
@@ -829,7 +931,6 @@ struct Sent {
     subscription: String,
     project: Uuid,
     entry: Uuid,
-    media: Uuid,
 }
 
 /// Delivers the comment to the member's local agent now, then tells Slack the truth: the
@@ -855,12 +956,7 @@ async fn deliver_and_confirm(state: AppState, install: Install, handoff: Handoff
         ?outcome,
         "Slack prototype send did not reach the local agent"
     );
-    let message = local_failed(
-        state.config.origin(),
-        &handoff.title,
-        handoff.thread,
-        sent.media,
-    );
+    let message = local_failed(state.config.origin(), &handoff.title, handoff.thread);
     // A failure is always sent, on Home only too: the modal has closed.
     if let Err(error) = super::super::post_direct(&install.token, &handoff.user, &message).await {
         tracing::warn!(%error, thread_id = %handoff.thread, "Slack prototype send failure DM not posted");
@@ -868,14 +964,14 @@ async fn deliver_and_confirm(state: AppState, install: Install, handoff: Handoff
 }
 
 /// The direct message sent when the local agent did not accept the prototype, in Markdown.
-fn local_failed(origin: &str, title: &str, thread: Uuid, media_id: Uuid) -> String {
+fn local_failed(origin: &str, title: &str, thread: Uuid) -> String {
     let title: String = title
         .chars()
         .filter(|c| !"[]()<>`*_~|".contains(*c))
         .collect();
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     format!(
-        "Your local agent did not get “{title}”. Make sure your agent is running and connected in [Settings → Agents]({agents}). Then click Build prototype again to retry, or choose the cloud sandbox. The prototype is on [its thread in Hamster]({thread}). Your agent can also read it with `read media/{media_id}`.",
+        "Your local agent did not get “{title}”. Make sure your agent is running and connected in [Settings → Agents]({agents}). Then click Build prototype again to retry, or choose the cloud sandbox. The prototype is on [its thread in {PRODUCT_NAME}]({thread}).",
         agents = agents_url(origin),
         thread = thread_url(origin, thread),
     )
@@ -1116,12 +1212,15 @@ mod tests {
     }
 
     #[test]
-    fn disconnected_modal_links_to_agents_settings_and_includes_read_media_fallback() {
+    fn disconnected_modal_links_to_agents_settings_and_the_prototype() {
         let media = Uuid::new_v4();
         let view = disconnected_modal("https://hamster.example.com/", media);
         let serialized = view.to_string();
-        assert!(serialized.contains("https://hamster.example.com/#settings/agents"));
-        assert!(serialized.contains(&format!("read media/{media}")));
+        assert!(serialized.contains("<https://hamster.example.com/#settings/agents|Settings → Agents>"));
+        assert!(serialized.contains(&format!(
+            "<https://hamster.example.com/api/v1/media/{media}|open the prototype in Hamster>"
+        )));
+        assert!(!serialized.contains("read media/"), "{serialized}");
         assert!(!contains_quote_indent(&view));
     }
 
@@ -1134,7 +1233,7 @@ mod tests {
     #[test]
     fn both_ready_offers_a_destination_menu_defaulting_to_the_cloud() {
         let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
-        let offer = offer(ORIGIN, project, media, "Pricing", None, None, true).unwrap();
+        let offer = offer(ORIGIN, project, media, "Pricing", None, None, true, false).unwrap();
         assert!(offer.cloud && offer.local);
         let menu = offer
             .blocks
@@ -1157,7 +1256,7 @@ mod tests {
     #[test]
     fn cloud_only_hints_at_connecting_a_local_agent() {
         let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
-        let offer = offer(ORIGIN, project, media, "Pricing", None, None, false).unwrap();
+        let offer = offer(ORIGIN, project, media, "Pricing", None, None, false, false).unwrap();
         assert!(offer.cloud && !offer.local);
         assert!(!offer.blocks.iter().any(|b| b["block_id"] == DESTINATION_FIELD));
         let text = texts(&offer.blocks);
@@ -1170,7 +1269,10 @@ mod tests {
     fn local_only_explains_why_the_cloud_is_unavailable() {
         let (project, media, thread) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         for (block, expected) in [
-            (CloudBlock::Source, "need a code repository".to_owned()),
+            (
+                CloudBlock::Source { gap: SourceGap::NoRepository, can_connect: true },
+                "need a code repository".to_owned(),
+            ),
             (CloudBlock::Model, "#settings/personal-inference".to_owned()),
             (CloudBlock::Permission, "Ask a project admin".to_owned()),
             (
@@ -1178,7 +1280,8 @@ mod tests {
                 format!("https://hamster.example.com/threads/{thread}"),
             ),
         ] {
-            let offer = offer(ORIGIN, project, media, "Pricing", None, Some(block), true).unwrap();
+            let offer =
+                offer(ORIGIN, project, media, "Pricing", None, Some(block), true, false).unwrap();
             assert!(!offer.cloud && offer.local);
             let text = texts(&offer.blocks);
             assert!(text.contains("Cloud sandbox unavailable: "), "{text}");
@@ -1190,16 +1293,27 @@ mod tests {
     }
 
     #[test]
-    fn neither_ready_shows_setup_links_without_a_submit_button() {
+    fn neither_ready_shows_setup_links_and_a_step_that_works_now() {
         let (project, media) = (Uuid::new_v4(), Uuid::new_v4());
-        let view = offer(ORIGIN, project, media, "Pricing", None, Some(CloudBlock::Source), false)
-            .unwrap_err();
-        assert!(view.get("submit").is_none());
-        let text = view.to_string();
-        assert!(text.contains("https://hamster.example.com/#settings/agents"), "{text}");
-        assert!(text.contains(&format!("/projects/{project}")) || text.contains("Source"), "{text}");
-        assert!(text.contains(&format!("read media/{media}")), "{text}");
-        assert!(!contains_quote_indent(&view));
+        let source = Some(CloudBlock::Source { gap: SourceGap::NoRepository, can_connect: false });
+        let settings = crate::source::readiness::settings_url(ORIGIN.trim_end_matches('/'), project);
+        // Not the creator, or sharing is off: open the prototype in Hamster.
+        let blocks = offer(ORIGIN, project, media, "Pricing", None, source, false, false).unwrap_err();
+        let text = texts(&blocks);
+        assert!(text.contains("<https://hamster.example.com/#settings/agents|Settings → Agents>"), "{text}");
+        assert!(text.contains("Ask a project admin to connect one"), "{text}");
+        assert!(text.contains(&format!("<{settings}|project Source settings>")), "{text}");
+        assert!(text.contains(&format!(
+            "*Do this now:* <https://hamster.example.com/api/v1/media/{media}|open the prototype in Hamster>"
+        )), "{text}");
+        assert!(!text.contains("read media/"), "{text}");
+        assert!(!blocks.iter().any(|b| b["block_id"] == share::TTL_FIELD), "{text}");
+        assert!(!contains_quote_indent(&json!(blocks)));
+        // The creator, with sharing on: the modal offers a share link for feedback.
+        let blocks = offer(ORIGIN, project, media, "Pricing", None, source, false, true).unwrap_err();
+        let text = texts(&blocks);
+        assert!(text.contains("*Do this now:* share the prototype for feedback"), "{text}");
+        assert!(blocks.iter().any(|b| b["block_id"] == share::TTL_FIELD), "{text}");
     }
 
     #[test]
@@ -1213,6 +1327,7 @@ mod tests {
             Some((thread, Some("Pricing work"))),
             None,
             true,
+            false,
         )
         .unwrap();
         let text = texts(&offer.blocks);
@@ -1238,8 +1353,8 @@ mod tests {
 
     #[test]
     fn local_failure_direct_message_is_markdown_with_every_way_forward() {
-        let (thread, media) = (Uuid::new_v4(), Uuid::new_v4());
-        let message = local_failed(ORIGIN, "Pricing [x](https://evil)\n> *Sim*", thread, media);
+        let thread = Uuid::new_v4();
+        let message = local_failed(ORIGIN, "Pricing [x](https://evil)\n> *Sim*", thread);
         assert!(
             message.starts_with("Your local agent did not get “Pricing xhttps://evil Sim”."),
             "{message}"
@@ -1254,10 +1369,7 @@ mod tests {
             )),
             "{message}"
         );
-        assert!(
-            message.contains(&format!("`read media/{media}`")),
-            "{message}"
-        );
+        assert!(!message.contains("read media/"), "{message}");
         assert!(
             message.contains("click Build prototype again to retry"),
             "{message}"

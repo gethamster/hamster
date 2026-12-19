@@ -255,14 +255,6 @@ const GUIDES: [(&str, &str); 2] = [
     ),
 ];
 
-/// The roots the code writes Chief's working copies under, through the file API.
-const ROOTS: [&str; 4] = [
-    system_agent::knowledge_files::PUBLISHED,
-    system_agent::knowledge_files::DRAFTS,
-    system_agent::knowledge_files::MAP,
-    system_agent::media_files::ROOT,
-];
-
 /// Every `code` span of the guides.
 fn spans() -> Vec<(&'static str, &'static str)> {
     GUIDES
@@ -286,47 +278,77 @@ async fn the_prompt_names_where_the_working_copies_really_are() {
     assert!(!file_paths.is_empty());
     for (name, path) in &file_paths {
         assert!(
-            ROOTS.iter().any(|root| path.starts_with(root)),
+            path.starts_with(system_agent::knowledge_files::DRAFTS),
             "{name} names {path}, which the code does not write"
         );
     }
-    let command_paths: Vec<_> = spans()
-        .into_iter()
-        .filter(|(_, s)| s.starts_with("knowledge/") || s.starts_with("media/"))
-        .map(|(_, s)| s)
-        .collect();
-    for needed in ["knowledge/MAP.md", "knowledge/published/", "media/index.md"] {
-        assert!(
-            command_paths.contains(&needed),
-            "the prompt gives bash {needed}"
-        );
-    }
-
     let app_root = tempfile::tempdir().unwrap();
-    let backends: Vec<(&str, Arc<dyn SandboxBackend>)> = vec![
-        ("process", plain()),
-        // Chief's team workspace on Linux: Landlock, HOME set to the conversation directory.
-        #[cfg(target_os = "linux")]
-        ("confined", Arc::new(confined())),
-    ];
-    for (kind, backend) in backends {
-        let (_handle, session) = open(&*backend, app_root.path(), kind).await;
-        for file in [
-            system_agent::knowledge_files::MAP.to_owned(),
-            format!(
-                "{}/decisions/a.md",
-                system_agent::knowledge_files::PUBLISHED
+    let (_handle, session) = open(&*plain(), app_root.path(), "draft-test").await;
+    session
+        .write_text_file(
+            &format!(
+                "{}/decisions/example.md",
+                system_agent::knowledge_files::DRAFTS
             ),
-            format!("{}/decisions/b.md", system_agent::knowledge_files::DRAFTS),
-            format!("{}/index.md", system_agent::media_files::ROOT),
-        ] {
-            session.write_text_file(&file, "x".into()).await.unwrap();
+            "example".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sh(&*session, "cat knowledge/drafts/decisions/example.md").await,
+        (0, "example".to_owned())
+    );
+    assert!(!spans().iter().any(|(_,path)|path.starts_with("knowledge/published/") || path.starts_with("media/")));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn published_files_are_outside_read_file_and_shell_even_through_symlinks() {
+    let root = tempfile::tempdir().unwrap();
+    let published = root.path().join(".adam/project-files-v2/project/published");
+    std::fs::create_dir_all(&published).unwrap();
+    let file = published.join("restricted.md");
+    std::fs::write(&file, "restricted").unwrap();
+    let backend = conversation_sandbox::ConfinedProcessBackend::with_helper(
+        env!("CARGO_BIN_EXE_system-agent").into(),
+    )
+    .unwrap();
+    let (_handle, session) = open(&backend, root.path(), "narrow").await;
+    let dir = root.path().join(".adam/sandbox/sessions/narrow");
+    std::fs::write(dir.join("local.md"), "local content").unwrap();
+    let local = session
+        .read_text_file(adam::SandboxReadTextFileOptions {
+            path: "/workspace/local.md".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(local.as_deref(), Some("local content"));
+    // The command helper fails closed on kernels without Linux Landlock.
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        sh(&*session, "cat local.md").await,
+        (0, "local content".into())
+    );
+    std::os::unix::fs::symlink(&published, dir.join("alias")).unwrap();
+    for path in [
+        file.display().to_string(),
+        "/workspace/../../../project-files-v2/project/published/restricted.md".into(),
+        "/workspace/alias/restricted.md".into(),
+    ] {
+        let read = session
+            .read_text_file(adam::SandboxReadTextFileOptions {
+                path: path.clone(),
+                ..Default::default()
+            })
+            .await;
+        assert!(!matches!(read, Ok(Some(_))), "read_file opened {path}");
+        #[cfg(target_os = "linux")]
+        {
+            let shell_path = path.strip_prefix("/workspace/").unwrap_or(&path);
+            let (code, output) = sh(&*session, &format!("cat '{shell_path}'")).await;
+            assert_ne!(code, 0, "shell opened {path}");
+            assert!(!output.contains("restricted"));
         }
-        for path in &command_paths {
-            let (code, _) = sh(&*session, &format!("test -e {path}")).await;
-            assert_eq!(code, 0, "{kind}: bash cannot reach {path}");
-        }
-        let (code, _) = sh(&*session, "test -e /workspace/knowledge/MAP.md").await;
-        assert_ne!(code, 0, "{kind}: commands see a literal /workspace");
     }
 }

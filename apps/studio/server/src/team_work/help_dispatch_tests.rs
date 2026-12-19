@@ -395,6 +395,11 @@ async fn comment_scenario(f: Fixture, harness: Harness) -> anyhow::Result<()> {
         sqlx::query_scalar::<_,i64>("SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'comment/%'")
             .bind(f.thread).fetch_one(&f.pool)
     };
+    // A receipt is "Picked up by the delivery sandbox" under the comment, with no words.
+    let pickups = || {
+        sqlx::query_as::<_,(Option<String>,Option<String>,Uuid)>("SELECT body,data->>'agent',actor_id FROM thread_activity WHERE thread_id=$1 AND kind='picked_up' ORDER BY created_at")
+            .bind(f.thread).fetch_all(&f.pool)
+    };
     execute_member(
         &f.state,
         commenter.actor_id,
@@ -445,6 +450,7 @@ async fn comment_scenario(f: Fixture, harness: Harness) -> anyhow::Result<()> {
     }
     assert_eq!(count().await?, 3);
     assert!(receipts().await?.is_empty());
+    assert!(pickups().await?.is_empty());
     let sent = harness.messages.lock().unwrap().len();
     for (by, words) in [
         ("Owner in Studio", "Use a table."),
@@ -459,12 +465,14 @@ async fn comment_scenario(f: Fixture, harness: Harness) -> anyhow::Result<()> {
         );
     }
     assert_eq!(harness.messages.lock().unwrap().len(), sent + 3);
-    let confirmations = receipts().await?;
-    assert_eq!(confirmations.len(), 3);
     assert!(
-        confirmations
-            .iter()
-            .all(|s| s.starts_with("The build received"))
+        receipts().await?.is_empty(),
+        "an accepted comment gets no receipt comment"
+    );
+    assert_eq!(
+        pickups().await?,
+        vec![(None, Some("delivery-sandbox".to_owned()), owner); 3],
+        "each accepted comment is marked Picked up by the delivery sandbox"
     );
     execute_member(
         &f.state,
@@ -484,7 +492,12 @@ async fn comment_scenario(f: Fixture, harness: Harness) -> anyhow::Result<()> {
     assert_eq!(count().await?, 4);
     assert!(!dispatch_one(&f.state).await?);
     let all = receipts().await?;
-    assert_eq!(all.len(), 4);
-    assert!(all.last().unwrap().contains("did not confirm"));
+    assert_eq!(
+        all.len(),
+        1,
+        "only the comment that did not land gets words"
+    );
+    assert!(all[0].contains("did not confirm"));
+    assert_eq!(pickups().await?.len(), 3);
     Ok(())
 }

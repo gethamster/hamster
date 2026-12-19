@@ -85,6 +85,7 @@ pub(super) async fn pending(
 struct Start {
     /// The provider's one-time token for making apps (Slack: an app configuration token).
     provider_token: String,
+    /// Optional default project, kept for older clients; Studio no longer asks for one.
     project_id: Option<Uuid>,
 }
 
@@ -326,20 +327,53 @@ async fn authorized(
     let Some(provider) = Provider::parse(&provider) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Err(error) = finish(&state, provider, back).await {
-        tracing::warn!(provider = provider.as_str(), %error, "chat app consent not finished");
-    }
-    Redirect::to(
-        &crate::system_mcp::links::SettingsPage::OrganizationAgents.url(state.config.origin()),
-    )
-    .into_response()
+    let page = crate::system_mcp::links::SettingsPage::OrganizationAgents;
+    let origin = state.config.origin().trim_end_matches('/').to_owned();
+    let has_code = back.code.is_some();
+    let url = match finish(&state, provider, back).await {
+        Ok(Finished::Known) => page.url(&origin),
+        Ok(Finished::Unknown { has_state }) => {
+            // The admin chose Install in the provider's app directory or app settings, or the
+            // consent link expired. No token is stored from a redirect Studio did not start.
+            tracing::warn!(
+                provider = provider.as_str(),
+                has_state,
+                has_code,
+                "chat app consent redirect matched no waiting app; nothing installed"
+            );
+            // A state Studio once issued (expired, or already used by a replayed redirect)
+            // changed nothing; only a redirect without one started in the provider.
+            let note = if has_state { STALE_INSTALL } else { UNVERIFIED_INSTALL };
+            format!("{origin}/?{note}{}", page.hash())
+        }
+        Err(error) => {
+            tracing::warn!(provider = provider.as_str(), %error, "chat app consent not finished");
+            page.url(&origin)
+        }
+    };
+    Redirect::to(&url).into_response()
 }
 
-async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<()> {
+/// The query Settings reads to say an install that started in the provider must be finished
+/// from Hamster. A fixed value: nothing from the redirect is passed on.
+const UNVERIFIED_INSTALL: &str = "chatInstall=unverified";
+/// The query Settings reads to say the consent link was no longer valid, so nothing changed.
+const STALE_INSTALL: &str = "chatInstall=stale";
+
+/// What the consent redirect matched.
+#[derive(Debug, PartialEq, Eq)]
+enum Finished {
+    /// A waiting app started from Settings; its install is made or its failure is saved.
+    Known,
+    /// No state, or a state no waiting app holds: the install did not start in Hamster.
+    Unknown { has_state: bool },
+}
+
+async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<Finished> {
     let Some(token) = back.state.filter(|s| !s.is_empty() && s.len() <= 128) else {
-        return Ok(());
+        return Ok(Finished::Unknown { has_state: false });
     };
-    // An unknown or expired state finds nothing; there is nothing to show anyone.
+    // An unknown or expired state finds nothing: nothing is installed.
     let Some(row) = sqlx::query(
         "SELECT install_id,org_id,app_id,app_version,client_id,client_reference,verification_reference,project_id,verified_at,initiated_by FROM chat_setups WHERE state_hash=$1 AND provider=$2 AND expires_at>now()",
     )
@@ -348,7 +382,7 @@ async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<(
     .fetch_optional(&state.pool)
     .await?
     else {
-        return Ok(());
+        return Ok(Finished::Unknown { has_state: true });
     };
     let install: Uuid = row.get("install_id");
     let result = match (back.error, back.code) {
@@ -370,7 +404,7 @@ async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<(
             .execute(&state.pool)
             .await?;
     }
-    result
+    result.map(|()| Finished::Known)
 }
 
 /// Trades the code for the app's credential and makes the install from the waiting row.
@@ -457,6 +491,36 @@ async fn connect(
 
 #[cfg(test)]
 mod tests {
+    use super::{Back, Finished, finish};
+    use crate::chat::Provider;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_redirect_hamster_did_not_start_installs_nothing() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_app_unverified_redirect", |pool| async move {
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            let back = |state: Option<&str>| Back {
+                code: Some("slack-code".into()),
+                state: state.map(Into::into),
+                error: None,
+            };
+            assert_eq!(
+                finish(&state, Provider::Slack, back(None)).await?,
+                Finished::Unknown { has_state: false }
+            );
+            assert_eq!(
+                finish(&state, Provider::Slack, back(Some("not-a-hamster-state"))).await?,
+                Finished::Unknown { has_state: true }
+            );
+            let installs: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_installs")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(installs, 0);
+            Ok(())
+        })
+        .await
+    }
+
     #[test]
     fn consent_url_carries_redirect_and_state() {
         let url = super::consent_url(

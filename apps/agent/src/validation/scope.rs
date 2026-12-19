@@ -281,6 +281,7 @@ async fn judge(
     }
     if freeze {
         ensure!(out.status.success(), "Verdict refused the contract");
+        checkpoint(&database).await?;
         ensure!(
             !database
                 .with_extension("db-wal")
@@ -323,9 +324,61 @@ async fn judge(
     Ok(())
 }
 
+// SQLite may leave committed pages in a WAL after the CLI exits. Checkpoint them
+// before copying the database, and fail closed if another connection prevents it.
+async fn checkpoint(database: &Path) -> anyhow::Result<()> {
+    let mut command = tokio::process::Command::new("/usr/bin/python3");
+    command
+        .args(["-I", "-c", include_str!("verdict_checkpoint.py")])
+        .arg(database)
+        .env_clear();
+    let result = capture(&mut command, VERSION_TIMEOUT, Purpose::Verdict)
+        .await?
+        .context("Verdict checkpoint timed out")?;
+    ensure!(
+        result.status.success(),
+        "Verdict could not checkpoint the frozen contract"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn checkpoint_preserves_committed_wal_pages_in_the_snapshot() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let database = temp.path().join("verdict.db");
+        let status = std::process::Command::new("/usr/bin/python3")
+            .args(["-I", "-c", "import os,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('PRAGMA journal_mode=WAL'); c.execute('CREATE TABLE frozen (value TEXT)'); c.execute(\"INSERT INTO frozen VALUES ('original')\"); c.commit(); os._exit(0)"])
+            .arg(&database)
+            .status()?;
+        assert!(status.success());
+        assert!(database.with_extension("db-wal").metadata()?.len() > 0);
+        checkpoint(&database).await?;
+        assert!(
+            !database
+                .with_extension("db-wal")
+                .metadata()
+                .is_ok_and(|m| m.len() > 0)
+        );
+        let status = std::process::Command::new("/usr/bin/python3")
+            .args(["-I", "-c", "import pathlib,sqlite3,sys; p=pathlib.Path(sys.argv[1]).resolve(); c=sqlite3.connect(p.as_uri()+'?mode=ro&immutable=1',uri=True); assert c.execute('SELECT value FROM frozen').fetchone()==('original',)"])
+            .arg(&database)
+            .status()?;
+        assert!(status.success());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checkpoint_rejects_a_missing_store() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let database = temp.path().join("missing.db");
+        assert!(checkpoint(&database).await.is_err());
+        assert!(!database.exists());
+        Ok(())
+    }
 
     fn bound() -> Value {
         json!({"verdictMode":"report",
@@ -409,6 +462,27 @@ check = "total"
             .unwrap();
         };
         git(&dir, &["init", "-q"]).unwrap();
+        // Even two conflicting project roots must not affect an explicit task scope.
+        for name in [".verdict", ".oss-verdict"] {
+            let folder = dir.join(name);
+            std::fs::create_dir(&folder)?;
+            std::fs::write(
+                folder.join("contract.toml"),
+                r#"project="shop"
+thread="project-check"
+version=1
+[[check]]
+id="fail"
+run="false"
+[[obligation]]
+id="fails"
+claim="The project check passes"
+falsifier="The project check fails"
+check="fail"
+"#,
+            )?;
+        }
+        git(&dir, &["add", "--all"]).unwrap();
         commit("0");
         let make = |action: &str| Record {
             operation_id: if action == "freeze" {
@@ -462,6 +536,8 @@ check = "total"
                 frozen.environment["verdictStoreSha256"]
             );
             let payload = result.verdict_payload.unwrap();
+            assert_eq!(payload["verdicts"].as_array().unwrap().len(), 1);
+            assert_eq!(payload["reports"].as_array().unwrap().len(), 1);
             assert_eq!(
                 payload["reports"][0]["verdict"]["decision"],
                 if accepted { "accept" } else { "reject" }

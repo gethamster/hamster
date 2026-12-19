@@ -111,6 +111,7 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
             {attachment.side && <span className="font-medium text-foreground">{attachment.side === 'before' ? 'Before' : 'After'}</span>}
             {media.kind === 'video' && <Play size={12} aria-label="Video" />}
             <span dir="auto">{media.caption}</span>
+            {media.kind === 'image' && <span>{!attachment.headSha || !headSha ? 'Unbound' : taken ? 'Previous' : 'Current'}</span>}
             {taken && (!screenshots || taken !== previous) && <span>taken at <code title={attachment.headSha ?? undefined}>{taken}</code></span>}
           </figcaption>
         </figure>;

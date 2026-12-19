@@ -45,6 +45,12 @@ pub(crate) const MAX_BUTTONS: usize = 5;
 
 /// What [`answer`] says when the answer was recorded.
 pub(crate) const RECORDED: &str = "I recorded your answer.";
+
+/// The reaction that stands for a typed reply's outcome sentence, put on the person's own
+/// reply instead of posting the sentence: a recorded answer is a thumbs up.
+pub(crate) fn reaction_for(sentence: &str) -> Option<&'static str> {
+    (sentence == RECORDED).then_some(super::worker::ANSWER_TAKEN)
+}
 /// Outcome note when a DM prompt's project read access is revoked.
 const PROJECT_ACCESS_REVOKED_NOTE: &str = "Access to this project is no longer available.";
 /// Outcome note when a member can no longer act on a DM prompt (e.g. lost approve permission).
@@ -383,8 +389,8 @@ fn proposal_item(data: &Value, document: Uuid) -> Item {
     // The excerpt is the title again when the proposal has no reason of its own.
     let reason = reason.filter(|r| !title.starts_with(r.trim_end_matches('…')));
     let context = match &by {
-        Some(by) => format!("Decision for you · proposed by {by}"),
-        None => "Decision for you".to_owned(),
+        Some(by) => format!("For you · proposed by {by}"),
+        None => "For you".to_owned(),
     };
     let mut card = json!({
         "kind": "decision",
@@ -799,16 +805,49 @@ fn approval_item(
     } else {
         json!([])
     };
+    // Who raised it and where it merges, so the card reads as code to merge, not a proposal.
+    // The repository by its own name: Our Git's owner is the installation, not a person.
+    let repository = change["repository"]
+        .as_str()
+        .and_then(|full| full.rsplit('/').next());
+    let context = [change["requestedBy"].as_str(), repository]
+        .into_iter()
+        .flatten()
+        .map(flat)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let meta = change_meta(change);
+    let open_label = if change["studioUrl"]
+        .as_str()
+        .is_some_and(|url| !url.is_empty())
+    {
+        "Review changes"
+    } else {
+        concat!("Open in ", studio_core::product_name!())
+    };
+    let mut card = json!({"kind": "approval",
+        "context": context,
+        "at": at, "title": title, "body": body,
+        "source": (!meta.is_empty()).then_some(meta), "open": open_label});
+    if let Some(thread_title) = thread_title
+        .as_str()
+        .map(flat)
+        .filter(|title| !title.is_empty())
+    {
+        card["thread"] = if link.is_empty() {
+            json!({"title": thread_title})
+        } else {
+            json!({"title": thread_title, "url": link})
+        };
+    }
     let mut detail = json!({
         "text": summary,
         "link": open,
         "options": options,
         "freeform": false,
         "changeId": stable_id,
-        "card": {"kind": "approval",
-            "context": format!("Change to approve{}", on_thread(thread_title)),
-            "at": at, "title": title, "body": body,
-            "source": size(change), "open": concat!("Review in ", studio_core::product_name!())},
+        "card": card,
     });
     if let Some(sha) = head_sha {
         detail["headSha"] = json!(sha);
@@ -819,6 +858,40 @@ fn approval_item(
         request: stable_id,
         detail,
     }
+}
+
+/// A change card's second line: size, evidence and merge target, each only when known.
+fn change_meta(change: &Value) -> String {
+    // `evidence` from a review request, `evidenceCheck` from a `changes.get` payload.
+    let evidence = change["evidence"]
+        .as_str()
+        .or_else(|| {
+            let check = &change["evidenceCheck"];
+            (check["state"] != "notRequired")
+                .then(|| check["label"].as_str())
+                .flatten()
+        })
+        .map(flat)
+        .filter(|label| !label.is_empty());
+    [size(change), evidence, merge_target(change)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Where approving a change merges it: "Merges into main", or "Conflicts with main" while it
+/// is held on a conflict. `None` when the event does not name the base branch.
+fn merge_target(change: &Value) -> Option<String> {
+    let base = change["baseBranch"]
+        .as_str()
+        .map(flat)
+        .filter(|base| !base.is_empty())?;
+    Some(if change["heldReason"] == "conflict" {
+        format!("Conflicts with {base}")
+    } else {
+        format!("Merges into {base}")
+    })
 }
 
 /// How big a change is: "2 files, +81 −3". Accepts both event summaries (`fileCount`/`additions`/
@@ -853,7 +926,7 @@ fn size(change: &Value) -> Option<String> {
 /// A pending change's two inline review actions.
 static APPROVAL_OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     json!([
-        {"id": "approve", "label": "Approve", "style": "primary"},
+        {"id": "approve", "label": "Approve and merge", "style": "primary"},
         {"id": "reject", "label": super::surface::label("reject"), "style": "danger"},
     ])
 });
@@ -1527,21 +1600,32 @@ fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
     if existing["quiet"] == true {
         merged["quiet"] = json!(true);
     }
-    // Preserve richer `card.context` (e.g. "Change to approve · on “…”") if incoming omitted thread.
+    // Preserve a richer `card.context` (author · repository) and the thread link when a sparser
+    // event (such as `review_requested`, which names no author) arrives.
     let existing_ctx = existing["card"]["context"].as_str().unwrap_or_default();
     let incoming_ctx = merged["card"]["context"].as_str().unwrap_or_default();
-    if existing_ctx.contains(" · on ") && !incoming_ctx.contains(" · on ") {
+    // A card stored before the code change wording ("Change to approve · on …") takes the new.
+    if existing_ctx.contains(incoming_ctx) && !existing_ctx.starts_with("Change to approve") {
         merged["card"]["context"] = json!(existing_ctx);
     }
-    // Preserve diff-size `card.source` if incoming omitted fileCount/additions/deletions.
-    let incoming_source_empty = merged["card"]["source"]
-        .as_str()
-        .map(str::trim)
-        .is_none_or(str::is_empty);
-    if incoming_source_empty
+    if !merged["card"]["thread"].is_object() && existing["card"]["thread"].is_object() {
+        merged["card"]["thread"] = existing["card"]["thread"].clone();
+    }
+    // Keep the stored `card.source` when the incoming one says nothing new: a sparser event
+    // (no size or evidence) never drops what the card already shows. Evidence belongs to a
+    // head, so a new head never keeps the old line.
+    let incoming_source = merged["card"]["source"].as_str().unwrap_or_default();
+    let incoming_head = merged["headSha"].as_str().unwrap_or_default();
+    let same_head = incoming_head.is_empty() || existing["headSha"] == incoming_head;
+    if same_head
         && let Some(existing_source) = existing["card"]["source"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
+        && incoming_source
+            .split(" · ")
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .all(|part| existing_source.split(" · ").any(|have| have == part))
     {
         merged["card"]["source"] = json!(existing_source);
     }
@@ -1572,6 +1656,8 @@ fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
         || existing["card"]["body"] != merged["card"]["body"]
         || existing["card"]["source"] != merged["card"]["source"]
         || existing["card"]["context"] != merged["card"]["context"]
+        || existing["card"]["thread"] != merged["card"]["thread"]
+        || existing["card"]["open"] != merged["card"]["open"]
         || existing["link"] != merged["link"]
         || existing["headSha"] != merged["headSha"]
         || existing["options"] != merged["options"];
@@ -1647,7 +1733,7 @@ async fn refresh_changed(
 
 /// Records one prompt, once, within the hourly limit.
 ///
-/// For `approval` prompts ("Change to approve"), pushing new commits or receiving a duplicate
+/// For `approval` prompts ("Code change to merge"), pushing new commits or receiving a duplicate
 /// review event for the same change updates the existing open row in place (marking already-posted
 /// cards `dirty` for `chat.update`) instead of inserting a second DM card. If a previously closed
 /// approval row sees a new `headSha` (e.g. rejected then re-submitted), it reopens cleanly so a
@@ -1718,7 +1804,7 @@ pub(crate) async fn insert(
     })
 }
 
-/// Deduplicates and updates "Change to approve" DM cards in place for the same change.
+/// Deduplicates and updates "Code change to merge" DM cards in place for the same change.
 async fn insert_or_update_approval(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -1879,14 +1965,18 @@ async fn insert_or_update_approval(
 /// Home only, Home itself says to link again. The link's own id is the prompt's target, so each
 /// lapse is told once.
 pub(crate) async fn lapse(pool: &sqlx::PgPool) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
     let ended: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(&format!(
         "UPDATE chat_links l SET revoked_at=now() FROM chat_installs i, agent_connections c \
          WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND {REACHES} \
          AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL) \
          RETURNING l.id,l.install_id,l.external_user_id,{SLACK_OPTED_IN}"
     ))
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    let installs: Vec<_> = ended.iter().map(|row| row.1).collect();
+    super::link::audience_changed(&mut tx, &installs).await?;
+    tx.commit().await?;
     for (link, install, user, _) in ended.into_iter().filter(|(.., opted_in)| *opted_in) {
         sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id) VALUES($1,$2,$3,'relink',$4) ON CONFLICT DO NOTHING")
             .bind(Uuid::new_v4()).bind(install).bind(user).bind(link)
@@ -2905,12 +2995,26 @@ async fn render_outcome(
     Ok(true)
 }
 
+/// The card's kind as a short label: a code change to merge never reads as a decision.
+pub(crate) fn card_tag(card: &Value) -> Option<&'static str> {
+    match card["kind"].as_str() {
+        Some("approval") => Some("Code change"),
+        Some("decision") => Some("Decision"),
+        _ => None,
+    }
+}
+
 /// What a card says where blocks do not show (a notification): its context (with thread title
 /// when present) and its title.
 pub(crate) fn card_text(card: &Value) -> String {
     let words = |field: &str| card[field].as_str().filter(|text| !text.is_empty());
+    let tagged = [card_tag(card), words("context")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
     let context = match (
-        words("context"),
+        (!tagged.is_empty()).then_some(tagged.as_str()),
         card["thread"]["title"]
             .as_str()
             .map(str::trim)
@@ -3985,7 +4089,7 @@ impl PreparedWaiting {
             counted(questions, false, "question", "questions"),
             counted(decisions, false, "decision", "decisions"),
             counted(reviews, false, "review", "reviews"),
-            counted(approvals, false, "change to approve", "changes to approve"),
+            counted(approvals, false, "code change to merge", "code changes to merge"),
             counted(mentions, false, "mention", "mentions"),
         ]
         .into_iter()
@@ -3997,7 +4101,7 @@ impl PreparedWaiting {
             let what = match kind.as_str() {
                 "proposal" => "Decision",
                 "review" => "Review",
-                "approval" => "Change to approve",
+                "approval" => "Code change to merge",
                 "comment_mention" => "Mention",
                 _ => "Question",
             };
@@ -5187,8 +5291,9 @@ async fn reconcile_approval_conflict(
                 card.insert("title".into(), json!(title));
                 card.insert("body".into(), json!(body));
             }
-            if let Some(diff_size) = size(&latest) {
-                card.insert("source".into(), json!(diff_size));
+            let meta = change_meta(&latest);
+            if !meta.is_empty() {
+                card.insert("source".into(), json!(meta));
             }
         }
         sqlx::query(

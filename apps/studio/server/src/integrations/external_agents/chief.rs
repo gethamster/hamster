@@ -2827,7 +2827,7 @@ mod tests {
         assert_eq!(state, "failed");
         assert_eq!(
             error.unwrap()["message"],
-            "Chief stopped before it finished. Send a message to continue."
+            "Hamster stopped before it finished. Send a message to continue."
         );
     }
 
@@ -2858,7 +2858,7 @@ mod tests {
         ];
         assert_eq!(
             status(&failed, &[]).1.unwrap()["message"],
-            "Chief stopped before it finished. Send a message to continue."
+            "Hamster stopped before it finished. Send a message to continue."
         );
     }
 

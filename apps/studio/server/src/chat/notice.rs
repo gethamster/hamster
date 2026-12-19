@@ -211,8 +211,9 @@ pub(super) fn question_prompt(provider: Provider, data: &Value) -> CardElement {
     let mut children = Vec::new();
     if let Some(question) = first_question(data) {
         let plain = super::slack::markdown::strip_quote_indents(&cut(question, 1000));
+        let origin = words(&data["studioUrl"]).and_then(Provider::studio_origin);
         children.push(CardChild::Text {
-            content: provider.escape(&plain),
+            content: provider.escape_keeping_studio_links(&plain, origin.as_deref()),
             style: TextStyle::Plain,
         });
     }

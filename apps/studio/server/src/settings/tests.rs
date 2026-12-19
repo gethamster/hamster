@@ -15,44 +15,6 @@ fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
-/// Settings defined only in tests: an organization entry that reveals the organization it
-/// resolved, readable by that organization's managers, to prove how the scope binds.
-pub(crate) const DEFINITIONS: &[Definition] = &[Definition {
-    key: "probe/organization",
-    scope: studio_identity::settings::Scope::Organization,
-    page: "probe",
-    label: "Organization probe",
-    search_words: &["organization probe"],
-    entries: Entries::One {
-        kind: ValueKind::Text { max_chars: None },
-        visibility: studio_identity::settings::Visibility::Hidden,
-        resolve: |state, caller| Box::pin(organization_probe(state, caller)),
-        change: None,
-    },
-}];
-
-async fn organization_probe(state: &AppState, caller: Caller<'_>) -> AppResult<Resolution> {
-    let Target::Organization(org) = caller.target else {
-        return Ok(Resolution::Refused);
-    };
-    if let Authority::Agent(grant) = caller.authority
-        && grant.org_id != org
-    {
-        return Ok(Resolution::Refused);
-    }
-    match state
-        .authz
-        .check(caller.actor(), org, org, "manage_org")
-        .await
-    {
-        Ok(()) => Ok(Resolution::Readable {
-            value: SafeValue::Text(org.to_string()),
-        }),
-        Err(AppError::Forbidden | AppError::NotFound) => Ok(Resolution::Refused),
-        Err(error) => Err(error),
-    }
-}
-
 struct SettingFixture {
     key: &'static str,
     expected: Option<&'static str>,
@@ -68,11 +30,6 @@ const FIXTURES: &[SettingFixture] = &[
     SettingFixture {
         key: "profile/email",
         expected: Some("fixture@example.test"),
-        replacement: None,
-    },
-    SettingFixture {
-        key: "agents/connections",
-        expected: None,
         replacement: None,
     },
 ];
@@ -419,6 +376,33 @@ pub(crate) async fn browser_get(
                 .uri(path)
                 .header("cookie", cookie)
                 .body(Body::empty())?,
+        )
+        .await?;
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await?;
+    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}
+
+/// A browser change through a smoke session, as the page's own button sends it.
+pub(crate) async fn browser_send(
+    app: &axum::Router,
+    state: &crate::AppState,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    body: Value,
+) -> anyhow::Result<(StatusCode, Value)> {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("origin", state.config.public_origin.as_str())
+                .header("content-type", "application/json")
+                .header("cookie", cookie)
+                .header("x-studio-csrf", "fixture")
+                .body(Body::from(serde_json::to_vec(&body)?))?,
         )
         .await?;
     let status = response.status();

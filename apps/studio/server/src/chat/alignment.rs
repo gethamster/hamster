@@ -100,6 +100,8 @@ pub(crate) fn backoff_secs(attempts: i32) -> i64 {
 /// Concurrency limit for Settings channel notice lookups.
 const CHANNEL_NOTICE_CONCURRENCY: usize = 5;
 
+/// The one-time intro of an alignment channel.
+pub(crate) const ALIGNMENT_INTRO: &str = "alignment";
 const FIRST_ATTACH_MESSAGE: &str = "This channel receives team-wide decision proposals from Hamster. Discuss in the thread, mention @Hamster to ask, or click Accept / Reject.";
 
 /// Deterministic routing classification for a knowledge proposal's deciders.
@@ -180,9 +182,12 @@ pub fn router() -> Router<AppState> {
     )
 }
 
+/// Saves send `channel` every time, `null` to turn it off, so a form that leaves it out or
+/// misnames a field is refused instead of clearing the channel.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChannelInput {
+    #[serde(deserialize_with = "Option::deserialize")]
     channel: Option<String>,
     #[serde(default)]
     project_channels: Option<Vec<ProjectChannelInput>>,
@@ -533,8 +538,14 @@ async fn set(
     if let Some(install) = &install {
         for channel_id in &channels_to_validate {
             if !previous_channels.contains(channel_id) {
-                let _ =
-                    slack::api::post(&install.token, channel_id, None, FIRST_ATTACH_MESSAGE).await;
+                thread_list::post_channel_intro(
+                    &state.pool,
+                    install,
+                    ALIGNMENT_INTRO,
+                    channel_id,
+                    FIRST_ATTACH_MESSAGE,
+                )
+                .await;
             }
         }
     }
@@ -958,8 +969,8 @@ fn build_card_detail(
     revises: bool,
 ) -> Value {
     let mut context = match proposer_name.map(str::trim).filter(|n| !n.is_empty()) {
-        Some(name) => format!("Team decision · proposed by {name}"),
-        None => "Team decision".to_owned(),
+        Some(name) => format!("For the team · proposed by {name}"),
+        None => "For the team".to_owned(),
     };
     if let Some(project) = project_name.map(str::trim).filter(|n| !n.is_empty()) {
         context.push_str(&format!(" · {project}"));

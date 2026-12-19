@@ -225,6 +225,7 @@ async fn confirm(
             .bind(grant.id)
             .execute(&mut *tx)
             .await?;
+        audience_changed(&mut tx, &[install]).await?;
         let resumed = match &event {
             Some(event) => resume(&mut tx, install, event).await?,
             None => false,
@@ -297,6 +298,31 @@ async fn resume(conn: &mut sqlx::PgConnection, install: Uuid, event: &str) -> Ap
         .await?
         .rows_affected()
         == 1)
+}
+
+/// Invalidate once per organization affected by this batch, in the writer's transaction.
+pub(super) async fn audience_changed(
+    tx: &mut sqlx::PgConnection,
+    installs: &[Uuid],
+) -> AppResult<()> {
+    if !installs.is_empty() {
+        sqlx::query("WITH changed AS (
+            UPDATE organizations SET auth_revision=auth_revision+1
+            WHERE id IN (SELECT org_id FROM chat_installs WHERE id=ANY($1))
+            RETURNING id,auth_revision
+        ) INSERT INTO authz_invalidation_outbox(org_id,revision) SELECT id,auth_revision FROM changed")
+            .bind(installs).execute(tx).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn revoke(pool: &sqlx::PgPool, link: Uuid) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    let installs = sqlx::query_scalar("UPDATE chat_links SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL RETURNING install_id")
+        .bind(link).fetch_all(&mut *tx).await?;
+    audience_changed(&mut tx, &installs).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -460,6 +486,8 @@ mod tests {
             let ((hold_first, first_pid), (hold_retry, retry_pid)) =
                 (hold("first").await?, hold("retry").await?);
             let holders = vec![first_pid, retry_pid];
+            let policy = || sqlx::query_scalar::<_,i64>("SELECT auth_revision FROM organizations WHERE id=$1").bind(org).fetch_one(&pool);
+            let before=policy().await?;
             let owner_confirm = confirm(owner, "first");
             waiting(holders.clone(), 1).await?;
             let teammate_confirm = confirm(teammate, second);
@@ -491,6 +519,11 @@ mod tests {
             let unused: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_link_offers WHERE used_at IS NULL")
                 .fetch_one(&pool).await?;
             assert_eq!(unused, 0);
+            let linked = policy().await?;
+            assert!(linked > before);
+            let link = sqlx::query_scalar("SELECT id FROM chat_links WHERE install_id=$1 AND revoked_at IS NULL").bind(install).fetch_one(&pool).await?;
+            super::revoke(&pool,link).await?;
+            assert!(policy().await? > linked);
             Ok(())
         })
         .await;

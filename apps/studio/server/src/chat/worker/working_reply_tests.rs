@@ -290,7 +290,7 @@ async fn streaming_stop_clears_working_status_on_completion_failure_and_cancella
             "C_TEST",
             "1701.1",
             "1701.2",
-            "Chief stopped",
+            "Hamster stopped",
             "error",
         )
         .await;
@@ -302,7 +302,7 @@ async fn streaming_stop_clears_working_status_on_completion_failure_and_cancella
             "D_TEST",
             "1702.1",
             "1702.2",
-            "Chief stopped",
+            "Hamster stopped",
             "error",
         )
         .await;

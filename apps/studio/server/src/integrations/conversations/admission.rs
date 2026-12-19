@@ -307,6 +307,22 @@ pub(crate) async fn queue_ask(
     Ok(queued)
 }
 
+/// Ends a queued message that can never be sent, as the person reads a message that was
+/// not sent (or, once a send was attempted, one whose delivery is unconfirmed).
+async fn not_sendable(state: &AppState, org: Uuid, actor: Uuid, operation: &str) -> AppResult<()> {
+    let not_sent = json!({"error":NOT_SENT,"reason":"not_sent"});
+    let unconfirmed = json!({"error":UNCONFIRMED,"reason":"unconfirmed"});
+    sqlx::query("UPDATE backend_operations SET state='rejected',result=CASE WHEN state='pending' THEN $4 ELSE $5 END,lease_until=NULL,updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND action='agent_message' AND state IN ('pending','dispatching','unknown') AND (lease_until IS NULL OR lease_until<=now())")
+        .bind(org)
+        .bind(actor)
+        .bind(operation)
+        .bind(not_sent)
+        .bind(unconfirmed)
+        .execute(&state.pool)
+        .await?;
+    Ok(())
+}
+
 /// Dispatches the oldest unsettled browser admission of one available conversation.
 /// Durable timestamps and leases survive Studio restart and concurrent dispatchers.
 pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
@@ -356,6 +372,14 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
         Ok(operations::Reservation::Held(lease)) => lease,
         Ok(operations::Reservation::Complete(_)) | Err(AppError::Unavailable(_)) => {
             return Ok(false);
+        }
+        Err(AppError::Conflict(_)) => {
+            // Its stored copy no longer hashes to the request it was accepted as (one queued
+            // before requests were built in stored key order), so it can never be sent. Left
+            // waiting, it would stay first in line and hold every later queued message.
+            tracing::warn!(conversation = %id, %operation, "a queued message cannot be sent; it is marked as not sent");
+            not_sendable(state, org, actor, &operation).await?;
+            return Ok(true);
         }
         Err(error) => return Err(error),
     };
