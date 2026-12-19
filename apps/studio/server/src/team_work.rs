@@ -78,6 +78,21 @@ pub(crate) async fn wake_verdict_refresh(
 // SKIP LOCKED can select another thread, never a later message of the same thread.
 /// Why `team.retry` ended a thread's failed session.
 const SESSION_FAILED: &str = "session_failed";
+/// A note-only ask that routing's outage stopped: nothing was going to build, so the member
+/// hears that the note was not saved, not that a build or delivery failed.
+const NOTE_NOT_SAVED: &str = "Hamster could not save this note just now. Try again in a few minutes.";
+
+/// What a member hears when a routing outage stops a thread that would open with no work.
+fn outage_copy(hold: Option<delivery_gate::Hold>, error: String) -> String {
+    use delivery_gate::Hold;
+    match hold {
+        Some(Hold::BuildsElsewhere | Hold::Requested) => {
+            tracing::warn!(%error, "note not saved: routing unavailable");
+            NOTE_NOT_SAVED.into()
+        }
+        _ => error,
+    }
+}
 const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.operation_id,d.attempts,d.retry_after_attempt,d.next_attempt_at,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
 const DELIVERY_ATTEMPTS: i32 = 5;
 /// Undelivered deliveries `team.retry` sends again as they are: they spent their retry
@@ -3211,7 +3226,7 @@ pub(crate) async fn delegate(
                 {
                     Ok(()) => {}
                     Err(AppError::Forbidden | AppError::NotFound) => {
-                        return Err(AppError::Unavailable(error));
+                        return Err(AppError::Unavailable(outage_copy(hold, error)));
                     }
                     Err(other) => return Err(other),
                 }
