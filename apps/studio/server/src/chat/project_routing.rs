@@ -729,15 +729,10 @@ pub(crate) async fn resolve_for_message(
 /// The private reply when a message does not make its project clear. It names only projects the
 /// speaker can read (it goes to the speaker alone).
 pub(crate) fn ask_project_text(names: &[String], direct: bool) -> String {
-    const LISTED: usize = 10;
-    let mut listed: Vec<String> = names.iter().take(LISTED).map(|n| format!("*{n}*")).collect();
-    if names.len() > LISTED {
-        listed.push(format!("{} more", names.len() - LISTED));
-    }
     let example = names.first().map(String::as_str).unwrap_or("Platform");
     let mut text = format!(
         "Which project is this about? You can read {}. Send your message again with the project name, for example \"in {example}, ...\".",
-        listed.join(", ")
+        listed_projects(names)
     );
     if direct {
         text.push_str(&format!(
@@ -745,6 +740,25 @@ pub(crate) fn ask_project_text(names: &[String], direct: bool) -> String {
         ));
     }
     text
+}
+
+/// The private reply when a card button has no project of its own and the member has not chosen
+/// one: a click has no message to send again, so it names the command and the button.
+pub(crate) fn ask_project_for_click_text(names: &[String]) -> String {
+    format!(
+        "Which project is this for? You can read {}. Run `/hamster project <name>`, then press the button again.",
+        listed_projects(names)
+    )
+}
+
+/// Up to ten project names in bold, then how many more.
+fn listed_projects(names: &[String]) -> String {
+    const LISTED: usize = 10;
+    let mut listed: Vec<String> = names.iter().take(LISTED).map(|n| format!("*{n}*")).collect();
+    if names.len() > LISTED {
+        listed.push(format!("{} more", names.len() - LISTED));
+    }
+    listed.join(", ")
 }
 
 /// Formats the subtle Slack reply footer from the projects cited during a turn (home project first,
@@ -1397,6 +1411,16 @@ mod tests {
             resolve_home_project("hi", true, false, &[], Some(secret), Some(secret), &all),
             ask(&["Alpha", "Beta", "Gamma"])
         );
+    }
+
+    #[test]
+    fn a_card_click_asks_for_the_command_and_the_button_not_a_new_message() {
+        let names = vec!["Atlas".to_owned(), "knowledge".to_owned()];
+        assert_eq!(
+            ask_project_for_click_text(&names),
+            "Which project is this for? You can read *Atlas*, *knowledge*. Run `/hamster project <name>`, then press the button again."
+        );
+        assert!(!ask_project_for_click_text(&names).contains("Send your message again"));
     }
 
     #[test]

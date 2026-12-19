@@ -6536,7 +6536,8 @@ enum Untargeted {
 
 /// The project for a click on a card with no project of its own, by the rule a direct message
 /// uses: the member's own DM project while they can read it, else their only readable project,
-/// else ask which one. Never the grant's project as a silent default.
+/// else ask which one (with the command and the button, since a click has no message to send
+/// again). Never the grant's project as a silent default.
 async fn untargeted_project(
     state: &AppState,
     install: &Install,
@@ -6562,7 +6563,7 @@ async fn untargeted_project(
             worker::tell(
                 install,
                 message,
-                &super::project_routing::ask_project_text(&names, message.direct),
+                &super::project_routing::ask_project_for_click_text(&names),
             )
             .await?;
             Ok(Untargeted::Asked)
