@@ -82,6 +82,7 @@ function Obligation({ check, project, focus, suffix, ask }: {
     </CollapsibleTrigger>
     <CollapsibleContent className="mb-2.5 ml-1.5 grid min-w-0 gap-1 border-l pl-3 text-xs text-muted-foreground wrap-anywhere">
       {!details && value && <p>{value}</p>}
+      {!details && check.limitations && <p><strong>Limits</strong> · {check.limitations}</p>}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         {source && <a href={knowledgeUrl({ project, doc: source.id, version: source.revision })} title={title}
           className="inline-flex min-w-0 flex-1 items-center gap-1 underline decoration-border underline-offset-3 hover:decoration-current max-sm:min-h-11">
@@ -90,7 +91,7 @@ function Obligation({ check, project, focus, suffix, ask }: {
         <button type="button" className={link} aria-expanded={details} onClick={() => setDetails(!details)}>{details ? 'Close evidence' : 'Open evidence'}</button>
         {ask && label === 'Passed' && <button type="button" className={link} onClick={ask}>Request evidence</button>}
       </div>
-      {details && <Findings check={check} suffix={suffix} />}
+      {details && <Findings check={check} suffix={suffix} heading={check.displayName || check.name} />}
     </CollapsibleContent>
   </Collapsible>;
 }
@@ -130,7 +131,9 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
     </div>
     <VerdictMode project={project} enforce={enforce} />
   </section>;
-  const visible = all ? obligations : obligations.filter(c => c.state !== 'passed').slice(0, 3);
+  const attention = obligations.filter(c => c.state !== 'passed');
+  const preview = attention.length || history ? attention : obligations.filter(c => c.limitations);
+  const visible = all ? obligations : preview.slice(0, 3);
   const checkedAt = first.checkedAt && new Date(first.checkedAt);
   const description = label === 'Out of date'
     ? first.verdictStatus === 'stale_contract' ? 'The contract has changed since this result.'

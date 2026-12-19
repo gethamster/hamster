@@ -1,12 +1,12 @@
 import type { VerdictCheck as Check } from './release-changes';
 import { latencyComparison } from './verdict-measurement.mjs';
 
-export function Findings({ check, suffix }: { check: Check; suffix: string }) {
+export function Findings({ check, suffix, heading }: { check: Check; suffix: string; heading?: string }) {
   return <div className="grid min-w-0 gap-2 pb-3 text-sm wrap-anywhere">
     {check.verdictFreeze && <p className="text-xs text-muted-foreground">
       {check.verdictSource === 'chief_request' ? 'Chief handoff' : 'Accepted scope'} · Frozen before coding
     </p>}
-    {check.explanation && <p><strong>Claim</strong> · {check.explanation}</p>}
+    {check.explanation && check.explanation !== heading && <p><strong>Claim</strong> · {check.explanation}</p>}
     {check.falsifier && <p><strong>Failure condition</strong> · {check.falsifier}</p>}
     {check.limitations && <p><strong>Limits</strong> · {check.limitations}</p>}
     {check.output && !check.evidence?.length && <pre className="whitespace-pre-wrap rounded-md bg-muted p-3">{check.output}</pre>}

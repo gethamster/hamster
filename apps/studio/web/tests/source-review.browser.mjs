@@ -153,6 +153,7 @@ try {
   await panel.getByRole('button',{name:/Insufficient evidence.*Controls/}).click();
   await panel.getByRole('button',{name:/Passed.*Latency/}).click();
   assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),0);
+  await panel.getByText('Limits · This check uses synthetic requests only.',{exact:true}).waitFor();
   const openEvidence = panel.getByRole('button',{name:'Open evidence',exact:true});
   assert.equal(await openEvidence.count(),3);
   for(let i=0;i<3;i++) await openEvidence.first().click();
